@@ -1008,6 +1008,8 @@ class TranslatorTests(TestCase):
                 (2, "", "error: unexpected argument: hidden input", 1, "error", "Версия Codex CLI"),
                 (1, "", "Not logged in", 4, "authentication", "codex login"),
                 (0, "Logged in using an API key", "", 4, "authentication", "codex login"),
+                (0, "API key configured - sk-proj-***hidden\nAuthentication is checked when you send a request.", "",
+                 4, "authentication", "codex login"),
                 (0, "", "", 1, "error", "Не удалось подтвердить вход"),
                 (0, "", "Logged in using ChatGPT", 0, "authentication_ok", "подтверждён"),
             ):

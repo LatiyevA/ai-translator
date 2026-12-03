@@ -409,8 +409,9 @@ class Codex:
                  for line in f"{status.stdout}\n{status.stderr}".casefold().splitlines()]
         if not status.returncode and any(line.startswith("logged in using chatgpt") for line in lines):
             return
+        # Codex CLI 0.17x reports an API-key login as "API key configured"; older releases say "Logged in using".
         if any(line.startswith(("not logged in", "not signed in", "login required")) for line in lines) or (
-            not status.returncode and any(line.startswith("logged in using ") for line in lines)
+            not status.returncode and any(line.startswith(("logged in using ", "api key configured")) for line in lines)
         ):
             raise AuthenticationError("Требуется вход через ChatGPT. Выполните codex login.")
         raise ProviderError(_codex_failure(" ".join(lines), "Не удалось подтвердить вход через Codex."))
