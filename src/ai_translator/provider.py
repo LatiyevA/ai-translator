@@ -16,6 +16,7 @@ from queue import Empty, Queue
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import BoundedSemaphore, Lock, Thread, Timer
 from time import monotonic
+from typing import Any
 from urllib.error import HTTPError
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
@@ -221,15 +222,16 @@ def _cli_exited(process: subprocess.Popen, *, own_group: bool) -> bool:
     if own_group and hasattr(os, "waitid"):
         return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
     if own_group and hasattr(select, "kqueue"):
-        event = select.kevent(process.pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
-                              fflags=select.KQ_NOTE_EXIT)
+        # kqueue exists only on macOS and BSD; typeshed omits it on Linux.
+        event = select.kevent(process.pid, filter=select.KQ_FILTER_PROC,  # type: ignore[attr-defined]
+                              flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)  # type: ignore[attr-defined]
         with closing(select.kqueue()) as queue:
             try:
                 notices = queue.control([event], 1, 0)
             except ProcessLookupError:
                 return True
         for notice in notices:
-            if notice.flags & select.KQ_EV_ERROR and notice.data != errno.ESRCH:
+            if notice.flags & select.KQ_EV_ERROR and notice.data != errno.ESRCH:  # type: ignore[attr-defined]
                 raise OSError(notice.data, os.strerror(notice.data))
         return bool(notices)
     return process.poll() is not None
@@ -261,8 +263,8 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
             prompt.seek(0)
             with subprocess.Popen(command, stdin=prompt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   cwd=cwd, env=env, bufsize=0, **options) as process:
-                completed = Queue()
-                captured = {}
+                completed: Queue[tuple[str, object]] = Queue()
+                captured: dict[str, Any] = {}
                 group = process.pid if own_group else None
                 exited = False
                 provider_status = None
@@ -272,7 +274,7 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
                         Thread(target=_read_cli_pipe, daemon=True,
                                args=(stream, name, _MAX_CLI_AUTH if auth else limit, provider, completed)).start()
                     while True:
-                        if not exited and status_watch is not None and status_watch.poll(0):
+                        if not exited and status_watch is not None and status_fd is not None and status_watch.poll(0):
                             provider_status = int(os.read(status_fd, 32))
                             exited = True
                         if not exited and (own_group or len(captured) == 2):
@@ -332,7 +334,7 @@ class Usage:
     def __init__(self) -> None:
         self.input = self.output = self.cached_input = 0
 
-    def add(self, data: dict) -> None:
+    def add(self, data: object) -> None:
         if not isinstance(data, dict):
             return
         with self._lock:
@@ -414,8 +416,8 @@ class Codex:
         raise ProviderError(_codex_failure(" ".join(lines), "Не удалось подтвердить вход через Codex."))
 
     def complete(self, model: Model, instructions: str, data: str, schema: dict) -> dict:
-        with TemporaryDirectory(prefix="ai-translator-") as directory:
-            directory = Path(directory).resolve()
+        with TemporaryDirectory(prefix="ai-translator-") as temporary:
+            directory = Path(temporary).resolve()
             schema_path = directory / "schema.json"
             instructions_path = directory / "instructions.txt"
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
@@ -491,7 +493,7 @@ class Codex:
                     if not isinstance(item_type, str) or not item_type:
                         malformed_stream = True
                     elif item_type == "agent_message":
-                        last_message = item.get("text")
+                        last_message = item.get("text") if isinstance(item, dict) else None
                         if not isinstance(last_message, str):
                             malformed_stream = True
             if failed or result.returncode:
@@ -603,8 +605,8 @@ class Antigravity:
         return authenticated
 
     def complete(self, model: Model, instructions: str, data: str, schema: dict) -> dict:
-        with TemporaryDirectory(prefix="ai-translator-agy-") as directory:
-            directory = Path(directory).resolve()
+        with TemporaryDirectory(prefix="ai-translator-agy-") as temporary:
+            directory = Path(temporary).resolve()
             agents = directory / ".agents" / "agents"
             agents.mkdir(parents=True)
             agent = "ai-translator-literary-translation"

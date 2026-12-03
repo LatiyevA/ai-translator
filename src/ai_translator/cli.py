@@ -18,7 +18,7 @@ from .console import configure_output
 from .formats import chapter_revision, chapter_selection, read_book, read_chapters
 from .paths import default_output
 from .pipeline import (
-    BudgetExceeded, CacheMiss, Proofreading, Requests, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
+    BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .provider import AuthenticationError, ProviderError
@@ -184,7 +184,7 @@ def _run(args: argparse.Namespace) -> None:
     needs_revision = with_chapters or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
     if (expected_revision is not None and expected_revision != revision
-            or revisions and revisions != {revision[:16]}):
+            or revisions and revisions != {(revision or "")[:16]}):
         raise ValueError("Выбор главы устарел. Загрузите оглавление заново и выберите главу.")
     if list_chapters:
         chapters = read_chapters(args.input, args.encoding, args.txt_map)
@@ -203,6 +203,7 @@ def _run(args: argparse.Namespace) -> None:
     if revision is not None and revision != chapter_revision(args.input, args.encoding, args.txt_map):
         raise ValueError("Книга или карта TXT изменилась при чтении. Повторите выбор главы.")
     if list_chapters:
+        assert revision is not None, "Список глав всегда читается с ревизией."
         catalog = [{"number": number, "reference": f"{number}@{revision[:16]}",
                     "title": chapter.title, "units": chapter.unit_count}
                    for number, chapter in enumerate(chapters, 1)]
@@ -224,8 +225,8 @@ def _run(args: argparse.Namespace) -> None:
     spellings = expand_glossary(glossary)
     groups = list(batches(book, settings.batch_chars, tuple(spellings), chapter=chapter,
                           separate_gaps=len(numbers) > 1, addresses=proofreading_enabled))
-    state = None if boundaries_only else args.state or default_state_path(args.input)
-    if args.command == "inspect" and not boundaries_only:
+    state: Path | None = None if boundaries_only else args.state or default_state_path(args.input)
+    if args.command == "inspect" and state is not None:
         state = state_for_reading(state)
         if state.exists() and not state.is_file():
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
@@ -241,7 +242,7 @@ def _run(args: argparse.Namespace) -> None:
         work_groups = groups
         terms = glossary
         lookup = spellings
-        sample = [] if preview else None
+        sample: list[SamplePair] | None = [] if preview else None
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else work_groups
             terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading)
@@ -280,13 +281,13 @@ def _run(args: argparse.Namespace) -> None:
             opening = first.unit.visible_text(first.text).strip()[:100]
             ending = last.unit.visible_text(last.text).strip()[-100:]
             label = ""
-            if len(numbers) == 1:
+            if len(numbers) == 1 and chapter is not None:
                 label = f"Глава {chapter_number} · {chapter.title}\n"
             elif numbers:
                 label = f"Выбрано глав: {len(numbers)}\n"
             report("sample_range", f"{label}Пакеты {start}–{stop}\nПервый блок · {opening}\nПоследний блок · {ending}",
                    first_batch=start, last_batch=stop, opening=opening, closing=ending)
-        if boundaries_only:
+        if boundaries_only or state is None:
             return
         models = {stage: {"model": model.name, "reasoning": model.reasoning}
                   for stage, model in settings.models.items()}
@@ -384,6 +385,7 @@ def _run(args: argparse.Namespace) -> None:
         report("progress", f"{stage} {current}/{total}", error_stream=True,
                stage=stage, current=current, total=total)
 
+    assert state is not None, "Без кеша работает только проверка границ."
     with ExitStack() as stack:
         db = stack.enter_context(open_state(state))
         proofreading = spool = None
@@ -458,6 +460,7 @@ def _run(args: argparse.Namespace) -> None:
                    revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
                    parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
                    review_mode="repair" if repair_review else "changes" if review_edits else "off")
+            assert spool is not None
             spool.seek(0)
             for line in spool:
                 row = json.loads(line)

@@ -38,17 +38,17 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name not in {"PySide6", "shiboken6"}:
         raise
-    QApplication = None
-    QMainWindow = object
-    QDialog = object
-    QWidget = object
+    QApplication = None  # type: ignore[misc, assignment]
+    QMainWindow = object  # type: ignore[misc, assignment]
+    QDialog = object  # type: ignore[misc, assignment]
+    QWidget = object  # type: ignore[misc, assignment]
     QT_ERROR = ("Установите зависимости десктопного приложения. В репозитории выполните uv sync --extra desktop. "
                 "При установке из wheel добавьте к имени пакета [desktop].")
 except ImportError as exc:
-    QApplication = None
-    QMainWindow = object
-    QDialog = object
-    QWidget = object
+    QApplication = None  # type: ignore[misc, assignment]
+    QMainWindow = object  # type: ignore[misc, assignment]
+    QDialog = object  # type: ignore[misc, assignment]
+    QWidget = object  # type: ignore[misc, assignment]
     QT_ERROR = f"Не удалось загрузить системные библиотеки Qt. {exc}"
     if "libEGL.so.1" in str(exc) and sys.platform.startswith("linux"):
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
@@ -273,7 +273,10 @@ class SamplePreview(QWidget):
 
     def _show_version(self) -> None:
         pair = self._current_pair()
-        text = getattr(pair, self.version.currentData()) if pair else ""
+        if pair is None:
+            self.translation.setPlainText("")
+            return
+        text = getattr(pair, self.version.currentData())
         self.translation.setPlainText(pair.translation if text is None else text)
 
 
@@ -343,7 +346,7 @@ class GlossaryDialog(QDialog):
             layout.addWidget(excerpt)
             self.search.setText(edit_term)
             for row in range(self.table.rowCount()):
-                if self.table.item(row, 0).text() == edit_term:
+                if self._cell(row, 0).text() == edit_term:
                     self.table.setCurrentCell(row, 2)
                     break
         layout.addWidget(self.search)
@@ -390,14 +393,19 @@ class GlossaryDialog(QDialog):
         query = query.strip().casefold()
         self.table.clearSelection()
         for row in range(self.table.rowCount()):
-            visible = any(query in self.table.item(row, column).text().casefold() for column in range(4))
+            visible = any(query in self._cell(row, column).text().casefold() for column in range(4))
             self.table.setRowHidden(row, not visible)
 
+    def _cell(self, row: int, column: int) -> "QTableWidgetItem":
+        item = self.table.item(row, column)
+        assert item is not None, "_add_row заполняет все ячейки строки."
+        return item
+
     def _content(self) -> str:
-        data = {}
+        data: dict[str, object] = {}
         for row in range(self.table.rowCount()):
-            term, aliases, translation, forms = (self.table.item(row, column).text().strip() for column in range(4))
-            strict = self.table.item(row, 4).checkState() == Qt.CheckState.Checked
+            term, aliases, translation, forms = (self._cell(row, column).text().strip() for column in range(4))
+            strict = self._cell(row, 4).checkState() == Qt.CheckState.Checked
             if not (term or aliases or translation or forms or strict):
                 continue
             if not term or not translation:
@@ -407,7 +415,7 @@ class GlossaryDialog(QDialog):
             if forms and not strict:
                 raise ValueError(f"Включите проверку форм в строке {row + 1}.")
             if aliases or strict:
-                entry = {"ru": translation, "forms": self._parse_list(forms, "Допустимые формы", term)}
+                entry: dict[str, object] = {"ru": translation, "forms": self._parse_list(forms, "Допустимые формы", term)}
                 if aliases:
                     entry["aliases"] = self._parse_list(aliases, "Варианты оригинала", term)
                 if not strict:
@@ -650,13 +658,13 @@ class Window(QMainWindow):
         model_form.addRow(self.reset_models)
         self.fandom = QLineEdit()
         self.fandom.setMaxLength(2**31 - 1)
-        self.style = QPlainTextEdit()
+        self.style_edit = QPlainTextEdit()
         self.imported_style = None
-        self.style.textChanged.connect(lambda: setattr(self, "imported_style", None))
-        self.style.setPlaceholderText("Например, живой диалог и сдержанный тон")
-        self.style.setMaximumHeight(105)
+        self.style_edit.textChanged.connect(lambda: setattr(self, "imported_style", None))
+        self.style_edit.setPlaceholderText("Например, живой диалог и сдержанный тон")
+        self.style_edit.setMaximumHeight(105)
         model_form.addRow("Фэндом", self.fandom)
-        model_form.addRow("Стиль", self.style)
+        model_form.addRow("Стиль", self.style_edit)
         self.batch_size = self._spin(model_form, "Символов в пакете", 400, 12000, 2400)
         self.parallel = self._spin(model_form, "Глав одновременно", 1, MAX_PARALLEL, 1)
         self.parallel.setToolTip(
@@ -753,7 +761,7 @@ class Window(QMainWindow):
         for signal_ in (
             self.source.textChanged, self.operation.currentIndexChanged, self.chapter.currentIndexChanged,
             self.encoding.textChanged, self.txt_map.textChanged, self.batches.valueChanged, self.start_batch.valueChanged,
-            self.provider.currentIndexChanged, self.fandom.textChanged, self.style.textChanged,
+            self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.textChanged, self.cache.textChanged,
             self.glossary.textChanged,
             self.auto_glossary.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
@@ -1117,13 +1125,13 @@ class Window(QMainWindow):
             self.status.setText(f"Параметры восстановлены · {Path(source).name}")
 
     def _set_style(self, text: str) -> None:
-        self.style.setPlainText(text)
+        self.style_edit.setPlainText(text)
         self.imported_style = text
 
     def _style_text(self) -> str:
         if self.imported_style is not None:
             return self.imported_style
-        return self.style.document().toRawText().replace("\u2029", "\n")
+        return self.style_edit.document().toRawText().replace("\u2029", "\n")
 
     def _profile_text(self) -> str:
         try:

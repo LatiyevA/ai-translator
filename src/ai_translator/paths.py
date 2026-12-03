@@ -60,6 +60,7 @@ def private_artifact(root: Path, name: str, filename: str, *, create: bool = Fal
                 raise
             break
         attributes = getattr(info, "st_file_attributes", 0)
-        if not stat.S_ISDIR(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        # stat defines the Windows attribute constants on every platform; typeshed marks them Windows-only.
+        if not stat.S_ISDIR(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:  # type: ignore[attr-defined]
             raise ValueError(f"Для служебных файлов требуется обычная папка. {directory}")
     return leaf / filename

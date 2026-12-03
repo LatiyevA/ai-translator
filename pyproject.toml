@@ -29,3 +29,15 @@ extend-select = ["B"]
 # B905: existing zip() calls have not been audited for strict=. B008: QModelIndex() defaults are the Qt idiom.
 # B023: validate callbacks run synchronously inside their own loop iteration.
 ignore = ["B905", "B008", "B023"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src/ai_translator"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+# Win32-only ctypes and subprocess names are absent from typeshed on the Linux CI runner.
+module = "ai_translator.windows_job"
+disable_error_code = ["attr-defined"]

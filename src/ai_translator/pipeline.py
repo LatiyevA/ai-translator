@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from itertools import accumulate
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from .config import Settings
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
@@ -321,7 +321,7 @@ class Requests:
         self.retry_delays = retry_delays
         self.sleep = sleep or time.sleep
         self.settings = settings
-        self.backend = None
+        self.backend: Any = None
         self.calls = 0
         self.hits = 0
         self.max_calls = max_calls
@@ -371,7 +371,7 @@ class Requests:
     def last_rejection(self, value: str | None) -> None:
         self._local.last_rejection = value
 
-    def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable) -> object:
+    def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable[[Any], Any]) -> Any:
         self.last_rejection = None
         model = self.settings.models[stage]
         instructions = f"{GUIDANCE}\n\n{prompt}"
@@ -522,7 +522,7 @@ def _protected_spans(text: str, limit: int, glossary: tuple[str, ...],
     if not glossary:
         return spans
 
-    offsets = []
+    offsets: list[int] = []
     if markers:
         parts = []
         end = 0
@@ -606,7 +606,8 @@ def batches(book: Book, limit: int, glossary: tuple[str, ...] = (), *, chapter: 
         for block in range(start, end):
             unit = book.sections[section][block]
             parts = list(_split(unit.source, limit, glossary, unit.line_breaks, unit.markup_markers))
-            links = positioned = [()] * len(parts)
+            links: list[list[LabelBounds]] = [[] for _ in parts]
+            positioned = links
             if unit.link_labels or unit.positioned_labels:
                 edges = list(accumulate(map(len, parts), initial=0))
                 markers = {match[0]: match.span() for match in ANCHOR.finditer(unit.source)}
@@ -644,7 +645,7 @@ def _relevant(glossary: Glossary, source: list[str]) -> Glossary:
 def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, str]:
     if not isinstance(response, dict) or not isinstance(response.get("entries"), list):
         raise InvalidAnswer("В ответе отсутствует список entries.")
-    result = {}
+    result: dict[str, str] = {}
     strict = {term: entry for term, entry in known.items() if isinstance(entry, dict)}
     for entry in response["entries"]:
         if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("zh", "ru")):
@@ -752,13 +753,14 @@ def _translations(
 
 
 class Proofreading:
-    def __init__(self, emit: Callable[[dict], None]):
+    def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
         self.parts = 0
         self.checked = 0
         self.findings = 0
 
     def decision(self, piece: Piece, stage: str, status: str, reason: str) -> None:
+        assert piece.address is not None, "Адреса вычитки задаются при разбиении."
         section, block, part = piece.address
         self.findings += 1
         excerpt = " ".join(piece.unit.visible_text(piece.text).split())[:100]
@@ -911,7 +913,7 @@ def _translate_group(
     source = [piece.unit.visible_text(piece.text) for piece in group]
     relevant = _relevant(glossary, source)
     strict = {term: entry for term, entry in relevant.items() if isinstance(entry, dict)}
-    context = {
+    context: dict[str, Any] = {
         "fandom": requests.settings.fandom,
         "style": requests.settings.style,
         "blocks": _blocks(group),
@@ -1008,12 +1010,12 @@ def translate(
     unit_parts = []
     total = len(groups) - start if limit is None else min(limit, len(groups) - start)
     positions = range(start, start + total)
-    lanes = []
+    lanes: list[list[int]] = []
     for position in positions:
         if not lanes or position in breaks:
             lanes.append([])
         lanes[-1].append(position)
-    options = {"review_edits": review_edits, "repair_review": repair_review, "proofreading": proofreading}
+    options: dict[str, Any] = {"review_edits": review_edits, "repair_review": repair_review, "proofreading": proofreading}
 
     def publish(position: int, record: _GroupResult) -> None:
         group = groups[position]
@@ -1050,7 +1052,7 @@ def translate(
 
     if workers <= 1 or len(lanes) <= 1:
         for lane in lanes:
-            tails = ({}, {})
+            tails: tuple[dict[int, str], dict[int, str]] = ({}, {})
             for position in lane:
                 def report(stage: str, step: int = position - start + 1) -> None:
                     progress(stage, step, total)
@@ -1067,7 +1069,7 @@ def translate(
 
     def run_lane(lane: list[int]) -> None:
         nonlocal started
-        tails = ({}, {})
+        tails: tuple[dict[int, str], dict[int, str]] = ({}, {})
         for position in lane:
             if stop.is_set():
                 return
@@ -1097,8 +1099,8 @@ def translate(
             stop.set()
     # Report the failure that comes first in the book, after every lane has stopped.
     for future in futures:
-        if future.exception() is not None:
-            raise future.exception()
+        if (failure := future.exception()) is not None:
+            raise failure
     for position in positions:
         publish(position, results[position])
 
