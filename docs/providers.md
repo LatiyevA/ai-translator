@@ -34,3 +34,17 @@ uv run ai-translator sample "книга.epub" --provider antigravity --no-auto-g
 ```bash
 uv run ai-translator translate "книга.txt" --provider openai-api
 ```
+
+## Claude API по ключу
+
+Провайдер `anthropic-api` обращается к Claude API через официальный Python SDK. Установите дополнение командой `uv sync --extra anthropic` или пакет `ai-translator[anthropic]`. Для входа выполните `ant auth login` (вход в Claude Console, отдельный от claude.ai) или задайте переменную `ANTHROPIC_API_KEY`. Оплата идёт по тарифам API. Команда `doctor --provider anthropic-api` проверяет вход запросом списка моделей без отправки текста книги.
+
+По умолчанию все этапы используют `claude-opus-5-5`. Поле `reasoning` передаётся как уровень усилия (`low`, `medium`, `high`, `xhigh`, `max`), пустое значение оставляет выбор модели. Ответ возвращается по JSON-схеме этапа. Инструкции этапа помечены для кеширования, поэтому повторяющаяся часть запроса может читаться из кеша. Если модель отклонит запрос из соображений безопасности, API повторит его на резервной модели, которую Anthropic выбирает по категории отказа (`fallbacks: "default"`). Ответ резервной модели сохраняется в кеше переводчика под исходной моделью.
+
+Встроенные повторы SDK отключены, чтобы каждая попытка учитывалась в лимите запросов. Ответы HTTP 429, 500 и 529 до начала потока повторяются по общим правилам переводчика с учётом `retry-after`. Тайм-аут, обрыв соединения и ошибка после начала потока не повторяются, поскольку запрос мог быть уже оплачен.
+
+```bash
+uv sync --extra anthropic
+uv run ai-translator doctor --provider anthropic-api
+uv run ai-translator sample "книга.epub" --provider anthropic-api --edit --max-calls 4
+```

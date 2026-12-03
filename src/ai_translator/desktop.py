@@ -63,6 +63,7 @@ PROVIDERS = {
     "claude-code": "Claude Code",
     "openai-api": "OpenAI API",
     "antigravity": "Google через Antigravity",
+    "anthropic-api": "Claude API",
 }
 FORMATS = "Книги (*.txt *.epub *.fb2)"
 STAGE_LABELS = ("Глоссарий", "Перевод", "Редактура", "Сверка")
@@ -71,12 +72,14 @@ EXTRA_MODELS = {
     "claude-code": ("opus",),
     "openai-api": ("gpt-6.2-astra", "gpt-6.1-sol"),
     "antigravity": ("gemini-4-argon",),
+    "anthropic-api": ("claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"),
 }
 EFFORT_OPTIONS = {
     "codex": ("low", "medium", "high", "xhigh", "max", "ultra"),
     "claude-code": ("low", "medium", "high", "xhigh", "max", "ultracode"),
     "openai-api": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
     "antigravity": ("low", "medium", "high", "xhigh", "max"),
+    "anthropic-api": ("low", "medium", "high", "xhigh", "max"),
 }
 AUTO_EFFORT = "Авто"
 
@@ -478,6 +481,8 @@ class Window(QMainWindow):
             "claude-code": "Подписка Claude · для входа выполните claude auth login.",
             "openai-api": "Отдельная оплата API · требуется переменная OPENAI_API_KEY.",
             "antigravity": "Личный аккаунт Google · войдите через agy. Модели и лимиты зависят от тарифа.",
+            "anthropic-api": "Отдельная оплата API · войдите командой ant auth login или задайте ANTHROPIC_API_KEY. "
+                             "Нужно дополнение ai-translator[anthropic].",
         }[self.provider_key])
         settings = load_config(None, self.provider_key)
         names = [entry.name for entry in settings.models.values()]

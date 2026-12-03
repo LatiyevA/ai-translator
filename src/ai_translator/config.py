@@ -10,6 +10,7 @@ DEFAULT_MODELS = {
     "openai-api": ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-sol"),
     "claude-code": ("haiku", "sonnet", "sonnet", "sonnet"),
     "antigravity": ("gemini-3.8-flash",) * 4,
+    "anthropic-api": ("claude-opus-5-5",) * 4,
 }
 
 

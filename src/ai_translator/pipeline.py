@@ -246,6 +246,10 @@ class CacheMiss(Exception):
 
 
 def provider_backend(name: str, timeout: int):
+    if name == "anthropic-api":
+        # Imported lazily: the Anthropic SDK is an optional extra.
+        from .anthropic_provider import AnthropicAPI
+        return AnthropicAPI(timeout)
     return {"codex": Codex, "openai-api": OpenAIAPI, "claude-code": ClaudeCode,
             "antigravity": Antigravity}[name](timeout)
 

@@ -52,5 +52,5 @@ TXT, FB2 и EPUB сохраняются в исходном формате. Дл
 - [Глоссарий для фанфиков](docs/glossary.md) — формат JSON, варианты написания, обязательные формы и автосбор терминов.
 - [Проба глав](docs/chapters.md) — выбор глав в CLI, оглавление EPUB, FB2 и TXT, ручные границы TXT.
 - [Модели, стиль и запуск](docs/configuration.md) — профиль TOML, проба, редактура и сверка, адресная вычитка, лимиты запросов, параллельный перевод глав, восстановление записи.
-- [Провайдеры](docs/providers.md) — Claude Pro, Google Antigravity и OpenAI API по ключу.
+- [Провайдеры](docs/providers.md) — Claude Pro, Google Antigravity, OpenAI API и Claude API по ключу.
 - [Проверки и ограничения](docs/development.md) — тесты, CI, пределы размеров и коды завершения CLI.

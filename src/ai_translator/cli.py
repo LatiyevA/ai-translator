@@ -138,7 +138,9 @@ def _run(args: argparse.Namespace) -> None:
         if provider_backend(args.provider, 20).check() is False:
             raise ProviderError("Antigravity не подтвердил вход при проверке без запроса к модели.")
         message = ("Переменная OPENAI_API_KEY задана. Проверка не обращалась к API."
-                   if args.provider == "openai-api" else f"Вход через {args.provider} подтверждён.")
+                   if args.provider == "openai-api" else
+                   "Вход в Claude API подтверждён списком моделей без отправки текста."
+                   if args.provider == "anthropic-api" else f"Вход через {args.provider} подтверждён.")
         report("authentication_ok", message)
         return
 
