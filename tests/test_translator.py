@@ -5,6 +5,7 @@ import os
 import subprocess
 import struct
 import sys
+import threading
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from http.client import IncompleteRead
@@ -18,7 +19,7 @@ from lxml import etree
 
 from ai_translator import publication
 from ai_translator.cli import main as cli
-from ai_translator.config import Model, load_config
+from ai_translator.config import Model, load_config, parse_config
 from ai_translator.formats import ANCHOR, Book, _xml, _xml_units, read_book, read_chapters, read_txt_document, txt_number_gaps
 from ai_translator.numerals import equivalent_numeric
 from ai_translator.paths import CACHE_DIRECTORY, PUBLICATION_DIRECTORY, default_output, path_too_long
@@ -2555,6 +2556,84 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
         with open_state(cache) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM corrections").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM responses").fetchone()[0], 0)
+
+    def write_chapters(self, *lines: str) -> None:
+        numbers = "一二三四五六七八"
+        self.source.write_text("".join(f"第{numbers[index]}章\n" + (line * 60 + "\n") * 10
+                                       for index, line in enumerate(lines)), encoding="utf-8")
+
+    def test_parallel_chapters_run_concurrently_and_reuse_the_cache_at_any_worker_count(self):
+        self.write_chapters(*["哈利来了。"] * 4)
+        saved = FakeCodex.complete
+        overlap = threading.Barrier(2, timeout=10)
+        entered = []
+
+        def complete(provider, model, instructions, data, schema):
+            entered.append(None)
+            # Only succeeds if two chapters are in flight at the same time.
+            if len(entered) <= 2:
+                overlap.wait()
+            return saved(provider, model, instructions, data, schema)
+
+        sequential = self.directory / "sequential.txt"
+        self.invoke("translate", self.source, "--no-auto-glossary", "-o", sequential,
+                    "--state", self.directory / "sequential.sqlite3")
+        sequential_calls = len(FakeCodex.calls)
+        FakeCodex.calls.clear()
+        args = ("translate", self.source, "--no-auto-glossary", "--json-events")
+        with patch.object(FakeCodex, "complete", complete):
+            output, _ = self.invoke(*args, "--parallel", "3")
+        events = [json.loads(line) for line in output.splitlines()]
+        lanes = next(event for event in events if event["event"] == "parallel")
+        self.assertEqual((lanes["lanes"], lanes["workers"]), (4, 3))
+        self.assertEqual(len(FakeCodex.calls), sequential_calls)
+        self.assertEqual((self.directory / "Book.ru.txt").read_bytes(), sequential.read_bytes())
+        # Chapters 2-4 open with the Chinese tail of the previous chapter instead of its translation.
+        openers = [payload for _, payload in FakeCodex.calls if "preceding_source" in payload]
+        self.assertEqual(len(openers), 3)
+        self.assertTrue(all(payload["preceding"] == "" and "哈利" in payload["preceding_source"]
+                            for payload in openers))
+
+        FakeCodex.calls.clear()
+        self.invoke(*args, "--parallel", "2", "--force")
+        self.assertEqual(FakeCodex.calls, [])
+        raw, _ = self.invoke("inspect", self.source, "--no-auto-glossary", "--json-events", "--parallel", "5")
+        replay = next(json.loads(line) for line in raw.splitlines() if '"cache_replay"' in line)
+        self.assertTrue(replay["complete"])
+        # Sequential mode keeps the cross-chapter chain, so its later chapters are separate requests.
+        raw, _ = self.invoke("inspect", self.source, "--no-auto-glossary", "--json-events")
+        replay = next(json.loads(line) for line in raw.splitlines() if '"cache_replay"' in line)
+        self.assertFalse(replay["complete"])
+
+    def test_parallel_failure_stops_other_chapters_and_resumes_from_finished_answers(self):
+        self.write_chapters("哈利来了。", "哈利走了。", "赫敏来了。", "哈利笑了。")
+        saved = FakeCodex.complete
+
+        def complete(provider, model, instructions, data, schema):
+            if "赫敏" in data:
+                raise ProviderError("тестовый сбой главы")
+            return saved(provider, model, instructions, data, schema)
+
+        args = ("translate", self.source, "--no-auto-glossary", "--parallel", "4")
+        with patch.object(FakeCodex, "complete", complete):
+            _, log = self.invoke(*args, expected=1)
+        self.assertIn("тестовый сбой главы", log)
+        self.assertFalse((self.directory / "Book.ru.txt").exists())
+        self.invoke(*args)
+        groups = list(batches(read_book(self.source, None), 2400))
+        # Every batch was answered exactly once across both runs.
+        self.assertEqual(len(FakeCodex.calls), len(groups))
+
+    def test_parallel_setting_is_validated(self):
+        self.assertEqual(parse_config("parallel = 4\n").parallel, 4)
+        self.assertEqual(parse_config("").parallel, 1)
+        for value in ("0", "9", '"2"', "true"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "parallel"):
+                parse_config(f"parallel = {value}\n")
+        self.source.write_text("哈利来了。", encoding="utf-8")
+        _, log = self.invoke("translate", self.source, "--parallel", "0", expected=1)
+        self.assertIn("--parallel", log)
+        self.assertFalse(FakeCodex.calls)
 
     def test_rate_limited_request_is_retried_after_a_pause_within_the_budget(self):
         self.source.write_text("哈利来了。", encoding="utf-8")

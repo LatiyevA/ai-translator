@@ -14,7 +14,7 @@ from io import StringIO
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory, TemporaryFile
-from threading import BoundedSemaphore, Thread, Timer
+from threading import BoundedSemaphore, Lock, Thread, Timer
 from time import monotonic
 from urllib.error import HTTPError
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
@@ -327,12 +327,18 @@ def _cli_environment(config_var: str = "") -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key.upper() in runtime_vars}
 
 class Usage:
+    _lock = Lock()
+
     def __init__(self) -> None:
         self.input = self.output = self.cached_input = 0
 
     def add(self, data: dict) -> None:
         if not isinstance(data, dict):
             return
+        with self._lock:
+            self._add(data)
+
+    def _add(self, data: dict) -> None:
         details = data.get("input_tokens_details")
         cached = details.get("cached_tokens") if isinstance(details, dict) else None
         for attribute, value in (

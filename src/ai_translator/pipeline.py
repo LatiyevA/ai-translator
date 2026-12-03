@@ -3,11 +3,13 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from itertools import accumulate
@@ -325,7 +327,8 @@ class Requests:
         self.max_calls = max_calls
         self.inspect_cache = inspect_cache
         self.report_rejections = report_rejections
-        self.last_rejection = None
+        self.lock = threading.RLock()
+        self._local = threading.local()
         if inspect_cache:
             return
         self.db.execute(
@@ -359,6 +362,15 @@ class Requests:
         return ((self.max_calls is None or self.calls < self.max_calls)
                 and (self.total_limit is None or self.total_calls < self.total_limit))
 
+    @property
+    def last_rejection(self) -> str | None:
+        # Per thread, so parallel chapters each read the rejection of their own last request.
+        return getattr(self._local, "last_rejection", None)
+
+    @last_rejection.setter
+    def last_rejection(self, value: str | None) -> None:
+        self._local.last_rejection = value
+
     def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable) -> object:
         self.last_rejection = None
         model = self.settings.models[stage]
@@ -367,49 +379,55 @@ class Requests:
         key = hashlib.sha256(_json([
             1, self.settings.provider, stage, model.name, model.reasoning, instructions, data, schema,
         ]).encode()).hexdigest()
-        cached = self.db.execute("SELECT body FROM responses WHERE key = ?", (key,)).fetchone()
-        if cached:
-            try:
-                if not isinstance(cached[0], str):
-                    raise InvalidAnswer("Кешированный ответ должен быть текстом JSON.")
-                value = validate(json.loads(cached[0]))
-            except (InvalidAnswer, json.JSONDecodeError):
-                if self.inspect_cache:
-                    raise CacheMiss(stage) from None
-                with self.db:
-                    self.db.execute("DELETE FROM responses WHERE key = ?", (key,))
-                    self.db.execute("DELETE FROM response_rejections WHERE key = ?", (key,))
-            else:
-                self.hits += 1
-                if self.report_rejections:
-                    record = self.db.execute("SELECT reason FROM response_rejections WHERE key = ?", (key,)).fetchone()
-                    self.last_rejection = record[0] if record else None
-                return value
+        # The lock covers SQLite and the budget counters; provider calls run outside it.
+        with self.lock:
+            cached = self.db.execute("SELECT body FROM responses WHERE key = ?", (key,)).fetchone()
+            if cached:
+                try:
+                    if not isinstance(cached[0], str):
+                        raise InvalidAnswer("Кешированный ответ должен быть текстом JSON.")
+                    value = validate(json.loads(cached[0]))
+                except (InvalidAnswer, json.JSONDecodeError):
+                    if self.inspect_cache:
+                        raise CacheMiss(stage) from None
+                    with self.db:
+                        self.db.execute("DELETE FROM responses WHERE key = ?", (key,))
+                        self.db.execute("DELETE FROM response_rejections WHERE key = ?", (key,))
+                else:
+                    self.hits += 1
+                    if self.report_rejections:
+                        record = self.db.execute(
+                            "SELECT reason FROM response_rejections WHERE key = ?", (key,)
+                        ).fetchone()
+                        self.last_rejection = record[0] if record else None
+                    return value
 
-        if self.inspect_cache:
-            raise CacheMiss(stage)
-        pending = self.db.execute("SELECT message FROM corrections WHERE key = ?", (key,)).fetchone()
+            if self.inspect_cache:
+                raise CacheMiss(stage)
+            pending = self.db.execute("SELECT message FROM corrections WHERE key = ?", (key,)).fetchone()
         correction = pending[0] if pending else None
         retries = 0
         # Each pass spends one attempt. An invalid answer gets one correction request, and a request
         # the provider rejected without processing is resent after a pause up to len(retry_delays) times.
         while True:
-            if self.max_calls is not None and self.calls >= self.max_calls:
-                raise BudgetExceeded("Достигнут лимит --max-calls. Повторите команду для продолжения.")
-            if self.total_limit is not None and self.total_calls >= self.total_limit:
-                raise BudgetExceeded(
-                    f"Исчерпан общий лимит запросов: {self.total_calls}/{self.total_limit}. "
-                    "При необходимости измените --max-total-calls."
-                )
-            if self.backend is None:
-                self.backend = provider_backend(self.settings.provider, self.settings.timeout)
-                # An explicit login error blocks submission. A silent Antigravity probe is inconclusive.
-                self.backend.check()
-            # Reserve a call before sending it so a killed worker cannot free an uncertain attempt.
-            with self.db:
-                self.db.execute("UPDATE request_budget SET attempts = attempts + 1 WHERE id = 1")
-            self.calls += 1
-            self.total_calls += 1
+            with self.lock:
+                if self.max_calls is not None and self.calls >= self.max_calls:
+                    raise BudgetExceeded("Достигнут лимит --max-calls. Повторите команду для продолжения.")
+                if self.total_limit is not None and self.total_calls >= self.total_limit:
+                    raise BudgetExceeded(
+                        f"Исчерпан общий лимит запросов: {self.total_calls}/{self.total_limit}. "
+                        "При необходимости измените --max-total-calls."
+                    )
+                if self.backend is None:
+                    backend = provider_backend(self.settings.provider, self.settings.timeout)
+                    # An explicit login error blocks submission. A silent Antigravity probe is inconclusive.
+                    backend.check()
+                    self.backend = backend
+                # Reserve a call before sending it so a killed worker cannot free an uncertain attempt.
+                with self.db:
+                    self.db.execute("UPDATE request_budget SET attempts = attempts + 1 WHERE id = 1")
+                self.calls += 1
+                self.total_calls += 1
             try:
                 task = instructions
                 if correction is not None:
@@ -417,7 +435,9 @@ class Requests:
                 response = self.backend.complete(model, task, data, schema)
                 value = validate(response)
             except TransientProviderError as exc:
-                if retries >= len(self.retry_delays) or not self._budget_left():
+                with self.lock:
+                    budget_left = self._budget_left()
+                if retries >= len(self.retry_delays) or not budget_left:
                     raise
                 delay = self.retry_delays[retries]
                 if exc.retry_after is not None:
@@ -428,18 +448,20 @@ class Requests:
                 self.sleep(delay)
             except (InvalidAnswer, InvalidStructuredOutput) as exc:
                 if correction is not None:
-                    with self.db:
+                    with self.lock, self.db:
                         self.db.execute("DELETE FROM corrections WHERE key = ?", (key,))
                     raise ProviderError(f"Этап {stage}: {exc}") from exc
                 correction = str(exc)
-                with self.db:
-                    self.db.execute("INSERT OR IGNORE INTO corrections VALUES (?, ?)", (key, correction))
-                if self.max_calls is not None and self.calls >= self.max_calls:
+                with self.lock:
+                    with self.db:
+                        self.db.execute("INSERT OR IGNORE INTO corrections VALUES (?, ?)", (key, correction))
+                    exhausted = self.max_calls is not None and self.calls >= self.max_calls
+                if exhausted:
                     raise BudgetExceeded(
                         f"Этап {stage}: {exc} Повторите команду, чтобы отправить запрос на исправление."
                     ) from exc
             else:
-                with self.db:
+                with self.lock, self.db:
                     cursor = self.db.execute(
                         "INSERT OR IGNORE INTO responses VALUES (?, ?)", (key, _json(response))
                     )
@@ -451,7 +473,7 @@ class Requests:
                                             (key, self.last_rejection))
                         return value
                     stored = self.db.execute("SELECT body FROM responses WHERE key = ?", (key,)).fetchone()
-                    return validate(json.loads(stored[0]))
+                return validate(json.loads(stored[0]))
 
 
 LabelBounds = tuple[str | None, str | None]
@@ -833,133 +855,191 @@ class SamplePair:
     review_choice: str | None = None
 
 
+@dataclass(slots=True)
+class _GroupResult:
+    source: list[str]
+    draft: list[str]
+    edited: list[str] | None
+    result: list[str]
+    choices: dict[int, str]
+    checked: set[int]
+    rejections: list[tuple[str, str]]
+
+
+def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
+    """Batch positions that start a new chapter lane: the first batch that opens inside a new chapter."""
+    owner = {}
+    for number, chapter in enumerate(book.chapters):
+        for section, start, end in chapter.spans:
+            for block in range(start, end):
+                owner[id(book.sections[section][block])] = number
+    breaks = set()
+    previous = None
+    for position, group in enumerate(groups):
+        current = owner.get(id(group[0].unit), previous)
+        if position and current != previous:
+            breaks.add(position)
+        previous = current
+    return frozenset(breaks)
+
+
+def _translate_group(
+    requests: Requests, groups: list[Group], position: int, glossary: Glossary, edit: bool,
+    report: Callable[[str], None], tails: tuple[dict[int, str], dict[int, str]], *, source_context: bool,
+    review_edits: bool, repair_review: bool, proofreading: Proofreading | None,
+) -> _GroupResult:
+    draft_tails, edit_tails = tails
+    group = groups[position]
+    rejections = []
+
+    def note_rejection(stage: str) -> None:
+        if proofreading is not None and requests.last_rejection is not None:
+            rejections.append((stage, requests.last_rejection))
+
+    report("Перевод")
+    section = group[0].context_section
+    following = []
+    if position + 1 < len(groups):
+        remaining = 400
+        for piece in groups[position + 1]:
+            if piece.context_section != group[-1].context_section:
+                continue
+            following.append(piece.unit.visible_text(piece.text[:remaining], show_line_breaks=False))
+            remaining -= len(piece.text) + 1
+            if remaining < 0:
+                break
+    source = [piece.unit.visible_text(piece.text) for piece in group]
+    relevant = _relevant(glossary, source)
+    strict = {term: entry for term, entry in relevant.items() if isinstance(entry, dict)}
+    context = {
+        "fandom": requests.settings.fandom,
+        "style": requests.settings.style,
+        "blocks": _blocks(group),
+        "glossary": {term: entry["ru"] if isinstance(entry, dict) else entry
+                     for term, entry in relevant.items()},
+        "preceding": draft_tails.get(section, ""),
+        "following": " ".join(following),
+    }
+    instructions = ""
+    if any("positioned_labels" in block for block in context["blocks"]):
+        instructions += (
+            "\nКаждая пара positioned_labels задаёт границы отдельной подписи SVG. "
+            "Сохрани непустой перевод каждой подписи в её границах. null означает край блока."
+        )
+    if source_context:
+        context_parts = []
+        remaining = 700
+        for prior in reversed(groups[:position]):
+            for piece in reversed(prior):
+                if piece.context_section == section:
+                    text = piece.unit.visible_text(piece.text, show_line_breaks=False)[-remaining:]
+                    context_parts.append(text)
+                    remaining -= len(text) + 1
+                    if remaining <= 0:
+                        break
+            if remaining <= 0:
+                break
+        if context_parts:
+            context["preceding_source"] = "\n".join(reversed(context_parts))
+            instructions += "\nПоле preceding_source содержит предшествующий китайский контекст. Не переводи его."
+    if strict:
+        context["required_terms"] = strict
+        instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
+
+    def validate(response: dict) -> list[str]:
+        return _translations(response, group, context["glossary"], strict)
+
+    draft_text = requests.run("translate", TRANSLATE_PROMPT + instructions, context, TRANSLATION_SCHEMA, validate)
+    note_rejection("translate")
+    _remember_context(draft_tails, group, draft_text)
+    result = draft_text
+    edited_text = None
+    choices = {}
+    checked = set()
+    if edit:
+        report("Редактура")
+        draft = [{"id": key, "text": text} for key, text in enumerate(draft_text, 1)]
+        preceding_edit = edit_tails.get(section, "")
+        edited_text = requests.run("edit", EDIT_PROMPT + instructions, {
+            **context, "draft": draft, "preceding": preceding_edit,
+        }, TRANSLATION_SCHEMA, validate)
+        note_rejection("edit")
+        result = edited_text
+        if review_edits or repair_review:
+            changed = {key for key, (before, after) in enumerate(zip(draft_text, edited_text), 1) if before != after}
+            if repair_review or changed:
+                if proofreading is not None:
+                    checked = set(range(1, len(group) + 1)) if repair_review else changed
+                report("Сверка")
+                review_context = {
+                    **context, "draft": draft, "preceding": preceding_edit,
+                    "edited": [{"id": key, "text": text} for key, text in enumerate(edited_text, 1)],
+                    "changed": sorted(changed),
+                }
+                if repair_review:
+                    result, choices = requests.run(
+                        "review", REPAIR_PROMPT + instructions, review_context, REPAIR_SCHEMA,
+                        lambda response: _repair_choices(response, draft_text, edited_text, validate),
+                    )
+                else:
+                    restored = requests.run("review", REVIEW_PROMPT + instructions, review_context,
+                                            REVIEW_SCHEMA, lambda response: _review_choices(response, changed))
+                    choices = {key: "draft" if key in restored else "edited" for key in changed}
+                    result = [draft_text[key - 1] if key in restored else text
+                              for key, text in enumerate(edited_text, 1)]
+                note_rejection("review")
+        _remember_context(edit_tails, group, result)
+    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections)
+
+
 def translate(
     requests: Requests, groups: list[Group], glossary: Glossary, edit: bool, progress: Progress,
     *, sample: list[SamplePair] | None = None, sample_versions: bool = False,
     limit: int | None = None, start: int = 0,
     review_edits: bool = False, repair_review: bool = False, proofreading: Proofreading | None = None,
+    breaks: frozenset[int] = frozenset(), workers: int = 1,
 ) -> None:
-    draft_tails: dict[int, str] = {}
-    edit_tails: dict[int, str] = {}
+    """Translate groups[start:start + limit].
+
+    ``breaks`` lists batch positions that start an independent lane: the lane opens with the preceding
+    Chinese text instead of the previous Russian translation, so lanes can run on ``workers`` threads.
+    Request payloads depend only on ``breaks``, never on ``workers``, so the cache is shared across both.
+    """
     unit_parts = []
     total = len(groups) - start if limit is None else min(limit, len(groups) - start)
-    for index, group in enumerate(groups[start:start + total], start + 1):
-        progress("Перевод", index - start, total)
-        section = group[0].context_section
-        following = []
-        if index < len(groups):
-            remaining = 400
-            for piece in groups[index]:
-                if piece.context_section != group[-1].context_section:
-                    continue
-                following.append(piece.unit.visible_text(piece.text[:remaining], show_line_breaks=False))
-                remaining -= len(piece.text) + 1
-                if remaining < 0:
-                    break
-        source = [piece.unit.visible_text(piece.text) for piece in group]
-        relevant = _relevant(glossary, source)
-        strict = {term: entry for term, entry in relevant.items() if isinstance(entry, dict)}
-        context = {
-            "fandom": requests.settings.fandom,
-            "style": requests.settings.style,
-            "blocks": _blocks(group),
-            "glossary": {term: entry["ru"] if isinstance(entry, dict) else entry
-                         for term, entry in relevant.items()},
-            "preceding": draft_tails.get(section, ""),
-            "following": " ".join(following),
-        }
-        instructions = ""
-        if any("positioned_labels" in block for block in context["blocks"]):
-            instructions += (
-                "\nКаждая пара positioned_labels задаёт границы отдельной подписи SVG. "
-                "Сохрани непустой перевод каждой подписи в её границах. null означает край блока."
-            )
-        if start and index == start + 1:
-            context_parts = []
-            remaining = 700
-            for prior in reversed(groups[:start]):
-                for piece in reversed(prior):
-                    if piece.context_section == section:
-                        text = piece.unit.visible_text(piece.text, show_line_breaks=False)[-remaining:]
-                        context_parts.append(text)
-                        remaining -= len(text) + 1
-                        if remaining <= 0:
-                            break
-                if remaining <= 0:
-                    break
-            if context_parts:
-                context["preceding_source"] = "\n".join(reversed(context_parts))
-                instructions += "\nПоле preceding_source содержит предшествующий китайский контекст. Не переводи его."
-        if strict:
-            context["required_terms"] = strict
-            instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
+    positions = range(start, start + total)
+    lanes = []
+    for position in positions:
+        if not lanes or position in breaks:
+            lanes.append([])
+        lanes[-1].append(position)
+    options = {"review_edits": review_edits, "repair_review": repair_review, "proofreading": proofreading}
 
-        def validate(response: dict) -> list[str]:
-            return _translations(response, group, context["glossary"], strict)
-
-        draft_text = requests.run("translate", TRANSLATE_PROMPT + instructions, context, TRANSLATION_SCHEMA, validate)
+    def publish(position: int, record: _GroupResult) -> None:
+        group = groups[position]
         if proofreading is not None:
-            proofreading.rejection(requests, group, "translate")
-        _remember_context(draft_tails, group, draft_text)
-        result = draft_text
-        edited_text = None
-        choices = {}
-        checked = set()
-        if edit:
-            progress("Редактура", index - start, total)
-            draft = [{"id": key, "text": text} for key, text in enumerate(draft_text, 1)]
-            preceding_edit = edit_tails.get(section, "")
-            edited_text = requests.run("edit", EDIT_PROMPT + instructions, {
-                **context, "draft": draft, "preceding": preceding_edit,
-            }, TRANSLATION_SCHEMA, validate)
-            if proofreading is not None:
-                proofreading.rejection(requests, group, "edit")
-            result = edited_text
-            if review_edits or repair_review:
-                changed = {key for key, (before, after) in enumerate(zip(draft_text, edited_text), 1) if before != after}
-                if repair_review or changed:
-                    if proofreading is not None:
-                        checked = set(range(1, len(group) + 1)) if repair_review else changed
-                    progress("Сверка", index - start, total)
-                    review_context = {
-                        **context, "draft": draft, "preceding": preceding_edit,
-                        "edited": [{"id": key, "text": text} for key, text in enumerate(edited_text, 1)],
-                        "changed": sorted(changed),
-                    }
-                    if repair_review:
-                        result, choices = requests.run(
-                            "review", REPAIR_PROMPT + instructions, review_context, REPAIR_SCHEMA,
-                            lambda response: _repair_choices(response, draft_text, edited_text, validate),
-                        )
-                    else:
-                        restored = requests.run("review", REVIEW_PROMPT + instructions, review_context,
-                                                REVIEW_SCHEMA, lambda response: _review_choices(response, changed))
-                        choices = {key: "draft" if key in restored else "edited" for key in changed}
-                        result = [draft_text[key - 1] if key in restored else text
-                                  for key, text in enumerate(edited_text, 1)]
-                    if proofreading is not None:
-                        proofreading.rejection(requests, group, "review")
-            _remember_context(edit_tails, group, result)
-        if proofreading is not None:
+            for stage, reason in record.rejections:
+                proofreading.decision(group[0], stage, "rejected_then_accepted",
+                                      f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
             proofreading.parts += len(group)
-            proofreading.checked += len(checked)
+            proofreading.checked += len(record.checked)
             for key, piece in enumerate(group, 1):
-                choice = choices.get(key)
-                edited_changed = edited_text is not None and draft_text[key - 1] != edited_text[key - 1]
+                choice = record.choices.get(key)
+                edited_changed = record.edited is not None and record.draft[key - 1] != record.edited[key - 1]
                 if choice is not None and (choice == "repaired" or edited_changed):
                     reason = {"draft": "Сверка выбрала черновик.", "edited": "Сверка выбрала редактуру.",
                               "repaired": "Сверка внесла исправление."}[choice]
                     proofreading.decision(piece, "review", choice, reason)
                 elif edited_changed:
                     proofreading.decision(piece, "edit", "changed_unreviewed", "Редактура изменила текст.")
-        for key, (piece, text) in enumerate(zip(group, result), 1):
+        for key, (piece, text) in enumerate(zip(group, record.result), 1):
             if sample is not None:
                 visible_text = piece.unit.visible_text
-                original = source[key - 1].strip()
+                original = record.source[key - 1].strip()
                 translation = visible_text(text).strip()
-                if sample_versions and edited_text is not None:
-                    sample.append(SamplePair(original, translation, visible_text(draft_text[key - 1]).strip(),
-                                             visible_text(edited_text[key - 1]).strip(), choices.get(key)))
+                if sample_versions and record.edited is not None:
+                    sample.append(SamplePair(original, translation, visible_text(record.draft[key - 1]).strip(),
+                                             visible_text(record.edited[key - 1]).strip(), record.choices.get(key)))
                 else:
                     sample.append(SamplePair(original, translation))
                 continue
@@ -967,6 +1047,60 @@ def translate(
             if piece.last:
                 piece.unit.replace(" ".join(part for part in unit_parts if part))
                 unit_parts.clear()
+
+    if workers <= 1 or len(lanes) <= 1:
+        for lane in lanes:
+            tails = ({}, {})
+            for position in lane:
+                def report(stage: str, step: int = position - start + 1) -> None:
+                    progress(stage, step, total)
+                publish(position, _translate_group(
+                    requests, groups, position, glossary, edit, report, tails,
+                    source_context=position == lane[0] and position > 0, **options,
+                ))
+        return
+
+    results: dict[int, _GroupResult] = {}
+    stop = threading.Event()
+    progress_lock = threading.Lock()
+    started = 0
+
+    def run_lane(lane: list[int]) -> None:
+        nonlocal started
+        tails = ({}, {})
+        for position in lane:
+            if stop.is_set():
+                return
+            with progress_lock:
+                started += 1
+                step = started
+
+            def report(stage: str) -> None:
+                with progress_lock:
+                    progress(stage, step, total)
+            try:
+                results[position] = _translate_group(
+                    requests, groups, position, glossary, edit, report, tails,
+                    source_context=position == lane[0] and position > 0, **options,
+                )
+            except BaseException:
+                stop.set()
+                raise
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(lanes)), thread_name_prefix="chapter") as pool:
+        futures = [pool.submit(run_lane, lane) for lane in lanes]
+        try:
+            for future in futures:
+                future.exception()
+        finally:
+            # On Ctrl+C or a failure elsewhere, lanes finish their current request and stop.
+            stop.set()
+    # Report the failure that comes first in the book, after every lane has stopped.
+    for future in futures:
+        if future.exception() is not None:
+            raise future.exception()
+    for position in positions:
+        publish(position, results[position])
 
 
 @contextmanager
@@ -1014,4 +1148,5 @@ def _connect_state(path: Path):
         pass
     else:
         os.close(fd)
-    return closing(sqlite3.connect(path, timeout=30))
+    # Parallel chapters share this connection; Requests serialises every use behind its lock.
+    return closing(sqlite3.connect(path, timeout=30, check_same_thread=False))

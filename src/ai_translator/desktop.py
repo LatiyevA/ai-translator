@@ -14,7 +14,7 @@ from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .config import STAGES, ModelSettingError, Settings, load_config, parse_config
+from .config import MAX_PARALLEL, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .formats import chapter_revision, read_txt_document, txt_auto_title
 from .paths import default_output
@@ -91,7 +91,7 @@ def _set_combo_value(combo, value: str) -> None:
 
 def config_text(provider: str, values: dict) -> str:
     rows = [f"provider = {json.dumps(provider)}"]
-    for key in ("fandom", "style", "batch_chars", "timeout"):
+    for key in ("fandom", "style", "batch_chars", "timeout", "parallel"):
         rows.append(f"{key} = {json.dumps(values[key], ensure_ascii=False)}")
     for stage, (model, effort) in zip(STAGES, values["models"]):
         rows.extend(("", f"[{stage}]", f"model = {json.dumps(model, ensure_ascii=False)}",
@@ -658,6 +658,11 @@ class Window(QMainWindow):
         model_form.addRow("Фэндом", self.fandom)
         model_form.addRow("Стиль", self.style)
         self.batch_size = self._spin(model_form, "Символов в пакете", 400, 12000, 2400)
+        self.parallel = self._spin(model_form, "Глав одновременно", 1, MAX_PARALLEL, 1)
+        self.parallel.setToolTip(
+            "Больше 1 — главы переводятся параллельно. Каждая глава начинается с китайского контекста "
+            "вместо русского перевода предыдущей, поэтому прежний кеш используется только для первой главы."
+        )
         self.timeout = QLineEdit()
         self.timeout.setAccessibleName("Тайм-аут запроса, с")
         self.timeout.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
@@ -732,6 +737,7 @@ class Window(QMainWindow):
         self._set_style(self.preferences.value("style", ""))
         self.budget.setValue(self.preferences.value("budget", 20, type=int))
         self.batch_size.setValue(self.preferences.value("batchSize", 2400, type=int))
+        self.parallel.setValue(self.preferences.value("parallel", 1, type=int))
         self.timeout.setText(self.preferences.value("timeout", "300", type=str))
         self.provider.setCurrentIndex(max(0, self.provider.findData(self.preferences.value("provider", "codex"))))
         self._provider_changed()
@@ -748,7 +754,8 @@ class Window(QMainWindow):
             self.source.textChanged, self.operation.currentIndexChanged, self.chapter.currentIndexChanged,
             self.encoding.textChanged, self.txt_map.textChanged, self.batches.valueChanged, self.start_batch.valueChanged,
             self.provider.currentIndexChanged, self.fandom.textChanged, self.style.textChanged,
-            self.batch_size.valueChanged, self.timeout.textChanged, self.cache.textChanged, self.glossary.textChanged,
+            self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.textChanged, self.cache.textChanged,
+            self.glossary.textChanged,
             self.auto_glossary.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
             *(editor.currentTextChanged for models in self.models for editor in models),
@@ -905,6 +912,7 @@ class Window(QMainWindow):
             ("autoGlossary", self.auto_glossary.isChecked()),
             ("fandom", self.fandom.text()), ("style", self._style_text()),
             ("budget", self.budget.value()), ("batchSize", self.batch_size.value()),
+            ("parallel", self.parallel.value()),
             ("timeout", self.timeout.text()),
         ):
             self.preferences.setValue(key, value)
@@ -1125,7 +1133,7 @@ class Window(QMainWindow):
         return config_text(self.provider_key, {
             "models": list(self._model_values()),
             "fandom": self.fandom.text(), "style": self._style_text(),
-            "batch_chars": self.batch_size.value(), "timeout": timeout,
+            "batch_chars": self.batch_size.value(), "timeout": timeout, "parallel": self.parallel.value(),
         })
 
     def _load_profile(self, path: Path) -> None:
@@ -1139,6 +1147,7 @@ class Window(QMainWindow):
         self.fandom.setText(settings.fandom)
         self._set_style(settings.style)
         self.batch_size.setValue(settings.batch_chars)
+        self.parallel.setValue(settings.parallel)
         self.timeout.setText(str(settings.timeout))
 
     def _choose_profile(self):

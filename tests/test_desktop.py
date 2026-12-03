@@ -1428,13 +1428,14 @@ except KeyboardInterrupt:
     def test_toml_profiles_round_trip_between_desktop_and_cli(self):
         source = self.directory / "вход.toml"
         source.write_text(
-            'provider = "claude-code"\nbatch_chars = 1600\ntimeout = 4100\n'
+            'provider = "claude-code"\nbatch_chars = 1600\ntimeout = 4100\nparallel = 3\n'
             'fandom = "Фэндом \\"Луна\\""\nstyle = """Живая\u00a0речь\nКраткие реплики"""\n'
             '[translate]\nmodel = "opus"\nreasoning = "high"\n', encoding="utf-8",
         )
         with patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")):
             self.window.load_profile.click()
         self.assertEqual(self.window.provider.currentData(), "claude-code")
+        self.assertEqual(self.window.parallel.value(), 3)
         destination = self.directory / "профиль"
         with patch.object(QFileDialog, "getSaveFileName", return_value=(str(destination), "")):
             self.window.save_profile.click()
