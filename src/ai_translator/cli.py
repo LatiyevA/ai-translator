@@ -226,7 +226,8 @@ def _run(args: argparse.Namespace) -> None:
     glossary = load_glossary(args.glossary)
     spellings = expand_glossary(glossary)
     groups = list(batches(book, settings.batch_chars, tuple(spellings), chapter=chapter,
-                          separate_gaps=len(numbers) > 1, addresses=proofreading_enabled))
+                          separate_gaps=len(numbers) > 1, addresses=proofreading_enabled,
+                          split_chapters=settings.parallel > 1))
     state: Path | None = None if boundaries_only else args.state or default_state_path(args.input)
     if args.command == "inspect" and state is not None:
         state = state_for_reading(state)
@@ -251,7 +252,8 @@ def _run(args: argparse.Namespace) -> None:
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
                 if operation == "translate":
-                    work_groups = list(batches(book, settings.batch_chars, tuple(lookup), addresses=proofreading_enabled))
+                    work_groups = list(batches(book, settings.batch_chars, tuple(lookup), addresses=proofreading_enabled,
+                                               split_chapters=settings.parallel > 1))
         if groups_ready is not None:
             groups_ready(len(work_groups))
         if operation != "glossary":

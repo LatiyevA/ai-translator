@@ -577,9 +577,14 @@ def _split_labels(source: str, edges: list[int], markers: dict[str, tuple[int, i
 
 
 def batches(book: Book, limit: int, glossary: tuple[str, ...] = (), *, chapter: Chapter | None = None,
-            separate_gaps: bool = False, addresses: bool = False) -> Iterator[Group]:
+            separate_gaps: bool = False, addresses: bool = False, split_chapters: bool = False) -> Iterator[Group]:
     group: Group = []
     size = 0
+    # Parallel lanes start at chapter boundaries, so a chapter must never share a batch with the one before it.
+    owner = ({(section, block): number for number, entry in enumerate(book.chapters)
+              for section, start, end in entry.spans for block in range(start, end)}
+             if split_chapters else {})
+    prior_owner = None
     spans = (chapter.spans if chapter is not None else
              ((i, 0, len(units)) for i, units in enumerate(book.sections)))
     prior_section = prior_end = None
@@ -609,6 +614,12 @@ def batches(book: Book, limit: int, glossary: tuple[str, ...] = (), *, chapter: 
         prior_section, prior_end = section, end
         for block in range(start, end):
             unit = book.sections[section][block]
+            current_owner = owner.get((section, block), prior_owner)
+            if group and current_owner != prior_owner:
+                yield group
+                group = []
+                size = 0
+            prior_owner = current_owner
             parts = list(_split(unit.source, limit, glossary, unit.line_breaks, unit.markup_markers))
             links: list[list[LabelBounds]] = [[] for _ in parts]
             positioned = links
@@ -885,7 +896,8 @@ def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
         current = owner.get(id(group[0].unit), previous)
         if position and current != previous:
             breaks.add(position)
-        previous = current
+        # batches(split_chapters=True) keeps each batch inside one chapter; the last unit is the safe owner anyway.
+        previous = owner.get(id(group[-1].unit), current)
     return frozenset(breaks)
 
 

@@ -24,7 +24,7 @@ from ai_translator.formats import ANCHOR, Book, _xml, _xml_units, read_book, rea
 from ai_translator.numerals import equivalent_numeric
 from ai_translator.paths import CACHE_DIRECTORY, PUBLICATION_DIRECTORY, default_output, path_too_long
 from ai_translator.pipeline import (
-    InvalidAnswer, Requests, _blocks, _entries, _split, _translations, batches, default_state_path, open_state,
+    InvalidAnswer, Requests, _blocks, _entries, _split, _translations, batches, chapter_breaks, default_state_path, open_state,
     parse_glossary,
 )
 from ai_translator.publication import recover_outputs, write_outputs
@@ -2588,7 +2588,10 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
         events = [json.loads(line) for line in output.splitlines()]
         lanes = next(event for event in events if event["event"] == "parallel")
         self.assertEqual((lanes["lanes"], lanes["workers"]), (4, 3))
-        self.assertEqual(len(FakeCodex.calls), sequential_calls)
+        split = list(batches(read_book(self.source, None, with_chapters=True), 2400, split_chapters=True))
+        # Chapters never share a batch in parallel mode, so it may need a few more requests than one chain.
+        self.assertGreaterEqual(len(FakeCodex.calls), sequential_calls)
+        self.assertEqual(len(FakeCodex.calls), len(split))
         self.assertEqual((self.directory / "Book.ru.txt").read_bytes(), sequential.read_bytes())
         # Chapters 2-4 open with the Chinese tail of the previous chapter instead of its translation.
         openers = [payload for _, payload in FakeCodex.calls if "preceding_source" in payload]
@@ -2622,9 +2625,24 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
         self.assertIn("тестовый сбой главы", log)
         self.assertFalse((self.directory / "Book.ru.txt").exists())
         self.invoke(*args)
-        groups = list(batches(read_book(self.source, None), 2400))
+        groups = list(batches(read_book(self.source, None, with_chapters=True), 2400, split_chapters=True))
         # Every batch was answered exactly once across both runs.
         self.assertEqual(len(FakeCodex.calls), len(groups))
+
+    def test_short_chapters_that_fit_one_batch_still_open_their_own_lanes(self):
+        self.source.write_text("".join(f"第{number}章\n哈利来了。\n" for number in "一二三四"), encoding="utf-8")
+        book = read_book(self.source, None, with_chapters=True)
+        # Sequentially the whole book is one batch; in parallel mode each chapter is its own.
+        self.assertEqual(len(list(batches(book, 2400))), 1)
+        groups = list(batches(book, 2400, split_chapters=True))
+        self.assertEqual(len(groups), 4)
+        self.assertEqual(chapter_breaks(book, groups), frozenset({1, 2, 3}))
+        output, _ = self.invoke("translate", self.source, "--no-auto-glossary", "--json-events", "--parallel", "4")
+        lanes = next(json.loads(line) for line in output.splitlines() if '"parallel"' in line)
+        self.assertEqual((lanes["lanes"], lanes["workers"]), (4, 4))
+        self.assertEqual(len(FakeCodex.calls), 4)
+        self.assertEqual(sum("preceding_source" in payload for _, payload in FakeCodex.calls), 3)
+        self.assertNotIn("哈利", (self.directory / "Book.ru.txt").read_text(encoding="utf-8"))
 
     def test_parallel_setting_is_validated(self):
         self.assertEqual(parse_config("parallel = 4\n").parallel, 4)

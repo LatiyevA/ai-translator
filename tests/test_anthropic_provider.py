@@ -217,7 +217,7 @@ class AnthropicProviderTests(TestCase):
             # Each chapter is longer than one 2,400-character batch, so it opens its own lane.
             source.write_text("".join(f"第{n}章\n" + ("那天晚上下着大雨。" * 30 + "\n") * 10 for n in "一二三"),
                               encoding="utf-8")
-            groups = list(batches(read_book(source, None), 2400))
+            groups = list(batches(read_book(source, None, with_chapters=True), 2400, split_chapters=True))
             stdout, stderr = io.StringIO(), io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(stderr), patch("time.sleep") as sleep:
                 status = cli(["translate", str(source), "--provider", "anthropic-api", "--no-auto-glossary",
