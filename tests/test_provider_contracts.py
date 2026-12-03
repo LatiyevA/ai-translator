@@ -20,7 +20,7 @@ from ai_translator.config import Model
 from ai_translator.posix_job import run_posix_supervised
 from ai_translator.provider import (
     Antigravity, AuthenticationError, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, ProviderRefusal,
-    _ResponseDeadline, _api_open, _run_cli,
+    TransientProviderError, _ResponseDeadline, _api_open, _run_cli,
 )
 from ai_translator.windows_job import main as windows_supervisor, run_supervised, taskkill_command
 
@@ -817,7 +817,7 @@ _run_cli([sys.executable, "-c", {provider!r}], provider="Codex", env=os.environ.
                 OpenAIAPI(3).complete(MODEL, "instructions", "{}", SCHEMA)
 
     def test_openai_http_error_status_survives_deeply_nested_error_body(self):
-        for status, expected in ((401, AuthenticationError), (429, ProviderError)):
+        for status, expected in ((401, AuthenticationError), (429, TransientProviderError), (400, ProviderError)):
             body = io.BytesIO(b"[" * 2000 + b"0" + b"]" * 2000)
             error = HTTPError("https://example.test", status, "Mock error", {}, body)
             with self.subTest(status=status), patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}), patch(
@@ -827,6 +827,25 @@ _run_cli([sys.executable, "-c", {provider!r}], provider="Codex", env=os.environ.
                     OpenAIAPI(3).complete(MODEL, "instructions", "{}", SCHEMA)
                 self.assertIs(type(failure.exception), expected)
                 self.assertTrue(body.closed)
+
+    def test_openai_marks_only_unprocessed_requests_as_retryable(self):
+        cases = (
+            (429, {"Retry-After": "12"}, "rate_limit_exceeded", TransientProviderError, 12.0),
+            (503, {"Retry-After": "soon"}, None, TransientProviderError, None),
+            (502, {}, None, TransientProviderError, None),
+            (429, {}, "insufficient_quota", ProviderError, None),
+            (400, {}, None, ProviderError, None),
+        )
+        for status, headers, code, expected, retry_after in cases:
+            body = io.BytesIO(json.dumps({"error": {"message": "Busy", "code": code}}).encode())
+            error = HTTPError("https://example.test", status, "Mock error", headers, body)
+            with self.subTest(status=status, code=code), patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}), \
+                    patch("ai_translator.provider._api_open", side_effect=error):
+                with self.assertRaisesRegex(ProviderError, f"HTTP {status}") as failure:
+                    OpenAIAPI(3).complete(MODEL, "instructions", "{}", SCHEMA)
+                self.assertIs(type(failure.exception), expected)
+                if expected is TransientProviderError:
+                    self.assertEqual(failure.exception.retry_after, retry_after)
 
     def test_openai_rejects_invalid_key_without_sending_or_echoing_it(self):
         for key in ("hide-this\ninvalid-key", "hide-this\x7f", "hide-this你"):

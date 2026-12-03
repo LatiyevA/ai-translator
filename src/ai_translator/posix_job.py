@@ -39,7 +39,7 @@ def main(argv: list[str]) -> None:
             process = subprocess.Popen(argv[2:])
         except OSError:
             print("Не удалось запустить CLI провайдера.", file=sys.stderr)
-            code = 127
+            code: int | None = 127
         else:
             while (code := process.poll()) is None:
                 if owner_watch.poll(50):

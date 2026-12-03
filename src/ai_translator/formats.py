@@ -10,10 +10,12 @@ import zipfile
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import partial
 from html.entities import name2codepoint
 from io import BytesIO
 from itertools import accumulate
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from lxml import etree
@@ -115,8 +117,8 @@ class Book:
 def chapter_revision(path: Path, encoding: str | None, txt_map: Path | None = None) -> str:
     stat = path.stat()
     version = FORMAT_CATALOG_VERSIONS.get(path.suffix.lower(), CHAPTER_CATALOG_VERSION)
-    identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, encoding or "",
-                version)
+    identity: tuple[object, ...] = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
+                                    encoding or "", version)
     if txt_map is not None:
         identity += (chapter_revision(txt_map, None),)
     return hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
@@ -207,7 +209,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
         if HAN.search(natural_text):
             # Distinct boundaries keep the positions of inline tags and links stable.
             reserved = set(ANCHOR.findall(natural_text))
-            anchors = []
+            anchors: list[str] = []
             index = 1
             while len(anchors) < len(values) - 1:
                 marker = f"⟦A{index}⟧"
@@ -285,7 +287,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                 value = node.get(attribute, "").strip()
                 if HAN.search(value):
                     _language(node)
-                    deferred.append(Unit(value, lambda text, node=node, attribute=attribute: node.set(attribute, text)))
+                    deferred.append(Unit(value, partial(node.set, attribute)))
         if name in skipped:
             return
         _language(node)
@@ -456,7 +458,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
     lines = document.lines
     anchors = document.load_map(txt_map) if txt_map is not None else None
-    units = []
+    units: list[Unit] = []
     starts = {}
     for index, line in enumerate(lines):
         has_han = HAN.search(line)
@@ -564,29 +566,31 @@ def _href(base: str, href: str) -> str:
 
 
 def _check_epub_directory(stream) -> None:
-    # Use zipfile's bounded end-record reader to share its ZIP64 and comment handling.
-    end = zipfile._EndRecData(stream)
+    # Use zipfile's bounded end-record reader to share its ZIP64 and comment handling. These names are
+    # private, so CI runs the EPUB tests on every supported Python release.
+    internals: Any = zipfile
+    end = internals._EndRecData(stream)
     if end is None:
         raise zipfile.BadZipFile("Файл не содержит каталога ZIP.")
-    if end[zipfile._ECD_ENTRIES_TOTAL] > MAX_EPUB_ENTRIES:
+    if end[internals._ECD_ENTRIES_TOTAL] > MAX_EPUB_ENTRIES:
         raise ValueError("EPUB содержит больше 20 000 ресурсов.")
-    directory_size = end[zipfile._ECD_SIZE]
+    directory_size = end[internals._ECD_SIZE]
     if directory_size > MAX_EPUB_DIRECTORY:
         raise ValueError("Каталог ZIP внутри EPUB превышает 16 МиБ.")
-    directory_end = end[zipfile._ECD_LOCATION]
-    if end[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
+    directory_end = end[internals._ECD_LOCATION]
+    if end[internals._ECD_SIGNATURE] == internals.stringEndArchive64:
         # Older Python releases report the position of the standard EOCD even for ZIP64.
         stream.seek(directory_end)
-        if stream.read(4) == zipfile.stringEndArchive:
-            directory_end -= zipfile.sizeEndCentDir64 + zipfile.sizeEndCentDir64Locator
+        if stream.read(4) == internals.stringEndArchive:
+            directory_end -= internals.sizeEndCentDir64 + internals.sizeEndCentDir64Locator
     if directory_end < directory_size:
         raise zipfile.BadZipFile("Некорректное смещение ZIP-каталога.")
     stream.seek(directory_end - directory_size)
     remaining = directory_size
     count = 0
     while remaining:
-        header = stream.read(zipfile.sizeCentralDir)
-        if len(header) != zipfile.sizeCentralDir or not header.startswith(zipfile.stringCentralDir):
+        header = stream.read(internals.sizeCentralDir)
+        if len(header) != internals.sizeCentralDir or not header.startswith(internals.stringCentralDir):
             raise zipfile.BadZipFile("Некорректная запись ZIP-каталога.")
         extra = sum(struct.unpack_from("<HHH", header, 28))
         remaining -= len(header) + extra

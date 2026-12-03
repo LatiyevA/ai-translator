@@ -3,6 +3,7 @@ import json
 import re
 import sqlite3
 import sys
+import threading
 import zipfile
 from contextlib import ExitStack
 from pathlib import Path
@@ -10,12 +11,14 @@ from tempfile import TemporaryFile
 
 from lxml import etree
 
-from .config import DEFAULT_MODELS, load_config
+from dataclasses import replace
+
+from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .console import configure_output
 from .formats import chapter_revision, chapter_selection, read_book, read_chapters
 from .paths import default_output
 from .pipeline import (
-    BudgetExceeded, CacheMiss, Proofreading, Requests, batches, default_state_path, expand_glossary, extract, load_glossary, open_state,
+    BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .provider import AuthenticationError, ProviderError
@@ -77,6 +80,10 @@ def _parser() -> argparse.ArgumentParser:
             review.add_argument("--repair-review", action="store_true",
                                 help="Сверить все пакеты и разрешить исправление общих ошибок. Требуется --edit.")
         sub.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
+        if command != "glossary":
+            sub.add_argument("--parallel", type=int, metavar="N",
+                             help=f"Переводить до N глав одновременно (1–{MAX_PARALLEL}). При N > 1 каждая глава "
+                                  "начинается с китайского контекста вместо русского перевода предыдущей.")
         if command in ("sample", "inspect"):
             chapters = sub.add_mutually_exclusive_group()
             chapters.add_argument("--chapter", type=_chapter_reference, action="append", metavar="N[@РЕВИЗИЯ]",
@@ -116,18 +123,24 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(args: argparse.Namespace) -> None:
+    # Parallel chapters report progress and retries from worker threads; keep each line whole.
+    output_lock = threading.Lock()
+
     def report(event: str, message: str, *, error_stream: bool = False, **fields) -> None:
-        if args.json_events:
-            print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
-        else:
-            print(message, file=sys.stderr if error_stream else sys.stdout, flush=True)
+        with output_lock:
+            if args.json_events:
+                print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
+            else:
+                print(message, file=sys.stderr if error_stream else sys.stdout, flush=True)
 
     if args.command == "doctor":
         from .pipeline import provider_backend
         if provider_backend(args.provider, 20).check() is False:
             raise ProviderError("Antigravity не подтвердил вход при проверке без запроса к модели.")
         message = ("Переменная OPENAI_API_KEY задана. Проверка не обращалась к API."
-                   if args.provider == "openai-api" else f"Вход через {args.provider} подтверждён.")
+                   if args.provider == "openai-api" else
+                   "Вход в Claude API подтверждён списком моделей без отправки текста."
+                   if args.provider == "anthropic-api" else f"Вход через {args.provider} подтверждён.")
         report("authentication_ok", message)
         return
 
@@ -173,16 +186,26 @@ def _run(args: argparse.Namespace) -> None:
     needs_revision = with_chapters or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
     if (expected_revision is not None and expected_revision != revision
-            or revisions and revisions != {revision[:16]}):
+            or revisions and revisions != {(revision or "")[:16]}):
         raise ValueError("Выбор главы устарел. Загрузите оглавление заново и выберите главу.")
     if list_chapters:
         chapters = read_chapters(args.input, args.encoding, args.txt_map)
     else:
         settings = load_config(args.config, getattr(args, "provider", None))
-        book = read_book(args.input, args.encoding, with_chapters=with_chapters, txt_map=args.txt_map)
+        parallel = getattr(args, "parallel", None)
+        if parallel is not None:
+            if not 1 <= parallel <= MAX_PARALLEL:
+                raise ValueError(f"--parallel должен быть от 1 до {MAX_PARALLEL}.")
+            settings = replace(settings, parallel=parallel)
+        if operation == "glossary":
+            settings = replace(settings, parallel=1)
+        # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
+        book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1,
+                         txt_map=args.txt_map)
     if revision is not None and revision != chapter_revision(args.input, args.encoding, args.txt_map):
         raise ValueError("Книга или карта TXT изменилась при чтении. Повторите выбор главы.")
     if list_chapters:
+        assert revision is not None, "Список глав всегда читается с ревизией."
         catalog = [{"number": number, "reference": f"{number}@{revision[:16]}",
                     "title": chapter.title, "units": chapter.unit_count}
                    for number, chapter in enumerate(chapters, 1)]
@@ -203,9 +226,10 @@ def _run(args: argparse.Namespace) -> None:
     glossary = load_glossary(args.glossary)
     spellings = expand_glossary(glossary)
     groups = list(batches(book, settings.batch_chars, tuple(spellings), chapter=chapter,
-                          separate_gaps=len(numbers) > 1, addresses=proofreading_enabled))
-    state = None if boundaries_only else args.state or default_state_path(args.input)
-    if args.command == "inspect" and not boundaries_only:
+                          separate_gaps=len(numbers) > 1, addresses=proofreading_enabled,
+                          split_chapters=settings.parallel > 1))
+    state: Path | None = None if boundaries_only else args.state or default_state_path(args.input)
+    if args.command == "inspect" and state is not None:
         state = state_for_reading(state)
         if state.exists() and not state.is_file():
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
@@ -221,20 +245,30 @@ def _run(args: argparse.Namespace) -> None:
         work_groups = groups
         terms = glossary
         lookup = spellings
-        sample = [] if preview else None
+        sample: list[SamplePair] | None = [] if preview else None
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else work_groups
             terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading)
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
                 if operation == "translate":
-                    work_groups = list(batches(book, settings.batch_chars, tuple(lookup), addresses=proofreading_enabled))
+                    work_groups = list(batches(book, settings.batch_chars, tuple(lookup), addresses=proofreading_enabled,
+                                               split_chapters=settings.parallel > 1))
         if groups_ready is not None:
             groups_ready(len(work_groups))
         if operation != "glossary":
+            breaks = chapter_breaks(book, work_groups) if settings.parallel > 1 else frozenset()
+            if settings.parallel > 1 and not requests.inspect_cache and work_groups:
+                selected = range(offset, offset + limit) if preview else range(len(work_groups))
+                lanes = 1 + sum(1 for position in breaks if position in selected and position != selected.start)
+                workers = min(settings.parallel, lanes)
+                message = (f"Глав для одновременного перевода: {lanes}, потоков: {workers}." if lanes > 1
+                           else "Границы глав не найдены. Перевод идёт последовательно.")
+                report("parallel", message, error_stream=True, lanes=lanes, workers=workers)
             translate(requests, work_groups, lookup, args.edit, progress,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
-                      review_edits=review_edits, repair_review=repair_review, proofreading=proofreading)
+                      review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
+                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel)
         return terms, sample
 
     if args.command == "inspect":
@@ -251,13 +285,13 @@ def _run(args: argparse.Namespace) -> None:
             opening = first.unit.visible_text(first.text).strip()[:100]
             ending = last.unit.visible_text(last.text).strip()[-100:]
             label = ""
-            if len(numbers) == 1:
+            if len(numbers) == 1 and chapter is not None:
                 label = f"Глава {chapter_number} · {chapter.title}\n"
             elif numbers:
                 label = f"Выбрано глав: {len(numbers)}\n"
             report("sample_range", f"{label}Пакеты {start}–{stop}\nПервый блок · {opening}\nПоследний блок · {ending}",
                    first_batch=start, last_batch=stop, opening=opening, closing=ending)
-        if boundaries_only:
+        if boundaries_only or state is None:
             return
         models = {stage: {"model": model.name, "reasoning": model.reasoning}
                   for stage, model in settings.models.items()}
@@ -355,6 +389,7 @@ def _run(args: argparse.Namespace) -> None:
         report("progress", f"{stage} {current}/{total}", error_stream=True,
                stage=stage, current=current, total=total)
 
+    assert state is not None, "Без кеша работает только проверка границ."
     with ExitStack() as stack:
         db = stack.enter_context(open_state(state))
         proofreading = spool = None
@@ -364,8 +399,13 @@ def _run(args: argparse.Namespace) -> None:
         update_limit = args.max_total_calls is not None or args.tighten_total_calls is not None
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
+        def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:
+            report("retry", f"{error} Повтор этапа {stage} через {delay:g} с (попытка {attempt}).",
+                   error_stream=True, stage=stage, attempt=attempt, delay=delay)
+
         requests = Requests(db, settings, args.max_calls, max_total_calls=args.max_total_calls,
-                            tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled)
+                            tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
+                            on_retry=retry)
         initial_attempts = requests.total_calls
         if args.tighten_total_calls is not None:
             budget_message = "Применён наиболее строгий общий лимит."
@@ -424,6 +464,7 @@ def _run(args: argparse.Namespace) -> None:
                    revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
                    parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
                    review_mode="repair" if repair_review else "changes" if review_edits else "off")
+            assert spool is not None
             spool.seek(0)
             for line in spool:
                 row = json.loads(line)

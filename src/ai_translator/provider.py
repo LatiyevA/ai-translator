@@ -14,8 +14,9 @@ from io import StringIO
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory, TemporaryFile
-from threading import BoundedSemaphore, Thread, Timer
+from threading import BoundedSemaphore, Lock, Thread, Timer
 from time import monotonic
+from typing import Any
 from urllib.error import HTTPError
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
@@ -38,6 +39,27 @@ class InvalidStructuredOutput(ProviderError):
 
 class ProviderRefusal(ProviderError):
     pass
+
+
+class TransientProviderError(ProviderError):
+    """The provider rejected the request before processing it, so resending cannot double-bill it."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+# Statuses that mean the request was not processed. Timeouts and dropped connections stay final
+# because the provider may already have billed the request.
+_TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
+
+
+def _retry_after(headers) -> float | None:
+    try:
+        value = float(headers.get("Retry-After", ""))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return value if 0 <= value < float("inf") else None
 
 
 class _NoRedirects(HTTPRedirectHandler):
@@ -200,15 +222,16 @@ def _cli_exited(process: subprocess.Popen, *, own_group: bool) -> bool:
     if own_group and hasattr(os, "waitid"):
         return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
     if own_group and hasattr(select, "kqueue"):
-        event = select.kevent(process.pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
-                              fflags=select.KQ_NOTE_EXIT)
+        # kqueue exists only on macOS and BSD; typeshed omits it on Linux.
+        event = select.kevent(process.pid, filter=select.KQ_FILTER_PROC,  # type: ignore[attr-defined]
+                              flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)  # type: ignore[attr-defined]
         with closing(select.kqueue()) as queue:
             try:
                 notices = queue.control([event], 1, 0)
             except ProcessLookupError:
                 return True
         for notice in notices:
-            if notice.flags & select.KQ_EV_ERROR and notice.data != errno.ESRCH:
+            if notice.flags & select.KQ_EV_ERROR and notice.data != errno.ESRCH:  # type: ignore[attr-defined]
                 raise OSError(notice.data, os.strerror(notice.data))
         return bool(notices)
     return process.poll() is not None
@@ -240,8 +263,8 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
             prompt.seek(0)
             with subprocess.Popen(command, stdin=prompt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   cwd=cwd, env=env, bufsize=0, **options) as process:
-                completed = Queue()
-                captured = {}
+                completed: Queue[tuple[str, object]] = Queue()
+                captured: dict[str, Any] = {}
                 group = process.pid if own_group else None
                 exited = False
                 provider_status = None
@@ -251,7 +274,7 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
                         Thread(target=_read_cli_pipe, daemon=True,
                                args=(stream, name, _MAX_CLI_AUTH if auth else limit, provider, completed)).start()
                     while True:
-                        if not exited and status_watch is not None and status_watch.poll(0):
+                        if not exited and status_watch is not None and status_fd is not None and status_watch.poll(0):
                             provider_status = int(os.read(status_fd, 32))
                             exited = True
                         if not exited and (own_group or len(captured) == 2):
@@ -306,12 +329,18 @@ def _cli_environment(config_var: str = "") -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key.upper() in runtime_vars}
 
 class Usage:
+    _lock = Lock()
+
     def __init__(self) -> None:
         self.input = self.output = self.cached_input = 0
 
-    def add(self, data: dict) -> None:
+    def add(self, data: object) -> None:
         if not isinstance(data, dict):
             return
+        with self._lock:
+            self._add(data)
+
+    def _add(self, data: dict) -> None:
         details = data.get("input_tokens_details")
         cached = details.get("cached_tokens") if isinstance(details, dict) else None
         for attribute, value in (
@@ -380,15 +409,16 @@ class Codex:
                  for line in f"{status.stdout}\n{status.stderr}".casefold().splitlines()]
         if not status.returncode and any(line.startswith("logged in using chatgpt") for line in lines):
             return
+        # Codex CLI 0.17x reports an API-key login as "API key configured"; older releases say "Logged in using".
         if any(line.startswith(("not logged in", "not signed in", "login required")) for line in lines) or (
-            not status.returncode and any(line.startswith("logged in using ") for line in lines)
+            not status.returncode and any(line.startswith(("logged in using ", "api key configured")) for line in lines)
         ):
             raise AuthenticationError("Требуется вход через ChatGPT. Выполните codex login.")
         raise ProviderError(_codex_failure(" ".join(lines), "Не удалось подтвердить вход через Codex."))
 
     def complete(self, model: Model, instructions: str, data: str, schema: dict) -> dict:
-        with TemporaryDirectory(prefix="ai-translator-") as directory:
-            directory = Path(directory).resolve()
+        with TemporaryDirectory(prefix="ai-translator-") as temporary:
+            directory = Path(temporary).resolve()
             schema_path = directory / "schema.json"
             instructions_path = directory / "instructions.txt"
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
@@ -464,7 +494,7 @@ class Codex:
                     if not isinstance(item_type, str) or not item_type:
                         malformed_stream = True
                     elif item_type == "agent_message":
-                        last_message = item.get("text")
+                        last_message = item.get("text") if isinstance(item, dict) else None
                         if not isinstance(last_message, str):
                             malformed_stream = True
             if failed or result.returncode:
@@ -576,8 +606,8 @@ class Antigravity:
         return authenticated
 
     def complete(self, model: Model, instructions: str, data: str, schema: dict) -> dict:
-        with TemporaryDirectory(prefix="ai-translator-agy-") as directory:
-            directory = Path(directory).resolve()
+        with TemporaryDirectory(prefix="ai-translator-agy-") as temporary:
+            directory = Path(temporary).resolve()
             agents = directory / ".agents" / "agents"
             agents.mkdir(parents=True)
             agent = "ai-translator-literary-translation"
@@ -731,11 +761,17 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
                     envelope = json.loads(exc.read(65536).decode("utf-8"))
                 error_details = envelope.get("error") if isinstance(envelope, dict) else None
                 detail = error_details.get("message") if isinstance(error_details, dict) else None
+                code = error_details.get("code") if isinstance(error_details, dict) else None
             except (ValueError, OSError, HTTPException, RecursionError):
-                detail = None
+                detail = code = None
             detail = (detail if isinstance(detail, str) else "").replace(key, "[скрыто]")
-            error = AuthenticationError if exc.code in (401, 403) else ProviderError
-            raise error(f"OpenAI API HTTP {exc.code}. {detail[:500]}".rstrip()) from exc
+            message = f"OpenAI API HTTP {exc.code}. {detail[:500]}".rstrip()
+            if exc.code in (401, 403):
+                raise AuthenticationError(message) from exc
+            # An exhausted account quota will not recover by waiting.
+            if exc.code in _TRANSIENT_HTTP and code != "insufficient_quota":
+                raise TransientProviderError(message, _retry_after(exc.headers)) from exc
+            raise ProviderError(message) from exc
         except (OSError, HTTPException) as exc:
             if deadline.expired() or isinstance(exc, TimeoutError):
                 raise ProviderError(f"OpenAI API не ответил за {timeout} с.") from exc

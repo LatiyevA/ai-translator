@@ -12,6 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 from uuid import uuid4
 
 from .paths import PUBLICATION_DIRECTORY, path_too_long, private_artifact
@@ -28,7 +29,7 @@ def exclusive_lock(path: Path, message: str):
         try:
             if os.name == "nt":
                 import msvcrt
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
             else:
                 import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -254,6 +255,7 @@ def _read_journal(journal: Path, transaction: str) -> tuple[bool, list[_Recovery
             if not isinstance(value, dict) or value.keys() != fields:
                 raise ValueError("Неполная запись о выходном файле.")
             path = _metadata_path(value["path"])
+            backup: Path | None
             staged, backup = _transaction_artifacts(path, transaction, index)
             if _metadata_path(value["staged"]) != staged:
                 raise ValueError("Некорректный путь временного файла.")
@@ -394,7 +396,7 @@ def check_publication(paths: list[Path], force: bool | set[Path]) -> None:
 def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], replacements: set[Path]) -> None:
     transaction = uuid4().hex
     journal = paths[0].parent / f".ai-translator-transaction-{transaction}.json"
-    entries = []
+    entries: list[dict[str, Any]] = []
     for index, path in enumerate(paths):
         staged, backup = _transaction_artifacts(path, transaction, index)
         entries.append({"path": str(path), "staged": str(staged), "identity": None, "backup_digest": None,

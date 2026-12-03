@@ -4,11 +4,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 STAGES = ("glossary", "translate", "edit", "review")
+MAX_PARALLEL = 8
 DEFAULT_MODELS = {
     "codex": ("gpt-6.2-sol",) * 4,
     "openai-api": ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-sol"),
     "claude-code": ("haiku", "sonnet", "sonnet", "sonnet"),
     "antigravity": ("gemini-3.8-flash",) * 4,
+    "anthropic-api": ("claude-opus-5-5",) * 4,
 }
 
 
@@ -26,6 +28,8 @@ class Settings:
     timeout: int
     fandom: str
     style: str
+    # Chapters translated at once. Above 1, each chapter starts a fresh context chain.
+    parallel: int = 1
 
 
 class ModelSettingError(ValueError):
@@ -41,7 +45,7 @@ def load_config(path: Path | None, provider: str | None) -> Settings:
 
 def parse_config(content: str, provider: str | None = None) -> Settings:
     data = tomllib.loads(content)
-    if unknown := data.keys() - {"provider", "batch_chars", "timeout", "fandom", "style", *STAGES}:
+    if unknown := data.keys() - {"provider", "batch_chars", "timeout", "fandom", "style", "parallel", *STAGES}:
         raise ValueError(f"Неизвестные настройки: {', '.join(sorted(unknown))}")
 
     provider = provider or data.get("provider", "codex")
@@ -72,7 +76,10 @@ def parse_config(content: str, provider: str | None = None) -> Settings:
         raise ValueError("batch_chars должен быть целым числом от 400 до 12000.")
     if type(timeout) is not int or timeout < 1:
         raise ValueError("timeout должен быть положительным целым числом.")
+    parallel = data.get("parallel", 1)
+    if type(parallel) is not int or not 1 <= parallel <= MAX_PARALLEL:
+        raise ValueError(f"parallel должен быть целым числом от 1 до {MAX_PARALLEL}.")
     fandom, style = data.get("fandom", ""), data.get("style", "")
     if not isinstance(fandom, str) or not isinstance(style, str):
         raise ValueError("fandom и style должны быть строками.")
-    return Settings(provider, models, batch_chars, timeout, fandom, style)
+    return Settings(provider, models, batch_chars, timeout, fandom, style, parallel)
