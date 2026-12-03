@@ -427,7 +427,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         window.review_edits.setChecked(True)
         window.repair_review.setChecked(True)
         window.proofreading.setChecked(True)
-        with patch("ai_translator.desktop._confirm_replace", return_value=True):
+        with patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
             window.run.click()
             self._until(lambda: window.process is None)
         report = window.review_summary
@@ -584,7 +584,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
 
     def test_incompatible_paths_are_reported_before_overwrite_confirmation(self):
         original = self.source.read_bytes()
-        with patch("ai_translator.desktop._confirm_replace") as confirm:
+        with patch("ai_translator.desktop_dialogs._confirm_replace") as confirm:
             self.window.output.setText(str(self.source))
             self.window.run.click()
             self.assertIn("должны различаться", self.window.status.text())
@@ -613,7 +613,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         output = default_output(self.source, "translate")
         output.write_text("Предыдущий перевод", encoding="utf-8")
         self.window.cache.setText(str(self.directory))
-        with patch("ai_translator.desktop._confirm_replace") as confirm:
+        with patch("ai_translator.desktop_dialogs._confirm_replace") as confirm:
             self.window.run.click()
             confirm.assert_not_called()
         self.assertIsNone(self.window.process)
@@ -682,7 +682,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.window.restore_run.click()
         self.assertIn("Загрузите оглавление заново", self.window.status.text())
         self.assertEqual(self.window.chapter.currentData(), 2)
-        with patch("ai_translator.desktop._confirm_replace") as confirm:
+        with patch("ai_translator.desktop_dialogs._confirm_replace") as confirm:
             self.window.run.click()
             self.assertIsNone(self.window.process)
             self.window.inspect.click()
@@ -709,7 +709,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         output.with_name(f".{output.name}.ai-translator-publish.json").write_text(str(journal), encoding="utf-8")
         self.window.output.setText(str(output))
         self.window.save_glossary.setText(str(self.directory / "names.json"))
-        with patch("ai_translator.desktop._confirm_replace", return_value=True):
+        with patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
             self.window.run.click()
         self._until(lambda: self.window.process is None)
         self.assertIn("Повреждён журнал", self.window.status.text())
@@ -838,7 +838,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertTrue(self.window.last_output.is_file())
         self.assertIn("Запросов к модели: 0", self.window.log.toPlainText())
         self.assertTrue(self.window.open_result.isEnabled())
-        with patch("ai_translator.desktop._confirm_replace", return_value=False):
+        with patch("ai_translator.desktop_dialogs._confirm_replace", return_value=False):
             self.window.run.click()
         self.assertIsNone(self.window.process)
         self.window.start("inspect")
@@ -1063,7 +1063,7 @@ with open_state(Path(sys.argv[1])) as db:
         self.assertTrue(self.window.last_output.is_file())
         self.assertIn("· 1", self.window.budget_status.text())
         self.window.edit.setChecked(True)
-        with patch("ai_translator.desktop._confirm_replace", return_value=True):
+        with patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
             self.window.run.click()
         self._until(lambda: self.window.process is None)
         self.assertIn("· 2", self.window.budget_status.text())
@@ -1218,7 +1218,7 @@ with open_state(Path(sys.argv[1])) as db:
         self.assertFalse(output.exists())
 
         output.write_text("Занятый путь", encoding="utf-8")
-        with patch("ai_translator.desktop._confirm_replace", return_value=False) as confirm:
+        with patch("ai_translator.desktop_dialogs._confirm_replace", return_value=False) as confirm:
             self.window.run.click()
         self.assertIsNone(self.window.process)
         self.assertIn(str(output), confirm.call_args.args[2])
@@ -1535,7 +1535,7 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured
     def test_bad_model_is_reported_before_output_confirmation_or_worker_launch(self):
         default_output(self.source, "translate").write_text("Предыдущий результат", encoding="utf-8")
         self.window.models[1][0].setEditText("model with spaces")
-        with patch("ai_translator.desktop._confirm_replace") as confirm:
+        with patch("ai_translator.desktop_dialogs._confirm_replace") as confirm:
             self.window.run.click()
         confirm.assert_not_called()
         self.assertIsNone(self.window.process)
@@ -1547,7 +1547,7 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured
         glossary = self.directory / "существующий.txt"
         glossary.write_text("Существующий файл", encoding="utf-8")
         self.window.save_glossary.setText(str(glossary))
-        with patch("ai_translator.desktop._confirm_replace") as confirm:
+        with patch("ai_translator.desktop_dialogs._confirm_replace") as confirm:
             self.window.run.click()
         confirm.assert_not_called()
         self.assertIsNone(self.window.process)
@@ -1568,7 +1568,7 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured
         exported = destination.with_suffix(".toml")
         exported.write_text("existing", encoding="utf-8")
         with patch.object(QFileDialog, "getSaveFileName", return_value=(str(destination), "")), patch(
-            "ai_translator.desktop._confirm_replace", return_value=False,
+            "ai_translator.desktop_dialogs._confirm_replace", return_value=False,
         ) as question:
             self.window.save_profile.click()
         self.assertEqual(question.call_args.args[2], str(exported))
@@ -1624,7 +1624,7 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured
         def save_to_cache(dialog):
             dialog._add_row("雨", "дождь")
             with patch.object(QFileDialog, "getSaveFileName", return_value=(str(cache), "")), patch(
-                "ai_translator.desktop._confirm_replace", return_value=True
+                "ai_translator.desktop_dialogs._confirm_replace", return_value=True
             ) as confirm:
                 dialog.save.click()
             self.assertIsNone(dialog.saved_path)
@@ -1641,7 +1641,7 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured
         profile_path.write_bytes(before)
         self.window.cache.setText(str(profile_path))
         with patch.object(QFileDialog, "getSaveFileName", return_value=(str(profile_path), "")), patch(
-            "ai_translator.desktop._confirm_replace", return_value=True
+            "ai_translator.desktop_dialogs._confirm_replace", return_value=True
         ) as confirm:
             self.window._export_profile()
         self.assertIn("кеш", self.window.status.text().lower())
