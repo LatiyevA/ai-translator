@@ -40,6 +40,27 @@ class ProviderRefusal(ProviderError):
     pass
 
 
+class TransientProviderError(ProviderError):
+    """The provider rejected the request before processing it, so resending cannot double-bill it."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+# Statuses that mean the request was not processed. Timeouts and dropped connections stay final
+# because the provider may already have billed the request.
+_TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
+
+
+def _retry_after(headers) -> float | None:
+    try:
+        value = float(headers.get("Retry-After", ""))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return value if 0 <= value < float("inf") else None
+
+
 class _NoRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -731,11 +752,17 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
                     envelope = json.loads(exc.read(65536).decode("utf-8"))
                 error_details = envelope.get("error") if isinstance(envelope, dict) else None
                 detail = error_details.get("message") if isinstance(error_details, dict) else None
+                code = error_details.get("code") if isinstance(error_details, dict) else None
             except (ValueError, OSError, HTTPException, RecursionError):
-                detail = None
+                detail = code = None
             detail = (detail if isinstance(detail, str) else "").replace(key, "[скрыто]")
-            error = AuthenticationError if exc.code in (401, 403) else ProviderError
-            raise error(f"OpenAI API HTTP {exc.code}. {detail[:500]}".rstrip()) from exc
+            message = f"OpenAI API HTTP {exc.code}. {detail[:500]}".rstrip()
+            if exc.code in (401, 403):
+                raise AuthenticationError(message) from exc
+            # An exhausted account quota will not recover by waiting.
+            if exc.code in _TRANSIENT_HTTP and code != "insufficient_quota":
+                raise TransientProviderError(message, _retry_after(exc.headers)) from exc
+            raise ProviderError(message) from exc
         except (OSError, HTTPException) as exc:
             if deadline.expired() or isinstance(exc, TimeoutError):
                 raise ProviderError(f"OpenAI API не ответил за {timeout} с.") from exc

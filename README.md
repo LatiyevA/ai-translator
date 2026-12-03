@@ -225,7 +225,7 @@ uv run ai-translator sample "книга.epub" --provider antigravity --no-auto-g
 
 ## Опциональный доступ по ключу
 
-Провайдер `openai-api` использует Responses API и переменную окружения `OPENAI_API_KEY`. В этом режиме применяется оплата API. Провайдер по умолчанию выбирается через `provider = "openai-api"` в TOML или флагом команды. [Каталог моделей OpenAI API](https://developers.openai.com/api/docs/models)
+Провайдер `openai-api` использует Responses API и переменную окружения `OPENAI_API_KEY`. В этом режиме применяется оплата API. Если API отклонил запрос без обработки (HTTP 429, 500, 502, 503 или 504), переводчик повторяет его до трёх раз с паузами 5, 20 и 60 секунд, учитывая заголовок `Retry-After`. Каждый повтор расходует лимит запросов и сообщается событием `retry`. Исчерпанная квота аккаунта, тайм-аут и обрыв соединения не повторяются, поскольку такой запрос мог быть уже оплачен. Провайдер по умолчанию выбирается через `provider = "openai-api"` в TOML или флагом команды. [Каталог моделей OpenAI API](https://developers.openai.com/api/docs/models)
 
 ```bash
 uv run ai-translator translate "книга.txt" --provider openai-api
@@ -238,7 +238,7 @@ uv run --locked python -m unittest discover -s tests -v
 QT_QPA_PLATFORM=offscreen uv run --locked --extra desktop python -m unittest discover -s tests -v
 ```
 
-[Карта реализации аудита, регрессии и замеры](docs/implementation-audit-ru.md)
+[Карта реализации аудита, регрессии и замеры](docs/history/2026-11-20-implementation-audit-ru.md)
 
 Для проверки формата готового EPUB используйте `java -jar epubcheck.jar книга.ru.epub`. Проверка схемы и ссылок дополняет открытие книги в читалке. [EPUBCheck](https://github.com/w3c/epubcheck)
 

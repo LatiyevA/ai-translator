@@ -364,8 +364,13 @@ def _run(args: argparse.Namespace) -> None:
         update_limit = args.max_total_calls is not None or args.tighten_total_calls is not None
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
+        def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:
+            report("retry", f"{error} Повтор этапа {stage} через {delay:g} с (попытка {attempt}).",
+                   error_stream=True, stage=stage, attempt=attempt, delay=delay)
+
         requests = Requests(db, settings, args.max_calls, max_total_calls=args.max_total_calls,
-                            tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled)
+                            tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
+                            on_retry=retry)
         initial_attempts = requests.total_calls
         if args.tighten_total_calls is not None:
             budget_message = "Применён наиболее строгий общий лимит."

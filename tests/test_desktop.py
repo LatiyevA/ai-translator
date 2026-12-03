@@ -19,6 +19,9 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFileDialog, QMessageBox, QPlainTextEdit
 except ImportError:
+    # CI sets this so a broken Qt runtime fails the run instead of silently skipping every desktop test.
+    if os.environ.get("AI_TRANSLATOR_REQUIRE_QT") == "1":
+        raise
     QApplication = None
 
 

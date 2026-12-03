@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
@@ -18,7 +19,9 @@ from .config import Settings
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
 from .numerals import equivalent_numeric, looks_numeric
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
-from .provider import Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError
+from .provider import (
+    Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, TransientProviderError,
+)
 from .publication import exclusive_lock
 
 GUIDANCE = """Ты работаешь над художественным изданием на русском языке.
@@ -107,6 +110,9 @@ LONG_HAN_RUN = re.compile(f"{HAN.pattern}{{8,}}")
 CYRILLIC = re.compile("[А-Яа-яЁё]")
 LATIN = re.compile("[A-Za-z]")
 STRING = {"type": "string"}
+# Pauses before resending a request the provider rejected without processing (rate limit, outage).
+RETRY_DELAYS = (5.0, 20.0, 60.0)
+MAX_RETRY_AFTER = 120.0
 
 
 class GlossaryEntry(TypedDict):
@@ -305,8 +311,13 @@ class Requests:
         self, connection: sqlite3.Connection, settings: Settings, max_calls: int | None = None,
         *, max_total_calls: int | None = None, tighten_total_calls: int | None = None, inspect_cache: bool = False,
         report_rejections: bool = False,
+        on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
+        retry_delays: tuple[float, ...] = RETRY_DELAYS, sleep: Callable[[float], None] | None = None,
     ):
         self.db = connection
+        self.on_retry = on_retry
+        self.retry_delays = retry_delays
+        self.sleep = sleep or time.sleep
         self.settings = settings
         self.backend = None
         self.calls = 0
@@ -344,6 +355,10 @@ class Requests:
                 "SELECT attempts, ceiling FROM request_budget WHERE id = 1"
             ).fetchone()
 
+    def _budget_left(self) -> bool:
+        return ((self.max_calls is None or self.calls < self.max_calls)
+                and (self.total_limit is None or self.total_calls < self.total_limit))
+
     def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable) -> object:
         self.last_rejection = None
         model = self.settings.models[stage]
@@ -375,7 +390,10 @@ class Requests:
             raise CacheMiss(stage)
         pending = self.db.execute("SELECT message FROM corrections WHERE key = ?", (key,)).fetchone()
         correction = pending[0] if pending else None
-        for _ in range(2):
+        retries = 0
+        # Each pass spends one attempt. An invalid answer gets one correction request, and a request
+        # the provider rejected without processing is resent after a pause up to len(retry_delays) times.
+        while True:
             if self.max_calls is not None and self.calls >= self.max_calls:
                 raise BudgetExceeded("Достигнут лимит --max-calls. Повторите команду для продолжения.")
             if self.total_limit is not None and self.total_calls >= self.total_limit:
@@ -398,6 +416,16 @@ class Requests:
                     task += f"\nПредыдущий ответ отклонён: {correction} Исправь ответ."
                 response = self.backend.complete(model, task, data, schema)
                 value = validate(response)
+            except TransientProviderError as exc:
+                if retries >= len(self.retry_delays) or not self._budget_left():
+                    raise
+                delay = self.retry_delays[retries]
+                if exc.retry_after is not None:
+                    delay = max(delay, min(exc.retry_after, MAX_RETRY_AFTER))
+                retries += 1
+                if self.on_retry is not None:
+                    self.on_retry(stage, retries, delay, exc)
+                self.sleep(delay)
             except (InvalidAnswer, InvalidStructuredOutput) as exc:
                 if correction is not None:
                     with self.db:
@@ -424,7 +452,6 @@ class Requests:
                         return value
                     stored = self.db.execute("SELECT body FROM responses WHERE key = ?", (key,)).fetchone()
                     return validate(json.loads(stored[0]))
-        raise AssertionError("Недостижимый этап запроса.")
 
 
 LabelBounds = tuple[str | None, str | None]

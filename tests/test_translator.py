@@ -27,7 +27,9 @@ from ai_translator.pipeline import (
     parse_glossary,
 )
 from ai_translator.publication import recover_outputs, write_outputs
-from ai_translator.provider import AuthenticationError, Codex, OpenAIAPI, ProviderError, ProviderRefusal, Usage
+from ai_translator.provider import (
+    AuthenticationError, Codex, OpenAIAPI, ProviderError, ProviderRefusal, TransientProviderError, Usage,
+)
 
 
 def write_epub(path: Path) -> None:
@@ -2553,6 +2555,49 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
         with open_state(cache) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM corrections").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM responses").fetchone()[0], 0)
+
+    def test_rate_limited_request_is_retried_after_a_pause_within_the_budget(self):
+        self.source.write_text("哈利来了。", encoding="utf-8")
+        saved = FakeCodex.complete
+        failures = [TransientProviderError("OpenAI API HTTP 429.", retry_after=30),
+                    TransientProviderError("OpenAI API HTTP 503.")]
+
+        def complete(provider, model, instructions, data, schema):
+            if failures:
+                raise failures.pop(0)
+            return saved(provider, model, instructions, data, schema)
+
+        with patch.object(FakeCodex, "complete", complete), patch("time.sleep") as sleep:
+            output, _ = self.invoke("translate", self.source, "--no-auto-glossary", "--json-events")
+        # Retry-After lengthens the first pause; the second uses the default schedule.
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [30.0, 20.0])
+        events = [json.loads(line) for line in output.splitlines()]
+        retries = [event for event in events if event["event"] == "retry"]
+        self.assertEqual([(event["stage"], event["attempt"]) for event in retries], [("translate", 1), ("translate", 2)])
+        self.assertIn("HTTP 429", retries[0]["message"])
+        self.assertEqual(len(FakeCodex.calls), 1)
+        self.assertIn("Гермиона вошёл.", (self.directory / "Book.ru.txt").read_text(encoding="utf-8"))
+        with open_state(self.directory / ".Book.txt.ai-translator.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT attempts FROM request_budget").fetchone(), (3,))
+
+    def test_retries_stop_at_the_request_budget_and_after_the_last_pause(self):
+        self.source.write_text("哈利来了。", encoding="utf-8")
+        cache = self.directory / ".Book.txt.ai-translator.sqlite3"
+        busy = TransientProviderError("OpenAI API HTTP 503.")
+        with patch.object(FakeCodex, "complete", side_effect=busy) as complete, patch("time.sleep") as sleep:
+            _, log = self.invoke("translate", self.source, "--no-auto-glossary", "--max-calls", "2", expected=1)
+            # The budget is checked before pausing, so no wait precedes a refused attempt.
+            self.assertEqual(complete.call_count, 2)
+            self.assertEqual(sleep.call_count, 1)
+            self.assertIn("HTTP 503", log)
+            complete.reset_mock()
+            sleep.reset_mock()
+            self.invoke("translate", self.source, "--no-auto-glossary", expected=1)
+            self.assertEqual(complete.call_count, 4)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [5.0, 20.0, 60.0])
+        with open_state(cache) as db:
+            self.assertEqual(db.execute("SELECT attempts FROM request_budget").fetchone(), (6,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM corrections").fetchone()[0], 0)
 
     def test_openai_transport_failure_spends_one_attempt_without_retry_or_publication(self):
         self.source.write_text("哈利来了。", encoding="utf-8")

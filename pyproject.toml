@@ -19,3 +19,13 @@ ai-translator-desktop = "ai_translator.desktop:main"
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+
+[tool.ruff.lint]
+extend-select = ["B"]
+# B905: existing zip() calls have not been audited for strict=. B008: QModelIndex() defaults are the Qt idiom.
+# B023: validate callbacks run synchronously inside their own loop iteration.
+ignore = ["B905", "B008", "B023"]
