@@ -1,4 +1,5 @@
 import codecs
+import contextlib
 import hashlib
 import json
 import os
@@ -644,7 +645,11 @@ def _check_epub_directory(stream) -> None:
 def _checked_zip(stream) -> zipfile.ZipFile:
     _check_epub_directory(stream)
     archive = zipfile.ZipFile(stream)
-    _recover_utf8_names(archive)
+    try:
+        _recover_utf8_names(archive)
+    except BaseException:
+        archive.close()
+        raise
     return archive
 
 
@@ -652,18 +657,21 @@ def _recover_utf8_names(archive: zipfile.ZipFile) -> None:
     # Many EPUB tools store UTF-8 names without the UTF-8 flag, which zipfile then decodes as CP437.
     # Reading such names as UTF-8 keeps manifest links working and stops the writer from renaming them.
     # zipfile checks local headers against orig_filename, so only the public name changes.
+    names = []
     for info in archive.infolist():
-        if info.flag_bits & 0x800 or info.filename.isascii():
-            continue
-        try:
-            name = info.filename.encode("cp437").decode("utf-8")
-        except UnicodeError:
-            continue
-        if name in archive.NameToInfo:
-            continue
-        del archive.NameToInfo[info.filename]
-        info.filename = name
-        archive.NameToInfo[name] = info
+        name = info.filename
+        if not info.flag_bits & 0x800 and not name.isascii():
+            with contextlib.suppress(UnicodeError):
+                name = name.encode("cp437").decode("utf-8")
+        names.append(name)
+    # Two entries that end up with one name make the archive ambiguous, whichever spelling they had.
+    if len(set(names)) != len(names):
+        raise ValueError("В EPUB обнаружены повторяющиеся имена файлов.")
+    for info, name in zip(archive.infolist(), names):
+        if name != info.filename:
+            del archive.NameToInfo[info.filename]
+            info.filename = name
+            archive.NameToInfo[name] = info
 
 
 def _epub_toc_links(name: str, tree: etree._ElementTree, *, navigation: bool):

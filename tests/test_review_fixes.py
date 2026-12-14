@@ -43,13 +43,16 @@ def write_epub(path: Path, *, chapter="ch1.xhtml", extra="", head="", body="", f
             archive.writestr(name, data, compress_type=zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED)
     if legacy_names:
         # Clear the UTF-8 flag as legacy packers do, leaving UTF-8 bytes that zipfile reads as CP437.
+        # True clears it on every entry; a collection of entry indexes clears it only on those.
         raw = bytearray(path.read_bytes())
         for signature, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
-            start = 0
+            start = index = 0
             while (start := raw.find(signature, start)) != -1:
-                value = int.from_bytes(raw[start + flags:start + flags + 2], "little") & ~0x800
-                raw[start + flags:start + flags + 2] = value.to_bytes(2, "little")
+                if legacy_names is True or index in legacy_names:
+                    value = int.from_bytes(raw[start + flags:start + flags + 2], "little") & ~0x800
+                    raw[start + flags:start + flags + 2] = value.to_bytes(2, "little")
                 start += 4
+                index += 1
         path.write_bytes(bytes(raw))
 
 
@@ -102,6 +105,14 @@ class ReviewFixTests(TestCase):
             self.assertIn("OEBPS/Text/第一章.xhtml", names)
             self.assertEqual(archive.read(image), b"\x89PNG")
             self.assertIsNone(archive.testzip())
+
+    def test_epub_rejects_names_that_collide_once_read_as_utf8(self):
+        source = self.directory / "collision.epub"
+        image = "OEBPS/Images/图片.png"
+        with self.assertWarns(UserWarning):  # zipfile warns about the deliberate duplicate.
+            write_epub(source, files=[(image, b"\x89PNG"), (image, b"other")], legacy_names={5})
+        with self.assertRaisesRegex(ValueError, "повторяющиеся имена"):
+            read_book(source)
 
     def test_epub_ignores_missing_or_remote_items_outside_the_spine(self):
         source = self.directory / "extra.epub"
