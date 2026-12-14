@@ -40,11 +40,11 @@ class ModelSettingError(ValueError):
 
 
 def load_config(path: Path | None, provider: str | None) -> Settings:
-    return parse_config(path.read_text(encoding="utf-8") if path else "", provider)
+    return parse_config(path.read_text(encoding="utf-8-sig") if path else "", provider)
 
 
 def parse_config(content: str, provider: str | None = None) -> Settings:
-    data = tomllib.loads(content)
+    data = tomllib.loads(content.removeprefix("\ufeff"))
     if unknown := data.keys() - {"provider", "batch_chars", "timeout", "fandom", "style", "parallel", *STAGES}:
         raise ValueError(f"Неизвестные настройки: {', '.join(sorted(unknown))}")
 
