@@ -10,6 +10,7 @@ DIGITS = {
 }
 UNITS = {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000,
          "万": 10000, "亿": 100000000}
+TRAILING_PUNCTUATION = "。.!?"
 NUMBER = rf"[0-9{''.join(DIGITS)}{''.join(UNITS)}]+"
 DATE_TIME = re.compile(
     rf"(?:(?P<year>{NUMBER})年)?(?:(?P<month>{NUMBER})月)?(?:(?P<day>{NUMBER})[日号])?"
@@ -18,7 +19,7 @@ DATE_TIME = re.compile(
 )
 
 
-def _integer(text: str) -> int:
+def _integer(text: str, *, shorthand: bool = False) -> int:
     if not any(character in UNITS for character in text):
         return int("".join(DIGITS.get(character, character) for character in text))
     result = group = 0
@@ -37,19 +38,24 @@ def _integer(text: str) -> int:
             result += (group + (digit or 0) or 1) * unit
             group = 0
         digit = None
+    if (shorthand and digit is not None and len(text) > 1 and text[-1] in DIGITS and text[-1] not in "零〇"
+            and UNITS.get(text[-2], 0) >= 100):
+        # Spoken shorthand: 一百二 is 120 and 两万五 is 25 000.
+        digit *= UNITS[text[-2]] // 10
     return result + group + (digit or 0)
 
 
 def equivalent_numeric(source: str, translation: str) -> bool:
-    source = unicodedata.normalize("NFKC", source).strip().rstrip("。！!？?．")
-    target = unicodedata.normalize("NFKC", translation).strip()
+    # NFKC already turns full-width ！？． into ASCII and … into three dots.
+    source = unicodedata.normalize("NFKC", source).strip().rstrip(TRAILING_PUNCTUATION)
+    target = unicodedata.normalize("NFKC", translation).strip().rstrip(TRAILING_PUNCTUATION)
     if len(source) > 120 or len(target) > 120:
         return False
     if re.fullmatch(NUMBER, source):
         # Decimal commas and incorrectly grouped digits change the meaning in Russian.
         if re.fullmatch(r"[0-9]{1,3}(?: [0-9]{3})+", target):
             target = target.replace(" ", "")
-        return bool(target.isdecimal() and int(target) == _integer(source))
+        return bool(target.isdecimal() and int(target) == _integer(source, shorthand=True))
 
     match = DATE_TIME.fullmatch(source)
     if not match or not source:
@@ -72,6 +78,8 @@ def equivalent_numeric(source: str, translation: str) -> bool:
         if hour == 12 and parts["period"] in ("凌晨", "晚上"):
             hour = 0
         elif parts["period"] in ("下午", "傍晚", "晚上") and hour < 12:
+            hour += 12
+        elif parts["period"] == "中午" and hour < 6:
             hour += 12
         minute = 30 if parts["half"] else _integer(parts["minute"] or "0")
         time = [hour, minute]

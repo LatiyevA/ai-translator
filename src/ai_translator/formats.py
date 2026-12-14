@@ -24,6 +24,7 @@ from .numerals import _integer
 
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
 ANCHOR = re.compile(r"⟦A[0-9]{1,18}⟧")
+HTML_CHARSET = re.compile(r"(\bcharset\s*=\s*)[\"']?[^\s;\"']*[\"']?", re.IGNORECASE)
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
 XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
@@ -172,6 +173,12 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False) -> etree.
 
 
 def _serialize(tree: etree._ElementTree) -> bytes:
+    # The output is always UTF-8, so a declared legacy charset such as GB2312 would mislead HTML readers.
+    for meta in tree.iter("{*}meta"):
+        if meta.get("charset") is not None:
+            meta.set("charset", "utf-8")
+        if meta.get("http-equiv", "").strip().casefold() == "content-type" and meta.get("content") is not None:
+            meta.set("content", HTML_CHARSET.sub(r"\g<1>utf-8", meta.get("content")))
     return etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
 
 
@@ -382,6 +389,32 @@ class TxtDocument:
         return anchors
 
 
+def _private_use_share(text: str) -> float:
+    letters = sum(1 for char in text if not char.isspace())
+    private = sum(1 for char in text if "\ue000" <= char <= "\uf8ff")
+    return private / letters if letters else 0.0
+
+
+def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple[str, str]:
+    try:
+        content = data.decode("gb18030")
+    except UnicodeDecodeError:
+        raise ValueError(
+            f"Не удалось определить кодировку TXT: это не UTF-8 (байт {utf8_error.start}) и не GB18030. "
+            "Укажите её параметром --encoding."
+        ) from None
+    # Big5 bytes are mostly valid GB18030 too, but decode into private-use characters.
+    if _private_use_share(content) > 0.01:
+        try:
+            traditional = data.decode("cp950")
+        except UnicodeDecodeError:
+            pass
+        else:
+            if _private_use_share(traditional) < _private_use_share(content):
+                return "cp950", traditional
+    return "gb18030", content
+
+
 def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: bool = True) -> TxtDocument:
     if path.suffix.lower() != ".txt" or not path.is_file():
         raise ValueError("Для карты нужен обычный файл TXT.")
@@ -400,11 +433,10 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
             encoding = "utf-8-sig"
         try:
             content = data.decode(encoding)
-        except UnicodeDecodeError:
+        except UnicodeDecodeError as utf8_error:
             if encoding != "utf-8-sig":
                 raise
-            encoding = "gb18030"
-            content = data.decode(encoding)
+            encoding, content = _decode_legacy_chinese(data, utf8_error)
     return TxtDocument(content.splitlines(keepends=True), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None)
 
 
@@ -535,6 +567,12 @@ def _fb2(path: Path, *, with_chapters: bool) -> Book:
         index = len(sections)
         units = _xml_units([body], positions=positions, ends=ends, excluded=notes)
         sections.append(units)
+        if notes:
+            # Notes stay out of chapter spans but are still translated, in document order.
+            sections.append(_xml_units(
+                node for node in body.iter()
+                if node in notes and not any(ancestor in notes for ancestor in node.iterancestors())
+            ))
         subchapters = [
             Chapter(label, ((index, positions[node], ends[node]),))
             for node, label in headings.items() if 0 <= positions[node] < ends[node]
@@ -605,7 +643,27 @@ def _check_epub_directory(stream) -> None:
 
 def _checked_zip(stream) -> zipfile.ZipFile:
     _check_epub_directory(stream)
-    return zipfile.ZipFile(stream)
+    archive = zipfile.ZipFile(stream)
+    _recover_utf8_names(archive)
+    return archive
+
+
+def _recover_utf8_names(archive: zipfile.ZipFile) -> None:
+    # Many EPUB tools store UTF-8 names without the UTF-8 flag, which zipfile then decodes as CP437.
+    # Reading such names as UTF-8 keeps manifest links working and stops the writer from renaming them.
+    # zipfile checks local headers against orig_filename, so only the public name changes.
+    for info in archive.infolist():
+        if info.flag_bits & 0x800 or info.filename.isascii():
+            continue
+        try:
+            name = info.filename.encode("cp437").decode("utf-8")
+        except UnicodeError:
+            continue
+        if name in archive.NameToInfo:
+            continue
+        del archive.NameToInfo[info.filename]
+        info.filename = name
+        archive.NameToInfo[name] = info
 
 
 def _epub_toc_links(name: str, tree: etree._ElementTree, *, navigation: bool):
@@ -780,7 +838,16 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 media_type == "image/svg+xml" and identifier in spine_resources
             ):
                 continue
-            name = _href(package_name, item.get("href", ""))
+            if identifier not in spine_resources:
+                # A broken or remote auxiliary item should not stop the book: there is nothing to translate in it.
+                try:
+                    name = _href(package_name, item.get("href", ""))
+                except ValueError:
+                    continue
+                if name not in archive.NameToInfo:
+                    continue
+            else:
+                name = _href(package_name, item.get("href", ""))
             if name in documents:
                 continue
             tree = documents[name] = _xml(read_markup(name), xhtml=media_type == "application/xhtml+xml")
@@ -853,7 +920,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 with output.open("wb") as destination:
                     shutil.copyfileobj(stream, destination)
             else:
-                with zipfile.ZipFile(stream) as source, zipfile.ZipFile(output, "w") as target:
+                with _checked_zip(stream) as source, zipfile.ZipFile(output, "w") as target:
                     target.writestr("mimetype", b"application/epub+zip", compress_type=zipfile.ZIP_STORED)
                     for info in source.infolist():
                         name = info.filename

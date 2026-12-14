@@ -656,7 +656,7 @@ class ClaudeCode:
             try:
                 return _run_cli(
                     [*self.command, *args], provider="Claude Code", cwd=Path(directory).resolve(),
-                    input=prompt, env=self.env,
+                    input=prompt, env=self.env, stderr_errors="replace",
                     timeout=timeout, auth=args == ["auth", "status"],
                 )
             except subprocess.TimeoutExpired as exc:

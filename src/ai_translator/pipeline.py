@@ -300,9 +300,18 @@ def state_for_reading(path: Path) -> Path:
     return _unmigrated_state(path) or path
 
 
+def _sqlite_uri(path: Path) -> str:
+    uri = path.as_uri()
+    # Path.as_uri turns a Windows share \\server\share into file://server/share, and SQLite refuses any URI
+    # authority. An empty authority with the UNC path keeps network folders readable.
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        uri = "file:////" + uri.removeprefix("file://")
+    return uri
+
+
 def open_state_readonly(path: Path, *, timeout: float = 5):
     path = path.resolve()
-    uri = path.as_uri() + "?mode=ro"
+    uri = _sqlite_uri(path) + "?mode=ro"
     if path_too_long(path.with_name(path.name + "-journal")):
         # An oversized legacy cache cannot have a rollback journal. Windows SQLite
         # treats probing that filename as an I/O error, even when reading the cache.

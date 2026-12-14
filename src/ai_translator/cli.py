@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import threading
 import zipfile
+import zlib
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -495,7 +496,11 @@ def main(argv: list[str] | None = None) -> int:
     except AuthenticationError as exc:
         failure("authentication", str(exc))
         return 4
-    except (ValueError, OSError, LookupError, etree.XMLSyntaxError, sqlite3.Error, zipfile.BadZipFile) as exc:
+    except RecursionError:
+        failure("error", "Ошибка: входные данные содержат слишком глубокую вложенность.")
+        return 1
+    except (ValueError, OSError, LookupError, EOFError, etree.XMLSyntaxError, sqlite3.Error, zipfile.BadZipFile,
+            zlib.error) as exc:
         failure("error", f"Ошибка: {exc}")
         return 1
     return 0

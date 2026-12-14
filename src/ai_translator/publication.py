@@ -163,6 +163,35 @@ def _sync_prepared_file(path: Path) -> None:
         os.fsync(stream.fileno())
 
 
+def _process_umask() -> int:
+    # os.umask can only be read by setting it, so read it once while the module is imported.
+    mask = os.umask(0o022)
+    os.umask(mask)
+    return mask
+
+
+_UMASK = _process_umask() if os.name == "posix" else 0o022
+
+
+def _set_output_mode(temporary: Path, target: Path) -> None:
+    """Give a staged file the mode of the file it replaces, or the usual mode of a new file.
+
+    Temporary files start owner-only, and a published book should not stay that way.
+    """
+    if os.name != "posix":
+        return
+    try:
+        # Copy the permission bits only: a translated book should never become setuid or setgid.
+        mode = target.stat().st_mode & 0o777
+    except (FileNotFoundError, NotADirectoryError):
+        mode = 0o666 & ~_UMASK
+    try:
+        os.chmod(temporary, mode)
+    except OSError:
+        # Some file systems ignore or refuse modes; the private default is still safe.
+        pass
+
+
 def _snapshot(source: Path, destination: Path) -> None:
     if os.name == "posix":
         try:
@@ -412,6 +441,7 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
             os.close(fd)
             writer(temporary)
             _sync_prepared_file(temporary)
+            _set_output_mode(temporary, path)
             entry["identity"] = _identity(temporary)
             if entry["backup"]:
                 backup = Path(entry["backup"])
@@ -455,6 +485,7 @@ def write_outputs(outputs: list[tuple[Path, Callable[[Path], None]]], force: boo
         try:
             writer(temporary)
             _sync_prepared_file(temporary)
+            _set_output_mode(temporary, path)
             if path in replacements:
                 temporary.replace(path)
             else:
