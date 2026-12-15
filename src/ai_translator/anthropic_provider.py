@@ -62,6 +62,10 @@ def _usage(usage: Any) -> dict[str, int]:
     return totals
 
 
+# How long to wait for the reading thread after the stream was closed before leaving it behind.
+CLOSE_GRACE = 1.0
+
+
 class _Watchdog:
     """Close the stream at the overall deadline or when the run is cancelled.
 
@@ -71,14 +75,15 @@ class _Watchdog:
     def __init__(self, timeout: float):
         self.end = monotonic() + timeout
         self.reason: str | None = None
+        self.fired_at: float | None = None
         self._done = Event()
         self._thread: Thread | None = None
 
     def watch(self, stream: Any) -> None:
         def run():
             while not self._done.wait(max(0.0, min(0.05, self.end - monotonic()))):
-                if CANCELLED.is_set() or monotonic() >= self.end:
-                    self.reason = "cancelled" if CANCELLED.is_set() else "timeout"
+                if self.reason is not None or CANCELLED.is_set() or monotonic() >= self.end:
+                    self.fire("cancelled" if CANCELLED.is_set() else "timeout")
                     try:
                         stream.close()
                     except Exception:  # noqa: BLE001 - the reading thread reports the failure
@@ -87,6 +92,11 @@ class _Watchdog:
 
         self._thread = Thread(target=run, daemon=True)
         self._thread.start()
+
+    def fire(self, reason: str) -> None:
+        if self.reason is None:
+            self.reason = reason
+            self.fired_at = monotonic()
 
     def stop(self) -> None:
         self._done.set()
@@ -185,22 +195,48 @@ class AnthropicAPI:
 
     def _stream(self, model: Model, instructions: str, data: str, options: dict, extra: dict) -> Any:
         check_cancelled()
-        opened = False
         watchdog = _Watchdog(self.timeout)
+        outcome: dict[str, Any] = {"opened": False}
+        finished = Event()
+
+        def read() -> None:
+            try:
+                with self.client.beta.messages.stream(
+                    model=model.name,
+                    max_tokens=MAX_TOKENS,
+                    # The stage instructions repeat for every batch, so they are the cacheable prefix.
+                    system=[{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}],
+                    messages=[{"role": "user", "content": data}],
+                    output_config=options,
+                    **extra,
+                ) as stream:
+                    outcome["opened"] = True
+                    watchdog.watch(stream)
+                    outcome["message"] = stream.get_final_message()
+            except BaseException as exc:  # noqa: BLE001 - handed to the calling thread
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+        # The stream is read in its own thread. Closing it from the watchdog wakes a pending read on Linux,
+        # but not on macOS, where the read would wait for the SDK's read timeout; the caller does not wait for that.
+        reader = Thread(target=read, daemon=True)
+        reader.start()
         try:
-            with self.client.beta.messages.stream(
-                model=model.name,
-                max_tokens=MAX_TOKENS,
-                # The stage instructions repeat for every batch, so they are the cacheable prefix.
-                system=[{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}],
-                messages=[{"role": "user", "content": data}],
-                output_config=options,
-                **extra,
-            ) as stream:
-                opened = True
-                watchdog.watch(stream)
-                message = stream.get_final_message()
-        except Exception as exc:
+            while not finished.wait(0.05):
+                if CANCELLED.is_set() or monotonic() >= watchdog.end:
+                    watchdog.fire("cancelled" if CANCELLED.is_set() else "timeout")
+                if watchdog.fired_at is not None and monotonic() - watchdog.fired_at > CLOSE_GRACE:
+                    break
+        finally:
+            watchdog.stop()
+        if not finished.is_set():
+            if watchdog.reason == "cancelled":
+                raise ProviderCancelled
+            raise ProviderError(f"Claude API не ответил за {self.timeout} с.")
+        opened = outcome["opened"]
+        exc = outcome.get("error")
+        if exc is not None:
             if watchdog.reason == "cancelled":
                 raise ProviderCancelled from exc
             if watchdog.reason == "timeout":
@@ -209,9 +245,8 @@ class AnthropicAPI:
                 raise _Rejected(exc) from exc
             if isinstance(exc, (TypeError, self.sdk.AnthropicError)):
                 raise self._failure(exc, opened=opened) from exc
-            raise
-        finally:
-            watchdog.stop()
+            raise exc
+        message = outcome["message"]
         # A message that completed is kept even if the watchdog fired just after, so the paid answer is cached.
         if watchdog.reason is not None and getattr(message, "stop_reason", None) is None:
             if watchdog.reason == "cancelled":

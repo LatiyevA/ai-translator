@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -179,7 +179,7 @@ class ValidationTests(TestCase):
         with TemporaryDirectory() as directory, patch("ai_translator.pipeline.Codex", lambda timeout: backend):
             database = Path(directory) / "state.sqlite3"
             for _ in range(2):
-                with sqlite3.connect(database) as connection:
+                with closing(sqlite3.connect(database)) as connection, connection:
                     requests = Requests(connection, parse_config(""))
                     translate(requests, [[piece("雨。")]], {}, False, lambda *args: None)
         (first, first_payload), (second, second_payload) = backend.requests
@@ -598,6 +598,20 @@ class AnthropicFixTests(TestCase):
         self.addCleanup(CANCELLED.clear)
         started = time.monotonic()
         with self.assertRaises(ProviderCancelled):
+            AnthropicAPI(60).complete(Model("claude-opus-5-5", "low"), "I", "{}", self.SCHEMA)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_cancellation_does_not_wait_for_a_read_that_closing_cannot_wake(self):
+        # On macOS closing the stream from another thread leaves a pending read waiting for the read timeout.
+        from anthropic.lib.streaming import BetaMessageStream
+
+        events = stream_events([{"type": "text", "text": '{"result": "да"}'}])
+        self.serve(lambda body: (200, [sse(events[:3]), *([0.2, b": keep-alive\n\n"] * 100), sse(events[3:])]))
+        timer = threading.Timer(0.5, CANCELLED.set)
+        timer.start()
+        self.addCleanup(CANCELLED.clear)
+        started = time.monotonic()
+        with patch.object(BetaMessageStream, "close", lambda stream: None), self.assertRaises(ProviderCancelled):
             AnthropicAPI(60).complete(Model("claude-opus-5-5", "low"), "I", "{}", self.SCHEMA)
         self.assertLess(time.monotonic() - started, 5)
 
