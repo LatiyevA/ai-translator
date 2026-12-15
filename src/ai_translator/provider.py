@@ -14,7 +14,7 @@ from io import StringIO
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory, TemporaryFile
-from threading import BoundedSemaphore, Lock, Thread, Timer
+from threading import BoundedSemaphore, Event, Lock, Thread
 from time import monotonic
 from typing import Any
 from urllib.error import HTTPError
@@ -39,6 +39,33 @@ class InvalidStructuredOutput(ProviderError):
 
 class ProviderRefusal(ProviderError):
     pass
+
+
+class ProviderCancelled(KeyboardInterrupt):
+    """The run is being cancelled, so the request was stopped and its provider process killed."""
+
+
+# Set when a run is being cancelled. Worker threads never receive KeyboardInterrupt, so provider calls poll
+# this event and stop at once instead of running to their timeout.
+CANCELLED = Event()
+
+
+def check_cancelled() -> None:
+    if CANCELLED.is_set():
+        raise ProviderCancelled
+
+
+def cancellable_sleep(delay: float) -> None:
+    if CANCELLED.wait(delay):
+        raise ProviderCancelled
+
+
+_CREDENTIALS_IN_URL = re.compile(r"(?<=://)[^/@\s]+@")
+
+
+def redact_proxy_credentials(text: str) -> str:
+    """Hide the user and password of proxy addresses such as http://user:secret@proxy:8080."""
+    return _CREDENTIALS_IN_URL.sub("[скрыто]@", text)
 
 
 class TransientProviderError(ProviderError):
@@ -71,17 +98,19 @@ _DNS_SLOTS = BoundedSemaphore(2)
 
 
 class _ResponseDeadline:
-    def __init__(self, timeout: int):
+    def __init__(self, timeout: float):
         self.end = monotonic() + timeout
         self.socket = None
-        self.timer = None
+        self.timer: Thread | None = None
+        self.cancelled = False
+        self._done = Event()
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
+        self._done.set()
         if self.timer is not None:
-            self.timer.cancel()
             self.timer.join()
         if self.socket is not None:
             self.socket.close()
@@ -90,10 +119,21 @@ class _ResponseDeadline:
         return monotonic() >= self.end
 
     def remaining(self) -> float:
+        if CANCELLED.is_set():
+            self.cancelled = True
+            raise TimeoutError
         delay = self.end - monotonic()
         if delay <= 0:
             raise TimeoutError
         return delay
+
+    def _watch(self) -> None:
+        # Stop the read at the deadline, or as soon as the run is cancelled.
+        while not self._done.wait(max(0.0, min(0.05, self.end - monotonic()))):
+            if CANCELLED.is_set() or self.expired():
+                self.cancelled = CANCELLED.is_set()
+                self._interrupt_read()
+                return
 
     def _resolve(self, address):
         # System DNS cannot be cancelled portably. Bound the wait and the number of stranded lookups.
@@ -150,8 +190,7 @@ class _ResponseDeadline:
                 delay = self.remaining()
                 # A duplicate remains valid through proxy CONNECT, TLS wrapping and urllib header handling.
                 self.socket = socket.socket(fileno=socket.dup(peer.fileno()))
-                timer = Timer(delay, self._interrupt_read)
-                timer.daemon = True
+                timer = Thread(target=self._watch, daemon=True)
                 timer.start()
                 self.timer = timer
                 return peer
@@ -251,6 +290,7 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
     deadline = monotonic() + timeout
 
     def execute(command, options, *, status_fd: int | None = None):
+        check_cancelled()
         if monotonic() >= deadline:
             raise subprocess.TimeoutExpired(args, timeout)
         status_watch = None
@@ -287,6 +327,8 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
                         remaining = deadline - monotonic()
                         if remaining <= 0:
                             raise subprocess.TimeoutExpired(args, timeout)
+                        # The finally clause below kills the provider group.
+                        check_cancelled()
                         try:
                             name, result = completed.get(timeout=min(remaining, 0.05))
                         except Empty:
@@ -764,7 +806,7 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
                 code = error_details.get("code") if isinstance(error_details, dict) else None
             except (ValueError, OSError, HTTPException, RecursionError):
                 detail = code = None
-            detail = (detail if isinstance(detail, str) else "").replace(key, "[скрыто]")
+            detail = redact_proxy_credentials((detail if isinstance(detail, str) else "").replace(key, "[скрыто]"))
             message = f"OpenAI API HTTP {exc.code}. {detail[:500]}".rstrip()
             if exc.code in (401, 403):
                 raise AuthenticationError(message) from exc
@@ -773,12 +815,17 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
                 raise TransientProviderError(message, _retry_after(exc.headers)) from exc
             raise ProviderError(message) from exc
         except (OSError, HTTPException) as exc:
+            if deadline.cancelled:
+                raise ProviderCancelled from exc
             if deadline.expired() or isinstance(exc, TimeoutError):
                 raise ProviderError(f"OpenAI API не ответил за {timeout} с.") from exc
             if isinstance(exc, IncompleteRead):
                 raise ProviderError("Соединение с OpenAI API прервано до конца ответа.") from exc
-            detail = type(exc).__name__ if isinstance(exc, HTTPException) else str(exc).replace(key, "[скрыто]")
+            detail = (type(exc).__name__ if isinstance(exc, HTTPException)
+                      else redact_proxy_credentials(str(exc).replace(key, "[скрыто]")))
             raise ProviderError(f"OpenAI API недоступен. {detail[:500]}") from exc
+        if deadline.cancelled:
+            raise ProviderCancelled
         if deadline.expired():
             raise ProviderError(f"OpenAI API не ответил за {timeout} с.")
     if len(raw) > _MAX_API_RESPONSE:

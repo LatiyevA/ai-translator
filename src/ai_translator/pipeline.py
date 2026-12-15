@@ -4,13 +4,14 @@ import os
 import re
 import sqlite3
 import threading
-import time
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as futures_wait
 from contextlib import closing, contextmanager
+import dataclasses
 from dataclasses import dataclass
 from itertools import accumulate
 from pathlib import Path
@@ -19,10 +20,11 @@ from typing import Any, NotRequired, TypedDict
 
 from .config import Settings
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
-from .numerals import equivalent_numeric, looks_numeric
+from .numerals import looks_numeric, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
-    Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, TransientProviderError,
+    CANCELLED, Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, TransientProviderError,
+    cancellable_sleep, check_cancelled,
 )
 from .publication import exclusive_lock
 
@@ -115,6 +117,8 @@ STRING = {"type": "string"}
 # Pauses before resending a request the provider rejected without processing (rate limit, outage).
 RETRY_DELAYS = (5.0, 20.0, 60.0)
 MAX_RETRY_AFTER = 120.0
+# The reason of a rejected answer quotes the book, so it travels in the data, never in the system instructions.
+CORRECTION_NOTE = "\nПредыдущий ответ отклонён. Причина указана в поле rejected. Исправь ответ."
 
 
 class GlossaryEntry(TypedDict):
@@ -332,7 +336,8 @@ class Requests:
         self.db = connection
         self.on_retry = on_retry
         self.retry_delays = retry_delays
-        self.sleep = sleep or time.sleep
+        # The default pause ends at once when the run is cancelled.
+        self.sleep = sleep or cancellable_sleep
         self.settings = settings
         self.backend: Any = None
         self.calls = 0
@@ -423,6 +428,8 @@ class Requests:
         # Each pass spends one attempt. An invalid answer gets one correction request, and a request
         # the provider rejected without processing is resent after a pause up to len(retry_delays) times.
         while True:
+            # A cancelled run starts no new request; answers already received are kept.
+            check_cancelled()
             with self.lock:
                 if self.max_calls is not None and self.calls >= self.max_calls:
                     raise BudgetExceeded("Достигнут лимит --max-calls. Повторите команду для продолжения.")
@@ -442,10 +449,11 @@ class Requests:
                 self.calls += 1
                 self.total_calls += 1
             try:
-                task = instructions
+                task, request = instructions, data
                 if correction is not None:
-                    task += f"\nПредыдущий ответ отклонён: {correction} Исправь ответ."
-                response = self.backend.complete(model, task, data, schema)
+                    task += CORRECTION_NOTE
+                    request = _json({**payload, "rejected": correction})
+                response = self.backend.complete(model, task, request, schema)
                 value = validate(response)
             except TransientProviderError as exc:
                 with self.lock:
@@ -518,14 +526,27 @@ def _split(text: str, limit: int, glossary: tuple[str, ...] = (),
             default=limit,
         )
         protected = _protected_spans(text[offset:offset + 2 * limit + 24], limit, glossary, line_breaks, markup_markers)
-        for start, end in sorted(protected, reverse=True):
-            if 0 < start < cut < end:
-                cut = start
-            elif start == 0 and end > cut:
-                cut = end
+        cut = _safe_cut(cut, protected)
         yield text[offset:offset + cut]
         offset += cut
     yield text[offset:]
+
+
+def _safe_cut(cut: int, protected: list[tuple[int, int]]) -> int:
+    """Move a cut out of every protected span, even where terms overlap.
+
+    The cut moves back to the start of a span it falls inside. When only spans that open the piece contain it,
+    it moves forward past their end instead, and from then on only forward, so the search always ends.
+    """
+    forward = False
+    while containing := [(start, end) for start, end in protected if start < cut < end]:
+        starts = [start for start, _ in containing if start > 0]
+        if starts and not forward:
+            cut = min(starts)
+        else:
+            forward = True
+            cut = max(end for _, end in containing)
+    return cut
 
 
 def _protected_spans(text: str, limit: int, glossary: tuple[str, ...],
@@ -663,14 +684,16 @@ def _blocks(group: Group) -> list[dict]:
 
 
 def _relevant(glossary: Glossary, source: list[str]) -> Glossary:
-    return {key: value for key, value in glossary.items() if any(key in text for text in source)}
+    # Terms never contain NUL, so one search over the joined blocks cannot match across a block boundary.
+    joined = "\x00".join(source)
+    return {key: value for key, value in glossary.items() if key in joined}
 
 
 def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, str]:
     if not isinstance(response, dict) or not isinstance(response.get("entries"), list):
         raise InvalidAnswer("В ответе отсутствует список entries.")
     result: dict[str, str] = {}
-    strict = {term: entry for term, entry in known.items() if isinstance(entry, dict)}
+    required = _RequiredTerms({term: entry for term, entry in known.items() if isinstance(entry, dict)})
     for entry in response["entries"]:
         if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("zh", "ru")):
             raise InvalidAnswer("Все записи глоссария должны содержать строки zh и ru.")
@@ -678,7 +701,7 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
         if zh in known or not (zh and ru and HAN.search(zh) and not INVALID_TEXT.search(ru)
                 and any(zh in text for text in source)):
             continue
-        if _missing_required_term(zh, ru, strict) is not None:
+        if required.missing(zh, ru) is not None:
             continue
         letters = [char for char in ru if char.isalpha()]
         if letters and all(HAN.fullmatch(char) for char in letters):
@@ -688,19 +711,31 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
     return result
 
 
+class _RequiredTerms:
+    """Strict glossary terms, with their regular expressions compiled once per batch."""
+
+    def __init__(self, strict: dict[str, GlossaryEntry]):
+        self.strict = strict
+        terms = sorted(strict, key=lambda term: (-len(term), term))
+        self.pattern = re.compile("|".join(re.escape(term) for term in terms)) if terms else None
+        self.forms: dict[str, re.Pattern[str]] = {}
+
+    def occurrences(self, source: str) -> Counter[str]:
+        return Counter(match[0] for match in self.pattern.finditer(source)) if self.pattern else Counter()
+
+    def present(self, term: str, translation: str) -> bool:
+        if (pattern := self.forms.get(term)) is None:
+            entry = self.strict[term]
+            alternatives = "|".join(re.escape(_normalize_form(form)) for form in (entry["ru"], *entry["forms"]))
+            pattern = self.forms[term] = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)")
+        return bool(pattern.search(_normalize_form(translation)))
+
+    def missing(self, source: str, translation: str) -> str | None:
+        return next((term for term in self.occurrences(source) if not self.present(term, translation)), None)
+
+
 def _missing_required_term(source: str, translation: str, strict: dict[str, GlossaryEntry]) -> str | None:
-    if not strict:
-        return None
-    terms = sorted(strict, key=lambda term: (-len(term), term))
-    matches = re.finditer("|".join(re.escape(term) for term in terms), source)
-    normalized = _normalize_form(translation)
-    for term in dict.fromkeys(match[0] for match in matches):
-        entry = strict[term]
-        forms = [entry["ru"], *entry["forms"]]
-        pattern = "|".join(re.escape(_normalize_form(form)) for form in forms)
-        if not re.search(rf"(?<!\w)(?:{pattern})(?!\w)", normalized):
-            return term
-    return None
+    return _RequiredTerms(strict).missing(source, translation) if strict else None
 
 
 def _normalize_form(text: str) -> str:
@@ -709,12 +744,18 @@ def _normalize_form(text: str) -> str:
 
 def _translations(
     response: dict, group: list[Piece], glossary: dict[str, str] | None = None,
-    strict: dict[str, GlossaryEntry] | None = None,
+    strict: dict[str, GlossaryEntry] | None = None, notes: list[tuple[int, str]] | None = None,
 ) -> list[str]:
+    """Validate a batch translation. Accepted answers that could not be fully checked are added to ``notes``."""
     items = response.get("translations") if isinstance(response, dict) else None
     if not isinstance(items, list) or len(items) != len(group):
         raise InvalidAnswer("Число переводов должно совпадать с числом исходных блоков.")
     result = {}
+    required = _RequiredTerms(strict or {})
+    # A strict term must appear in every block that repeats it, and at least once among the blocks that hold
+    # it: a single mention may become a pronoun when the sentence makes the referent clear.
+    term_blocks: dict[str, list[str]] = {}
+    unchecked: list[tuple[int, str]] = []
     for entry in items:
         if not isinstance(entry, dict):
             raise InvalidAnswer("Каждая запись должна быть объектом с id и text.")
@@ -738,8 +779,10 @@ def _translations(
         raw = piece.unit.visible_text(text).strip()
         src = piece.unit.visible_text(original).strip()
         approved = glossary or {}
-        if strict and (term := _missing_required_term(src, raw, strict)) is not None:
-            raise InvalidAnswer(f"В блоке {identifier} пропущена форма {strict[term]['ru']!r} для {term!r}.")
+        for term, count in required.occurrences(src).items():
+            if count > 1 and not required.present(term, raw):
+                raise InvalidAnswer(f"В блоке {identifier} пропущена форма {required.strict[term]['ru']!r} для {term!r}.")
+            term_blocks.setdefault(term, []).append(raw)
         if src in approved and raw == approved[src]:
             result[identifier] = text.strip()
             continue
@@ -758,11 +801,19 @@ def _translations(
                 or retained >= 8 and retained * 2 >= len(han_source)
                 or any(fragment in han_source for fragment in LONG_HAN_RUN.findall(checked))):
             raise InvalidAnswer(f"Блок {identifier} остался на китайском.")
-        if han_source and equivalent_numeric(src, raw):
+        verdict = numeric_verdict(src, raw) if han_source else None
+        if verdict:
             result[identifier] = text.strip()
             continue
-        if han_source and looks_numeric(raw):
-            raise InvalidAnswer(f"Число, дата или время в блоке {identifier} не соответствуют оригиналу.")
+        if han_source and (looks_numeric(raw) or any(char.isdecimal() for char in raw)
+                           and not any(char.isalpha() for char in raw)):
+            if verdict is None and numeric_source(src):
+                # The original is a numeric form the checker cannot read, so the value is left to proofreading.
+                unchecked.append((identifier, "Число, дата или время не проверены автоматически. Сверьте с оригиналом."))
+                result[identifier] = text.strip()
+                continue
+            if verdict is False or looks_numeric(raw):
+                raise InvalidAnswer(f"Число, дата или время в блоке {identifier} не соответствуют оригиналу.")
         if han_source and not any(char.isalpha() for char in raw):
             raise InvalidAnswer(f"В блоке {identifier} нужны переведённые слова.")
         if (len(han_source) >= 12 and len(russian_letters) < 4
@@ -773,6 +824,12 @@ def _translations(
                 and sum(char.isalpha() for char in raw) < len(han_source) * 0.65):
             raise InvalidAnswer(f"Блок {identifier} слишком короткий. Проверь, что переведена вся сцена.")
         result[identifier] = text.strip()
+    for term, texts in term_blocks.items():
+        if not any(required.present(term, text) for text in texts):
+            raise InvalidAnswer(f"В пакете пропущена форма {required.strict[term]['ru']!r} для {term!r}. "
+                                "Употреби её хотя бы в одном блоке, где термин есть в оригинале.")
+    if notes is not None:
+        notes.extend(unchecked)
     return [result[index] for index in range(1, len(group) + 1)]
 
 
@@ -817,11 +874,11 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
     return glossary
 
 
-def _remember_context(tails: dict[int, str], group: Group, current: list[str]) -> None:
+def _remember_context(tails: dict[int, str], group: Group, current: list[str], limit: int = 700) -> None:
     for piece, text in zip(group, current):
         section = piece.context_section
         parts = tails.get(section, "") + "\n" + piece.unit.visible_text(text, show_line_breaks=False)
-        tails[section] = parts[-700:].strip()
+        tails[section] = parts[-limit:].strip() if limit else ""
 
 
 def _review_items(response: dict, expected: set[int], versions: tuple[str, ...]) -> dict[int, dict]:
@@ -890,6 +947,8 @@ class _GroupResult:
     choices: dict[int, str]
     checked: set[int]
     rejections: list[tuple[str, str]]
+    # (block id, stage, reason) for accepted text the validator could not fully check.
+    notes: list[tuple[int, str, str]] = dataclasses.field(default_factory=list)
 
 
 def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
@@ -926,13 +985,15 @@ def _translate_group(
     report("Перевод")
     section = group[0].context_section
     following = []
-    if position + 1 < len(groups):
-        remaining = 400
+    if position + 1 < len(groups) and requests.settings.following_chars:
+        remaining = requests.settings.following_chars
         for piece in groups[position + 1]:
             if piece.context_section != group[-1].context_section:
                 continue
-            following.append(piece.unit.visible_text(piece.text[:remaining], show_line_breaks=False))
-            remaining -= len(piece.text) + 1
+            # Cut the visible text, so a markup marker is never split.
+            text = piece.unit.visible_text(piece.text, show_line_breaks=False)
+            following.append(text[:remaining])
+            remaining -= len(text) + 1
             if remaining < 0:
                 break
     source = [piece.unit.visible_text(piece.text) for piece in group]
@@ -955,8 +1016,8 @@ def _translate_group(
         )
     if source_context:
         context_parts = []
-        remaining = 700
-        for prior in reversed(groups[:position]):
+        remaining = requests.settings.preceding_chars
+        for prior in reversed(groups[:position] if remaining else ()):
             for piece in reversed(prior):
                 if piece.context_section == section:
                     text = piece.unit.visible_text(piece.text, show_line_breaks=False)[-remaining:]
@@ -973,12 +1034,22 @@ def _translate_group(
         context["required_terms"] = strict
         instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
 
+    unchecked: dict[int, tuple[str, str]] = {}
+    stage_notes: list[tuple[int, str]] = []
+
     def validate(response: dict) -> list[str]:
-        return _translations(response, group, context["glossary"], strict)
+        stage_notes.clear()
+        return _translations(response, group, context["glossary"], strict, stage_notes)
+
+    def keep_notes(stage: str) -> None:
+        for key, reason in stage_notes:
+            unchecked.setdefault(key, (stage, reason))
+        stage_notes.clear()
 
     draft_text = requests.run("translate", TRANSLATE_PROMPT + instructions, context, TRANSLATION_SCHEMA, validate)
+    keep_notes("translate")
     note_rejection("translate")
-    _remember_context(draft_tails, group, draft_text)
+    _remember_context(draft_tails, group, draft_text, requests.settings.preceding_chars)
     result = draft_text
     edited_text = None
     choices = {}
@@ -990,6 +1061,7 @@ def _translate_group(
         edited_text = requests.run("edit", EDIT_PROMPT + instructions, {
             **context, "draft": draft, "preceding": preceding_edit,
         }, TRANSLATION_SCHEMA, validate)
+        keep_notes("edit")
         note_rejection("edit")
         result = edited_text
         if review_edits or repair_review:
@@ -1008,6 +1080,7 @@ def _translate_group(
                         "review", REPAIR_PROMPT + instructions, review_context, REPAIR_SCHEMA,
                         lambda response: _repair_choices(response, draft_text, edited_text, validate),
                     )
+                    keep_notes("review")
                 else:
                     restored = requests.run("review", REVIEW_PROMPT + instructions, review_context,
                                             REVIEW_SCHEMA, lambda response: _review_choices(response, changed))
@@ -1015,8 +1088,9 @@ def _translate_group(
                     result = [draft_text[key - 1] if key in restored else text
                               for key, text in enumerate(edited_text, 1)]
                 note_rejection("review")
-        _remember_context(edit_tails, group, result)
-    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections)
+        _remember_context(edit_tails, group, result, requests.settings.preceding_chars)
+    notes = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
+    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, notes)
 
 
 def translate(
@@ -1050,6 +1124,8 @@ def translate(
                                       f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
             proofreading.parts += len(group)
             proofreading.checked += len(record.checked)
+            for key, stage, reason in record.notes:
+                proofreading.decision(group[key - 1], stage, "unverified", reason)
             for key, piece in enumerate(group, 1):
                 choice = record.choices.get(key)
                 edited_changed = record.edited is not None and record.draft[key - 1] != record.edited[key - 1]
@@ -1114,20 +1190,41 @@ def translate(
                 stop.set()
                 raise
 
-    with ThreadPoolExecutor(max_workers=min(workers, len(lanes)), thread_name_prefix="chapter") as pool:
-        futures = [pool.submit(run_lane, lane) for lane in lanes]
-        try:
-            for future in futures:
-                future.exception()
-        finally:
-            # On Ctrl+C or a failure elsewhere, lanes finish their current request and stop.
-            stop.set()
+    pool = ThreadPoolExecutor(max_workers=min(workers, len(lanes)), thread_name_prefix="chapter")
+    futures = [pool.submit(run_lane, lane) for lane in lanes]
+    try:
+        for future in futures:
+            future.exception()
+    except BaseException:
+        # Ctrl+C and SIGTERM reach only this thread. Lanes stop starting requests and kill the provider
+        # processes still running; an answer that has already arrived is still saved to the cache.
+        CANCELLED.set()
+        raise
+    finally:
+        # After a failure elsewhere, lanes finish their current request and stop.
+        stop.set()
+        # The caller closes the shared cache, so wait for every lane to leave it, even on a repeated Ctrl+C.
+        _wait_for_lanes(pool, futures)
+        CANCELLED.clear()
     # Report the failure that comes first in the book, after every lane has stopped.
     for future in futures:
         if (failure := future.exception()) is not None:
             raise failure
     for position in positions:
         publish(position, results[position])
+
+
+def _wait_for_lanes(pool: ThreadPoolExecutor, futures: list[Future]) -> None:
+    pool.shutdown(wait=False, cancel_futures=True)
+    # Wait on the futures rather than Thread.join: before Python 3.13 an interrupted join can mark
+    # a running thread as finished (bpo-45274), and later joins then return at once.
+    while True:
+        try:
+            futures_wait(futures)
+            break
+        except KeyboardInterrupt:
+            CANCELLED.set()
+    # Every lane has left the cache now. The idle worker threads exit by themselves, so they are not joined.
 
 
 @contextmanager

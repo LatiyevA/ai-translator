@@ -219,7 +219,7 @@ class AnthropicProviderTests(TestCase):
                               encoding="utf-8")
             groups = list(batches(read_book(source, None, with_chapters=True), 2400, split_chapters=True))
             stdout, stderr = io.StringIO(), io.StringIO()
-            with redirect_stdout(stdout), redirect_stderr(stderr), patch("time.sleep") as sleep:
+            with redirect_stdout(stdout), redirect_stderr(stderr), patch("ai_translator.pipeline.cancellable_sleep") as sleep:
                 status = cli(["translate", str(source), "--provider", "anthropic-api", "--no-auto-glossary",
                               "--parallel", "3", "--json-events"])
             self.assertEqual(status, 0, stderr.getvalue() + stdout.getvalue())

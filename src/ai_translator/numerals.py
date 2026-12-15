@@ -1,4 +1,4 @@
-"""Recognize standalone Chinese integers and common numeric dates and times."""
+"""Recognize standalone Chinese numbers, list markers, ordinals, percentages, ranges, dates and times."""
 
 import re
 import unicodedata
@@ -12,11 +12,23 @@ UNITS = {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000,
          "万": 10000, "亿": 100000000}
 TRAILING_PUNCTUATION = "。.!?"
 NUMBER = rf"[0-9{''.join(DIGITS)}{''.join(UNITS)}]+"
+PERIODS = {"凌晨": "night", "半夜": "night", "夜里": "night", "早上": "", "早晨": "", "清晨": "", "上午": "",
+           "中午": "noon", "下午": "pm", "傍晚": "pm", "晚上": "evening"}
 DATE_TIME = re.compile(
     rf"(?:(?P<year>{NUMBER})年)?(?:(?P<month>{NUMBER})月)?(?:(?P<day>{NUMBER})[日号])?"
-    rf"(?:(?P<period>凌晨|早上|上午|中午|下午|傍晚|晚上)?(?P<hour>{NUMBER})[点时]"
-    rf"(?:(?P<minute>{NUMBER})分?|(?P<half>半))?(?:(?P<second>{NUMBER})秒)?)?"
+    rf"(?:(?P<period>{'|'.join(PERIODS)})?(?P<hour>{NUMBER})(?:点钟?|时)"
+    rf"(?:(?P<quarter>[一二三1-3])刻|(?P<minute>{NUMBER})分?|(?P<half>半))?(?:(?P<second>{NUMBER})秒)?)?"
 )
+# 第三章 · 第二回 · 第一: an ordinal stands alone as its number.
+ORDINAL = re.compile(rf"第(?P<number>{NUMBER})[章节回卷部集篇页课幕场条名次天个]?")
+# 一、 · （二） · (3) · 4. — list and heading markers.
+MARKER = re.compile(rf"(?:(?P<number>{NUMBER})[、:：]|[（(](?P<bracketed>{NUMBER})[）)]|(?P<plain>[0-9]+)[、)])")
+PERCENT = re.compile(rf"百分之(?P<whole>{NUMBER})(?:点(?P<fraction>[0-9{''.join(DIGITS)}]+))?")
+RANGE = re.compile(rf"(?P<first>{NUMBER})(?:到|至|~|-|—|–)(?P<last>{NUMBER})")
+ENUMERATION = re.compile(rf"{NUMBER}(?:[、,，和与及]{NUMBER})+")
+# Han characters a numeric block may contain. A block with other Han words needs words in translation.
+NUMERIC_HAN = set(DIGITS) | set(UNITS) | set("年月日号点时分秒半刻钟第章节回卷部集篇页课幕场条名次天个百之到至和与及") | {
+    character for period in PERIODS for character in period}
 
 
 def _integer(text: str, *, shorthand: bool = False) -> int:
@@ -45,21 +57,26 @@ def _integer(text: str, *, shorthand: bool = False) -> int:
     return result + group + (digit or 0)
 
 
-def equivalent_numeric(source: str, translation: str) -> bool:
-    # NFKC already turns full-width ！？． into ASCII and … into three dots.
-    source = unicodedata.normalize("NFKC", source).strip().rstrip(TRAILING_PUNCTUATION)
-    target = unicodedata.normalize("NFKC", translation).strip().rstrip(TRAILING_PUNCTUATION)
-    if len(source) > 120 or len(target) > 120:
-        return False
-    if re.fullmatch(NUMBER, source):
-        # Decimal commas and incorrectly grouped digits change the meaning in Russian.
-        if re.fullmatch(r"[0-9]{1,3}(?: [0-9]{3})+", target):
-            target = target.replace(" ", "")
-        return bool(target.isdecimal() and int(target) == _integer(source, shorthand=True))
+def _normalize(text: str) -> str:
+    # NFKC already turns full-width ！？． into ASCII, … into three dots and a no-break space into a space.
+    return unicodedata.normalize("NFKC", text).strip().rstrip(TRAILING_PUNCTUATION).strip()
 
+
+def _plain_number(target: str) -> int | None:
+    # Decimal commas and incorrectly grouped digits change the meaning in Russian.
+    if re.fullmatch(r"[0-9]{1,3}(?: [0-9]{3})+", target):
+        target = target.replace(" ", "")
+    return int(target) if target.isdecimal() else None
+
+
+def _numbers(target: str) -> list[int]:
+    return [int(value) for value in re.findall(r"[0-9]+", target)]
+
+
+def _date_time(source: str, target: str) -> bool | None:
     match = DATE_TIME.fullmatch(source)
     if not match or not source:
-        return False
+        return None
     parts = match.groupdict()
     date_patterns = {
         ("year", "month", "day"): (("day.month.year", r"\."), ("year-month-day", "-")),
@@ -72,36 +89,99 @@ def equivalent_numeric(source: str, translation: str) -> bool:
     }
     fields = tuple(key for key in ("year", "month", "day") if parts[key])
     date_formats = date_patterns.get(fields, ())
-    time = []
+    times: list[list[int]] = [[]]
     if parts["hour"]:
         hour = _integer(parts["hour"])
-        if hour == 12 and parts["period"] in ("凌晨", "晚上"):
+        period = PERIODS.get(parts["period"] or "", "")
+        if hour == 12 and period in ("night", "evening"):
             hour = 0
-        elif parts["period"] in ("下午", "傍晚", "晚上") and hour < 12:
+        elif period in ("pm", "evening") and hour < 12:
             hour += 12
-        elif parts["period"] == "中午" and hour < 6:
+        elif period == "noon" and hour < 6:
             hour += 12
-        minute = 30 if parts["half"] else _integer(parts["minute"] or "0")
+        if parts["quarter"]:
+            minute = 15 * int(DIGITS.get(parts["quarter"], parts["quarter"]))
+        else:
+            minute = 30 if parts["half"] else _integer(parts["minute"] or "0")
         time = [hour, minute]
         if parts["second"]:
             time.append(_integer(parts["second"]))
+        times = [time]
     for date_format, separator in date_formats:
         ordering = re.findall(r"[a-z]+", date_format)
         date = [_integer(parts[key]) for key in ordering]
         date_pattern = separator.join(r"[0-9]{1,4}" if key == "year" else r"[0-9]{1,2}" for key in ordering)
-        if len(time) == 3:
-            time_pattern = r"[0-9]{1,2}:[0-9]{2}:[0-9]{2}"
-        elif time:
-            time_pattern = r"[0-9]{1,2}(?::[0-9]{2})?" if time[1] == 0 else r"[0-9]{1,2}:[0-9]{2}"
-        else:
-            time_pattern = ""
-        pattern = date_pattern + (r"(?:,? +|T)" if date and time else "") + time_pattern
-        if not pattern or not re.fullmatch(pattern, target):
-            continue
-        numbers = [int(value) for value in re.findall(r"[0-9]+", target)]
-        if numbers == date + time or (len(time) == 2 and time[1] == 0 and numbers == date + time[:1]):
-            return True
+        for time in times:
+            if len(time) == 3:
+                time_pattern = r"[0-9]{1,2}:[0-9]{2}:[0-9]{2}"
+            elif time:
+                time_pattern = r"[0-9]{1,2}(?::[0-9]{2})?" if time[1] == 0 else r"[0-9]{1,2}:[0-9]{2}"
+            else:
+                time_pattern = ""
+            pattern = date_pattern + (r"(?:,? +|T)" if date and time else "") + time_pattern
+            if not pattern or not re.fullmatch(pattern, target):
+                continue
+            numbers = _numbers(target)
+            if numbers == date + time or (len(time) == 2 and time[1] == 0 and numbers == date + time[:1]):
+                return True
     return False
+
+
+def _compare(source: str, target: str) -> bool | None:
+    """True or False when the source is a recognized numeric form, None when it is not."""
+    if re.fullmatch(NUMBER, source):
+        value = _plain_number(target)
+        if value is not None and value == _integer(source, shorthand=True):
+            return True
+        if len(source) > 1 and all(character in DIGITS or character.isdecimal() for character in source):
+            # 一二三 read out digit by digit may be rendered as a list: 1, 2, 3.
+            digits = [int(DIGITS.get(character, character)) for character in source]
+            return bool(re.fullmatch(r"[0-9]+(?:(?:, ?| |-)[0-9]+)+", target)) and _numbers(target) == digits
+        return False
+    if match := ORDINAL.fullmatch(source):
+        return _plain_number(target.rstrip(".")) == _integer(match["number"], shorthand=True)
+    if match := MARKER.fullmatch(source):
+        number = match["number"] or match["bracketed"] or match["plain"]
+        found = re.fullmatch(r"\(?([0-9]+)[.)]?", target)
+        return found is not None and int(found[1]) == _integer(number, shorthand=True)
+    if match := PERCENT.fullmatch(source):
+        found = re.fullmatch(r"([0-9]+)(?:[.,]([0-9]+))? ?%", target)
+        if not found:
+            return False
+        fraction = "".join(DIGITS.get(character, character) for character in match["fraction"] or "")
+        return int(found[1]) == _integer(match["whole"], shorthand=True) and (found[2] or "") == fraction
+    if match := RANGE.fullmatch(source):
+        found = re.fullmatch(r"([0-9]+) ?(?:-|–|—|\.\.\.|…) ?([0-9]+)", target)
+        expected = [_integer(match["first"], shorthand=True), _integer(match["last"], shorthand=True)]
+        return found is not None and [int(found[1]), int(found[2])] == expected
+    if ENUMERATION.fullmatch(source):
+        expected = [_integer(item, shorthand=True) for item in re.findall(NUMBER, source)]
+        return bool(re.fullmatch(r"[0-9]+(?:(?:, ?|; ?| )[0-9]+)+", target)) and _numbers(target) == expected
+    return _date_time(source, target)
+
+
+def numeric_verdict(source: str, translation: str) -> bool | None:
+    """Whether a standalone numeric block keeps its number.
+
+    True: the translation states the same value. False: the original is a recognized form and the translation
+    differs from it. None: the original is not a form this module can read, so the value cannot be checked.
+    """
+    source, target = _normalize(source), _normalize(translation)
+    if not source or len(source) > 120 or len(target) > 120:
+        return None
+    return _compare(source, target)
+
+
+def equivalent_numeric(source: str, translation: str) -> bool:
+    return numeric_verdict(source, translation) is True
+
+
+def numeric_source(text: str) -> bool:
+    """The original holds only numerals and numeric markers, with no Han words that need translation."""
+    normalized = unicodedata.normalize("NFKC", text)
+    han = [character for character in normalized if unicodedata.category(character) == "Lo"]
+    return (any(character in DIGITS or character in UNITS or character.isdecimal() for character in normalized)
+            and all(character in NUMERIC_HAN for character in han))
 
 
 def looks_numeric(text: str) -> bool:

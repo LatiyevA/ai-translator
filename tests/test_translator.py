@@ -265,7 +265,8 @@ class TranslatorTests(TestCase):
         for extra in (("--batches", 1), ("--start-batch", 1), ("--list-chapters",),
                       ("--chapter-revision", revision), ("--for", "translate")):
             with self.subTest(extra=extra):
-                _, error = self.invoke(*base_args, *extra, expected=1)
+                # Options that cannot be combined exit like a command syntax error.
+                _, error = self.invoke(*base_args, *extra, expected=2)
                 self.assertIn("--chapter", error)
         with self.assertRaises(SystemExit) as error, redirect_stderr(io.StringIO()) as stderr:
             cli(list(map(str, (*base_args, "--chapter", 1))))
@@ -858,9 +859,9 @@ class TranslatorTests(TestCase):
         reference = catalog["chapters"][2]["reference"]
         listing, _ = self.invoke("inspect", self.source, "--list-chapters")
         self.assertIn(f"{reference} · 第二章：谁来了？", listing)
-        for extra in (("--chapter", "4"), ("--chapter", "2", "--batches", "1"),
-                      ("--chapter", "2", "--start-batch", "1")):
-            self.invoke("sample", self.source, *extra, expected=1)
+        for extra, code in ((("--chapter", "4"), 1), (("--chapter", "2", "--batches", "1"), 2),
+                            (("--chapter", "2", "--start-batch", "1"), 2)):
+            self.invoke("sample", self.source, *extra, expected=code)
         self.source.write_text("第一章 新章\n哈利来了。\n" + self.source.read_text(encoding="utf-8"), encoding="utf-8")
         _, log = self.invoke("sample", self.source, "--chapter", "2", "--chapter-revision", catalog["revision"],
                              expected=1)
@@ -1431,7 +1432,7 @@ raise SystemExit(main(sys.argv[1:]))
     def test_sample_versions_distinguish_unchanged_edit_from_reviewer_choice(self):
         self.source.write_text("哈利来了。", encoding="utf-8")
         options = ("sample", self.source, "--no-auto-glossary", "--json-events", "--sample-pairs")
-        output, _ = self.invoke(*options, "--sample-versions", expected=1)
+        output, _ = self.invoke(*options, "--sample-versions", expected=2)
         self.assertIn("--sample-versions применяется", output)
         self.assertEqual(FakeCodex.calls, [])
 
@@ -1846,7 +1847,7 @@ raise SystemExit(main(sys.argv[1:]))
 
         def complete(backend, model, instructions, data, schema):
             response = valid_response(backend, model, instructions, data, schema)
-            attempts.append(instructions)
+            attempts.append(json.loads(data))
             if len(attempts) == 1:
                 for item in response["translations"]:
                     item["text"] = ANCHOR.sub("", item["text"])
@@ -1855,7 +1856,8 @@ raise SystemExit(main(sys.argv[1:]))
         with patch.object(FakeCodex, "complete", complete):
             self.invoke("translate", source, "--no-auto-glossary")
         self.assertEqual(len(attempts), 2)
-        self.assertIn("Нарушены метки разметки", attempts[-1])
+        # The reason travels in the request data, not in the system instructions.
+        self.assertIn("Нарушены метки разметки", attempts[-1]["rejected"])
 
     def test_openai_api_uses_its_optional_key_and_schema(self):
         settings = load_config(None, "openai-api")
@@ -2071,7 +2073,9 @@ raise SystemExit(main(sys.argv[1:]))
         self.assertEqual(explicit.read_bytes(), output.read_bytes())
         self.assertIn("Ответов из кеша: 1", log)
         self.assertEqual(len(FakeCodex.calls), 1)
-        self.assertTrue((self.directory / PUBLICATION_DIRECTORY / explicit.name / "publish.lock").is_file())
+        # The long sidecar folder was used for the lock, and the lock file is removed after publication.
+        self.assertTrue((self.directory / PUBLICATION_DIRECTORY / explicit.name).is_dir())
+        self.assertFalse((self.directory / PUBLICATION_DIRECTORY / explicit.name / "publish.lock").exists())
 
     def test_long_legacy_cache_migrates_sqlite_answers_and_budget_without_new_requests(self):
         source = self.directory / ("雨" * (225 if os.name == "nt" else 74) + ".txt")
@@ -2429,9 +2433,9 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
                       ("--for", "glossary", "--batches", "1"),
                       ("--list-chapters", "--for", "sample", "--start-batch", "2")):
             with self.subTest(flags=flags):
-                output, _ = self.invoke("inspect", self.source, "--json-events", *flags, expected=1)
+                output, _ = self.invoke("inspect", self.source, "--json-events", *flags, expected=2)
                 event = json.loads(output)
-                self.assertEqual(event["event"], "error")
+                self.assertEqual(event["event"], "usage_error")
                 self.assertIn("--for sample", event["message"])
         self.assertFalse(default_state_path(self.source).exists())
         for mode, flags, expected in (
@@ -2651,7 +2655,7 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "parallel"):
                 parse_config(f"parallel = {value}\n")
         self.source.write_text("哈利来了。", encoding="utf-8")
-        _, log = self.invoke("translate", self.source, "--parallel", "0", expected=1)
+        _, log = self.invoke("translate", self.source, "--parallel", "0", expected=2)
         self.assertIn("--parallel", log)
         self.assertFalse(FakeCodex.calls)
 
@@ -2666,7 +2670,7 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
                 raise failures.pop(0)
             return saved(provider, model, instructions, data, schema)
 
-        with patch.object(FakeCodex, "complete", complete), patch("time.sleep") as sleep:
+        with patch.object(FakeCodex, "complete", complete), patch("ai_translator.pipeline.cancellable_sleep") as sleep:
             output, _ = self.invoke("translate", self.source, "--no-auto-glossary", "--json-events")
         # Retry-After lengthens the first pause; the second uses the default schedule.
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [30.0, 20.0])
@@ -2683,7 +2687,7 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
         self.source.write_text("哈利来了。", encoding="utf-8")
         cache = self.directory / ".Book.txt.ai-translator.sqlite3"
         busy = TransientProviderError("OpenAI API HTTP 503.")
-        with patch.object(FakeCodex, "complete", side_effect=busy) as complete, patch("time.sleep") as sleep:
+        with patch.object(FakeCodex, "complete", side_effect=busy) as complete, patch("ai_translator.pipeline.cancellable_sleep") as sleep:
             _, log = self.invoke("translate", self.source, "--no-auto-glossary", "--max-calls", "2", expected=1)
             # The budget is checked before pausing, so no wait precedes a refused attempt.
             self.assertEqual(complete.call_count, 2)

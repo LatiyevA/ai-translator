@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from threading import Event, Thread
+from time import monotonic
 from typing import Any
 
 from .config import Model
 from .provider import (
-    AuthenticationError, InvalidStructuredOutput, ProviderError, ProviderRefusal, TransientProviderError, Usage,
-    _decode,
+    CANCELLED, AuthenticationError, InvalidStructuredOutput, ProviderCancelled, ProviderError, ProviderRefusal,
+    TransientProviderError, Usage, _decode, check_cancelled, redact_proxy_credentials,
 )
 
 # Streaming keeps long translations clear of HTTP timeouts, so the output cap can be generous.
@@ -15,6 +17,10 @@ MAX_TOKENS = 64000
 # A declined request is re-run server-side on the fallback model Anthropic picks for the refusal category.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 SIGN_IN = "Войдите командой ant auth login или задайте ANTHROPIC_API_KEY для провайдера anthropic-api."
+# Optional request features that some models reject with HTTP 400. Such a rejection happens before the
+# request is processed, so the request is resent once without the feature, and the model is remembered.
+_EFFORT = "effort"
+_FALLBACKS = "fallbacks"
 
 
 def _sdk():
@@ -36,77 +42,231 @@ def _retry_after(headers: Any) -> float | None:
     return value if 0 <= value < float("inf") else None
 
 
+def _detail(exc: Exception) -> str:
+    return redact_proxy_credentials(str(getattr(exc, "message", "") or exc))[:300]
+
+
+def _usage(usage: Any) -> dict[str, int]:
+    """Billed tokens of every attempt. With a server-side fallback, top-level usage covers only the last one."""
+    attempts = [entry for entry in (getattr(usage, "iterations", None) or [])
+                if getattr(entry, "type", None) in ("message", "fallback_message")]
+    if not any(getattr(entry, "type", None) == "fallback_message" for entry in attempts):
+        attempts = [usage]
+    totals = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+    for entry in attempts:
+        cached = getattr(entry, "cache_read_input_tokens", None) or 0
+        totals["input_tokens"] += (getattr(entry, "input_tokens", None) or 0) + cached + (
+            getattr(entry, "cache_creation_input_tokens", None) or 0)
+        totals["cached_input_tokens"] += cached
+        totals["output_tokens"] += getattr(entry, "output_tokens", None) or 0
+    return totals
+
+
+# How long to wait for the reading thread after the stream was closed before leaving it behind.
+CLOSE_GRACE = 1.0
+
+
+class _Watchdog:
+    """Close the stream at the overall deadline or when the run is cancelled.
+
+    The SDK timeout bounds each network read, not the whole request, so a slow stream could run indefinitely.
+    """
+
+    def __init__(self, timeout: float):
+        self.end = monotonic() + timeout
+        self.reason: str | None = None
+        self.fired_at: float | None = None
+        self._done = Event()
+        self._thread: Thread | None = None
+
+    def watch(self, stream: Any) -> None:
+        def run():
+            while not self._done.wait(max(0.0, min(0.05, self.end - monotonic()))):
+                if self.reason is not None or CANCELLED.is_set() or monotonic() >= self.end:
+                    self.fire("cancelled" if CANCELLED.is_set() else "timeout")
+                    try:
+                        stream.close()
+                    except Exception:  # noqa: BLE001 - the reading thread reports the failure
+                        pass
+                    return
+
+        self._thread = Thread(target=run, daemon=True)
+        self._thread.start()
+
+    def fire(self, reason: str) -> None:
+        if self.reason is None:
+            self.reason = reason
+            self.fired_at = monotonic()
+
+    def stop(self) -> None:
+        self._done.set()
+        if self._thread is not None:
+            self._thread.join()
+
+
+class _Rejected(Exception):
+    """HTTP 400 before the stream opened, which may name an optional feature the model does not accept."""
+
+    def __init__(self, error: Exception):
+        super().__init__(str(error))
+        self.error = error
+
+
 class AnthropicAPI:
     def __init__(self, timeout: int):
         self.timeout = timeout
         self.usage = Usage()
         self.sdk = _sdk()
+        self.unsupported: dict[str, set[str]] = {}
         # The pipeline owns retries so every attempt is counted against the request budget, and a timed-out
         # request that may already be billed is never resent automatically.
-        self.client = self.sdk.Anthropic(timeout=float(timeout), max_retries=0)
+        try:
+            self.client = self.sdk.Anthropic(timeout=float(timeout), max_retries=0)
+        except (TypeError, self.sdk.AnthropicError) as exc:
+            # Missing or broken credentials of an ant auth profile or workload identity fail here.
+            raise self._failure(exc, opened=False) from exc
 
     def _failure(self, exc: Exception, *, opened: bool) -> ProviderError:
         sdk = self.sdk
         if isinstance(exc, TypeError) and "authentication" in str(exc).casefold():
             return AuthenticationError(SIGN_IN)
+        credentials_error = getattr(sdk, "CredentialsError", None)
+        if credentials_error is not None and isinstance(exc, credentials_error):
+            return AuthenticationError(f"Не удалось загрузить учётные данные Claude API. {_detail(exc)} {SIGN_IN}")
         if isinstance(exc, (sdk.AuthenticationError, sdk.PermissionDeniedError)):
             return AuthenticationError(f"Claude API отклонил вход: HTTP {exc.status_code}. {SIGN_IN}")
         if isinstance(exc, sdk.NotFoundError):
             return ProviderError("Claude API не нашёл модель. Проверьте имя модели в профиле.")
         if isinstance(exc, (sdk.RateLimitError, sdk.InternalServerError)):
-            message = f"Claude API HTTP {exc.status_code}. {exc.message[:300]}".rstrip()
+            message = f"Claude API HTTP {exc.status_code}. {_detail(exc)}".rstrip()
             # Only a rejection before the stream opened means the request was not processed.
             if not opened:
                 return TransientProviderError(message, _retry_after(exc.response.headers))
             return ProviderError(message)
         if isinstance(exc, sdk.APIStatusError):
-            return ProviderError(f"Claude API HTTP {exc.status_code}. {exc.message[:300]}".rstrip())
+            return ProviderError(f"Claude API HTTP {exc.status_code}. {_detail(exc)}".rstrip())
         if isinstance(exc, sdk.APITimeoutError):
             return ProviderError(f"Claude API не ответил за {self.timeout} с.")
         if isinstance(exc, sdk.APIConnectionError):
             return ProviderError("Claude API недоступен. Проверьте подключение к сети.")
+        if isinstance(exc, sdk.AnthropicError):
+            return ProviderError(f"Claude API вернул ошибку: {type(exc).__name__}. {_detail(exc)}".rstrip())
         return ProviderError(f"Claude API вернул ошибку: {type(exc).__name__}.")
 
     def check(self) -> None:
         # Listing models confirms the credential without sending book text or spending tokens.
         try:
             self.client.models.list(limit=1)
-        except (TypeError, self.sdk.APIError) as exc:
+        except (TypeError, self.sdk.AnthropicError) as exc:
             raise self._failure(exc, opened=False) from exc
 
-    def complete(self, model: Model, instructions: str, data: str, schema: dict) -> dict:
-        options: dict[str, Any] = {"format": {"type": "json_schema", "schema": schema}}
-        if model.reasoning:
-            options["effort"] = model.reasoning
-        opened = False
-        try:
-            with self.client.beta.messages.stream(
-                model=model.name,
-                max_tokens=MAX_TOKENS,
-                # The stage instructions repeat for every batch, so they are the cacheable prefix.
-                system=[{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}],
-                messages=[{"role": "user", "content": data}],
-                output_config=options,
-                betas=[FALLBACK_BETA],
-                fallbacks="default",
-            ) as stream:
-                opened = True
-                message = stream.get_final_message()
-        except (TypeError, self.sdk.APIError) as exc:
-            raise self._failure(exc, opened=opened) from exc
+    def _rejected_feature(self, exc: Exception, sent: set[str]) -> str | None:
+        """The optional feature a 400 response names, if the request sent it."""
+        if not isinstance(exc, self.sdk.BadRequestError):
+            return None
+        detail = str(getattr(exc, "message", "") or exc).casefold()
+        for feature, words in ((_EFFORT, ("effort",)), (_FALLBACKS, ("fallback", FALLBACK_BETA))):
+            if feature in sent and any(word in detail for word in words):
+                return feature
+        return None
 
-        usage = message.usage
-        cached = usage.cache_read_input_tokens or 0
-        self.usage.add({
-            "input_tokens": usage.input_tokens + cached + (usage.cache_creation_input_tokens or 0),
-            "cached_input_tokens": cached,
-            "output_tokens": usage.output_tokens,
-        })
+    def complete(self, model: Model, instructions: str, data: str, schema: dict) -> dict:
+        while True:
+            unsupported = self.unsupported.setdefault(model.name, set())
+            features = set()
+            options: dict[str, Any] = {"format": {"type": "json_schema", "schema": schema}}
+            if model.reasoning and _EFFORT not in unsupported:
+                options["effort"] = model.reasoning
+                features.add(_EFFORT)
+            extra: dict[str, Any] = {}
+            if _FALLBACKS not in unsupported:
+                extra = {"betas": [FALLBACK_BETA], "fallbacks": "default"}
+                features.add(_FALLBACKS)
+            try:
+                message = self._stream(model, instructions, data, options, extra)
+            except _Rejected as rejected:
+                feature = self._rejected_feature(rejected.error, features)
+                if feature is None:
+                    raise self._failure(rejected.error, opened=False) from rejected.error
+                # The model does not accept this parameter. The 400 came before any processing, so it is unbilled.
+                unsupported.add(feature)
+                continue
+            return self._result(message)
+
+    def _stream(self, model: Model, instructions: str, data: str, options: dict, extra: dict) -> Any:
+        check_cancelled()
+        watchdog = _Watchdog(self.timeout)
+        outcome: dict[str, Any] = {"opened": False}
+        finished = Event()
+
+        def read() -> None:
+            try:
+                with self.client.beta.messages.stream(
+                    model=model.name,
+                    max_tokens=MAX_TOKENS,
+                    # The stage instructions repeat for every batch, so they are the cacheable prefix.
+                    system=[{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}],
+                    messages=[{"role": "user", "content": data}],
+                    output_config=options,
+                    **extra,
+                ) as stream:
+                    outcome["opened"] = True
+                    watchdog.watch(stream)
+                    outcome["message"] = stream.get_final_message()
+            except BaseException as exc:  # noqa: BLE001 - handed to the calling thread
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+        # The stream is read in its own thread. Closing it from the watchdog wakes a pending read on Linux,
+        # but not on macOS, where the read would wait for the SDK's read timeout; the caller does not wait for that.
+        reader = Thread(target=read, daemon=True)
+        reader.start()
+        try:
+            while not finished.wait(0.05):
+                if CANCELLED.is_set() or monotonic() >= watchdog.end:
+                    watchdog.fire("cancelled" if CANCELLED.is_set() else "timeout")
+                if watchdog.fired_at is not None and monotonic() - watchdog.fired_at > CLOSE_GRACE:
+                    break
+        finally:
+            watchdog.stop()
+        if not finished.is_set():
+            if watchdog.reason == "cancelled":
+                raise ProviderCancelled
+            raise ProviderError(f"Claude API не ответил за {self.timeout} с.")
+        opened = outcome["opened"]
+        exc = outcome.get("error")
+        if exc is not None:
+            if watchdog.reason == "cancelled":
+                raise ProviderCancelled from exc
+            if watchdog.reason == "timeout":
+                raise ProviderError(f"Claude API не ответил за {self.timeout} с.") from exc
+            if not opened and isinstance(exc, self.sdk.BadRequestError):
+                raise _Rejected(exc) from exc
+            if isinstance(exc, (TypeError, self.sdk.AnthropicError)):
+                raise self._failure(exc, opened=opened) from exc
+            raise exc
+        message = outcome["message"]
+        # A message that completed is kept even if the watchdog fired just after, so the paid answer is cached.
+        if watchdog.reason is not None and getattr(message, "stop_reason", None) is None:
+            if watchdog.reason == "cancelled":
+                raise ProviderCancelled
+            raise ProviderError(f"Claude API не ответил за {self.timeout} с.")
+        return message
+
+    def _result(self, message: Any) -> dict:
+        self.usage.add(_usage(message.usage))
         if message.stop_reason == "refusal":
             raise ProviderRefusal("Claude API отклонил запрос.")
         if message.stop_reason == "max_tokens":
             raise ProviderError("Ответ Claude API обрезан по лимиту длины.")
-        text = "".join(block.text for block in message.content if block.type == "text")
+        content = list(message.content)
+        # After a mid-stream refusal the partial output stays before the fallback block; only the text the
+        # fallback model wrote after the last boundary is the answer.
+        boundaries = [index for index, block in enumerate(content) if block.type == "fallback"]
+        if boundaries:
+            content = content[boundaries[-1] + 1:]
+        text = "".join(block.text for block in content if block.type == "text")
         if not text:
             raise InvalidStructuredOutput("Claude API не вернул текст ответа.")
         return _decode(text)

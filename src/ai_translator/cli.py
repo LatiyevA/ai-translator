@@ -1,19 +1,25 @@
 import argparse
 import json
+import os
 import re
+import signal
 import sqlite3
+import stat
 import sys
 import threading
+import traceback
 import zipfile
 import zlib
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryFile
+from typing import NoReturn
 
 from lxml import etree
 
 from dataclasses import replace
 
+from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .console import configure_output
 from .formats import chapter_revision, chapter_selection, read_book, read_chapters
@@ -24,6 +30,37 @@ from .pipeline import (
 )
 from .provider import AuthenticationError, ProviderError
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
+
+
+# Parallel chapters report progress and retries from worker threads, and main() reports the outcome: one lock
+# keeps every line whole.
+_OUTPUT_LOCK = threading.RLock()
+
+
+class UsageError(ValueError):
+    """Options that cannot be combined. Like a syntax error of the command, it exits with code 2."""
+
+
+class _Terminated(KeyboardInterrupt):
+    """SIGTERM or SIGHUP, handled like Ctrl+C so the run stops cleanly and reports its totals."""
+
+
+def _emit(event: str, message: str, **fields) -> None:
+    with _OUTPUT_LOCK:
+        print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
+
+
+class _Parser(argparse.ArgumentParser):
+    json_events = False
+
+    def error(self, message: str) -> NoReturn:
+        # Programs reading --json-events get the error as an event; the usage text still goes to stderr.
+        if _Parser.json_events:
+            try:
+                _emit("usage_error", f"Ошибка команды: {message}")
+            except OSError:
+                pass
+        super().error(message)
 
 
 def _chapter_reference(value: str) -> tuple[int, str | None]:
@@ -53,7 +90,8 @@ def _read_chapter_file(path: Path) -> tuple[list[int], str]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Литературный перевод книг с китайского на русский.")
+    parser = _Parser(description="Литературный перевод книг с китайского на русский.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     doctor = commands.add_parser("doctor", help="Проверить вход у провайдера без перевода.")
     doctor.add_argument("--provider", choices=DEFAULT_MODELS, default="codex")
@@ -124,11 +162,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(args: argparse.Namespace) -> None:
-    # Parallel chapters report progress and retries from worker threads; keep each line whole.
-    output_lock = threading.Lock()
-
     def report(event: str, message: str, *, error_stream: bool = False, **fields) -> None:
-        with output_lock:
+        with _OUTPUT_LOCK:
             if args.json_events:
                 print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
             else:
@@ -148,32 +183,32 @@ def _run(args: argparse.Namespace) -> None:
     sample_pairs = getattr(args, "sample_pairs", False)
     sample_versions = getattr(args, "sample_versions", False)
     if sample_pairs and not args.json_events:
-        raise ValueError("--sample-pairs применяется вместе с --json-events.")
+        raise UsageError("--sample-pairs применяется вместе с --json-events.")
     if sample_versions and (not sample_pairs or not args.edit):
-        raise ValueError("--sample-versions применяется вместе с --sample-pairs и --edit.")
+        raise UsageError("--sample-versions применяется вместе с --sample-pairs и --edit.")
     operation = args.operation if args.command == "inspect" else args.command
     preview = operation == "sample"
     list_chapters = getattr(args, "list_chapters", False)
     batch_range = getattr(args, "start_batch", None) is not None or getattr(args, "batches", None) is not None
     if batch_range and (not preview or list_chapters):
-        raise ValueError("--start-batch и --batches применяются к sample и inspect --for sample без --list-chapters.")
+        raise UsageError("--start-batch и --batches применяются к sample и inspect --for sample без --list-chapters.")
     references = getattr(args, "chapter", None) or []
     chapter_file = getattr(args, "chapter_file", None)
     proofreading_enabled = getattr(args, "proofreading", False)
     boundaries_only = getattr(args, "sample_boundaries", False)
     if boundaries_only and (not preview or list_chapters):
-        raise ValueError("--sample-boundaries применяется к inspect --for sample без --list-chapters.")
+        raise UsageError("--sample-boundaries применяется к inspect --for sample без --list-chapters.")
     expected_revision = getattr(args, "chapter_revision", None)
     chapter_flag = "--chapter-file" if chapter_file is not None else "--chapter"
     if references or chapter_file is not None:
         if list_chapters:
-            raise ValueError(f"--list-chapters нельзя сочетать с {chapter_flag}.")
+            raise UsageError(f"--list-chapters нельзя сочетать с {chapter_flag}.")
         if not preview:
-            raise ValueError(f"{chapter_flag} применяется к sample и inspect --for sample.")
+            raise UsageError(f"{chapter_flag} применяется к sample и inspect --for sample.")
         if batch_range:
-            raise ValueError(f"{chapter_flag} нельзя сочетать с --start-batch или --batches.")
+            raise UsageError(f"{chapter_flag} нельзя сочетать с --start-batch или --batches.")
     if expected_revision is not None and not references:
-        raise ValueError("--chapter-revision применяется вместе с --chapter.")
+        raise UsageError("--chapter-revision применяется вместе с --chapter.")
     if chapter_file is not None:
         selected_numbers, expected_revision = _read_chapter_file(chapter_file)
     else:
@@ -182,7 +217,7 @@ def _run(args: argparse.Namespace) -> None:
     chapter_number = numbers[0] if len(numbers) == 1 else numbers or None
     revisions = {revision for _, revision in references if revision is not None}
     if expected_revision is not None and revisions:
-        raise ValueError("Укажите ревизию главы один раз.")
+        raise UsageError("Укажите ревизию главы один раз.")
     with_chapters = list_chapters or bool(numbers)
     needs_revision = with_chapters or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
@@ -196,7 +231,7 @@ def _run(args: argparse.Namespace) -> None:
         parallel = getattr(args, "parallel", None)
         if parallel is not None:
             if not 1 <= parallel <= MAX_PARALLEL:
-                raise ValueError(f"--parallel должен быть от 1 до {MAX_PARALLEL}.")
+                raise UsageError(f"--parallel должен быть от 1 до {MAX_PARALLEL}.")
             settings = replace(settings, parallel=parallel)
         if operation == "glossary":
             settings = replace(settings, parallel=1)
@@ -218,7 +253,7 @@ def _run(args: argparse.Namespace) -> None:
     repair_review = getattr(args, "repair_review", False)
     if (review_edits or repair_review) and (operation == "glossary" or not args.edit):
         flag = "--repair-review" if repair_review else "--review-edits"
-        raise ValueError(f"{flag} применяется к переводу или пробе вместе с --edit.")
+        raise UsageError(f"{flag} применяется к переводу или пробе вместе с --edit.")
     chapter = None
     if numbers:
         if numbers[0] < 1 or numbers[-1] > len(book.chapters):
@@ -238,7 +273,7 @@ def _run(args: argparse.Namespace) -> None:
     limit = (len(groups) if chapter is not None else
              args.batches if preview and args.batches is not None else 1)
     if preview and limit < 1:
-        raise ValueError("--batches должен быть положительным.")
+        raise UsageError("--batches должен быть положительным.")
     if preview and (offset < 0 or offset >= max(1, len(groups))):
         raise ValueError(f"--start-batch вне диапазона. Пакетов: {len(groups)}.")
 
@@ -277,9 +312,14 @@ def _run(args: argparse.Namespace) -> None:
         initial_count = len(groups[offset:offset + limit]) if preview else len(groups)
         glossary_calls = initial_count if operation == "glossary" or not args.no_auto_glossary else 0
         group_label = "Пакетов до автоглоссария" if operation == "translate" and glossary_calls else "Пакетов"
-        report("inspection", f"Блоков с китайским текстом: {units}. {group_label}: {len(groups)}.",
+        encoding_note = ""
+        if book.encoding:
+            # A wrong guess shows up at once as garbage in the opening lines, before any paid request.
+            opening = " / ".join(unit.source[:40] for unit in book.sections[0][:2])
+            encoding_note = f" Кодировка TXT: {book.encoding}." + (f" Начало: {opening}" if opening else "")
+        report("inspection", f"Блоков с китайским текстом: {units}. {group_label}: {len(groups)}.{encoding_note}",
                units=units, batches=len(groups), operation=operation, selected_batches=initial_count,
-               chapters=list(numbers))
+               chapters=list(numbers), encoding=book.encoding)
         if preview and initial_count:
             start, stop = offset + 1, offset + initial_count
             first, last = groups[offset][0], groups[stop - 1][-1]
@@ -358,20 +398,20 @@ def _run(args: argparse.Namespace) -> None:
         return
 
     if args.max_calls is not None and args.max_calls < 0:
-        raise ValueError("--max-calls должен быть неотрицательным.")
+        raise UsageError("--max-calls должен быть неотрицательным.")
     if args.max_total_calls is not None and not -1 <= args.max_total_calls <= 2**63 - 1:
-        raise ValueError("--max-total-calls должен быть неотрицательным целым числом или -1.")
+        raise UsageError("--max-total-calls должен быть неотрицательным целым числом или -1.")
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
-        raise ValueError("--tighten-total-calls должен быть неотрицательным целым числом.")
+        raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
     output = args.output or default_output(args.input, args.command, chapter=chapter_number)
     glossary_output = output if collect else getattr(args, "save_glossary", None)
     if preview and output.suffix.lower() != ".txt":
-        raise ValueError("Выходной файл пробы должен иметь формат TXT.")
+        raise UsageError("Выходной файл пробы должен иметь формат TXT.")
     if not collect and not preview and output.suffix.lower() != args.input.suffix.lower():
-        raise ValueError("Выходной файл должен иметь тот же формат, что и исходный.")
+        raise UsageError("Выходной файл должен иметь тот же формат, что и исходный.")
     if glossary_output is not None and glossary_output.suffix.lower() != ".json":
-        raise ValueError("Выходной глоссарий должен иметь расширение .json.")
+        raise UsageError("Выходной глоссарий должен иметь расширение .json.")
 
     reads = [path for path in (args.input, args.config, args.glossary, args.txt_map, chapter_file) if path is not None]
     outputs = [output]
@@ -380,7 +420,7 @@ def _run(args: argparse.Namespace) -> None:
     validate_job_paths(reads, state, outputs, True)
     replacements = {output_path(path) for path in args.replace_existing}
     if replacements - {output_path(path) for path in outputs}:
-        raise ValueError("--replace-existing должен указывать один из выходных файлов.")
+        raise UsageError("--replace-existing должен указывать один из выходных файлов.")
     overwrite = True if args.force else replacements
     recover_outputs(outputs)
     validate_job_paths(reads, state, outputs, overwrite)
@@ -436,8 +476,19 @@ def _run(args: argparse.Namespace) -> None:
                            f"({usage.cached_input} из кеша провайдера), {usage.output} на выходе.",
                            error_stream=True, input_tokens=usage.input, output_tokens=usage.output,
                            cached_input_tokens=usage.cached_input)
+        if not groups:
+            # Nothing was translated, so no copy of the original is published under a translated name.
+            # A requested glossary is a separate JSON file and is still written.
+            outputs = [glossary_output] if glossary_output is not None else []
+            message = ("Китайский текст для обработки не найден. Книга не записана, сохранён только глоссарий."
+                       if outputs else "Китайский текст для обработки не найден. Выходной файл не создан.")
+            report("notice", message, error_stream=True, outputs=[str(path) for path in outputs])
+            if not outputs:
+                return
         writers = []
-        if sample is not None:
+        if not groups:
+            pass  # only the glossary below
+        elif sample is not None:
             comparison = "\n\n".join(f"{pair.original}\n{pair.translation}" for pair in sample)
             writers.append((output, lambda path: path.write_text(
                 comparison + ("\n" if comparison else ""), encoding="utf-8"
@@ -448,8 +499,6 @@ def _run(args: argparse.Namespace) -> None:
             glossary_json = json.dumps(glossary, ensure_ascii=False, indent=2) + "\n"
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
         write_outputs(writers, overwrite)
-        if not groups:
-            report("notice", "Китайский текст для обработки не найден.", error_stream=True)
         if sample_pairs:
             if glossary:
                 report("sample_glossary", "", glossary=glossary)
@@ -459,7 +508,7 @@ def _run(args: argparse.Namespace) -> None:
                 report("sample_pair", "", original=pair.original, translation=pair.translation, **versions)
         for path in outputs:
             report("output", str(path), path=str(path.resolve()))
-        if proofreading is not None:
+        if proofreading is not None and groups:
             report("proofreading", f"Вычитка: замечаний {proofreading.findings}, "
                    f"сверено частей {proofreading.checked} из {proofreading.parts}.",
                    revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
@@ -475,34 +524,130 @@ def _run(args: argparse.Namespace) -> None:
                        revision=revision, **row)
 
 
+def _json_events_requested(argv: list[str]) -> bool:
+    return "--json-events" in (argv[:argv.index("--")] if "--" in argv else argv)
+
+
+def _discard_output() -> None:
+    # Further writes to a closed pipe, including the flush at exit, must not raise again.
+    # Only a pipe or socket is replaced, so a terminal, a file or a caller's stream stays as it was.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            descriptor = stream.fileno()
+            mode = os.fstat(descriptor).st_mode
+        except (AttributeError, OSError, ValueError):
+            continue
+        if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)) or _pipe_is_open(descriptor):
+            continue
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, descriptor)
+        except OSError:
+            pass
+        finally:
+            os.close(devnull)
+
+
+def _pipe_is_open(descriptor: int) -> bool:
+    """Whether the reading end of a pipe is still there; unknown counts as gone."""
+    if os.name != "posix":
+        return False
+    import select
+
+    poller = select.poll()
+    poller.register(descriptor, select.POLLOUT)
+    return not any(events & (select.POLLERR | select.POLLHUP) for _, events in poller.poll(0))
+
+
+def _file_error(exc: OSError) -> str:
+    name = exc.filename
+    if name is not None:
+        if isinstance(exc, FileNotFoundError):
+            return f"Ошибка: файл или папка не найдены: {name}"
+        if isinstance(exc, PermissionError):
+            return f"Ошибка: нет доступа к файлу или папке: {name}"
+        if isinstance(exc, IsADirectoryError):
+            return f"Ошибка: ожидался файл, а указана папка: {name}"
+    return f"Ошибка: {exc}"
+
+
+def _install_termination_handlers() -> dict[int, object]:
+    def terminate(signum, frame):
+        raise _Terminated
+
+    previous: dict[int, object] = {}
+    if threading.current_thread() is not threading.main_thread():
+        return previous
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is None:
+            continue
+        try:
+            previous[number] = signal.signal(number, terminate)
+        except (OSError, ValueError):
+            pass
+    return previous
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_output()
-    args = _parser().parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    _Parser.json_events = _json_events_requested(arguments)
+    try:
+        args = _parser().parse_args(arguments)
+    finally:
+        _Parser.json_events = False
 
-    def failure(event: str, message: str) -> None:
-        if args.json_events:
-            print(json.dumps({"event": event, "message": message}, ensure_ascii=False), flush=True)
-        else:
-            print(message, file=sys.stderr)
+    def failure(event: str, message: str, **fields) -> None:
+        try:
+            with _OUTPUT_LOCK:
+                if args.json_events:
+                    print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
+                else:
+                    print(message, file=sys.stderr, flush=True)
+        except (BrokenPipeError, ValueError):
+            # The reader is gone, for example after | head or a crashed window.
+            _discard_output()
 
+    previous_handlers = _install_termination_handlers()
     try:
         _run(args)
     except KeyboardInterrupt:
         failure("cancelled", "Прервано. Повторите команду для продолжения из SQLite-кеша.")
         return 130
+    except BrokenPipeError:
+        _discard_output()
+        return 141
     except BudgetExceeded as exc:
         failure("budget", str(exc))
         return 3
     except AuthenticationError as exc:
         failure("authentication", str(exc))
         return 4
+    except UsageError as exc:
+        failure("usage_error", f"Ошибка команды: {exc}")
+        return 2
     except RecursionError:
         failure("error", "Ошибка: входные данные содержат слишком глубокую вложенность.")
         return 1
-    except (ValueError, OSError, LookupError, EOFError, etree.XMLSyntaxError, sqlite3.Error, zipfile.BadZipFile,
+    except OSError as exc:
+        failure("error", _file_error(exc))
+        return 1
+    except (ValueError, LookupError, EOFError, etree.XMLSyntaxError, sqlite3.Error, zipfile.BadZipFile,
             zlib.error) as exc:
         failure("error", f"Ошибка: {exc}")
         return 1
+    except Exception as exc:
+        # The last line of defence: a program reading --json-events still gets an event, not just a traceback.
+        try:
+            traceback.print_exc()
+        except OSError:
+            pass
+        failure("error", f"Внутренняя ошибка: {type(exc).__name__}: {exc}", internal=True)
+        return 1
+    finally:
+        for number, handler in previous_handlers.items():
+            signal.signal(number, handler)  # type: ignore[arg-type]
     return 0
 
 

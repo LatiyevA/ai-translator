@@ -1,3 +1,5 @@
+import codecs
+from pathlib import Path
 from tempfile import TemporaryFile
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt
@@ -14,9 +16,37 @@ def chapter_matches(entry: dict, query: str) -> bool:
     return query in entry["title"].casefold() or query in number
 
 
+SIMPLIFIED = "китайская, упрощённое письмо"
+TRADITIONAL = "китайская, традиционное письмо"
+ENCODING_LABELS = {
+    "utf-8": "UTF-8", "utf-16": "UTF-16", "utf-16-le": "UTF-16", "utf-16-be": "UTF-16",
+    "utf-32": "UTF-32", "utf-32-le": "UTF-32", "utf-32-be": "UTF-32",
+    "gb18030": f"GB18030 ({SIMPLIFIED})", "gbk": f"GBK ({SIMPLIFIED})", "gb2312": f"GB2312 ({SIMPLIFIED})",
+    "big5": f"Big5 ({TRADITIONAL})", "cp950": f"Big5 ({TRADITIONAL})", "big5hkscs": f"Big5-HKSCS ({TRADITIONAL})",
+}
+
+
+def encoding_label(name: str, source: Path | None = None) -> str:
+    """A codec name such as utf-8-sig or cp950 in the terms a reader knows: «UTF-8», «UTF-8 с BOM», «Big5»."""
+    try:
+        name = codecs.lookup(name).name
+    except LookupError:
+        return name
+    if name == "utf-8-sig":
+        try:
+            with open(source, "rb") as file:  # type: ignore[arg-type]
+                has_bom = file.read(3) == codecs.BOM_UTF8
+        except (OSError, TypeError):
+            return "UTF-8"
+        return "UTF-8 с BOM" if has_bom else "UTF-8"
+    return ENCODING_LABELS.get(name, name.upper())
+
+
 def _buttons(dialog, layout, label):
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
     buttons.button(QDialogButtonBox.StandardButton.Ok).setText(label)
+    # Named explicitly so the button stays Russian even where Qt's own translations are not installed.
+    buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
@@ -127,7 +157,7 @@ class ChapterPicker(QDialog):
 class TxtMapEditor(QDialog):
     PAGE_SIZE = 80
 
-    def __init__(self, document, anchors, parent):
+    def __init__(self, document, anchors, parent, *, source: Path | None = None):
         super().__init__(parent)
         self.setWindowTitle("Карта глав TXT")
         self.resize(680, 500)
@@ -146,23 +176,41 @@ class TxtMapEditor(QDialog):
         self.starts.setUniformItemSizes(True)
         self.add = QPushButton("Начать главу здесь…")
         self.remove = QPushButton("Снять границу")
-        self.count = QLabel(f"Строк {len(document.lines)} · {document.encoding}")
+        self.count = QLabel(f"Строк {len(document.lines)} · кодировка {encoding_label(document.encoding, source)}")
+        self.count.setToolTip(f"Кодек: {document.encoding}")
         self.gaps = QLabel()
         self.gaps.setWordWrap(True)
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
+        self.error.hide()
+        self.search = QLineEdit(placeholderText="Найти в тексте")
+        self.search.setAccessibleName("Поиск в тексте исходника")
+        self.find_next = QPushButton("Найти далее")
+        self.find_next.setAutoDefault(False)
+        self.search.returnPressed.connect(self._find)
+        self.find_next.clicked.connect(self._find)
         row = QHBoxLayout()
         for widget in (self.line, self.add, self.remove):
             row.addWidget(widget)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.search, 1)
+        search_row.addWidget(self.find_next)
         layout = QVBoxLayout(self)
         layout.addWidget(self.count)
         layout.addWidget(self.gaps)
+        layout.addLayout(search_row)
         layout.addLayout(row)
         layout.addWidget(self.rows, 1)
         layout.addWidget(self.starts)
+        layout.addWidget(self.error)
         _buttons(self, layout, "Сохранить карту…")
         self.add.clicked.connect(self._add)
         self.remove.clicked.connect(self._remove)
         self.line.valueChanged.connect(self._show_line)
         self.rows.currentItemChanged.connect(self._pick_row)
+        # A single click on a boundary jumps to it, as Enter and a double click do.
+        self.starts.itemClicked.connect(lambda item: self.line.setValue(item.data(Qt.ItemDataRole.UserRole)))
         self.starts.itemActivated.connect(lambda item: self.line.setValue(item.data(Qt.ItemDataRole.UserRole)))
         self._show_starts()
         self._show_line(1)
@@ -209,10 +257,30 @@ class TxtMapEditor(QDialog):
         title = title.strip()
         if accepted and title and len(title) <= 240 and title.splitlines() == [title] and "\x00" not in title:
             self.anchors[line] = title
+            self._show_error("")
             self._show_starts()
             self._show_line(line)
         elif accepted:
-            self.count.setText("Введите заголовок в одну строку, длиной до 240 символов.")
+            self._show_error("Введите заголовок в одну строку, длиной до 240 символов.")
+
+    def _show_error(self, text: str) -> None:
+        self.error.setText(text)
+        self.error.setVisible(bool(text))
+
+    def _find(self):
+        query = self.search.text().strip().casefold()
+        lines = self.document.lines
+        if not query or not lines:
+            self._show_error("")
+            return
+        start = self.line.value()
+        for offset in range(1, len(lines) + 1):
+            number = (start - 1 + offset) % len(lines) + 1
+            if query in lines[number - 1].casefold():
+                self._show_error("")
+                self.line.setValue(number)
+                return
+        self._show_error(f"Текст «{self.search.text().strip()}» в исходнике не найден.")
 
     def _remove(self):
         line = self.line.value()

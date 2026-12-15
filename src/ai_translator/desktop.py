@@ -1,6 +1,7 @@
 """Native desktop frontend for the shared CLI translation pipeline."""
 
 import argparse
+import codecs
 import json
 import os
 import signal
@@ -10,25 +11,29 @@ from datetime import datetime
 from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 
-from .config import MAX_PARALLEL, STAGES, ModelSettingError, Settings, load_config, parse_config
+from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .formats import chapter_revision, read_txt_document, txt_auto_title
 from .paths import default_output
 from .pipeline import (
-    SamplePair, default_state_path, open_state_readonly, read_request_budget,
+    SamplePair, default_state_path, load_glossary, open_state_readonly, read_request_budget,
     state_for_reading,
 )
 from .publication import validate_job_paths, write_outputs
 from .windows_job import taskkill_command
 
 try:
-    from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QTimer, Qt, QUrl
-    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtCore import (
+        QEvent, QLibraryInfo, QLocale, QProcess, QProcessEnvironment, QSettings, QTimer, QTranslator, Qt, QUrl,
+    )
+    from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
     from PySide6.QtWidgets import (
-        QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog,
-        QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
-        QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+        QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+        QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+        QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
+        QVBoxLayout, QWidget,
     )
     from . import desktop_dialogs as dialogs
     from .desktop_dialogs import GlossaryDialog, SamplePreview
@@ -65,7 +70,20 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip)"
+BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
+
+
+def is_book(path: Path) -> bool:
+    """A book the worker can read, by name: TXT, EPUB, FB2 or a zipped FB2 (book.fb2.zip)."""
+    name = path.name.lower()
+    return path.suffix.lower() in BOOK_SUFFIXES or name.endswith(".fb2.zip")
+MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+DEFAULT_TIMEOUT = 300
+WORKER_FLAG = "--worker"
+_TRANSLATORS: list = []
+# Doubles hold every integer exactly up to 2**53, far beyond any sensible request timeout.
+MAX_TIMEOUT = 2**53
 STAGE_LABELS = ("Глоссарий", "Перевод", "Редактура", "Сверка")
 EXTRA_MODELS = {
     "codex": ("gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"),
@@ -95,6 +113,10 @@ def config_text(provider: str, values: dict) -> str:
     rows = [f"provider = {json.dumps(provider)}"]
     for key in ("fandom", "style", "batch_chars", "timeout", "parallel"):
         rows.append(f"{key} = {json.dumps(values[key], ensure_ascii=False)}")
+    # The window has no controls for the context lengths, so a loaded profile's values are kept as they were.
+    for key, default in (("preceding_chars", 700), ("following_chars", 400)):
+        if values.get(key, default) != default:
+            rows.append(f"{key} = {json.dumps(values[key])}")
     for stage, (model, effort) in zip(STAGES, values["models"]):
         rows.extend(("", f"[{stage}]", f"model = {json.dumps(model, ensure_ascii=False)}",
                      f"reasoning = {json.dumps(effort, ensure_ascii=False)}"))
@@ -103,15 +125,57 @@ def config_text(provider: str, values: dict) -> str:
     return content
 
 
+def history_time(value, now: datetime | None = None) -> str:
+    """Short local time of a saved run, such as «15 дек, 11:36»."""
+    if not isinstance(value, str):
+        return "время неизвестно"
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if moment.tzinfo is not None:
+        moment = moment.astimezone()
+    now = now or datetime.now()
+    label = f"{moment.day} {MONTHS[moment.month - 1]}"
+    if moment.year != now.year:
+        label += f" {moment.year}"
+    return f"{label}, {moment:%H:%M}"
+
+
+def duration_text(seconds: float) -> str:
+    minutes, seconds = divmod(int(max(0, seconds)), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+
+
+def install_qt_translations(app) -> bool:
+    """Translate Qt's own buttons and dialogs (Cancel, Yes, No) to match the Russian interface."""
+    translator = QTranslator()
+    directory = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if not translator.load(QLocale(QLocale.Language.Russian, QLocale.Country.Russia), "qtbase", "_", directory):
+        return False
+    _TRANSLATORS.append(translator)  # Qt does not own an installed translator; keep it alive with the app.
+    app.installTranslator(translator)
+    return True
+
+
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Литературный перевод")
-        self.resize(1120, 710)
-        self.setMinimumSize(730, 590)
         self.setAcceptDrops(True)
         self.preferences = QSettings("AI Translator", "Desktop")
         self.process = None
+        self.job_selection = None
+        self.job_versions = False
+        self.job_started = None
+        self.progress_stage = None
+        self.inspect_files = None
+        self.pending_glossary = {}
+        self.collected_glossary = {}
+        self.review_read_error = ""
+        self.stderr_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self.stderr = ""
         self.job_config = None
         self.job_state = None
         self.job_snapshot = None
@@ -121,6 +185,7 @@ class Window(QMainWindow):
         self.provider_key = None
         self.cancel_requested = False
         self.close_when_finished = False
+        self.context_chars = (700, 400)
         self.last_output = None
         self.last_output_selection = None
         self.pending_output = None
@@ -165,6 +230,8 @@ class Window(QMainWindow):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
         self.source = self._path_field(form, "Исходная книга", FORMATS)
+        self.source_browse = self.last_browse_button
+        self.source_browse.setToolTip("Выбрать книгу · Ctrl+O")
         self.restore_run = QPushButton("Восстановить")
         self.forget_run = QPushButton("Очистить")
         self.recent_runs = QPushButton("Недавние…")
@@ -179,6 +246,7 @@ class Window(QMainWindow):
         last_run_actions.addWidget(self.forget_run)
         form.addRow("Запуски", last_run_actions)
         self.operation = QComboBox()
+        self.operation.setAccessibleName("Действие")
         for key, label in OPERATIONS.items():
             self.operation.addItem(label, key)
         form.addRow("Действие", self.operation)
@@ -189,6 +257,7 @@ class Window(QMainWindow):
         form.addRow(self.edit_glossary)
         self.save_glossary = self._path_field(form, "Сохранить глоссарий", "JSON (*.json)", save=True)
         self.provider = QComboBox()
+        self.provider.setAccessibleName("Провайдер")
         for key, label in PROVIDERS.items():
             self.provider.addItem(label, key)
         form.addRow("Провайдер", self.provider)
@@ -248,10 +317,12 @@ class Window(QMainWindow):
         self.budget = self._spin(form, "Лимит запросов на запуск", -1, 100000, 20)
         self.budget.setSpecialValueText("Без лимита")
         self.budget.setToolTip("0 позволяет использовать только кеш. Лимит учитывает исправления.")
-        self.cache = self._path_field(form, "Файл кеша", "База SQLite (*.sqlite3 *.sqlite *.db);;Все файлы (*)")
+        self.cache = self._path_field(form, "Файл кеша", "База SQLite (*.sqlite3 *.sqlite *.db);;Все файлы (*)",
+                                      save=True, suffix=".sqlite3")
         self.cache.setPlaceholderText("Рядом с исходником")
         self.cache.setToolTip("Выберите существующий кеш или введите путь к новому файлу.")
         self.total_budget_mode = QComboBox()
+        self.total_budget_mode.setAccessibleName("Режим общего лимита запросов")
         self.total_budget_mode.addItems(["Из кеша", "Установить", "Снять"])
         self.total_budget = QSpinBox()
         self.total_budget.setRange(0, 1000000)
@@ -268,6 +339,7 @@ class Window(QMainWindow):
         budget_row.addWidget(self.total_budget)
         form.addRow("Общий лимит запросов", budget_row)
         self.encoding = QLineEdit()
+        self.encoding.setAccessibleName("Кодировка TXT")
         self.encoding.setPlaceholderText("Автоопределение")
         form.addRow("Кодировка TXT", self.encoding)
         self.txt_map = self._path_field(form, "Карта TXT", "JSON (*.json)")
@@ -309,8 +381,10 @@ class Window(QMainWindow):
         self.reset_models.clicked.connect(self._reset_models)
         model_form.addRow(self.reset_models)
         self.fandom = QLineEdit()
+        self.fandom.setAccessibleName("Фэндом")
         self.fandom.setMaxLength(2**31 - 1)
         self.style_edit = QPlainTextEdit()
+        self.style_edit.setAccessibleName("Стиль")
         self.imported_style = None
         self.style_edit.textChanged.connect(lambda: setattr(self, "imported_style", None))
         self.style_edit.setPlaceholderText("Например, живой диалог и сдержанный тон")
@@ -323,10 +397,16 @@ class Window(QMainWindow):
             "Больше 1 — главы переводятся параллельно. Каждая глава начинается с китайского контекста "
             "вместо русского перевода предыдущей, поэтому прежний кеш используется только для первой главы."
         )
-        self.timeout = QLineEdit()
+        # A spin box only accepts positive whole seconds, so an invalid timeout can no longer be typed or saved.
+        self.timeout = QDoubleSpinBox()
+        self.timeout.setDecimals(0)
+        self.timeout.setRange(1, MAX_TIMEOUT)
+        self.timeout.setValue(DEFAULT_TIMEOUT)
+        self.timeout.setSuffix(" с")
+        self.timeout.setGroupSeparatorShown(False)
+        self.timeout.setCorrectionMode(QAbstractSpinBox.CorrectionMode.CorrectToNearestValue)
         self.timeout.setAccessibleName("Тайм-аут запроса, с")
-        self.timeout.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
-        model_form.addRow("Тайм-аут запроса, с", self.timeout)
+        model_form.addRow("Тайм-аут запроса", self.timeout)
         profile_actions = QHBoxLayout()
         self.load_profile = QPushButton("Загрузить TOML…")
         self.save_profile = QPushButton("Сохранить TOML…")
@@ -367,15 +447,19 @@ class Window(QMainWindow):
         self.cache.textChanged.connect(self.budget_status.hide)
         outer.addWidget(self.budget_status)
         self.progress = QProgressBar()
+        self.progress.setAccessibleName("Ход выполнения")
         self.progress.setTextVisible(False)
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
         outer.addWidget(self.progress)
         buttons = QHBoxLayout()
         self.inspect = QPushButton("Оценить запросы")
+        self.inspect.setToolTip("Ctrl+I")
         self.run = QPushButton("Перевести")
+        self.run.setToolTip("Ctrl+Enter")
         self.run.setDefault(True)
         self.stop = QPushButton("Остановить")
+        self.stop.setToolTip("Esc")
         self.stop.setDisabled(True)
         self.open_result = QPushButton("Открыть результат")
         self.open_result.setDisabled(True)
@@ -398,7 +482,8 @@ class Window(QMainWindow):
         self.budget.setValue(self.preferences.value("budget", 20, type=int))
         self.batch_size.setValue(self.preferences.value("batchSize", 2400, type=int))
         self.parallel.setValue(self.preferences.value("parallel", 1, type=int))
-        self.timeout.setText(self.preferences.value("timeout", "300", type=str))
+        self.timeout.setValue(self._stored_timeout())
+        self.context_chars = self._stored_context()
         self.provider.setCurrentIndex(max(0, self.provider.findData(self.preferences.value("provider", "codex"))))
         self._provider_changed()
         self.provider.currentIndexChanged.connect(self._provider_changed)
@@ -414,7 +499,7 @@ class Window(QMainWindow):
             self.source.textChanged, self.operation.currentIndexChanged, self.chapter.currentIndexChanged,
             self.encoding.textChanged, self.txt_map.textChanged, self.batches.valueChanged, self.start_batch.valueChanged,
             self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
-            self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.textChanged, self.cache.textChanged,
+            self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
             self.glossary.textChanged,
             self.auto_glossary.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
@@ -428,8 +513,98 @@ class Window(QMainWindow):
         self.stop.clicked.connect(self.cancel)
         self.open_result.clicked.connect(self._open_result)
         self.check_login.clicked.connect(lambda: self.start("doctor"))
+        self._add_shortcuts()
+        self._refuse_file_drops_in_fields()
+        self._restore_layout(splitter)
         self._update_last_run()
         self._update_form()
+
+    def _stored_context(self) -> tuple[int, int]:
+        values = []
+        for key, default in (("precedingChars", 700), ("followingChars", 400)):
+            try:
+                value = int(str(self.preferences.value(key, default)).strip())
+            except (TypeError, ValueError):
+                value = default
+            values.append(value if 0 <= value <= MAX_CONTEXT_CHARS else default)
+        return values[0], values[1]
+
+    def _stored_timeout(self) -> int:
+        try:
+            value = int(str(self.preferences.value("timeout", DEFAULT_TIMEOUT)).strip())
+        except (TypeError, ValueError):
+            return DEFAULT_TIMEOUT
+        return value if 1 <= value <= MAX_TIMEOUT else DEFAULT_TIMEOUT
+
+    def _add_shortcuts(self):
+        for keys, handler in (
+            ((QKeySequence.StandardKey.Open,), self.source_browse.click),
+            (("Ctrl+Return", "Ctrl+Enter"), self._run_shortcut),
+            (("Ctrl+I",), self._inspect_shortcut),
+            (("Escape",), self._stop_shortcut),
+        ):
+            for key in keys:
+                shortcut = QShortcut(QKeySequence(key), self)
+                shortcut.activated.connect(handler)
+
+    def _run_shortcut(self):
+        if self.run.isEnabled():
+            self.run.click()
+
+    def _inspect_shortcut(self):
+        if self.inspect.isEnabled():
+            self.inspect.click()
+
+    def _stop_shortcut(self):
+        if self.stop.isEnabled():
+            self.stop.click()
+
+    def _refuse_file_drops_in_fields(self):
+        # File managers add the URI as text/plain, so a text field under the cursor would insert file:///… instead of
+        # opening the book. Route file drops to the window and keep ordinary text drops working.
+        for field in self.findChildren(QLineEdit):
+            field.installEventFilter(self)
+        for editor in self.findChildren(QPlainTextEdit):
+            editor.viewport().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop) and event.mimeData().hasUrls():
+            if kind == QEvent.Type.Drop:
+                self.dropEvent(event)
+            else:
+                self.dragEnterEvent(event)
+            return True
+        return super().eventFilter(watched, event)
+
+    def _restore_layout(self, splitter):
+        self.splitter = splitter
+        geometry = self.preferences.value("geometry")
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        available = screen.availableGeometry() if screen is not None else None
+        if geometry is None or not self.restoreGeometry(geometry):
+            width, height = 1120, 710
+            if available is not None:
+                width = min(width, available.width() * 9 // 10)
+                height = min(height, available.height() * 9 // 10)
+            self.resize(width, height)
+        elif available is not None and (self.width() > available.width() or self.height() > available.height()):
+            self.resize(min(self.width(), available.width()), min(self.height(), available.height()))
+        state = self.preferences.value("splitter")
+        if state is not None:
+            splitter.restoreState(state)
+        tab = self.preferences.value("optionsTab", 0)
+        try:
+            tab = int(tab)
+        except (TypeError, ValueError):
+            tab = 0
+        if 0 <= tab < self.options.count():
+            self.options.setCurrentIndex(tab)
+
+    def _store_layout(self):
+        self.preferences.setValue("geometry", self.saveGeometry())
+        self.preferences.setValue("splitter", self.splitter.saveState())
+        self.preferences.setValue("optionsTab", self.options.currentIndex())
 
     def _add_form_tab(self, page, label):
         scroll = QScrollArea()
@@ -438,37 +613,60 @@ class Window(QMainWindow):
         scroll.setWidget(page)
         self.options.addTab(scroll, label)
 
-    def _path_field(self, form, label, filters, *, save=False):
+    def _path_field(self, form, label, filters, *, save=False, suffix=None):
         field = QLineEdit()
         field.setClearButtonEnabled(True)
         field.setAccessibleName(label)
         button = QPushButton("Обзор…")
+        button.setAccessibleName(f"Обзор: {label}")
+        button.setToolTip(f"Выбрать файл · {label}")
 
         def browse():
-            initial = field.text() or field.placeholderText()
             selection = filters
-            suffix = ".json" if filters else Path(field.placeholderText()).suffix
+            extension = suffix or (".json" if filters else Path(field.placeholderText()).suffix)
             if save and not selection:
-                selection = f"{suffix[1:].upper()} (*{suffix})" if suffix else FORMATS
-            dialog = QFileDialog.getSaveFileName if save else QFileDialog.getOpenFileName
-            filename, _ = dialog(self, label, initial, selection)
+                selection = f"{extension[1:].upper()} (*{extension})" if extension else FORMATS
+            if save:
+                # Replacing an existing file is confirmed by the window itself before the run starts.
+                filename, _ = QFileDialog.getSaveFileName(self, label, self._browse_start(field), selection,
+                                                          options=QFileDialog.Option.DontConfirmOverwrite)
+            else:
+                filename, _ = QFileDialog.getOpenFileName(self, label, self._browse_start(field), selection)
             if filename:
-                if save and suffix and not Path(filename).suffix:
-                    filename += suffix
+                if save and extension and not Path(filename).suffix:
+                    filename += extension
+                self.preferences.setValue("lastDirectory", str(Path(filename).parent))
                 field.setText(filename)
 
         button.clicked.connect(browse)
+        self.last_browse_button = button
         row = QHBoxLayout()
         row.addWidget(field, 1)
         row.addWidget(button)
         form.addRow(label, row)
         return field
 
+    def _browse_start(self, field) -> str:
+        """Start a file dialog at the current value, the suggested output, the book's folder or the last folder."""
+        if text := field.text().strip():
+            return text
+        placeholder = field.placeholderText()
+        if placeholder and Path(placeholder).is_absolute():
+            return placeholder
+        source = self.source.text().strip()
+        if source and field is not self.source:
+            folder = Path(source).absolute().parent
+            if folder.is_dir():
+                return str(folder)
+        last = str(self.preferences.value("lastDirectory", "") or "")
+        return last if last and Path(last).is_dir() else ""
+
     @staticmethod
     def _spin(form, label, minimum, maximum, value):
         spin = QSpinBox()
         spin.setRange(minimum, maximum)
         spin.setValue(value)
+        spin.setAccessibleName(label)
         form.addRow(label, spin)
         return spin
 
@@ -521,7 +719,7 @@ class Window(QMainWindow):
             protected.append(self.last_output)
         if cache:
             state = Path(cache)
-        elif source is not None and source.suffix.lower() in {".txt", ".epub", ".fb2"}:
+        elif source is not None and is_book(source):
             state = default_state_path(source)
         else:
             return protected
@@ -547,7 +745,8 @@ class Window(QMainWindow):
         context = context or None
         current = self.glossary.text().strip()
         try:
-            dialog = GlossaryDialog(Path(current) if current else None, self, protected=self._protected_inputs(), context=context)
+            dialog = GlossaryDialog(Path(current) if current else None, self, protected=self._protected_inputs(), context=context,
+                                    suggestions=self._collected_terms())
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось открыть глоссарий. {exc}")
             return
@@ -558,6 +757,25 @@ class Window(QMainWindow):
                 self.status.setText(f"Глоссарий сохранён · {dialog.saved_path.name}")
         finally:
             dialog.deleteLater()
+
+    def _collected_terms(self) -> dict:
+        """Terms found by the automatic glossary in this book's latest runs, offered for review in the editor."""
+        terms = dict(self.collected_glossary)
+        for term, entry in self.preview.glossary.items():
+            terms.setdefault(term, entry)
+        return terms
+
+    def _collect_glossary(self) -> None:
+        paths = [self.pending_export] if self.pending_export is not None else []
+        if self.job_action == "glossary" and self.pending_output is not None:
+            paths.append(self.pending_output)
+        for path in paths:
+            try:
+                self.collected_glossary.update(load_glossary(path))
+            except (OSError, ValueError, RecursionError) as exc:
+                self.log.appendPlainText(f"Не удалось прочитать собранный глоссарий. {exc}")
+        if isinstance(self.pending_glossary, dict):
+            self.collected_glossary.update(self.pending_glossary)
 
     def _store_models(self):
         self.preferences.setValue("provider", self.provider_key)
@@ -575,7 +793,8 @@ class Window(QMainWindow):
             ("fandom", self.fandom.text()), ("style", self._style_text()),
             ("budget", self.budget.value()), ("batchSize", self.batch_size.value()),
             ("parallel", self.parallel.value()),
-            ("timeout", self.timeout.text()),
+            ("timeout", int(self.timeout.value())),
+            ("precedingChars", self.context_chars[0]), ("followingChars", self.context_chars[1]),
         ):
             self.preferences.setValue(key, value)
 
@@ -619,7 +838,7 @@ class Window(QMainWindow):
         entries.setAccessibleName("Книги, время запусков и выходные файлы")
         history = self._history()
         for record in history:
-            when = record.get("time", "время неизвестно")
+            when = history_time(record.get("time"))
             action = OPERATIONS.get(record["action"], record["action"])
             item = QListWidgetItem(f"{action} · {Path(record['source']).name} · {when}\n"
                                    f"{record['source']} → {record['output']}", entries)
@@ -630,14 +849,42 @@ class Window(QMainWindow):
         restore.setEnabled(bool(history))
         restore.clicked.connect(dialog.accept)
         entries.itemActivated.connect(lambda _: dialog.accept())
+        remove = QPushButton("Удалить из списка")
+        remove.setToolTip("Убирает запись из недавних. Книга, перевод и кеш остаются на диске.")
+        remove.setEnabled(bool(history))
+
+        def remove_selected():
+            row = entries.currentRow()
+            if 0 <= row < len(history):
+                self._delete_history_record(history.pop(row))
+                entries.takeItem(row)
+            remove.setEnabled(bool(history))
+            restore.setEnabled(bool(history))
+
+        remove.clicked.connect(remove_selected)
+        actions = QHBoxLayout()
+        actions.addWidget(remove)
+        actions.addStretch()
+        actions.addWidget(restore)
         layout = QVBoxLayout(dialog)
         layout.addWidget(entries)
-        layout.addWidget(restore)
+        layout.addLayout(actions)
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted and entries.currentRow() >= 0:
                 self._restore_last_run(json.dumps(history[entries.currentRow()], ensure_ascii=False))
         finally:
             dialog.deleteLater()
+
+    def _delete_history_record(self, record: dict) -> None:
+        self._save_history([saved for saved in self._history() if saved != record])
+        try:
+            latest = json.loads(self.preferences.value("lastRun", "null"))
+        except (ValueError, TypeError):
+            latest = None
+        if latest == record:
+            self.preferences.remove("lastRun")
+        self.preferences.sync()
+        self._update_last_run()
 
     def _update_last_run(self):
         history = self._history()
@@ -697,7 +944,23 @@ class Window(QMainWindow):
         if self.preferences.status() != self.preferences.Status.NoError:
             self.log.appendPlainText("Не удалось обновить параметры общего лимита для восстановления.")
 
+    def _confirm_forget(self) -> bool:
+        question = QMessageBox(self)
+        question.setIcon(QMessageBox.Icon.Question)
+        question.setWindowTitle("Очистить недавние запуски?")
+        question.setText("Сохранённые параметры запусков будут удалены. Книги, переводы и кеш останутся на диске.")
+        question.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        question.button(QMessageBox.StandardButton.Yes).setText("Очистить")
+        question.button(QMessageBox.StandardButton.Cancel).setText("Отмена")
+        question.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        try:
+            return question.exec() == QMessageBox.StandardButton.Yes.value
+        finally:
+            question.deleteLater()
+
     def _forget_last_run(self):
+        if not self._confirm_forget():
+            return
         self.preferences.remove("lastRun")
         self.preferences.remove("runHistory")
         self.preferences.sync()
@@ -788,14 +1051,13 @@ class Window(QMainWindow):
         return self.style_edit.document().toRawText().replace("\u2029", "\n")
 
     def _profile_text(self) -> str:
-        try:
-            timeout = int(self.timeout.text())
-        except ValueError:
-            raise ValueError("Тайм-аут запроса должен быть положительным целым числом секунд.") from None
+        self.timeout.interpretText()
+        timeout = int(self.timeout.value())
         return config_text(self.provider_key, {
             "models": list(self._model_values()),
             "fandom": self.fandom.text(), "style": self._style_text(),
             "batch_chars": self.batch_size.value(), "timeout": timeout, "parallel": self.parallel.value(),
+            "preceding_chars": self.context_chars[0], "following_chars": self.context_chars[1],
         })
 
     def _load_profile(self, path: Path) -> None:
@@ -810,7 +1072,8 @@ class Window(QMainWindow):
         self._set_style(settings.style)
         self.batch_size.setValue(settings.batch_chars)
         self.parallel.setValue(settings.parallel)
-        self.timeout.setText(str(settings.timeout))
+        self.timeout.setValue(min(settings.timeout, MAX_TIMEOUT))
+        self.context_chars = (settings.preceding_chars, settings.following_chars)
 
     def _choose_profile(self):
         filename, _ = QFileDialog.getOpenFileName(self, "Загрузить настройки", "", "TOML (*.toml)")
@@ -857,11 +1120,16 @@ class Window(QMainWindow):
         encoding = self.encoding.text().strip() or None
         old_map = self._map_path()
         try:
-            revision = chapter_revision(source, encoding, old_map)
-            document = read_txt_document(source, encoding)
-            anchors = (document.load_map(old_map) if old_map is not None else
-                       {line: title for line, text in enumerate(document.lines, 1) if (title := txt_auto_title(text))})
-            dialog = TxtMapEditor(document, anchors, self)
+            # Reading and decoding a large TXT takes a moment; show that the window is busy rather than frozen.
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                revision = chapter_revision(source, encoding, old_map)
+                document = read_txt_document(source, encoding)
+                anchors = (document.load_map(old_map) if old_map is not None else
+                           {line: title for line, text in enumerate(document.lines, 1) if (title := txt_auto_title(text))})
+                dialog = TxtMapEditor(document, anchors, self, source=source)
+            finally:
+                QApplication.restoreOverrideCursor()
             try:
                 if dialog.exec() != QDialog.DialogCode.Accepted:
                     return
@@ -1009,6 +1277,7 @@ class Window(QMainWindow):
         if (rows := self._take_pending_review()) is not None:
             rows.close()
         self.pending_sample = []
+        self.collected_glossary = {}
         self.job_events.clear()
         self.last_output = self.last_output_selection = None
         self.preview.set_pairs(None, [])
@@ -1016,7 +1285,8 @@ class Window(QMainWindow):
         self.run_summary.clear()
         self.plan_timer.stop()
         self.plan_inputs = None
-        self.plan_summary.setPlainText(PLAN_STALE if self.plan_text else PLAN_EMPTY)
+        # The new book has not been estimated yet, so an earlier book's estimate is not "stale" but absent.
+        self.plan_summary.setPlainText(PLAN_EMPTY)
         self.plan_text = ""
         self.results.setCurrentWidget(self.log)
         if self.process is not None and not self.job_matches_source:
@@ -1058,7 +1328,7 @@ class Window(QMainWindow):
                 self.output_paths.pop(self.output_selection, None)
             self.output_selection = selection
             self.output.setText(self.output_paths.get(selection, ""))
-        valid = Path(source).suffix.lower() in {".txt", ".epub", ".fb2"}
+        valid = is_book(Path(source))
         self.output.setPlaceholderText(str(default_output(Path(source), operation, chapter=chapter))
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
@@ -1070,7 +1340,7 @@ class Window(QMainWindow):
         self.chapter_multiple.setEnabled(operation == "sample" and bool(self.chapter_entries))
         self.chapter_boundaries.setEnabled(valid and operation == "sample" and self.process is None)
         self._show_chapter_count()
-        self.preview.term.setEnabled(self.process is None and bool(self.preview.terms(self.preview._current_pair())))
+        self.preview.set_busy(self.process is not None)
         self.chapter.setEnabled(operation == "sample" and self.chapter.count() > 1)
         self.load_chapters.setEnabled(valid and operation == "sample" and self.process is None)
         self.batches.setEnabled(operation == "sample" and chapter is None)
@@ -1091,20 +1361,26 @@ class Window(QMainWindow):
         self.open_result.setToolTip(str(self.last_output) if result_available else "")
 
     def dragEnterEvent(self, event):
-        urls = event.mimeData().urls()
-        if self.process is None and any(Path(url.toLocalFile()).suffix.lower() in {".txt", ".epub", ".fb2"}
-                                        for url in urls):
+        # Accept any local file so that a drop of an unsupported one can be explained instead of silently refused.
+        if self.process is None and any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def dropEvent(self, event):
         if self.process is not None:
+            event.ignore()
             return
         for url in event.mimeData().urls():
-            path = Path(url.toLocalFile())
-            if path.is_file() and path.suffix.lower() in {".txt", ".epub", ".fb2"}:
-                self.source.setText(str(path))
+            path = Path(url.toLocalFile()) if url.isLocalFile() else None
+            if path is not None and path.is_file() and is_book(path):
                 event.acceptProposedAction()
-                break
+                self.options.setCurrentIndex(0)
+                self.source.setText(str(path))
+                self.source.setFocus()
+                return
+        event.ignore()
+        self.status.setText("Перетащите книгу TXT, EPUB или FB2.")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else action
@@ -1248,7 +1524,7 @@ class Window(QMainWindow):
                 return
 
         self._store_preferences()
-        self.log.clear()
+        self._start_log_section(action, source if action != "doctor" else None)
         if action == "inspect":
             self.budget_status.hide()
         if output is not None:
@@ -1262,6 +1538,10 @@ class Window(QMainWindow):
         self.results.setCurrentIndex(0)
         self.status.setText({"doctor": "Проверка входа…", "chapters": "Чтение оглавления…"}.get(action, "Подготовка книги…"))
         self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.job_started = monotonic()
+        self.progress_stage = None
+        self.close_when_finished = False
         self.pending_output = None
         self.pending_export = None
         self.pending_sample = []
@@ -1272,6 +1552,8 @@ class Window(QMainWindow):
         self.job_events = {}
         self.job_versions = action == "sample" and self.edit.isChecked()
         self.stdout = b""
+        self.stderr_decoder.reset()
+        self.stderr = ""
         self.inspect_files = self._plan_file_versions() if action == "inspect" else None
         self.worker_success = ""
         self.worker_error = ""
@@ -1297,79 +1579,154 @@ class Window(QMainWindow):
         self.options.setDisabled(True)
         self._update_form()
         self.stop.setEnabled(True)
-        process.start(sys.executable, args)
+        process.start(*worker_command(args))
 
-    def _read_stderr(self):
-        content = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace").rstrip()
+    def _start_log_section(self, action, source):
+        """Keep earlier runs in the journal and separate them with a heading that names the run and its time."""
+        label = {"doctor": "Проверка входа", "chapters": "Оглавление", "inspect": "Оценка запросов",
+                 "boundaries": "Границы пробы"}.get(action, OPERATIONS.get(action, action))
+        heading = f"── {label}" + (f" · {source.name}" if source is not None else "") + f" · {datetime.now():%H:%M:%S} ──"
+        if self.log.document().characterCount() > 1:
+            self.log.appendPlainText("")
+        self.log.appendPlainText(heading)
+
+    def _read_stderr(self, final=False):
+        data = bytes(self.process.readAllStandardError()) if self.process is not None else b""
+        # An incremental decoder keeps a UTF-8 character split between two reads intact.
+        lines = (self.stderr + self.stderr_decoder.decode(data, final=final)).split("\n")
+        self.stderr = "" if final else lines.pop()
+        content = "\n".join(line.rstrip("\r") for line in lines).rstrip()
         if content:
             self.log.appendPlainText(content)
 
     def _read_events(self):
-        chunks = (self.stdout + bytes(self.process.readAllStandardOutput())).split(b"\n")
+        data = bytes(self.process.readAllStandardOutput()) if self.process is not None else b""
+        chunks = (self.stdout + data).split(b"\n")
         self.stdout = chunks.pop()
         for chunk in chunks:
-            try:
-                event = json.loads(chunk)
-            except ValueError:
-                self.log.appendPlainText(chunk.decode("utf-8", errors="replace"))
-                continue
-            kind, message = event["event"], event["message"]
-            if not self.job_matches_source:
-                if kind == "request_budget" and event.get("changed"):
-                    self._clear_saved_limit(self.job_snapshot)
-                if kind not in {"sample_glossary", "sample_pair", "proofreading_item", "chapters"}:
-                    self.log.appendPlainText(message)
-                continue
-            if kind == "sample_glossary":
-                self.pending_glossary = event["glossary"]
-                continue
-            if kind == "proofreading_item":
-                if not self.review_read_error:
-                    try:
-                        if self.pending_review is None:
-                            self.pending_review = ProofreadingRows()
-                            self.destroyed.connect(self.pending_review.close)
-                        self.pending_review.append(message)
-                    except OSError as exc:
-                        self.review_read_error = f"Не удалось загрузить адреса вычитки. {exc}"
-                        self.log.appendPlainText(self.review_read_error)
-                continue
-            if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
-                        "requests", "usage", "output", "notice", "proofreading"}:
-                self.job_events.setdefault(kind, event)
-            if kind == "sample_pair":
-                self.pending_sample.append(SamplePair(event["original"], event["translation"], event.get("draft"),
-                                                      event.get("edited"), event.get("review_choice")))
-                continue
-            if kind == "chapters":
-                entries = event["chapters"]
-                self._set_chapters(entries, event["revision"])
-                self._update_form()
-                self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
-                                       if entries else message)
-                continue
-            self.log.appendPlainText(message)
-            if kind == "progress":
-                self.status.setText(message)
-                self.progress.setRange(0, event["total"])
-                self.progress.setValue(event["current"] - 1)
-            elif kind in ("error", "cancelled", "budget", "authentication"):
-                self.worker_error = message
-            elif kind == "authentication_ok":
-                self.worker_success = message
-            elif kind == "request_budget":
-                self.job_events[kind] = event
-                self._show_budget(event["attempts"], event["ceiling"])
-                if event.get("changed"):
-                    self.total_budget_mode.setCurrentIndex(0)
-                    self._clear_saved_limit(self.job_snapshot)
-                if event.get("phase") == "final":
-                    self.budget_final_received = True
-            elif kind == "output":
-                if self.pending_output is None:
-                    self.pending_output = Path(event["path"])
-                else:
-                    self.pending_export = Path(event["path"])
+            self._read_line(chunk)
+
+    def _read_remaining_events(self):
+        self._read_events()
+        # The worker may exit without a newline after its last event; that event still counts.
+        tail, self.stdout = self.stdout, b""
+        self._read_line(tail)
+
+    def _read_line(self, chunk: bytes) -> None:
+        text = chunk.decode("utf-8", errors="replace").rstrip("\r")
+        if not text.strip():
+            return
+        try:
+            event = json.loads(chunk)
+        except (ValueError, RecursionError):
+            event = None
+        if not isinstance(event, dict) or not isinstance(event.get("event"), str):
+            # A line that is not an event of this window's protocol is shown as plain text and never stops reading.
+            self.log.appendPlainText(text)
+            return
+        try:
+            self._handle_event(event, text)
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
+            self.log.appendPlainText(f"Не удалось разобрать событие переводчика ({type(exc).__name__}): {text}")
+
+    def _handle_event(self, event: dict, text: str) -> None:
+        kind = event["event"]
+        message = event.get("message")
+        if not isinstance(message, str):
+            message = text
+        if not self.job_matches_source:
+            if kind == "request_budget" and event.get("changed"):
+                self._clear_saved_limit(self.job_snapshot)
+            if kind not in {"sample_glossary", "sample_pair", "proofreading_item", "chapters"}:
+                self.log.appendPlainText(message)
+            return
+        if kind == "sample_glossary":
+            glossary = event.get("glossary")
+            if not isinstance(glossary, dict):
+                raise TypeError("glossary")
+            self.pending_glossary = glossary
+            return
+        if kind == "proofreading_item":
+            if not self.review_read_error:
+                try:
+                    if self.pending_review is None:
+                        self.pending_review = ProofreadingRows()
+                        self.destroyed.connect(self.pending_review.close)
+                    self.pending_review.append(message)
+                except OSError as exc:
+                    self.review_read_error = f"Не удалось загрузить адреса вычитки. {exc}"
+                    self.log.appendPlainText(self.review_read_error)
+            return
+        if kind == "sample_pair":
+            original, translation = event.get("original"), event.get("translation")
+            if not isinstance(original, str) or not isinstance(translation, str):
+                raise TypeError("sample_pair")
+            self.pending_sample.append(SamplePair(original, translation, event.get("draft"),
+                                                  event.get("edited"), event.get("review_choice")))
+            return
+        if kind == "chapters":
+            entries, revision = event.get("chapters"), event.get("revision")
+            if not isinstance(entries, list) or not all(
+                isinstance(entry, dict) and type(entry.get("number")) is int and isinstance(entry.get("title"), str)
+                for entry in entries
+            ) or not (revision is None or isinstance(revision, str)):
+                raise TypeError("chapters")
+            self._set_chapters(entries, revision)
+            self._update_form()
+            self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
+                                   if entries else message)
+            return
+        if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
+                    "requests", "usage", "output", "notice", "proofreading"}:
+            self.job_events.setdefault(kind, event)
+        self.log.appendPlainText(message)
+        if kind == "progress":
+            self.status.setText(message)
+            current, total = event.get("current"), event.get("total")
+            if type(current) is int and type(total) is int and 0 < current <= total:
+                self._show_progress(current, total, message, event.get("stage"))
+        elif kind in ("error", "cancelled", "budget", "authentication", "usage_error"):
+            self.worker_error = message
+        elif kind == "authentication_ok":
+            self.worker_success = message
+        elif kind == "request_budget":
+            attempts, ceiling = event.get("attempts"), event.get("ceiling")
+            if type(attempts) is not int or not (ceiling is None or type(ceiling) is int):
+                raise TypeError("request_budget")
+            self.job_events[kind] = event
+            self._show_budget(attempts, ceiling)
+            if event.get("changed"):
+                self.total_budget_mode.setCurrentIndex(0)
+                self._clear_saved_limit(self.job_snapshot)
+            if event.get("phase") == "final":
+                self.budget_final_received = True
+        elif kind == "output":
+            path = event.get("path")
+            if not isinstance(path, str):
+                raise TypeError("output")
+            if self.pending_output is None:
+                self.pending_output = Path(path)
+            else:
+                self.pending_export = Path(path)
+
+    def _show_progress(self, current: int, total: int, message: str, stage=None) -> None:
+        """Show «Перевод 3/12» on the bar with the elapsed time and a rough estimate of the rest of the stage."""
+        now = monotonic()
+        key = (stage, total)
+        if self.progress_stage is None or self.progress_stage[0] != key or current <= self.progress_stage[2]:
+            self.progress_stage = (key, current, current, now)
+        _, first, _, stage_started = self.progress_stage
+        self.progress_stage = (key, first, current, stage_started)
+        self.progress.setRange(0, total)
+        self.progress.setValue(current - 1)
+        label = message.replace("%", "%%")
+        if self.job_started is not None:
+            label += f" · {duration_text(now - self.job_started)}"
+            if current > first:
+                remaining = (now - stage_started) / (current - first) * (total - current + 1)
+                label += f" · осталось ≈ {duration_text(remaining)}"
+        self.progress.setFormat(label)
+        self.progress.setTextVisible(True)
 
     def _plan_file_versions(self):
         source = Path(self.source.text().strip())
@@ -1575,8 +1932,8 @@ class Window(QMainWindow):
             self._finished(1, QProcess.ExitStatus.CrashExit)
 
     def _finished(self, code, exit_status):
-        self._read_events()
-        self._read_stderr()
+        self._read_remaining_events()
+        self._read_stderr(final=True)
         if self.worker_group is not None:
             # The worker has exited, but the rest of its session may still be running.
             self._signal_process_group(self.worker_group, signal.SIGKILL)
@@ -1603,6 +1960,8 @@ class Window(QMainWindow):
         self.stop.setDisabled(True)
         self._update_form()
         self.progress.setRange(0, 1)
+        self.progress.setTextVisible(False)
+        self.job_started = None
         success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
         self.progress.setValue(int(success and self.job_matches_source))
         if not self.job_matches_source:
@@ -1610,6 +1969,7 @@ class Window(QMainWindow):
                 self.status.setText("Выберите действие для текущей книги.")
         elif success:
             self.status.setText(self.worker_success or "Готово.")
+            self._collect_glossary()
             if self.pending_output:
                 self.last_output = self.pending_output
                 self.last_output_selection = self.job_selection
@@ -1623,8 +1983,12 @@ class Window(QMainWindow):
         else:
             self.status.setText(self.worker_error or f"Переводчик завершился с кодом {code}. См. журнал.")
         if self.job_matches_source:
-            self._finish_summary(success)
+            try:
+                self._finish_summary(success)
+            except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
+                self.log.appendPlainText(f"Не удалось показать итог запуска: события переводчика неполные ({exc!r}).")
         if self.close_when_finished:
+            self.close_when_finished = False
             self.close()
 
     def _open_result(self):
@@ -1634,19 +1998,37 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         if self.process is not None:
-            event.ignore()
-            if QMessageBox.question(self, "Остановить работу и выйти?", "Готовые пакеты останутся в кеше.",
-                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-                                    ) == QMessageBox.StandardButton.Yes:
+            # A pending «yes» from an earlier question must not close the window while this one is still open.
+            self.close_when_finished = False
+            answer = QMessageBox.question(self, "Остановить работу и выйти?", "Готовые пакеты останутся в кеше.",
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            if self.process is not None:
+                event.ignore()
                 self.close_when_finished = True
                 self.cancel()
-        else:
-            self._store_preferences()
-            self.review_summary.set_report(None, None)
-            event.accept()
+                return
+            # The worker finished on its own while the question was open: close now, as the reader asked.
+        self._store_preferences()
+        self._store_layout()
+        self.review_summary.set_report(None, None)
+        event.accept()
+
+
+def worker_command(args: list[str]) -> tuple[str, list[str]]:
+    """Program and arguments that run the CLI worker, also from a frozen build where sys.executable is the app."""
+    if getattr(sys, "frozen", False) and args[:2] == ["-m", "ai_translator.cli"]:
+        return sys.executable, [WORKER_FLAG, *args[2:]]
+    return sys.executable, args
 
 
 def main(argv: list[str] | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == [WORKER_FLAG]:
+        from .cli import main as cli_main
+        return cli_main(arguments[1:])
     configure_output()
     parser = argparse.ArgumentParser(
         prog="ai-translator-desktop", description="Десктопное приложение для литературного перевода книг.",
@@ -1658,6 +2040,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     app = QApplication([sys.argv[0]])
     app.setApplicationName("Литературный перевод")
+    app.setDesktopFileName("ai-translator-desktop")
+    install_qt_translations(app)
+    # Ctrl+C in the terminal that started the app closes it instead of being swallowed by the Qt event loop.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     window = Window()
     if args.book is not None:
         window.source.setText(args.book)

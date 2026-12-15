@@ -1,19 +1,69 @@
 """Sample comparison widget, glossary editor and replace confirmation for the desktop app."""
 
 import csv
+import html
 import io
 import json
+import re
 from bisect import bisect_right
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-    QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+    QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTextBrowser,
+    QVBoxLayout, QWidget,
 )
 
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
+
+
+def _html_text(text: str) -> str:
+    return html.escape(text).replace("\n", "<br>")
+
+
+def changes_html(before: str, after: str) -> tuple[str, str]:
+    """Both texts as HTML with removed words struck out in the first and added words in bold in the second."""
+    old, new = re.split(r"(\s+)", before), re.split(r"(\s+)", after)
+    left, right = [], []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        removed, added = _html_text("".join(old[i1:i2])), _html_text("".join(new[j1:j2]))
+        if tag == "equal":
+            left.append(removed)
+            right.append(added)
+            continue
+        if removed.strip():
+            left.append(f"<s>{removed}</s>")
+        if added.strip():
+            right.append(f"<b><u>{added}</u></b>")
+    return "".join(left), "".join(right)
+
+
+def sample_overview_html(pairs: list[SamplePair], versions: bool) -> str:
+    """The whole sample as parallel columns of paragraphs, with the literary edit's changes marked."""
+    headers = ["№", "Оригинал", "Черновик", "Итог в файле"] if versions else ["№", "Оригинал", "Перевод"]
+    rows = ["<table width='100%' cellspacing='0' cellpadding='6' border='1' style='border-collapse: collapse'>",
+            "<tr>" + "".join(f"<th align='left'>{header}</th>" for header in headers) + "</tr>"]
+    for number, pair in enumerate(pairs, 1):
+        cells = [str(number), _html_text(pair.original)]
+        if versions:
+            draft = pair.draft if pair.draft is not None else pair.translation
+            if draft != pair.translation:
+                cells.extend(changes_html(draft, pair.translation))
+                cells[0] += "<br>✎"
+            else:
+                cells.extend((_html_text(draft), _html_text(pair.translation)))
+            if pair.review_choice == "repaired":
+                cells[-1] += "<br><i>Сверка исправила текст.</i>"
+        else:
+            cells.append(_html_text(pair.translation))
+        rows.append("<tr>" + "".join(f"<td valign='top'>{cell}</td>" for cell in cells) + "</tr>")
+    rows.append("</table>")
+    if versions:
+        rows.insert(0, "<p>✎ — редактура изменила фрагмент: удалённое зачёркнуто, добавленное выделено.</p>")
+    return "".join(rows)
 
 
 def _confirm_replace(parent, title: str, paths: str) -> bool:
@@ -23,6 +73,9 @@ def _confirm_replace(parent, title: str, paths: str) -> bool:
     dialog.setTextFormat(Qt.TextFormat.PlainText)
     dialog.setText(paths)
     dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+    # Named explicitly so the buttons stay Russian even where Qt's own translations are not installed.
+    dialog.button(QMessageBox.StandardButton.Yes).setText("Заменить")
+    dialog.button(QMessageBox.StandardButton.Cancel).setText("Отмена")
     dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
     try:
         return dialog.exec() == QMessageBox.StandardButton.Yes.value
@@ -66,7 +119,16 @@ class SamplePreview(QWidget):
         self.original = self._pane(columns, "Оригинал")
         self.translation = self._pane(columns, "Перевод")
         columns.setSizes([1, 1])
-        layout.addWidget(columns, 1)
+        self.overview = QTextBrowser()
+        self.overview.setAccessibleName("Вся проба параллельными колонками")
+        self.overview.setOpenLinks(False)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(columns)
+        self.pages.addWidget(self.overview)
+        layout.addWidget(self.pages, 1)
+        self.whole = QCheckBox("Вся проба")
+        self.whole.setToolTip("Показать все фрагменты параллельными колонками с изменениями редактуры.")
+        self.whole.toggled.connect(self._show_mode)
 
         navigation = QHBoxLayout()
         self.previous = QPushButton("Назад")
@@ -78,6 +140,7 @@ class SamplePreview(QWidget):
         navigation.addWidget(self.previous)
         navigation.addWidget(self.position, 1)
         navigation.addWidget(self.next)
+        navigation.addWidget(self.whole)
         layout.addLayout(navigation)
         changes = QHBoxLayout()
         self.change_filter = QComboBox()
@@ -92,19 +155,24 @@ class SamplePreview(QWidget):
         self.change_count.setWordWrap(True)
         self.term = QPushButton("Открыть термин в словаре…")
         self.term.clicked.connect(self.open_term)
-        layout.addWidget(self.change_count)
-        layout.addWidget(self.term)
+        # One row for the count and the term button keeps the window short enough for small laptop screens.
+        details = QHBoxLayout()
+        details.addWidget(self.change_count, 1)
+        details.addWidget(self.term)
+        layout.addLayout(details)
         self.change_filter.currentIndexChanged.connect(self._filter_changes)
         self.next_change.clicked.connect(self._next_change)
         self.matches = []
         self.glossary = {}
         self.spellings = []
         self.versions_enabled = False
+        self.busy = False
         self.previous.clicked.connect(self.position.stepDown)
         self.next.clicked.connect(self.position.stepUp)
         self.position.valueChanged.connect(self._show_pair)
         self.version.currentIndexChanged.connect(self._show_version)
         self._show_pair(0)
+        self._show_mode()
 
     @staticmethod
     def _pane(columns, title):
@@ -134,11 +202,23 @@ class SamplePreview(QWidget):
         self.position.setValue(self.position.minimum())
         self.version.setCurrentIndex(0)
         self._show_pair(self.position.value())
+        self._show_mode()
+
+    def _show_mode(self) -> None:
+        whole = self.whole.isChecked() and bool(self.pairs)
+        self.whole.setEnabled(bool(self.pairs))
+        self.pages.setCurrentIndex(int(whole))
+        if whole:
+            self.overview.setHtml(sample_overview_html(self.pairs, self.versions_enabled))
+        else:
+            self.overview.clear()
+        pair = self._current_pair()
+        self.version_row.setVisible(not whole and pair is not None and pair.draft is not None)
 
     def _show_pair(self, index):
         pair = self._current_pair()
         self.original.setPlainText(pair.original if pair else "")
-        self.version_row.setVisible(pair is not None and pair.draft is not None)
+        self.version_row.setVisible(pair is not None and pair.draft is not None and not self.whole.isChecked())
         decision = {"draft": "Сверка выбрала черновик.", "edited": "Сверка выбрала редактуру.",
                     "repaired": "Сверка исправила текст для итоговой версии."}
         label = decision.get(pair.review_choice, "") if pair else ""
@@ -147,11 +227,24 @@ class SamplePreview(QWidget):
         self.position.setEnabled(bool(self.pairs))
         self.previous.setEnabled(index > 1)
         self.next.setEnabled(index < len(self.pairs))
-        self.term.setEnabled(bool(self.terms(pair)))
-        self.term.setToolTip("Термины из опубликованной пробы" if self.term.isEnabled()
-                             else "В этом фрагменте нет терминов из глоссария пробы.")
+        self._show_term_button(pair)
         self._show_version()
         self._show_change_count()
+
+    def set_busy(self, busy: bool) -> None:
+        """The glossary cannot be edited while a run is going, so the term button waits for it to finish."""
+        self.busy = busy
+        self._show_term_button(self._current_pair())
+
+    def _show_term_button(self, pair) -> None:
+        found = bool(self.terms(pair))
+        self.term.setEnabled(found and not self.busy)
+        if not found:
+            self.term.setToolTip("В этом фрагменте нет терминов из глоссария пробы.")
+        elif self.busy:
+            self.term.setToolTip("Словарь откроется после завершения запуска.")
+        else:
+            self.term.setToolTip("Термины из опубликованной пробы")
 
     def terms(self, pair):
         if pair is None:
@@ -196,7 +289,8 @@ class SamplePreview(QWidget):
 
 
 class GlossaryDialog(QDialog):
-    def __init__(self, path: Path | None, parent, *, protected: list[Path] | None = None, context=None):
+    def __init__(self, path: Path | None, parent, *, protected: list[Path] | None = None, context=None,
+                 suggestions: dict | None = None):
         super().__init__(parent)
         self.setWindowTitle("Глоссарий")
         self.resize(970, 450)
@@ -218,11 +312,7 @@ class GlossaryDialog(QDialog):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setAccessibleName("Термины глоссария")
         for key, entry in data.items():
-            if isinstance(entry, dict):
-                self._add_row(key, entry["ru"], self._format_list(entry["forms"]), entry.get("strict", True),
-                              aliases=self._format_list(entry.get("aliases", [])))
-            else:
-                self._add_row(key, entry)
+            self._add_entry(key, entry)
         self.message = QLabel("")
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
@@ -234,12 +324,17 @@ class GlossaryDialog(QDialog):
         self.delete_term = QPushButton("Удалить выбранные")
         self.save = QPushButton("Сохранить…")
         cancel = QPushButton("Отмена")
+        self.suggestions = {term: entry for term, entry in (suggestions or {}).items() if term not in data}
+        self.add_found = QPushButton(f"Добавить найденные термины ({len(self.suggestions)})")
+        self.add_found.setToolTip("Термины, которые собрал автосбор глоссария в последних запусках этой книги.")
+        self.add_found.setVisible(bool(self.suggestions))
+        self.add_found.clicked.connect(self._add_suggestions)
         self.add_term.clicked.connect(self._new_term)
         self.delete_term.clicked.connect(self._delete_rows)
         self.save.clicked.connect(self._save)
         cancel.clicked.connect(self.reject)
         buttons = QHBoxLayout()
-        for button in (self.add_term, self.delete_term, self.save, cancel):
+        for button in (self.add_found, self.add_term, self.delete_term, self.save, cancel):
             buttons.addWidget(button)
         layout = QVBoxLayout(self)
         guide = QLabel("Варианты оригинала и допустимые формы разделяются точкой с запятой. Флажок включает проверку форм.")
@@ -268,6 +363,50 @@ class GlossaryDialog(QDialog):
         layout.addWidget(self.table)
         layout.addWidget(self.message)
         layout.addLayout(buttons)
+        self.initial = self._snapshot()
+
+    def _add_entry(self, key, entry):
+        if isinstance(entry, dict):
+            self._add_row(key, entry["ru"], self._format_list(entry.get("forms", [])), entry.get("strict", True),
+                          aliases=self._format_list(entry.get("aliases", [])))
+        else:
+            self._add_row(key, entry)
+
+    def _add_suggestions(self):
+        self.search.clear()
+        present = {self._cell(row, 0).text().strip() for row in range(self.table.rowCount())}
+        added = 0
+        for term, entry in self.suggestions.items():
+            if term not in present and (isinstance(entry, str) or isinstance(entry, dict) and isinstance(entry.get("ru"), str)):
+                self._add_entry(term, entry)
+                added += 1
+        self.suggestions = {}
+        self.add_found.hide()
+        self.message.setText(f"Добавлено терминов: {added}. Проверьте переводы и сохраните глоссарий.")
+
+    def _snapshot(self):
+        return tuple(
+            (*(self._cell(row, column).text() for column in range(4)), self._cell(row, 4).checkState() == Qt.CheckState.Checked)
+            for row in range(self.table.rowCount())
+        )
+
+    def reject(self):
+        """Ask before throwing away edits: Esc, the window's close button and «Отмена» all end up here."""
+        if self.saved_path is None and self._snapshot() != self.initial:
+            question = QMessageBox(self)
+            question.setIcon(QMessageBox.Icon.Question)
+            question.setWindowTitle("Глоссарий")
+            question.setText("Закрыть без сохранения? Изменения в глоссарии будут потеряны.")
+            question.setStandardButtons(QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
+            question.button(QMessageBox.StandardButton.Discard).setText("Закрыть без сохранения")
+            question.button(QMessageBox.StandardButton.Cancel).setText("Продолжить правку")
+            question.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            try:
+                if question.exec() != QMessageBox.StandardButton.Discard.value:
+                    return
+            finally:
+                question.deleteLater()
+        super().reject()
 
     @staticmethod
     def _format_list(items):

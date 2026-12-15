@@ -5,6 +5,7 @@ from pathlib import Path
 
 STAGES = ("glossary", "translate", "edit", "review")
 MAX_PARALLEL = 8
+MAX_CONTEXT_CHARS = 6000
 DEFAULT_MODELS = {
     "codex": ("gpt-6.2-sol",) * 4,
     "openai-api": ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-sol"),
@@ -30,6 +31,9 @@ class Settings:
     style: str
     # Chapters translated at once. Above 1, each chapter starts a fresh context chain.
     parallel: int = 1
+    # Visible characters of neighbouring text sent as context. Changing them changes the cache keys.
+    preceding_chars: int = 700
+    following_chars: int = 400
 
 
 class ModelSettingError(ValueError):
@@ -45,7 +49,8 @@ def load_config(path: Path | None, provider: str | None) -> Settings:
 
 def parse_config(content: str, provider: str | None = None) -> Settings:
     data = tomllib.loads(content.removeprefix("\ufeff"))
-    if unknown := data.keys() - {"provider", "batch_chars", "timeout", "fandom", "style", "parallel", *STAGES}:
+    known = {"provider", "batch_chars", "timeout", "fandom", "style", "parallel", "preceding_chars", "following_chars"}
+    if unknown := data.keys() - {*known, *STAGES}:
         raise ValueError(f"Неизвестные настройки: {', '.join(sorted(unknown))}")
 
     provider = provider or data.get("provider", "codex")
@@ -82,4 +87,10 @@ def parse_config(content: str, provider: str | None = None) -> Settings:
     fandom, style = data.get("fandom", ""), data.get("style", "")
     if not isinstance(fandom, str) or not isinstance(style, str):
         raise ValueError("fandom и style должны быть строками.")
-    return Settings(provider, models, batch_chars, timeout, fandom, style, parallel)
+    context = {}
+    for name, default in (("preceding_chars", 700), ("following_chars", 400)):
+        value = data.get(name, default)
+        if type(value) is not int or not 0 <= value <= MAX_CONTEXT_CHARS:
+            raise ValueError(f"{name} должен быть целым числом от 0 до {MAX_CONTEXT_CHARS}.")
+        context[name] = value
+    return Settings(provider, models, batch_chars, timeout, fandom, style, parallel, **context)

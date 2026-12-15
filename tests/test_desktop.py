@@ -18,10 +18,12 @@ try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTimer, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFileDialog, QMessageBox, QPlainTextEdit
-except ImportError:
+except ImportError as exc:
     # CI sets this so a broken Qt runtime fails the run instead of silently skipping every desktop test.
     if os.environ.get("AI_TRANSLATOR_REQUIRE_QT") == "1":
-        raise
+        # The desktop module imports without Qt and keeps the real cause, such as a missing libEGL, in QT_ERROR.
+        from ai_translator import desktop as _desktop
+        raise RuntimeError(getattr(_desktop, "QT_ERROR", str(exc))) from exc
     QApplication = None
 
 
@@ -408,7 +410,8 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         for number in range(22):
             window._remember_last_run("translate", second, folder / f"{number}.txt", window._profile_text())
         self.assertEqual(len(window._history()), 20)
-        window.forget_run.click()
+        with patch.object(Window, "_confirm_forget", return_value=True):
+            window.forget_run.click()
         self.assertEqual(window._history(), [])
         self.assertEqual(result.read_text(encoding="utf-8"), "Книга")
 
@@ -419,7 +422,8 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         window.run.click()
         self._until(lambda: window.process is None)
         self.assertIn("Китайский текст не найден", window.status.text())
-        self.assertIn(str(window.last_output), window.run_summary.toPlainText())
+        # Without Chinese text no untranslated copy is published, so there is no result to open.
+        self.assertFalse(default_output(self.source, "translate").exists())
         self.assertIn("Запросов к модели: 0", window.run_summary.toPlainText())
         self.source.write_text("她推开门。\n" * 102, encoding="utf-8")
         window.budget.setValue(10)
@@ -867,7 +871,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.window.source.setText(str(empty))
         self.window.run.click()
         self._until(lambda: self.window.process is None)
-        self.assertEqual(preview.filename.text(), "empty.sample.ru.txt")
+        self.assertFalse((self.directory / "empty.sample.ru.txt").exists())
         self.assertFalse(preview.position.isEnabled())
         self.assertEqual(preview.original.toPlainText(), "")
         self.assertEqual(preview.translation.toPlainText(), "")
@@ -1232,7 +1236,8 @@ with open_state(Path(sys.argv[1])) as db:
         self.assertEqual(self.window.preview.original.toPlainText(), "他看见窗外的雨。")
         self.assertEqual(load_glossary(saved_glossary), load_glossary(glossary))
 
-        self.window.forget_run.click()
+        with patch.object(Window, "_confirm_forget", return_value=True):
+            self.window.forget_run.click()
         self.assertFalse(self.window.restore_run.isEnabled())
         self.assertTrue(default_state_path(self.source).is_file())
         self._close_window()
