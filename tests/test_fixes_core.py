@@ -372,6 +372,25 @@ class CliTests(TestCase):
         self.assertFalse((self.directory / "english.ru.txt").exists())
         self.assertEqual(self.backend.requests, [])
 
+    def test_glossary_is_still_written_for_a_book_without_chinese_text(self):
+        source = self.directory / "english.txt"
+        source.write_text("Already in English.\n", encoding="utf-8")
+        given = self.directory / "given.json"
+        given.write_text(json.dumps({"李明": {"ru": "Ли Мин"}}, ensure_ascii=False), encoding="utf-8")
+        target = self.directory / "terms.json"
+        status, stdout, _ = self.invoke("glossary", str(source), "--glossary", str(given), "-o", str(target),
+                                        "--json-events")
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["李明"]["ru"], "Ли Мин")
+        events = [json.loads(line) for line in stdout.splitlines()]
+        self.assertEqual([e["path"] for e in events if e["event"] == "output"], [str(target.resolve())])
+        self.assertFalse((self.directory / "english.ru.txt").exists())
+
+        status, _, _ = self.invoke("translate", str(source), "--save-glossary", str(self.directory / "saved.json"))
+        self.assertEqual(status, 0)
+        self.assertTrue((self.directory / "saved.json").exists())
+        self.assertFalse((self.directory / "english.ru.txt").exists())
+
     def test_option_combinations_exit_with_code_two(self):
         source = self.directory / "book.txt"
         source.write_text("雨。\n", encoding="utf-8")

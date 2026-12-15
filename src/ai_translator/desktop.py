@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from .config import MAX_PARALLEL, STAGES, ModelSettingError, Settings, load_config, parse_config
+from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .formats import chapter_revision, read_txt_document, txt_auto_title
 from .paths import default_output
@@ -70,8 +70,14 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
+
+
+def is_book(path: Path) -> bool:
+    """A book the worker can read, by name: TXT, EPUB, FB2 or a zipped FB2 (book.fb2.zip)."""
+    name = path.name.lower()
+    return path.suffix.lower() in BOOK_SUFFIXES or name.endswith(".fb2.zip")
 MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
 DEFAULT_TIMEOUT = 300
 WORKER_FLAG = "--worker"
@@ -107,6 +113,10 @@ def config_text(provider: str, values: dict) -> str:
     rows = [f"provider = {json.dumps(provider)}"]
     for key in ("fandom", "style", "batch_chars", "timeout", "parallel"):
         rows.append(f"{key} = {json.dumps(values[key], ensure_ascii=False)}")
+    # The window has no controls for the context lengths, so a loaded profile's values are kept as they were.
+    for key, default in (("preceding_chars", 700), ("following_chars", 400)):
+        if values.get(key, default) != default:
+            rows.append(f"{key} = {json.dumps(values[key])}")
     for stage, (model, effort) in zip(STAGES, values["models"]):
         rows.extend(("", f"[{stage}]", f"model = {json.dumps(model, ensure_ascii=False)}",
                      f"reasoning = {json.dumps(effort, ensure_ascii=False)}"))
@@ -175,6 +185,7 @@ class Window(QMainWindow):
         self.provider_key = None
         self.cancel_requested = False
         self.close_when_finished = False
+        self.context_chars = (700, 400)
         self.last_output = None
         self.last_output_selection = None
         self.pending_output = None
@@ -472,6 +483,7 @@ class Window(QMainWindow):
         self.batch_size.setValue(self.preferences.value("batchSize", 2400, type=int))
         self.parallel.setValue(self.preferences.value("parallel", 1, type=int))
         self.timeout.setValue(self._stored_timeout())
+        self.context_chars = self._stored_context()
         self.provider.setCurrentIndex(max(0, self.provider.findData(self.preferences.value("provider", "codex"))))
         self._provider_changed()
         self.provider.currentIndexChanged.connect(self._provider_changed)
@@ -506,6 +518,16 @@ class Window(QMainWindow):
         self._restore_layout(splitter)
         self._update_last_run()
         self._update_form()
+
+    def _stored_context(self) -> tuple[int, int]:
+        values = []
+        for key, default in (("precedingChars", 700), ("followingChars", 400)):
+            try:
+                value = int(str(self.preferences.value(key, default)).strip())
+            except (TypeError, ValueError):
+                value = default
+            values.append(value if 0 <= value <= MAX_CONTEXT_CHARS else default)
+        return values[0], values[1]
 
     def _stored_timeout(self) -> int:
         try:
@@ -697,7 +719,7 @@ class Window(QMainWindow):
             protected.append(self.last_output)
         if cache:
             state = Path(cache)
-        elif source is not None and source.suffix.lower() in {".txt", ".epub", ".fb2"}:
+        elif source is not None and is_book(source):
             state = default_state_path(source)
         else:
             return protected
@@ -772,6 +794,7 @@ class Window(QMainWindow):
             ("budget", self.budget.value()), ("batchSize", self.batch_size.value()),
             ("parallel", self.parallel.value()),
             ("timeout", int(self.timeout.value())),
+            ("precedingChars", self.context_chars[0]), ("followingChars", self.context_chars[1]),
         ):
             self.preferences.setValue(key, value)
 
@@ -1034,6 +1057,7 @@ class Window(QMainWindow):
             "models": list(self._model_values()),
             "fandom": self.fandom.text(), "style": self._style_text(),
             "batch_chars": self.batch_size.value(), "timeout": timeout, "parallel": self.parallel.value(),
+            "preceding_chars": self.context_chars[0], "following_chars": self.context_chars[1],
         })
 
     def _load_profile(self, path: Path) -> None:
@@ -1049,6 +1073,7 @@ class Window(QMainWindow):
         self.batch_size.setValue(settings.batch_chars)
         self.parallel.setValue(settings.parallel)
         self.timeout.setValue(min(settings.timeout, MAX_TIMEOUT))
+        self.context_chars = (settings.preceding_chars, settings.following_chars)
 
     def _choose_profile(self):
         filename, _ = QFileDialog.getOpenFileName(self, "Загрузить настройки", "", "TOML (*.toml)")
@@ -1303,7 +1328,7 @@ class Window(QMainWindow):
                 self.output_paths.pop(self.output_selection, None)
             self.output_selection = selection
             self.output.setText(self.output_paths.get(selection, ""))
-        valid = Path(source).suffix.lower() in {".txt", ".epub", ".fb2"}
+        valid = is_book(Path(source))
         self.output.setPlaceholderText(str(default_output(Path(source), operation, chapter=chapter))
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
@@ -1348,7 +1373,7 @@ class Window(QMainWindow):
             return
         for url in event.mimeData().urls():
             path = Path(url.toLocalFile()) if url.isLocalFile() else None
-            if path is not None and path.is_file() and path.suffix.lower() in BOOK_SUFFIXES:
+            if path is not None and path.is_file() and is_book(path):
                 event.acceptProposedAction()
                 self.options.setCurrentIndex(0)
                 self.source.setText(str(path))

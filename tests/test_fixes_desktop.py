@@ -22,7 +22,7 @@ try:
     from ai_translator.formats import read_txt_document
     from ai_translator.pipeline import SamplePair
     from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QTimer, Qt, QUrl
-    from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFontMetrics
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QDialogButtonBox, QDoubleSpinBox, QFileDialog, QMessageBox, QPushButton
 except ImportError:
@@ -223,6 +223,26 @@ class DesktopFixTests(TestCase):
         self.assertEqual(dialog.call_args.kwargs["options"], QFileDialog.Option.DontConfirmOverwrite)
 
     # D-5
+    def test_zipped_fb2_is_a_book(self):
+        book = self.directory / "книга.fb2.zip"
+        book.write_bytes(b"PK")
+        self.window.source.setText(str(book))
+        self.assertTrue(self.window.run.isEnabled())
+        self.assertTrue(self.window.inspect.isEnabled())
+        self.assertIn("*.fb2.zip", desktop.FORMATS)
+        self.assertFalse(desktop.is_book(self.directory / "архив.zip"))
+
+    def test_loaded_profile_keeps_context_lengths(self):
+        profile = self.directory / "profile.toml"
+        profile.write_text('provider = "codex"\npreceding_chars = 1200\nfollowing_chars = 0\n', encoding="utf-8")
+        self.window._load_profile(profile)
+        settings = desktop.parse_config(self.window._profile_text())
+        self.assertEqual((settings.preceding_chars, settings.following_chars), (1200, 0))
+        self._close_window()
+        self.window = self._open_window()
+        settings = desktop.parse_config(self.window._profile_text())
+        self.assertEqual((settings.preceding_chars, settings.following_chars), (1200, 0))
+
     def test_term_button_stays_disabled_while_a_run_is_going(self):
         window = self.window
         pairs = [SamplePair("春雨来了。", "Весенний дождь.", None, None, None),
@@ -239,20 +259,34 @@ class DesktopFixTests(TestCase):
 
     # D-6, DI-8
     def test_window_fits_a_768_pixel_screen_at_150_percent(self):
-        # 768 px at 150 % leave about 512 logical pixels, less a taskbar.
-        # 480 x 910 px are the bounds for the Linux test font (15 px lines, 8 px average character); other
-        # platforms (macOS, Windows offscreen) measure text larger, so the bounds follow the font in use.
-        metrics = QFontMetrics(self.window.font())
-        self.assertLessEqual(self.window.minimumSize().height(), 32 * metrics.height())
-        self.assertLessEqual(self.window.minimumSizeHint().height(), 32 * metrics.height())
-        width = self.window.minimumSizeHint().width()
-        self.assertLessEqual(width, 115 * metrics.averageCharWidth(),
-                             f"min width {width}, average character {metrics.averageCharWidth()} px")
+        # A 1366 x 768 screen at 150 % is about 910 x 512 logical pixels; less a taskbar (Windows, Linux)
+        # or the menu bar (macOS) that leaves about 480 or 487 pixels of height.
+        height = 487 if sys.platform == "darwin" else 480
+        hint = self.window.minimumSizeHint()
+        self.assertLessEqual(self.window.minimumSize().height(), height, self._widest("height"))
+        self.assertLessEqual(hint.height(), height, self._widest("height"))
+        self.assertLessEqual(hint.width(), 910, self._widest("width"))
+
+    def _widest(self, side: str) -> str:
+        """The chain of widgets that sets the window's minimum size, for a failure message."""
+        from PySide6.QtWidgets import QWidget
+
+        parts, widget = [], self.window
+        while True:
+            children = [child for child in widget.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                        if child.isVisibleTo(self.window)]
+            if not children:
+                break
+            widget = max(children, key=lambda child: getattr(child.minimumSizeHint(), side)())
+            label = widget.text() if hasattr(widget, "text") and callable(widget.text) else ""
+            parts.append(f"{type(widget).__name__}({widget.objectName()!r}, {label[:20]!r})"
+                         f"={getattr(widget.minimumSizeHint(), side)()}")
+        return f"style {self.app.style().name()}: " + " > ".join(parts)
 
     def test_geometry_splitter_and_tab_are_restored(self):
         hint = self.window.minimumSizeHint()
-        size = (max(700, hint.width() + 40), max(500, hint.height() + 40))
-        self.window.resize(*size)
+        self.window.resize(max(700, hint.width()), max(500, hint.height()))
+        size = (self.window.width(), self.window.height())
         self.window.options.setCurrentIndex(1)
         self.window.splitter.setSizes([300, 500])
         sizes = self.window.splitter.sizes()

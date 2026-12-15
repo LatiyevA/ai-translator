@@ -478,11 +478,17 @@ def _run(args: argparse.Namespace) -> None:
                            cached_input_tokens=usage.cached_input)
         if not groups:
             # Nothing was translated, so no copy of the original is published under a translated name.
-            report("notice", "Китайский текст для обработки не найден. Выходной файл не создан.", error_stream=True,
-                   outputs=[])
-            return
+            # A requested glossary is a separate JSON file and is still written.
+            outputs = [glossary_output] if glossary_output is not None else []
+            message = ("Китайский текст для обработки не найден. Книга не записана, сохранён только глоссарий."
+                       if outputs else "Китайский текст для обработки не найден. Выходной файл не создан.")
+            report("notice", message, error_stream=True, outputs=[str(path) for path in outputs])
+            if not outputs:
+                return
         writers = []
-        if sample is not None:
+        if not groups:
+            pass  # only the glossary below
+        elif sample is not None:
             comparison = "\n\n".join(f"{pair.original}\n{pair.translation}" for pair in sample)
             writers.append((output, lambda path: path.write_text(
                 comparison + ("\n" if comparison else ""), encoding="utf-8"
@@ -502,7 +508,7 @@ def _run(args: argparse.Namespace) -> None:
                 report("sample_pair", "", original=pair.original, translation=pair.translation, **versions)
         for path in outputs:
             report("output", str(path), path=str(path.resolve()))
-        if proofreading is not None:
+        if proofreading is not None and groups:
             report("proofreading", f"Вычитка: замечаний {proofreading.findings}, "
                    f"сверено частей {proofreading.checked} из {proofreading.parts}.",
                    revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
