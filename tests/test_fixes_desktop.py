@@ -22,13 +22,16 @@ try:
     from ai_translator.formats import read_txt_document
     from ai_translator.pipeline import SamplePair
     from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QTimer, Qt, QUrl
-    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFontMetrics
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QDialogButtonBox, QDoubleSpinBox, QFileDialog, QMessageBox, QPushButton
 except ImportError:
     if os.environ.get("AI_TRANSLATOR_REQUIRE_QT") == "1":
         raise
     QApplication = None
+
+
+PANGRAM = "Съешь же ещё этих мягких французских булок, да выпей чаю."
 
 
 def _worker(code: str):
@@ -265,7 +268,11 @@ class DesktopFixTests(TestCase):
         hint = self.window.minimumSizeHint()
         self.assertLessEqual(self.window.minimumSize().height(), height, self._widest("height"))
         self.assertLessEqual(hint.height(), height, self._widest("height"))
-        self.assertLessEqual(hint.width(), 910, self._widest("width"))
+        # The width comes from Russian labels, so 910 px holds for the Linux test font, where this pangram
+        # is 370 px wide, and scales with it elsewhere: offscreen Qt on Windows draws Cyrillic much wider.
+        pangram = QFontMetrics(self.window.font()).horizontalAdvance(PANGRAM)
+        self.assertLessEqual(hint.width(), 910 * max(pangram, 370) // 370,
+                             f"pangram {pangram} px; " + self._widest("width"))
 
     def _widest(self, side: str) -> str:
         """The chain of widgets that sets the window's minimum size, for a failure message."""
