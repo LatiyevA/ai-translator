@@ -1,14 +1,17 @@
 """Recoverable publication of a book and its optional companion glossary."""
 
+import ctypes
 import errno
+import glob
 import hashlib
 import json
 import os
 import re
 import shutil
 import stat
+import sys
 from collections.abc import Callable, Iterable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -24,18 +27,45 @@ _MAX_METADATA = 4 * 1024 * 1024
 
 @contextmanager
 def exclusive_lock(path: Path, message: str):
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    with os.fdopen(fd, "r+b") as lock:
+    """Hold an exclusive lock file and remove it afterwards, so that no empty lock files pile up by the book."""
+    for _ in range(8):
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        lock = os.fdopen(fd, "r+b")
         try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
-            else:
-                import fcntl
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise ValueError(message) from exc
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+                else:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise ValueError(message) from exc
+            # A previous holder may have removed the name after this process opened it: lock the current file.
+            try:
+                current: os.stat_result | None = os.stat(path)
+            except FileNotFoundError:
+                current = None
+            if os.name == "nt" or current is not None and os.path.samestat(current, os.fstat(lock.fileno())):
+                break
+        except BaseException:
+            lock.close()
+            raise
+        lock.close()
+    else:
+        raise ValueError(message)
+    try:
         yield
+    finally:
+        if os.name != "nt":
+            # Remove the name while the lock is held; a waiting process then sees that its file is gone.
+            with suppress(OSError):
+                os.unlink(path)
+        lock.close()
+        if os.name == "nt":
+            # Windows refuses to delete a file that another process holds open, which is the lock we need.
+            with suppress(OSError):
+                os.unlink(path)
 
 
 def output_path(path: Path) -> Path:
@@ -122,12 +152,12 @@ def _sync_directories(paths: Iterable[Path]) -> None:
         _sync_directory(path)
 
 
-def _atomic_text(path: Path, content: str) -> None:
+def _atomic_text(path: Path, content: str | bytes) -> None:
     temporary = None
     try:
         with NamedTemporaryFile(dir=path.parent, prefix=".ai-translator-", delete=False) as stream:
             temporary = Path(stream.name)
-            stream.write(content.encode("utf-8"))
+            stream.write(content.encode("utf-8") if isinstance(content, str) else content)
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)
@@ -213,13 +243,14 @@ def _snapshot(source: Path, destination: Path) -> None:
         shutil.copystat(source, destination, follow_symlinks=False)
 
 
-def _read_metadata(path: Path) -> str:
+def _read_metadata(path: Path, *, file_name: bool = False) -> str:
     try:
         with _open_regular(path) as stream:
             payload = stream.read(_MAX_METADATA + 1)
         if len(payload) > _MAX_METADATA:
             raise ValueError("Файл восстановления слишком велик.")
-        return payload.decode("utf-8")
+        # A marker holds a path in the file-system encoding, which keeps names that are not valid UTF-8.
+        return os.fsdecode(payload) if file_name else payload.decode("utf-8")
     except (OSError, ValueError) as exc:
         raise ValueError(f"Не удалось прочитать файл восстановления публикации. {path}") from exc
 
@@ -330,7 +361,7 @@ def _recover(paths: list[Path]) -> None:
     journals = set()
     for marker in markers:
         try:
-            journals.add(_metadata_path(_read_metadata(marker)))
+            journals.add(_metadata_path(_read_metadata(marker, file_name=True)))
         except ValueError as exc:
             raise ValueError(f"Повреждён указатель журнала публикации. {marker}") from exc
     if len(journals) != 1:
@@ -391,11 +422,56 @@ def recover_outputs(paths: list[Path]) -> None:
             _recover(paths)
 
 
+def _rename_noreplace(source: Path, destination: Path) -> bool:
+    """Rename without replacing an existing file; False when the system or file system cannot do that."""
+    if sys.platform.startswith("linux"):
+        name, flag = "renameat2", 1  # RENAME_NOREPLACE
+    elif sys.platform == "darwin":
+        name, flag = "renamex_np", 4  # RENAME_EXCL
+    else:
+        return False
+    try:
+        function = getattr(ctypes.CDLL(None, use_errno=True), name)
+    except (AttributeError, OSError):
+        return False
+    function.restype = ctypes.c_int
+    if name == "renameat2":
+        at_cwd = -100
+        function.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        result = function(at_cwd, os.fsencode(source), at_cwd, os.fsencode(destination), flag)
+    else:
+        function.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        result = function(os.fsencode(source), os.fsencode(destination), flag)
+    if result == 0:
+        return True
+    code = ctypes.get_errno()
+    if code in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
+        return False
+    raise OSError(code, os.strerror(code), str(destination))
+
+
+def _reserve_and_replace(source: Path, destination: Path) -> None:
+    # Claim the name first, so that an existing file is never replaced, then move the content over the claim.
+    os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
+    try:
+        os.replace(source, destination)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+
+
 def _publish_new(source: Path, destination: Path) -> None:
     if os.name == "nt":
         source.rename(destination)  # Windows rename fails if the destination exists.
-    else:
+        return
+    try:
         os.link(source, destination)
+    except FileExistsError:
+        raise
+    except OSError:
+        # exFAT, FAT32 and some network shares have no hard links.
+        if not _rename_noreplace(source, destination):
+            _reserve_and_replace(source, destination)
 
 
 def check_publication(paths: list[Path], force: bool | set[Path]) -> None:
@@ -415,9 +491,10 @@ def check_publication(paths: list[Path], force: bool | set[Path]) -> None:
         try:
             _publish_new(source, probe)
         except OSError as exc:
-            raise ValueError(f"Папка не поддерживает безопасное создание выходных файлов: {directory}. {exc}") from exc
+            raise ValueError(f"Папка не поддерживает безопасное создание выходных файлов: {directory}. {exc}. "
+                             "Чтобы записать файл без этой проверки, повторите команду с --force.") from exc
         else:
-            probe.unlink()
+            probe.unlink(missing_ok=True)
         finally:
             source.unlink(missing_ok=True)
 
@@ -434,7 +511,7 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
     try:
         _atomic_text(journal, json.dumps(record))
         for path in paths:
-            _atomic_text(_marker(path, create=True), str(journal))
+            _atomic_text(_marker(path, create=True), os.fsencode(journal))
         for path, entry, writer in zip(paths, entries, writers):
             temporary = Path(entry["staged"])
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -467,6 +544,10 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
             journal.unlink(missing_ok=True)
 
 
+def _temporary_prefix(path: Path) -> str:
+    return f".ai-translator-tmp-{hashlib.sha256(os.fsencode(path.name)).hexdigest()[:16]}-"
+
+
 def write_outputs(outputs: list[tuple[Path, Callable[[Path], None]]], force: bool | set[Path]) -> None:
     paths = [output_path(path) for path, _ in outputs]
     for path in paths:
@@ -480,7 +561,13 @@ def write_outputs(outputs: list[tuple[Path, Callable[[Path], None]]], force: boo
             return
         path = paths[0]
         writer = outputs[0][1]
-        with NamedTemporaryFile(dir=path.parent, prefix=".ai-translator-", delete=False) as stream:
+        prefix = _temporary_prefix(path)
+        # Only the holder of this lock writes files with this prefix, so any that exist were left by a killed run.
+        for stale in path.parent.glob(glob.escape(prefix) + "*"):
+            with suppress(OSError):
+                if stat.S_ISREG(stale.lstat().st_mode):
+                    stale.unlink()
+        with NamedTemporaryFile(dir=path.parent, prefix=prefix, delete=False) as stream:
             temporary = Path(stream.name)
         try:
             writer(temporary)

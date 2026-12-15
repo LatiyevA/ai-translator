@@ -1,7 +1,8 @@
-"""Measure end-to-end inspect time and child peak RSS on Linux with GNU time."""
+"""Measure end-to-end inspect time, and child peak RSS where GNU time is installed (Linux)."""
 
 import argparse
 from pathlib import Path
+import shutil
 import statistics
 import subprocess
 import sys
@@ -41,6 +42,10 @@ def main():
     parser.add_argument("--compare", type=Path, help="Baseline source tree measured on the same files.")
     parser.add_argument("--qt-search", action="store_true", help="Also time filtering an already loaded Qt catalog.")
     args = parser.parse_args()
+    # GNU time reports the peak RSS of one child; without it only the wall time is measured.
+    gnu_time = shutil.which("time") if sys.platform.startswith("linux") else None
+    if not gnu_time:
+        print("GNU time не найден: память не измеряется, время считается по perf_counter.", file=sys.stderr)
     with TemporaryDirectory() as directory:
         root = Path(directory)
         # Put the chosen checkout ahead of the installed package.
@@ -60,10 +65,15 @@ def main():
                     for name, repo in repos.items():
                         command = [sys.executable, "-c", launcher, str(repo.resolve() / "src"),
                                    "inspect", "--no-auto-glossary", *options, str(book)]
-                        subprocess.run(["/usr/bin/time", "-f", "%e %M", "-o", str(root / "time"), *command],
-                                       stdout=subprocess.DEVNULL, check=True)
-                        seconds, rss = (root / "time").read_text().split()
-                        results[name].append((float(seconds), int(rss)))
+                        if gnu_time:
+                            subprocess.run([gnu_time, "-f", "%e %M", "-o", str(root / "time"), *command],
+                                           stdout=subprocess.DEVNULL, check=True)
+                            seconds, rss = (root / "time").read_text().split()[-2:]
+                            results[name].append((float(seconds), int(rss)))
+                        else:
+                            start = perf_counter()
+                            subprocess.run(command, stdout=subprocess.DEVNULL, check=True)
+                            results[name].append((perf_counter() - start, 0))
                 for name, values in results.items():
                     medians = tuple(statistics.median(column) for column in zip(*values))
                     print(f"{book.suffix} {label} {name}: {values} → {medians} (seconds, KiB)", flush=True)

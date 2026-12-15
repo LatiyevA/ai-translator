@@ -12,6 +12,7 @@ jobs:
   test:
     name: ${{ matrix.os }} · Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -47,11 +48,29 @@ jobs:
       - name: Type check
         if: runner.os == 'Linux' && matrix.python == '3.12'
         run: uv tool run --from mypy==1.15.0 --with lxml-stubs==0.5.1 mypy --python-executable .venv/bin/python
+      - name: Type check the Windows launcher
+        if: runner.os == 'Linux' && matrix.python == '3.12'
+        run: >-
+          uv tool run --from mypy==1.15.0 mypy --python-executable .venv/bin/python --platform win32
+          src/ai_translator/windows_job.py
       - name: Install and check the built package
         run: |
           uv pip install --no-deps --no-index --find-links dist ai-translator
           uv run --no-sync ai-translator --help
           uv run --no-sync ai-translator-desktop --help
+      - name: Run the CLI with the Windows code page
+        if: runner.os == 'Windows' && matrix.python == '3.12'
+        shell: bash
+        env:
+          PYTHONUTF8: '0'
+        run: |
+          printf '第一章\n窗外下着雨。\n' > "$RUNNER_TEMP/rain.txt"
+          uv run --no-sync ai-translator --help > /dev/null
+          uv run --no-sync ai-translator inspect --json-events --list-chapters --no-auto-glossary -- "$RUNNER_TEMP/rain.txt" |
+            uv run --no-sync python -c 'import json, sys; events = [json.loads(line) for line in sys.stdin.buffer]; assert events[-1]["event"] == "chapters", events'
+      - name: Smoke-run the catalog benchmark
+        if: runner.os == 'Linux' && matrix.python == '3.12'
+        run: uv run --no-sync python scripts/benchmark_catalog.py --chapters 20 --lines 5 --runs 1 --qt-search
       - name: Verify Qt is available
         run: uv run --no-sync python -c "from ai_translator.desktop import QApplication; assert QApplication is not None"
       - name: Check the desktop extra outside the repository

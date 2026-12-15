@@ -1,0 +1,512 @@
+"""Regression tests for the desktop fixes from the QA report (D-*, R-1, R-2 and the desktop improvements)."""
+
+import codecs
+import json
+import os
+import sys
+import warnings
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from unittest import TestCase, skipIf
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from ai_translator import desktop
+    from ai_translator.desktop import PLAN_EMPTY, QApplication, QSettings, Window, history_time, install_qt_translations
+    from ai_translator.desktop_dialogs import GlossaryDialog, SamplePreview, _confirm_replace, changes_html, sample_overview_html
+    from ai_translator.desktop_panels import ChapterPicker, TxtMapEditor, encoding_label
+    from ai_translator.formats import read_txt_document
+    from ai_translator.pipeline import SamplePair
+    from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QTimer, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialogButtonBox, QDoubleSpinBox, QFileDialog, QMessageBox, QPushButton
+except ImportError:
+    if os.environ.get("AI_TRANSLATOR_REQUIRE_QT") == "1":
+        raise
+    QApplication = None
+
+
+def _worker(code: str):
+    """A stand-in for the CLI worker: runs the given Python code instead of ai_translator.cli."""
+    prelude = "import json, sys, time\nout = sys.stdout.buffer\n"
+    return lambda args: (sys.executable, ["-c", prelude + code])
+
+
+@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
+class DesktopFixTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name).resolve()
+        self.ini = self.directory / "desktop.ini"
+        self.window = self._open_window()
+        self.addCleanup(self._close_window)
+        self.source = self.directory / "雨中的信.txt"
+        self.source.write_text("她轻轻地推开门。\n", encoding="utf-8")
+        self.window.source.setText(str(self.source))
+
+    def _open_window(self):
+        prefs = QSettings(str(self.ini), QSettings.Format.IniFormat)
+        with patch("ai_translator.desktop.QSettings", return_value=prefs):
+            window = Window()
+        window.show()
+        return window
+
+    def _close_window(self, window=None):
+        window = window or self.window
+        if window is None:
+            return
+        if window.process is not None:
+            window.cancel()
+            self._until(lambda: window.process is None)
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        if window is self.window:
+            self.window = None
+
+    def _until(self, condition, timeout=20):
+        deadline = monotonic() + timeout
+        while not condition() and monotonic() < deadline:
+            QTest.qWait(20)
+        self.assertTrue(condition(), self.window.log.toPlainText() if self.window else "")
+
+    def _run_fake(self, code: str, action="doctor"):
+        with patch("ai_translator.desktop.worker_command", _worker(code)):
+            self.window.start(action)
+            self.assertIsNotNone(self.window.process)
+            self._until(lambda: self.window.process is None)
+
+    def _browse_button(self, label):
+        buttons = [button for button in self.window.findChildren(QPushButton) if button.accessibleName() == f"Обзор: {label}"]
+        self.assertEqual(len(buttons), 1)
+        return buttons[0]
+
+    # D-1
+    def test_yes_after_the_worker_finished_closes_the_window_and_leaves_no_flag(self):
+        window = self.window
+        with patch("ai_translator.desktop.worker_command", _worker(
+            'print(json.dumps({"event": "authentication_ok", "message": "ok"}), flush=True)\ntime.sleep(0.4)'
+        )):
+            window.start("doctor")
+            self.assertIsNotNone(window.process)
+
+            def answer_after_worker_exits(*args, **kwargs):
+                self._until(lambda: window.process is None)
+                return QMessageBox.StandardButton.Yes
+
+            with patch.object(QMessageBox, "question", side_effect=answer_after_worker_exits):
+                self.assertTrue(window.close())
+        self.assertFalse(window.isVisible())
+        self.assertFalse(window.close_when_finished)
+
+        window.show()
+        self._run_fake('print(json.dumps({"event": "authentication_ok", "message": "ok"}), flush=True)')
+        self.assertTrue(window.isVisible(), "A later run must not close the window by itself.")
+
+    def test_no_keeps_the_window_and_a_stale_flag_is_reset_by_the_next_run(self):
+        window = self.window
+        with patch("ai_translator.desktop.worker_command", _worker("time.sleep(0.3)")):
+            window.start("doctor")
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+                self.assertFalse(window.close())
+            self.assertFalse(window.close_when_finished)
+            self._until(lambda: window.process is None)
+        self.assertTrue(window.isVisible())
+        window.close_when_finished = True  # left over from an earlier session of the same window
+        self._run_fake("pass")
+        self.assertTrue(window.isVisible())
+
+    def test_yes_while_the_worker_runs_stops_it_and_closes_afterwards(self):
+        window = self.window
+        with patch("ai_translator.desktop.worker_command", _worker("time.sleep(30)")):
+            window.start("doctor")
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                self.assertFalse(window.close())
+            self.assertTrue(window.close_when_finished)
+            self._until(lambda: window.process is None)
+        self._until(lambda: not window.isVisible())
+
+    # D-2
+    def test_unexpected_json_lines_are_logged_and_the_real_error_survives(self):
+        lines = ['123', '"text"', 'null', '[1, 2]', '{"event": "progress"}', '{"event": "chapters", "chapters": 5}',
+                 '{"event": "error", "message": "Настоящая ошибка"}']
+        self._run_fake(f"out.write({chr(10).join(lines) + chr(10)!r}.encode())\nout.flush()\nsys.exit(1)")
+        self.assertEqual(self.window.status.text(), "Настоящая ошибка")
+        log = self.window.log.toPlainText()
+        for line in ("123", '"text"', "null", "[1, 2]", '{"event": "chapters", "chapters": 5}'):
+            self.assertIn(line, log)
+        self.assertTrue(self.window.run.isEnabled())
+        self.assertTrue(self.window.options.isEnabled())
+
+    def test_last_event_without_a_newline_is_still_read(self):
+        self._run_fake('out.write(\'{"event": "error", "message": "Хвост без перевода строки"}\'.encode())\n'
+                       'out.flush()\nsys.exit(1)')
+        self.assertEqual(self.window.status.text(), "Хвост без перевода строки")
+
+    def test_stderr_keeps_a_utf8_character_split_between_reads(self):
+        data = "Ошибка провайдера".encode()
+        self._run_fake(f"err = sys.stderr.buffer\nerr.write({data[:3]!r}); err.flush(); time.sleep(0.3)\n"
+                       f"err.write({data[3:]!r} + b'\\n'); err.flush()")
+        self.assertIn("Ошибка провайдера", self.window.log.toPlainText())
+        self.assertNotIn("�", self.window.log.toPlainText())
+
+    # D-3, DI-3
+    def _drop(self, target, mime):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # PySide6 marks the only QDragEnterEvent constructor
+            enter = QDragEnterEvent(QPoint(5, 5), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                                    Qt.KeyboardModifier.NoModifier)
+        QCoreApplication.sendEvent(target, enter)
+        drop = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                          Qt.KeyboardModifier.NoModifier)
+        QCoreApplication.sendEvent(target, drop)
+        return enter, drop
+
+    def _file_mime(self, path: Path) -> "QMimeData":
+        mime = QMimeData()
+        url = QUrl.fromLocalFile(str(path))
+        mime.setUrls([url])
+        mime.setText(url.toString())  # what Nautilus and Dolphin add next to the URL
+        return mime
+
+    def test_file_dropped_on_a_text_field_opens_the_book_instead_of_inserting_its_uri(self):
+        window = self.window
+        book = self.directory / "другая книга.fb2"
+        book.write_text("<FictionBook/>", encoding="utf-8")
+        window.options.setCurrentIndex(1)
+        for target in (window.source, window.fandom, window.style_edit.viewport()):
+            window.source.clear()
+            window.fandom.setText("Фэндом")
+            self._drop(target, self._file_mime(book))
+            self.assertEqual(window.source.text(), str(book))
+            self.assertEqual(window.fandom.text(), "Фэндом")
+            self.assertNotIn("file://", window.style_edit.toPlainText())
+            self.assertEqual(window.options.currentIndex(), 0)
+
+    def test_dropping_an_unsupported_file_explains_why(self):
+        other = self.directory / "notes.pdf"
+        other.write_bytes(b"%PDF")
+        self._drop(self.window.source, self._file_mime(other))
+        self.assertEqual(self.window.source.text(), str(self.source))
+        self.assertIn("TXT, EPUB или FB2", self.window.status.text())
+
+    # D-4, DI-4
+    def test_browse_starts_in_the_book_folder_instead_of_the_placeholder_text(self):
+        calls = []
+
+        def remember(_parent, _caption, directory, *_args, **_kwargs):
+            calls.append(directory)
+            return "", ""
+
+        with patch.object(QFileDialog, "getOpenFileName", side_effect=remember), \
+                patch.object(QFileDialog, "getSaveFileName", side_effect=remember):
+            self._browse_button("Файл кеша").click()
+            self._browse_button("Карта TXT").click()
+            self._browse_button("Готовый глоссарий").click()
+        self.assertEqual(calls, [str(self.directory)] * 3)
+
+    def test_cache_can_be_created_with_a_save_dialog_and_gets_an_extension(self):
+        new_cache = self.directory / "новый кеш"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(new_cache), "")) as dialog:
+            self._browse_button("Файл кеша").click()
+        self.assertEqual(self.window.cache.text(), str(new_cache) + ".sqlite3")
+        self.assertEqual(dialog.call_args.kwargs["options"], QFileDialog.Option.DontConfirmOverwrite)
+
+    # D-5
+    def test_term_button_stays_disabled_while_a_run_is_going(self):
+        window = self.window
+        pairs = [SamplePair("春雨来了。", "Весенний дождь.", None, None, None),
+                 SamplePair("妙丽推开门。", "Гермиона открыла дверь.", None, None, None)]
+        window.preview.set_pairs(self.directory / "sample.txt", pairs, {"赫敏": {"ru": "Гермиона", "aliases": ["妙丽"], "forms": []}})
+        with patch("ai_translator.desktop.worker_command", _worker("time.sleep(30)")):
+            window.start("doctor")
+            window.preview.next.click()
+            self.assertEqual(window.preview.position.value(), 2)
+            self.assertFalse(window.preview.term.isEnabled())
+            window.cancel()
+            self._until(lambda: window.process is None)
+        self.assertTrue(window.preview.term.isEnabled())
+
+    # D-6, DI-8
+    def test_window_fits_a_768_pixel_screen_at_150_percent(self):
+        # 768 px at 150 % leave about 512 logical pixels, less a taskbar.
+        self.assertLessEqual(self.window.minimumSize().height(), 480)
+        self.assertLessEqual(self.window.minimumSizeHint().height(), 480)
+        self.assertLessEqual(self.window.minimumSizeHint().width(), 910)
+
+    def test_geometry_splitter_and_tab_are_restored(self):
+        self.window.resize(700, 500)
+        self.window.options.setCurrentIndex(1)
+        self.window.splitter.setSizes([300, 500])
+        sizes = self.window.splitter.sizes()
+        self._close_window()
+        self.window = self._open_window()
+        self.assertEqual((self.window.width(), self.window.height()), (700, 500))
+        self.assertEqual(self.window.options.currentIndex(), 1)
+        self.assertEqual(self.window.splitter.sizes(), sizes)
+
+    # D-7
+    def test_new_book_shows_the_empty_plan_not_a_stale_one(self):
+        window = self.window
+        window.plan_text = "Перевести · вся книга"
+        window.plan_inputs = []
+        window.plan_summary.setPlainText(window.plan_text)
+        other = self.directory / "вторая.txt"
+        other.write_text("他看见窗外的雨。\n", encoding="utf-8")
+        window.source.setText(str(other))
+        self.assertEqual(window.plan_summary.toPlainText(), PLAN_EMPTY)
+
+    # D-8
+    def test_browse_buttons_and_limit_mode_have_distinct_accessible_names(self):
+        names = [button.accessibleName() for button in self.window.findChildren(QPushButton) if button.text() == "Обзор…"]
+        self.assertEqual(len(names), 6)  # book, output, glossary, glossary export, cache and TXT map
+        self.assertEqual(len(set(names)), len(names))
+        self.assertTrue(all(name.startswith("Обзор: ") for name in names))
+        self.assertEqual(self.window.total_budget_mode.accessibleName(), "Режим общего лимита запросов")
+
+    # D-9, DI-5
+    def test_invalid_saved_timeout_is_replaced_and_cannot_be_typed(self):
+        self._close_window()
+        prefs = QSettings(str(self.ini), QSettings.Format.IniFormat)
+        prefs.setValue("timeout", "abc")
+        prefs.sync()
+        self.window = self._open_window()
+        timeout = self.window.timeout
+        self.assertIsInstance(timeout, QDoubleSpinBox)
+        self.assertEqual(timeout.value(), 300)
+        self.assertEqual(timeout.suffix(), " с")
+        timeout.lineEdit().selectAll()
+        QTest.keyClicks(timeout.lineEdit(), "abc")
+        self.assertEqual(timeout.value(), 300)
+        self.assertIn("timeout = 300", self.window._profile_text())
+        timeout.setValue(45)
+        self._close_window()
+        self.window = self._open_window()
+        self.assertEqual(self.window.timeout.value(), 45)
+        self.assertIn("timeout = 45\n", self.window._profile_text())
+
+    # R-1
+    def test_qt_standard_buttons_are_russian(self):
+        installed = install_qt_translations(self.app)
+        if installed:
+            self.addCleanup(lambda: self.app.removeTranslator(desktop._TRANSLATORS.pop()))
+            standard = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+            self.addCleanup(standard.deleteLater)
+            self.assertEqual(standard.button(QDialogButtonBox.StandardButton.Cancel).text(), "Отмена")
+        picker = ChapterPicker([{"number": 1, "title": "Глава", "units": 1}], {1}, self.window)
+        self.addCleanup(picker.deleteLater)
+        box = picker.findChild(QDialogButtonBox)
+        self.assertEqual(box.button(QDialogButtonBox.StandardButton.Cancel).text(), "Отмена")
+        seen = []
+
+        def inspect(dialog):
+            seen.extend(button.text() for button in dialog.buttons())
+            return QMessageBox.StandardButton.Cancel.value
+
+        with patch.object(QMessageBox, "exec", inspect):
+            self.assertFalse(_confirm_replace(self.window, "Заменить файлы?", "a.txt"))
+        self.assertCountEqual(seen, ["Заменить", "Отмена"])
+
+    def test_txt_encoding_is_shown_in_human_terms(self):
+        plain = self.directory / "plain.txt"
+        plain.write_text("第一章\n她\n", encoding="utf-8")
+        with_bom = self.directory / "bom.txt"
+        with_bom.write_bytes(codecs.BOM_UTF8 + "第一章\n".encode())
+        self.assertEqual(encoding_label("utf-8-sig", plain), "UTF-8")
+        self.assertEqual(encoding_label("utf-8-sig", with_bom), "UTF-8 с BOM")
+        self.assertTrue(encoding_label("cp950").startswith("Big5"))
+        self.assertTrue(encoding_label("GB18030").startswith("GB18030"))
+        editor = TxtMapEditor(read_txt_document(plain), {}, self.window, source=plain)
+        self.addCleanup(editor.deleteLater)
+        self.assertIn("кодировка UTF-8", editor.count.text())
+        self.assertNotIn("utf-8-sig", editor.count.text())
+
+    # R-2
+    def test_history_time_is_local_and_short(self):
+        moment = "2026-12-15T06:36:46.581+00:00"
+        local = datetime(2026, 12, 15, 6, 36, 46, tzinfo=timezone.utc).astimezone()
+        expected = f"{local.day} {desktop.MONTHS[local.month - 1]}, {local:%H:%M}"
+        self.assertEqual(history_time(moment, now=datetime(2026, 12, 20)), expected)
+        self.assertTrue(history_time(moment, now=datetime(2027, 1, 2)).endswith(f"2026, {local:%H:%M}"))
+        self.assertEqual(history_time(None), "время неизвестно")
+
+    def test_recent_runs_show_local_time_and_can_drop_one_record(self):
+        window = self.window
+        profile = window._profile_text()
+        first, second = self.directory / "1.ru.txt", self.directory / "2.ru.txt"
+        window._remember_last_run("translate", self.source, first, profile)
+        window._remember_last_run("translate", self.source, second, profile)
+        texts = []
+
+        def inspect_and_remove():
+            dialog = self.app.activeModalWidget()
+            entries = dialog.findChild(desktop.QListWidget)
+            texts.extend(entries.item(row).text() for row in range(entries.count()))
+            entries.setCurrentRow(0)
+            next(button for button in dialog.findChildren(QPushButton) if button.text() == "Удалить из списка").click()
+            texts.append(entries.count())
+            dialog.reject()
+
+        QTimer.singleShot(0, inspect_and_remove)
+        window._show_history()
+        self.assertEqual(texts[-1], 1)
+        self.assertFalse(any("+00:00" in text or "T" in text.split("\n")[0].split(" · ")[-1] for text in texts[:-1]))
+        self.assertEqual([Path(record["output"]) for record in window._history()], [first])
+
+    def test_clearing_recent_runs_asks_first(self):
+        window = self.window
+        window._remember_last_run("translate", self.source, self.directory / "1.ru.txt", window._profile_text())
+        with patch.object(Window, "_confirm_forget", return_value=False):
+            window.forget_run.click()
+        self.assertEqual(len(window._history()), 1)
+        with patch.object(Window, "_confirm_forget", return_value=True):
+            window.forget_run.click()
+        self.assertEqual(window._history(), [])
+
+    # DI-9
+    def test_journal_keeps_earlier_runs_under_headings(self):
+        self._run_fake('print("первый запуск", flush=True)')
+        self._run_fake('print("второй запуск", flush=True)')
+        log = self.window.log.toPlainText()
+        self.assertIn("первый запуск", log)
+        self.assertIn("второй запуск", log)
+        self.assertEqual(log.count("── Проверка входа ·"), 2)
+
+    # DI-6, DI-7
+    def test_progress_bar_shows_step_elapsed_time_and_estimate(self):
+        window = self.window
+        window.job_started = monotonic() - 65
+        window._show_progress(1, 12, "Перевод 1/12", "Перевод")
+        self.assertTrue(window.progress.isTextVisible())
+        self.assertTrue(window.progress.format().startswith("Перевод 1/12 · 1:0"))
+        window.progress_stage = (window.progress_stage[0], 1, 1, monotonic() - 20)
+        window._show_progress(3, 12, "Перевод 3/12", "Перевод")
+        self.assertIn("осталось ≈", window.progress.format())
+        self.assertEqual(window.progress.maximum(), 12)
+        self.assertEqual(window.progress.value(), 2)
+
+    def test_keyboard_shortcuts_run_the_main_actions(self):
+        window = self.window
+        window.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(window))
+        with patch.object(window, "start") as start:
+            QTest.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+            QTest.keyClick(window, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual([call.args[0] for call in start.call_args_list], ["inspect", "translate"])
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")) as dialog:
+            QTest.keyClick(window, Qt.Key.Key_O, Qt.KeyboardModifier.ControlModifier)
+        dialog.assert_called_once()
+        with patch("ai_translator.desktop.worker_command", _worker("time.sleep(30)")):
+            window.start("doctor")
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            self.assertTrue(window.cancel_requested)
+            self._until(lambda: window.process is None)
+
+    # DI-10, R-6
+    def test_glossary_cancel_asks_about_unsaved_edits(self):
+        dialog = GlossaryDialog(None, self.window)
+        self.addCleanup(dialog.deleteLater)
+        dialog.open()
+        dialog.add_term.click()
+        dialog.table.item(0, 0).setText("李明")
+        with patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Cancel.value) as ask:
+            dialog.reject()
+        ask.assert_called_once()
+        self.assertTrue(dialog.isVisible())
+        with patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Discard.value):
+            dialog.reject()
+        self.assertFalse(dialog.isVisible())
+        untouched = GlossaryDialog(None, self.window)
+        self.addCleanup(untouched.deleteLater)
+        untouched.open()
+        with patch.object(QMessageBox, "exec") as ask:
+            untouched.reject()
+        ask.assert_not_called()
+
+    def test_glossary_editor_offers_collected_terms(self):
+        glossary = self.directory / "terms.json"
+        glossary.write_text('{"赫敏": "Гермиона"}', encoding="utf-8")
+        dialog = GlossaryDialog(glossary, self.window, suggestions={"李明": "Ли Мин", "赫敏": "Другая",
+                                                                    "王芳": {"ru": "Ван Фан", "forms": ["Ван Фан"]}})
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.add_found.isHidden())
+        self.assertIn("(2)", dialog.add_found.text())
+        dialog.add_found.click()
+        self.assertEqual(json.loads(dialog._content()), {"赫敏": "Гермиона", "李明": "Ли Мин",
+                                                          "王芳": {"ru": "Ван Фан", "forms": ["Ван Фан"]}})
+        self.assertTrue(dialog.add_found.isHidden())
+
+    def test_window_passes_terms_collected_by_the_last_glossary_run(self):
+        window = self.window
+        collected = self.directory / "collected.json"
+        collected.write_text('{"李明": "Ли Мин"}', encoding="utf-8")
+        window.job_action = "glossary"
+        window.pending_output, window.pending_export, window.pending_glossary = collected, None, {}
+        window._collect_glossary()
+        self.assertEqual(window._collected_terms(), {"李明": "Ли Мин"})
+        other = self.directory / "вторая.txt"
+        other.write_text("他\n", encoding="utf-8")
+        window.source.setText(str(other))
+        self.assertEqual(window._collected_terms(), {})
+
+    # DI-18
+    def test_txt_map_editor_search_click_and_error_line(self):
+        source = self.directory / "map.txt"
+        source.write_text("序言\n她走路。\n第一章 山路\n他看见雨。\n", encoding="utf-8")
+        document = read_txt_document(source)
+        editor = TxtMapEditor(document, {3: "第一章 山路"}, self.window, source=source)
+        self.addCleanup(editor.deleteLater)
+        editor.search.setText("看见")
+        editor.find_next.click()
+        self.assertEqual(editor.line.value(), 4)
+        editor.search.setText("не найти")
+        editor.find_next.click()
+        self.assertFalse(editor.error.isHidden())
+        self.assertIn("Строк 4", editor.count.text())
+        editor.starts.itemClicked.emit(editor.starts.item(0))
+        self.assertEqual(editor.line.value(), 3)
+        with patch("ai_translator.desktop_panels.QInputDialog.getText", return_value=("две\nстроки", True)):
+            editor.add.click()
+        self.assertIn("одну строку", editor.error.text())
+        self.assertIn("Строк 4", editor.count.text())
+
+    # R-7
+    def test_whole_sample_view_shows_parallel_columns_and_marks_edits(self):
+        preview = SamplePreview()
+        self.addCleanup(preview.deleteLater)
+        pairs = [SamplePair("春雨来了。", "Пришёл весенний дождь.", "Весенний дождь пришёл.", "Пришёл весенний дождь.", None),
+                 SamplePair("她<走>了。", "Она ушла.", "Она ушла.", "Она ушла.", None)]
+        preview.set_pairs(self.directory / "sample.txt", pairs, versions_enabled=True)
+        preview.whole.setChecked(True)
+        self.assertIs(preview.pages.currentWidget(), preview.overview)
+        text = preview.overview.toPlainText()
+        for fragment in ("Оригинал", "Черновик", "春雨来了。", "她<走>了。", "Пришёл весенний дождь."):
+            self.assertIn(fragment, text)
+        markup = sample_overview_html(pairs, True)
+        self.assertIn("&lt;走&gt;", markup)
+        self.assertEqual(markup.count("✎"), 2)  # the legend and the one edited fragment
+        before, after = changes_html("Весенний дождь пришёл.", "Пришёл весенний дождь.")
+        self.assertIn("<s>", before)
+        self.assertIn("<b><u>", after)
+        preview.whole.setChecked(False)
+        self.assertIsNot(preview.pages.currentWidget(), preview.overview)
+
+    # DI-14, DI-15
+    def test_frozen_build_runs_the_worker_through_the_app_itself(self):
+        args = ["-m", "ai_translator.cli", "doctor", "--json-events"]
+        self.assertEqual(desktop.worker_command(args), (sys.executable, args))
+        with patch.object(sys, "frozen", True, create=True):
+            self.assertEqual(desktop.worker_command(args), (sys.executable, ["--worker", "doctor", "--json-events"]))
+        import ai_translator.cli  # noqa: F401  (loaded so that patch can find it)
+        with patch("ai_translator.cli.main", return_value=7) as cli_main:
+            self.assertEqual(desktop.main(["--worker", "doctor", "--json-events"]), 7)
+        cli_main.assert_called_once_with(["doctor", "--json-events"])

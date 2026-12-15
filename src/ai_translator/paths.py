@@ -30,16 +30,20 @@ def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ..
         selection = f".chapters-{len(chapter)}-{digest}"
     elif chapter is not None:
         selection = f".chapter-{chapter}"
+    # A zipped FB2 keeps both extensions after the language: book.ru.fb2.zip.
+    compound = source.name.lower().endswith(".fb2.zip")
+    stem = source.name[:-len(".fb2.zip")] if compound else source.stem
+    extension = ".fb2.zip" if compound else source.suffix.lower()
     suffix = {
-        "translate": f".ru{source.suffix.lower()}",
+        "translate": f".ru{extension}",
         "sample": f"{selection}.sample.ru.txt",
         "glossary": ".glossary.json",
     }[operation]
-    destination = source.with_name(source.stem + suffix)
+    destination = source.with_name(stem + suffix)
     if not path_too_long(destination):
         return destination
     digest = hashlib.sha256(os.fsencode(os.path.normcase(source.name))).hexdigest()[:16]
-    shortened = source.with_name(f"{source.stem[:40]}.{digest}{suffix}")
+    shortened = source.with_name(f"{stem[:40]}.{digest}{suffix}")
     return source.with_name(f"translated-{digest}{suffix}") if path_too_long(shortened) else shortened
 
 

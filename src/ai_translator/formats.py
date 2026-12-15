@@ -1,5 +1,6 @@
 import codecs
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import posixpath
 import re
 import shutil
 import struct
+import unicodedata
 import zipfile
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
@@ -32,15 +34,28 @@ XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
 EPUB_TYPE = "{http://www.idpf.org/2007/ops}type"
 DC = "{http://purl.org/dc/elements/1.1/}"
 SVG = "{http://www.w3.org/2000/svg}"
+XHTML = "{http://www.w3.org/1999/xhtml}"
 SVG_TEXT_POSITION = frozenset(("x", "y", "dx", "dy", "rotate"))
-TXT_HEADING = re.compile(
-    r"第([〇零一二三四五六七八九十百千万两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟0-9０-９]+)([章节節回卷部篇])"
-    r"(?=$|[\s:：、.．—(（\[【-])"
+TXT_NUMBER = "〇零一二三四五六七八九十百千万两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟0-9０-９"
+# Separators that may follow a chapter number: punctuation, brackets, dots and dashes used by Chinese typesetters.
+TXT_SEPARATOR = r"\s:：、.．·・•—–―－\-~～_＿|｜,，(（\[【《〈「『〔"
+TXT_HEADING = re.compile(rf"第([{TXT_NUMBER}]+)([章节節回卷部篇集])(?=$|[{TXT_SEPARATOR}])")
+# In a short line a numbered heading may run straight into its title: 第七章风起云涌. A particle or pronoun
+# after the number means a sentence that mentions a chapter instead: 第二章里他才明白.
+TXT_BARE_HEADING = re.compile(
+    rf"第([{TXT_NUMBER}]+)([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還在和与與跟时時后後前以之所把被将將会會要能已经經没沒不让讓给給我你他她它这這那])"
 )
+TXT_SPECIAL_HEADING = re.compile(
+    rf"(?:序章|楔子|引子|尾声|尾聲|后记|後記|终章|終章|番外篇?[{TXT_NUMBER}]*|卷[{TXT_NUMBER}]+)"
+    rf"(?=$|[{TXT_SEPARATOR}])"
+)
+TXT_LATIN_HEADING = re.compile(r"(?:chapter|глава)\s+(?:[0-9]+|[ivxlcdm]+)\b", re.IGNORECASE)
+TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
+TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 3
-FORMAT_CATALOG_VERSIONS = {".fb2": 7, ".epub": 5}
+CHAPTER_CATALOG_VERSION = 4
+FORMAT_CATALOG_VERSIONS = {".fb2": 7, ".zip": 7, ".epub": 6}
 BLOCKS = frozenset("""
     address article aside blockquote body caption dd div dl dt epigraph figcaption
     figure footer h1 h2 h3 h4 h5 h6 header li main nav ol p poem pre section
@@ -114,6 +129,8 @@ class Book:
     write: Callable[[Path], None]
     narrative_sections: frozenset[int] = frozenset()
     chapters: tuple[Chapter, ...] = ()
+    # The detected or requested encoding of a TXT source, for inspection.
+    encoding: str | None = None
 
 
 def chapter_revision(path: Path, encoding: str | None, txt_map: Path | None = None) -> str:
@@ -160,26 +177,99 @@ class _XHTMLResolver(etree.Resolver):
         return self.resolve_string("", context)
 
 
-def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False) -> etree._ElementTree:
-    parser = etree.XMLParser(
-        resolve_entities="internal" if xhtml else False, no_network=True,
-        load_dtd=xhtml, huge_tree=large_fb2,
-    )
-    if xhtml:
-        parser.resolvers.add(_XHTMLResolver())
-    tree = etree.parse(BytesIO(data), parser)
+XML_DECLARED_ENCODING = re.compile(rb"\A\s*<\?xml[^>]*?\bencoding\s*=\s*[\"']([A-Za-z0-9._:-]+)[\"']")
+XML_DECLARATION_ENCODING = re.compile(r"(\A\s*<\?xml[^>]*?\bencoding\s*=\s*[\"'])[A-Za-z0-9._:-]+")
+XHTML_NAMED_ENTITY = re.compile(r"&([A-Za-z][A-Za-z0-9]*);")
+# Chinese files often declare a legacy charset but use characters of its superset; libxml2 then rejects the file.
+LEGACY_XML_ENCODINGS = {
+    **dict.fromkeys(("gb2312", "gbk", "cp936", "x-gbk", "gb-2312-80", "euc-cn", "csgb2312", "gb18030", "windows-936"),
+                    ("gb18030",)),
+    **dict.fromkeys(("big5", "big5-hkscs", "big5hkscs", "cp950", "x-big5", "csbig5", "windows-950"),
+                    ("cp950", "big5hkscs")),
+}
+
+
+def _decode_declared(data: bytes) -> bytes:
+    """Re-encode a GB or Big5 document as UTF-8, decoding it with the superset of its declared charset."""
+    if data.startswith((codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data
+    match = XML_DECLARED_ENCODING.match(data)
+    if match is None:
+        return data
+    candidates = LEGACY_XML_ENCODINGS.get(match[1].decode("ascii").lower().replace("_", "-"))
+    if candidates is None:
+        return data
+    decoded = []
+    for encoding in candidates:
+        with contextlib.suppress(UnicodeDecodeError):
+            decoded.append(data.decode(encoding))
+    if not decoded:
+        return data  # libxml2 reports the broken bytes with their position.
+    # Ties keep the first candidate.
+    text = min(decoded, key=_private_use_share)
+    return XML_DECLARATION_ENCODING.sub(r"\g<1>UTF-8", text, count=1).encode("utf-8")
+
+
+def _xhtml_numeric_entities(data: bytes) -> bytes:
+    """Turn HTML named entities into character references for documents without an XHTML DTD."""
+    text = data.decode("utf-8")
+
+    def numeric(match: re.Match) -> str:
+        name = match[1]
+        if name in ("amp", "lt", "gt", "quot", "apos") or name not in name2codepoint:
+            return match[0]
+        return f"&#{name2codepoint[name]};"
+
+    return XHTML_NAMED_ENTITY.sub(numeric, text).encode("utf-8")
+
+
+def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str | None = None) -> etree._ElementTree:
+    data = _decode_declared(data)
+
+    def parse(content: bytes) -> etree._ElementTree:
+        parser = etree.XMLParser(
+            resolve_entities="internal" if xhtml else False, no_network=True,
+            load_dtd=xhtml, huge_tree=large_fb2, strip_cdata=False,
+        )
+        if xhtml:
+            parser.resolvers.add(_XHTMLResolver())
+        return etree.parse(BytesIO(content), parser)
+
+    try:
+        try:
+            tree = parse(data)
+        except etree.XMLSyntaxError as exc:
+            # <!DOCTYPE html> declares no entities, yet EPUB tools often write &nbsp; and the like.
+            if not xhtml or "not defined" not in str(exc):
+                raise
+            try:
+                converted = _xhtml_numeric_entities(data)
+            except UnicodeDecodeError:
+                raise exc from None
+            if converted == data:
+                raise
+            tree = parse(converted)
+    except etree.XMLSyntaxError as exc:
+        if name is None:
+            raise
+        raise ValueError(f"Не удалось разобрать файл {name} внутри EPUB: {exc}") from exc
     if any(isinstance(node, etree._Entity) for node in tree.iter()):
         raise ValueError("Встроенные XML-сущности в книге не поддерживаются.")
     return tree
 
 
-def _serialize(tree: etree._ElementTree) -> bytes:
+def _serialize(tree: etree._ElementTree, *, xhtml: bool = False) -> bytes:
     # The output is always UTF-8, so a declared legacy charset such as GB2312 would mislead HTML readers.
     for meta in tree.iter("{*}meta"):
         if meta.get("charset") is not None:
             meta.set("charset", "utf-8")
         if meta.get("http-equiv", "").strip().casefold() == "content-type" and meta.get("content") is not None:
             meta.set("content", HTML_CHARSET.sub(r"\g<1>utf-8", meta.get("content")))
+    if xhtml:
+        # Readers that parse chapters as HTML take <a/> or <script/> for an unclosed start tag.
+        for node in tree.iter(XHTML + "*"):
+            if node.text is None and not len(node) and etree.QName(node).localname not in XHTML_VOID:
+                node.text = ""
     return etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
 
 
@@ -195,10 +285,17 @@ def _epub_navigation(node: etree._Element) -> bool:
     return _name(node) == "nav" and bool(node.get(EPUB_TYPE))
 
 
+CHINESE_LANGUAGES = frozenset(("zh", "cmn", "zho", "chi", "cn", "yue", "hak", "nan", "wuu"))
+
+
+def _chinese_language(value: str) -> bool:
+    # Accept the common misspellings "cn" and "zh_TW" as well as BCP 47 tags.
+    return value.strip().lower().replace("_", "-").split("-")[0] in CHINESE_LANGUAGES
+
+
 def _language(node: etree._Element) -> None:
     for key in (XML_LANG, "lang"):
-        value = node.get(key, "")
-        if value.lower().split("-")[0] in ("zh", "cmn", "zho", "chi"):
+        if _chinese_language(node.get(key, "")):
             node.set(key, "ru")
 
 
@@ -286,11 +383,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
         name = _name(node)
         if not name:
             return
-        if xhtml and positions is not None and _epub_navigation(node):
-            flush()
-            return
-        if xhtml and name in {"a", "img"}:
-            attributes = ("alt", "title", "aria-label") if name == "img" else ("title", "aria-label")
+        if xhtml and name not in XHTML_OPAQUE:
+            attributes = ("alt", "title", "aria-label") if name in {"img", "area"} else ("title", "aria-label")
             for attribute in attributes:
                 value = node.get(attribute, "").strip()
                 if HAN.search(value):
@@ -396,24 +490,35 @@ def _private_use_share(text: str) -> float:
     return private / letters if letters else 0.0
 
 
+MAX_PRIVATE_USE_SHARE = 0.01
+
+
 def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple[str, str]:
-    try:
-        content = data.decode("gb18030")
-    except UnicodeDecodeError:
-        raise ValueError(
-            f"Не удалось определить кодировку TXT: это не UTF-8 (байт {utf8_error.start}) и не GB18030. "
-            "Укажите её параметром --encoding."
-        ) from None
-    # Big5 bytes are mostly valid GB18030 too, but decode into private-use characters.
-    if _private_use_share(content) > 0.01:
+    # GB bytes also decode as Big5 into real but meaningless characters, so GB18030 wins whenever it reads cleanly.
+    # Big5 bytes, in turn, are mostly valid GB18030 too, but decode into private-use characters.
+    candidates: list[tuple[float, str, str]] = []
+    for encoding in ("gb18030", "cp950", "big5hkscs"):
         try:
-            traditional = data.decode("cp950")
+            content = data.decode(encoding)
         except UnicodeDecodeError:
-            pass
-        else:
-            if _private_use_share(traditional) < _private_use_share(content):
-                return "cp950", traditional
-    return "gb18030", content
+            continue
+        share = _private_use_share(content)
+        if encoding == "gb18030" and share <= MAX_PRIVATE_USE_SHARE:
+            return encoding, content
+        candidates.append((share, encoding, content))
+    if not candidates:
+        raise ValueError(
+            f"Не удалось определить кодировку TXT: это не UTF-8 (байт {utf8_error.start}), не GB18030 и не Big5. "
+            "Укажите её параметром --encoding."
+        )
+    # Ties keep the earlier, more common encoding: cp950 before Big5-HKSCS.
+    share, encoding, content = min(candidates, key=lambda candidate: candidate[0])
+    if share > MAX_PRIVATE_USE_SHARE:
+        raise ValueError(
+            "Не удалось надёжно определить кодировку TXT: в GB18030 и Big5 текст содержит много служебных символов "
+            f"(не меньше {share:.0%}). Укажите кодировку параметром --encoding, например --encoding=big5hkscs."
+        )
+    return encoding, content
 
 
 def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: bool = True) -> TxtDocument:
@@ -441,9 +546,22 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
     return TxtDocument(content.splitlines(keepends=True), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None)
 
 
+def _short_heading(core: str) -> bool:
+    return len(core) <= TXT_SHORT_HEADING and not TXT_SENTENCE_END.search(core)
+
+
+def _numbered_heading(core: str) -> re.Match | None:
+    return TXT_HEADING.match(core) or (TXT_BARE_HEADING.match(core) if _short_heading(core) else None)
+
+
 def txt_auto_title(line: str) -> str | None:
     core = line.strip()
-    return core if len(core) <= 120 and TXT_HEADING.match(core) else None
+    if len(core) > 120:
+        return None
+    if _numbered_heading(core) or _short_heading(core) and (
+            TXT_SPECIAL_HEADING.match(core) or TXT_LATIN_HEADING.match(core)):
+        return core
+    return None
 
 
 def txt_number_gaps(anchors: dict[int, str]) -> list[tuple[int, int, int]]:
@@ -451,7 +569,7 @@ def txt_number_gaps(anchors: dict[int, str]) -> list[tuple[int, int, int]]:
     gaps = []
     prior_kind, prior_number = None, 0
     for line, title in sorted(anchors.items()):
-        match = TXT_HEADING.match(title)
+        match = _numbered_heading(title.strip())
         if match is None:
             prior_kind = None
             continue
@@ -470,49 +588,113 @@ def _txt_catalog(count: int, starts: dict[tuple[int, int], str], manual: bool) -
     return _chapter_catalog([(0, 0, count)], starts)
 
 
+TXT_PARAGRAPH_END = "。！？!?…”」』\"'）)》】～~：:"
+TXT_INDENT = ("　", "  ", "\t")
+
+
+def _hard_wrap_width(lines: list[str]) -> int | None:
+    """Return the line width of a text that was wrapped at a fixed length, as in many old web novels."""
+    lengths = [len(line.strip()) for line in lines if HAN.search(line)]
+    if len(lengths) < 20:
+        return None
+    counts: dict[int, int] = {}
+    for length in lengths:
+        if length >= 10:
+            counts[length] = counts.get(length, 0) + 1
+    if not counts:
+        return None
+    width = max(counts, key=lambda length: (counts[length], length))
+    full = [line.strip() for line in lines
+            if HAN.search(line) and width - 2 <= len(line.strip()) <= width + 1]
+    open_ended = sum(1 for line in full if not line.endswith(tuple(TXT_PARAGRAPH_END)))
+    if not 16 <= width <= 80 or len(full) < 0.5 * len(lengths) or open_ended < 0.5 * len(full):
+        return None
+    return width
+
+
+def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int, int]:
+    """Map the first line of each translatable paragraph to the line after its end.
+
+    Usually a paragraph is one line. In a hard-wrapped text a full-width line without closing punctuation
+    continues on the next unindented line, so the model gets whole sentences.
+    """
+    width = _hard_wrap_width(lines)
+    segments: dict[int, int] = {}
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not HAN.search(line):
+            index += 1
+            continue
+        start = index
+        index += 1
+        if width is not None and txt_auto_title(line) is None:
+            core = line.strip()
+            while (index < len(lines) and len(core) >= width - 2 and not core.endswith(tuple(TXT_PARAGRAPH_END))
+                   and (following := lines[index]).strip() and HAN.search(following)
+                   and not following.startswith(TXT_INDENT) and txt_auto_title(following) is None
+                   and (anchors is None or index + 1 not in anchors)):
+                core = following.strip()
+                index += 1
+        segments[start] = index
+    return segments
+
+
+def _txt_join(parts: list[str]) -> str:
+    text = parts[0]
+    for part in parts[1:]:
+        # Latin words broken at the line end need a space back; Chinese text runs on without one.
+        text += (" " if text[-1:].isascii() and text[-1:].isalnum() and part[:1].isascii() and part[:1].isalnum()
+                 else "") + part
+    return text
+
+
+def _txt_titles(lines: list[str], segments: dict[int, int], anchors: dict[int, str] | None):
+    """Yield (unit position, title) for chapter starts; map anchors may sit on lines without Chinese text."""
+    count = 0
+    for index, line in enumerate(lines):
+        title = (anchors.get(index + 1) if anchors is not None
+                 else txt_auto_title(line) if index in segments else None)
+        if title is not None:
+            yield count, title
+        if index in segments:
+            count += 1
+
+
 def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None) -> tuple[Chapter, ...]:
     if path.suffix.lower() != ".txt":
         return read_book(path, encoding, with_chapters=True, txt_map=txt_map).chapters
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
     anchors = document.load_map(txt_map) if txt_map is not None else None
-    starts = {}
-    count = 0
-    for number, line in enumerate(document.lines, 1):
-        has_han = HAN.search(line)
-        title = anchors.get(number) if anchors is not None else txt_auto_title(line) if has_han else None
-        if title is not None:
-            starts[0, count] = title
-        if has_han:
-            count += 1
-    return _txt_catalog(count, starts, anchors is not None)
+    segments = _txt_segments(document.lines, anchors)
+    starts = {(0, position): title for position, title in _txt_titles(document.lines, segments, anchors)}
+    return _txt_catalog(len(segments), starts, anchors is not None)
 
 
 def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path | None) -> Book:
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
     lines = document.lines
     anchors = document.load_map(txt_map) if txt_map is not None else None
+    segments = _txt_segments(lines, anchors)
     units: list[Unit] = []
-    starts = {}
-    for index, line in enumerate(lines):
-        has_han = HAN.search(line)
-        if with_chapters:
-            title = anchors.get(index + 1) if anchors is not None else txt_auto_title(line) if has_han else None
-            if title is not None:
-                starts[0, len(units)] = title
-        if has_han:
-            indent = line[:len(line) - len(line.lstrip())]
-            ending = line[len(line.rstrip()):]
+    for start, stop in segments.items():
+        first, last = lines[start], lines[stop - 1]
+        indent = first[:len(first) - len(first.lstrip())]
+        ending = last[len(last.rstrip()):]
 
-            def replace(text: str, index=index, indent=indent, ending=ending) -> None:
-                lines[index] = indent + text + ending
+        def replace(text: str, start=start, stop=stop, indent=indent, ending=ending) -> None:
+            lines[start:stop] = [indent + text + ending, *[""] * (stop - start - 1)]
 
-            units.append(Unit(line.strip(), replace))
+        units.append(Unit(_txt_join([line.strip() for line in lines[start:stop]]), replace))
 
     def write(output: Path) -> None:
         output.write_bytes("".join(lines).encode("utf-8"))
 
-    chapters = _txt_catalog(len(units), starts, anchors is not None) if with_chapters else ()
-    return Book([units], write, chapters=chapters)
+    chapters: tuple[Chapter, ...] = ()
+    if with_chapters:
+        starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
+        chapters = _txt_catalog(len(units), starts, anchors is not None)
+    return Book([units], write, chapters=chapters, encoding=document.encoding)
 
 
 def _fb2_note_targets(root: etree._Element) -> set[str]:
@@ -522,8 +704,79 @@ def _fb2_note_targets(root: etree._Element) -> set[str]:
     }
 
 
+FB2_NAME_PARTS = frozenset(("first-name", "middle-name", "last-name", "nickname"))
+
+
+def _fb2_author_unit(author: etree._Element) -> Unit | None:
+    """Translate the parts of a name together: one Chinese syllable alone gives the model nothing to go on."""
+    parts = [node for node in author if _name(node) in FB2_NAME_PARTS and (node.text or "").strip()]
+    if not any(HAN.search(node.text or "") for node in parts):
+        return None
+    markers = tuple(f"⟦A{index}⟧" for index in range(1, len(parts)))
+    source = (parts[0].text or "").strip() + "".join(
+        marker + (node.text or "").strip() for marker, node in zip(markers, parts[1:])
+    )
+
+    def replace(text: str, parts=tuple(parts), markers=markers) -> None:
+        for node, marker in zip(parts, markers):
+            before, _, text = text.partition(marker)
+            node.text = before.strip()
+        parts[-1].text = text.strip()
+
+    return Unit(source, replace, markup_markers=frozenset(markers))
+
+
+def _fb2_title_units(title: etree._Element) -> list[Unit]:
+    units: list[Unit] = []
+    # The book title leads, so a sample and its summary open with it rather than with the author's name.
+    for child in sorted(title, key=lambda node: _name(node) != "book-title"):
+        name = _name(child)
+        if name in ("book-title", "annotation", "keywords"):
+            units.extend(_xml_units([child]))
+        elif name in ("author", "translator") and (unit := _fb2_author_unit(child)) is not None:
+            _language(child)
+            units.append(unit)
+        elif name == "sequence":
+            for sequence in child.iter("{*}sequence"):
+                if HAN.search(value := sequence.get("name", "")):
+                    units.append(Unit(value.strip(), partial(sequence.set, "name")))
+    return units
+
+
 def _fb2(path: Path, *, with_chapters: bool) -> Book:
-    original = _read_limited(path, MAX_FB2_BYTES)
+    book, _ = _fb2_book(_read_limited(path, MAX_FB2_BYTES), with_chapters=with_chapters)
+    return book
+
+
+def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
+    """Read a zipped FB2, the usual form on Russian libraries; the result is zipped the same way."""
+    with path.open("rb") as stream, _checked_zip(stream) as archive:
+        books = [info for info in archive.infolist() if info.filename.lower().endswith(".fb2") and not info.is_dir()]
+        if len(books) != 1:
+            raise ValueError("В архиве FB2.ZIP должен быть ровно один файл FB2.")
+        info = books[0]
+        if info.flag_bits & 1:
+            raise ValueError("Зашифрованные архивы FB2.ZIP не поддерживаются.")
+        if info.file_size > MAX_FB2_BYTES or sum(entry.file_size for entry in archive.infolist()) > MAX_EPUB_EXPANDED:
+            raise ValueError(f"Файл FB2 в архиве превышает предел {MAX_FB2_BYTES // (1024 * 1024)} МиБ.")
+        book, serialize = _fb2_book(archive.read(info), with_chapters=with_chapters)
+    inner_name = info.filename
+
+    def write(output: Path) -> None:
+        with path.open("rb") as stream, _checked_zip(stream) as source, \
+                zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
+            for entry in source.infolist():
+                if entry.filename == inner_name:
+                    target.writestr(entry, serialize())
+                else:
+                    with source.open(entry) as resource, target.open(entry, "w") as duplicate:
+                        shutil.copyfileobj(resource, duplicate, length=1024 * 1024)
+
+    book.write = write
+    return book
+
+
+def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[], bytes]]:
     try:
         tree = _xml(original)
     except etree.XMLSyntaxError as exc:
@@ -540,10 +793,13 @@ def _fb2(path: Path, *, with_chapters: bool) -> Book:
     sections = []
     title = root.find("./{*}description/{*}title-info")
     lang = None
+    original_title = None
     if title is not None:
-        sections.append(_xml_units(
-            child for child in title if _name(child) in ("book-title", "annotation", "keywords")
-        ))
+        if root.find("./{*}description/{*}src-title-info") is None:
+            # FB2 keeps the description of the original book next to that of the translation.
+            original_title = copy.deepcopy(title)
+            original_title.tag = etree.QName(etree.QName(title).namespace, "src-title-info").text
+        sections.append(_fb2_title_units(title))
         lang = title.find("{*}lang")
     _language(root)
     chapters = []
@@ -586,11 +842,16 @@ def _fb2(path: Path, *, with_chapters: bool) -> Book:
         chapters.extend(subchapters)
     if any(sections) and lang is not None:
         lang.text = "ru"
+    if any(sections) and title is not None and original_title is not None:
+        title.addnext(original_title)
+
+    def serialize() -> bytes:
+        return _serialize(tree) if any(sections) else original
 
     def write(output: Path) -> None:
-        output.write_bytes(_serialize(tree) if any(sections) else original)
+        output.write_bytes(serialize())
 
-    return Book(sections, write, chapters=tuple(chapters))
+    return Book(sections, write, chapters=tuple(chapters)), serialize
 
 
 def _href(base: str, href: str) -> str:
@@ -601,7 +862,8 @@ def _href(base: str, href: str) -> str:
     name = posixpath.normpath(posixpath.join(posixpath.dirname(base), relative))
     if name == ".." or name.startswith("../"):
         raise ValueError(f"Недопустимый путь внутри EPUB: {href}")
-    return name
+    # Archive names are normalized to NFC as well; macOS packers store decomposed names.
+    return unicodedata.normalize("NFC", name)
 
 
 def _check_epub_directory(stream) -> None:
@@ -653,17 +915,32 @@ def _checked_zip(stream) -> zipfile.ZipFile:
     return archive
 
 
+def _legacy_name(name: str) -> str:
+    # zipfile decodes names without the UTF-8 flag as CP437; get the stored bytes back.
+    try:
+        raw = name.encode("cp437")
+    except UnicodeEncodeError:
+        return name
+    with contextlib.suppress(UnicodeDecodeError):
+        return raw.decode("utf-8")
+    # Chinese packers store names in GBK. Accept that reading only when it gives Chinese characters,
+    # so an ordinary CP437 name such as café stays as it is.
+    with contextlib.suppress(UnicodeDecodeError):
+        if HAN.search(decoded := raw.decode("gb18030")) and not _private_use_share(decoded):
+            return decoded
+    return name
+
+
 def _recover_utf8_names(archive: zipfile.ZipFile) -> None:
-    # Many EPUB tools store UTF-8 names without the UTF-8 flag, which zipfile then decodes as CP437.
-    # Reading such names as UTF-8 keeps manifest links working and stops the writer from renaming them.
+    # Many EPUB tools store UTF-8 or GBK names without the UTF-8 flag, which zipfile then decodes as CP437.
+    # Reading such names properly keeps manifest links working and stops the writer from renaming them.
     # zipfile checks local headers against orig_filename, so only the public name changes.
     names = []
     for info in archive.infolist():
         name = info.filename
         if not info.flag_bits & 0x800 and not name.isascii():
-            with contextlib.suppress(UnicodeError):
-                name = name.encode("cp437").decode("utf-8")
-        names.append(name)
+            name = _legacy_name(name)
+        names.append(unicodedata.normalize("NFC", name))
     # Two entries that end up with one name make the archive ambiguous, whichever spelling they had.
     if len(set(names)) != len(names):
         raise ValueError("В EPUB обнаружены повторяющиеся имена файлов.")
@@ -762,8 +1039,160 @@ def _epub_document_chapters(body: etree._Element, title: str, listed: dict[etree
     return {body: title}
 
 
+EPUB_XHTML_TYPES = frozenset(("application/xhtml+xml", "text/html"))
+EPUB_METADATA = frozenset(DC + name for name in ("title", "description", "subject", "creator", "contributor"))
+# Font obfuscation is not DRM: readers undo it with the book identifier, and fonts are copied as they are.
+FONT_OBFUSCATION = frozenset(("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"))
+CSS_VERTICAL_WRITING = re.compile(
+    r"(?<![\w-])((?:-epub-|-webkit-|-ms-)?writing-mode\s*:\s*)(vertical-rl|vertical-lr|sideways-rl|sideways-lr|tb-rl|tb-lr|tb)\b",
+    re.IGNORECASE,
+)
+CSS_FONT_FAMILY = re.compile(r"(?<![\w-])(font-family\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
+CSS_FONT_FACE = re.compile(r"(@font-face\s*\{[^}]*\})", re.IGNORECASE)
+CSS_CHARSET = re.compile(rb'\A@charset\s+"([A-Za-z0-9._:-]+)"\s*;')
+# Chinese system fonts lack proper Cyrillic, so a Russian book falls back to the reader's own font instead.
+CHINESE_FONTS = frozenset(name.casefold() for name in (
+    "宋体", "新宋体", "SimSun", "NSimSun", "SimSun-ExtB", "黑体", "SimHei", "楷体", "楷体_GB2312", "KaiTi", "KaiTi_GB2312",
+    "仿宋", "仿宋_GB2312", "FangSong", "FangSong_GB2312", "微软雅黑", "Microsoft YaHei", "微軟正黑體", "Microsoft JhengHei",
+    "新細明體", "細明體", "PMingLiU", "MingLiU", "PMingLiU-ExtB", "MingLiU_HKSCS", "標楷體", "DFKai-SB", "华文宋体",
+    "STSong", "华文中宋", "STZhongsong", "华文楷体", "STKaiti", "华文黑体", "STHeiti", "华文仿宋", "STFangsong", "华文细黑",
+    "STXihei", "Songti SC", "Songti TC", "Kaiti SC", "Kaiti TC", "Heiti SC", "Heiti TC", "PingFang SC", "PingFang TC",
+    "PingFang HK", "Hiragino Sans GB", "冬青黑体", "思源宋体", "思源黑体", "Source Han Serif", "Source Han Serif SC",
+    "Source Han Serif CN", "Source Han Serif TC", "Source Han Sans", "Source Han Sans SC", "Source Han Sans CN",
+    "Source Han Sans TC", "Noto Serif CJK SC", "Noto Serif CJK TC", "Noto Sans CJK SC", "Noto Sans CJK TC",
+    "Noto Serif SC", "Noto Serif TC", "Noto Sans SC", "Noto Sans TC", "文泉驿正黑", "WenQuanYi Zen Hei", "文泉驿微米黑",
+    "WenQuanYi Micro Hei", "AR PL UMing CN", "AR PL UKai CN", "方正书宋", "方正书宋_GBK", "方正兰亭黑", "方正黑体",
+    "方正楷体", "方正仿宋", "FZShuSong-Z01", "FZShuSong-Z01S", "FZKai-Z03", "FZKai-Z03S", "FZHei-B01", "FZHei-B01S",
+    "FZFangSong-Z02", "FZFangSong-Z02S", "FZLanTingHei-R-GBK", "MSung", "MKai", "Song", "Kai", "STKai",
+))
+SANS_FONT_HINTS = ("黑", "hei", "yahei", "jhenghei", "pingfang", "sans", "gothic")
+
+
+def _neutral_font_family(match: re.Match) -> str:
+    names = [part.strip() for part in match[2].split(",")]
+    removed = [name for name in names if name.strip("'\"").strip().casefold() in CHINESE_FONTS]
+    if not removed:
+        return match[0]
+    kept = [name for name in names if name not in removed]
+    if not kept:
+        sans = any(hint in name.casefold() for name in removed for hint in SANS_FONT_HINTS)
+        kept = ["sans-serif" if sans else "serif"]
+    return match[1] + ", ".join(kept)
+
+
+def _horizontal_css(css: str) -> str:
+    """Lay Chinese vertical typesetting out horizontally and drop Chinese system fonts."""
+    css = CSS_VERTICAL_WRITING.sub(
+        lambda match: match[1] + ("lr-tb" if match[1].lower().startswith("-ms-") else "horizontal-tb"), css
+    )
+    # A @font-face rule names an embedded font; renaming it would detach the rules that use it.
+    pieces = CSS_FONT_FACE.split(css)
+    return "".join(piece if index % 2 else CSS_FONT_FAMILY.sub(_neutral_font_family, piece)
+                   for index, piece in enumerate(pieces))
+
+
+def _horizontal_stylesheet(data: bytes) -> bytes:
+    bom = data.startswith(codecs.BOM_UTF8)
+    body = data[len(codecs.BOM_UTF8):] if bom else data
+    declared = CSS_CHARSET.match(body)
+    candidates: tuple[str, ...] = ("utf-8",) if bom else ("utf-8", "gb18030")
+    if declared is not None and not bom:
+        name = declared[1].decode("ascii").lower().replace("_", "-")
+        candidates = LEGACY_XML_ENCODINGS.get(name, (name,))
+    for encoding in candidates:
+        try:
+            css = body.decode(encoding)
+            changed = _horizontal_css(css)
+            if changed == css:
+                return data
+            return (codecs.BOM_UTF8 if bom else b"") + changed.encode(encoding)
+        except (LookupError, UnicodeError):
+            continue
+    return data
+
+
+def _horizontal_markup(root: etree._Element) -> bool:
+    changed = False
+    for node in root.iter():
+        if not isinstance(node.tag, str):
+            continue
+        style = node.get("style")
+        if style and (rewritten := _horizontal_css(style)) != style:
+            node.set("style", rewritten)
+            changed = True
+        if _name(node) == "style" and node.text and (rewritten := _horizontal_css(node.text)) != node.text:
+            # Keep a CDATA section where the source had one, so that "a > b" is not escaped.
+            cdata = b"<![CDATA[" in etree.tostring(node)
+            node.text = etree.CDATA(rewritten) if cdata else rewritten
+            changed = True
+    return changed
+
+
+def _remove_keeping_tail(node: etree._Element) -> None:
+    parent = node.getparent()
+    if parent is None:
+        return
+    if node.tail:
+        previous = node.getprevious()
+        if previous is not None:
+            previous.tail = (previous.tail or "") + node.tail
+        else:
+            parent.text = (parent.text or "") + node.tail
+    parent.remove(node)
+
+
+def _strip_ruby_annotations(root: etree._Element) -> None:
+    """Drop pinyin and other ruby annotations over Chinese text: the base text is replaced by Russian."""
+    annotations = {"rt", "rp", "rtc"}
+    for ruby in list(root.iter("{*}ruby")):
+        notes = [node for node in ruby.iter() if _name(node) in annotations
+                 and not any(_name(parent) in annotations for parent in node.iterancestors() if parent is not ruby)]
+        if not notes:
+            continue
+        base = "".join(ruby.xpath('.//text()[not(ancestor::*[local-name()="rt" or local-name()="rp" '
+                                  'or local-name()="rtc"])]'))
+        if HAN.search(base):
+            for node in notes:
+                _remove_keeping_tail(node)
+
+
+def _encrypted_resources(archive: zipfile.ZipFile, read_markup: Callable[[str], bytes]) -> tuple[set[str], bool]:
+    name = "META-INF/encryption.xml"
+    protected = "META-INF/rights.xml" in archive.NameToInfo
+    if name not in archive.NameToInfo:
+        return set(), protected
+    try:
+        tree = _xml(read_markup(name), name=name)
+    except ValueError:
+        return set(), True
+    encrypted = set()
+    for data in tree.iter("{*}EncryptedData"):
+        method = data.find("{*}EncryptionMethod")
+        if method is not None and method.get("Algorithm", "") in FONT_OBFUSCATION:
+            continue
+        for reference in data.iter("{*}CipherReference"):
+            if uri := reference.get("URI"):
+                encrypted.add(unicodedata.normalize("NFC", unquote(uri).lstrip("/")))
+    return encrypted, protected or bool(encrypted)
+
+
+def _looks_binary(data: bytes) -> bool:
+    head = data[:4096]
+    if b"\x00" in head and not head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return True
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # A cut at the end of the probe can split a character.
+        return exc.start < len(head) - 4 and XML_DECLARED_ENCODING.match(data) is None
+    return False
+
+
 def _epub(path: Path, *, with_chapters: bool) -> Book:
     documents: dict[str, etree._ElementTree] = {}
+    rewritten: set[str] = set()
+    xhtml_documents: set[str] = set()
+    stylesheets: set[str] = set()
     sections: list[list[Unit]] = []
     narrative_sections = set()
     chapter_regions = []
@@ -785,39 +1214,78 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
 
         markup_size = 0
 
-        def read_markup(name: str, limit: int = MAX_EPUB_MARKUP) -> bytes:
+        def read_markup(name: str, limit: int = MAX_EPUB_MARKUP, referrer: str = "") -> bytes:
             nonlocal markup_size
-            size = archive.getinfo(name).file_size
+            info = archive.NameToInfo.get(name)
+            if info is None:
+                raise ValueError(f"В EPUB нет файла {name}" + (f", на который ссылается {referrer}." if referrer else "."))
+            if name in encrypted:
+                raise ValueError(f"Книга защищена DRM: файл {name} зашифрован. Книги с DRM не поддерживаются.")
+            size = info.file_size
             if size > limit:
                 raise ValueError(f"Файл разметки EPUB слишком большой: {name}")
             markup_size += size
             if markup_size > MAX_EPUB_TOTAL_MARKUP:
                 raise ValueError("Суммарный объём разбираемой разметки EPUB превышает 128 МиБ.")
-            return archive.read(name)
+            return archive.read(info)
 
+        def parse_markup(name: str, *, xhtml: bool = False, referrer: str = "") -> etree._ElementTree:
+            data = read_markup(name, referrer=referrer)
+            try:
+                return _xml(data, xhtml=xhtml, name=name)
+            except ValueError as exc:
+                if isinstance(exc.__cause__, etree.XMLSyntaxError) and (protected or _looks_binary(data)):
+                    raise ValueError(f"Не удалось прочитать файл {name}: он зашифрован или повреждён. "
+                                     "Возможно, книга защищена DRM: такие книги не поддерживаются.") from exc
+                raise
+
+        encrypted: set[str] = set()
         if len(set(names)) != len(names):
             raise ValueError("В EPUB обнаружены повторяющиеся имена файлов.")
-        if read_markup("mimetype", 20) != b"application/epub+zip":
-            raise ValueError("Некорректный MIME-тип EPUB.")
-        container = _xml(read_markup("META-INF/container.xml"))
+        encrypted, protected = _encrypted_resources(archive, read_markup)
+        # Readers accept a missing mimetype or one with a line break; the copy always gets an exact one.
+        if "mimetype" in archive.NameToInfo and read_markup("mimetype", 64).strip() != b"application/epub+zip":
+            raise ValueError("Некорректный MIME-тип EPUB: файл mimetype должен содержать application/epub+zip.")
+        if "META-INF/container.xml" not in archive.NameToInfo:
+            raise ValueError("В EPUB нет файла META-INF/container.xml: это не EPUB или архив повреждён.")
+        container = parse_markup("META-INF/container.xml")
         rootfile = container.find(".//{*}rootfile")
         if rootfile is None or not rootfile.get("full-path"):
             raise ValueError("В EPUB отсутствует путь к файлу пакета.")
-        package_name = rootfile.get("full-path")
-        package = documents[package_name] = _xml(read_markup(package_name))
+        package_name = unicodedata.normalize("NFC", rootfile.get("full-path"))
+        package = documents[package_name] = parse_markup(package_name, referrer="META-INF/container.xml")
+        rewritten.add(package_name)
         _language(package.getroot())
         manifest = {item.get("id"): item for item in package.findall("./{*}manifest/{*}item")}
+        spine_node = package.find("./{*}spine")
         spine = package.findall("./{*}spine/{*}itemref")
         if not manifest or not spine or None in manifest or any(not ref.get("idref") for ref in spine):
             raise ValueError("В EPUB отсутствует manifest или spine.")
+        assert spine_node is not None
+        # A Russian book reads left to right even when the Chinese edition was typeset vertically.
+        if spine_node.get("page-progression-direction", "").strip().lower() == "rtl":
+            spine_node.set("page-progression-direction", "ltr")
         metadata = package.find("./{*}metadata")
         if metadata is not None:
-            sections.append(_xml_units(
-                child for child in metadata if child.tag in {DC + "title", DC + "description", DC + "subject"}
-            ))
+            metadata_units = _xml_units(child for child in metadata if child.tag in EPUB_METADATA or (
+                _name(child) == "meta" and child.get("property") == "belongs-to-collection"))
+            for meta in metadata.iter("{*}meta"):
+                name_attribute = meta.get("name", "")
+                if name_attribute == "primary-writing-mode" and meta.get("content", "").strip() in {
+                        "vertical-rl", "vertical-lr", "horizontal-rl"}:
+                    meta.set("content", "horizontal-lr")
+                elif name_attribute == "calibre:series" and HAN.search(meta.get("content", "")):
+                    metadata_units.append(Unit(meta.get("content", "").strip(), partial(meta.set, "content")))
+            sections.append(metadata_units)
             for language in metadata.findall(DC + "language"):
-                if (language.text or "").strip().lower().split("-")[0] in ("zh", "cmn", "zho", "chi"):
+                if _chinese_language(language.text or ""):
                     language.text = "ru"
+        guide_units = [
+            Unit(reference.get("title", "").strip(), partial(reference.set, "title"))
+            for reference in package.findall("./{*}guide/{*}reference") if HAN.search(reference.get("title", ""))
+        ]
+        if guide_units:
+            sections.append(guide_units)
 
         spine_resources = []
         linear_resources = set()
@@ -827,7 +1295,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             while identifier in manifest and identifier not in visited:
                 visited.add(identifier)
                 item = manifest[identifier]
-                if item.get("media-type") in ("application/xhtml+xml", "image/svg+xml"):
+                if item.get("media-type") in EPUB_XHTML_TYPES | {"image/svg+xml"}:
                     spine_resources.append(identifier)
                     if ref.get("linear") != "no":
                         linear_resources.add(identifier)
@@ -842,7 +1310,12 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 raise ValueError(f"Неразрешённый idref в EPUB: {identifier}")
             item = manifest[identifier]
             media_type = item.get("media-type")
-            if media_type not in ("application/xhtml+xml", "application/x-dtbncx+xml") and not (
+            if media_type == "text/css":
+                with contextlib.suppress(ValueError):
+                    if (name := _href(package_name, item.get("href", ""))) in archive.NameToInfo:
+                        stylesheets.add(name)
+                continue
+            if media_type not in EPUB_XHTML_TYPES | {"application/x-dtbncx+xml"} and not (
                 media_type == "image/svg+xml" and identifier in spine_resources
             ):
                 continue
@@ -858,17 +1331,25 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 name = _href(package_name, item.get("href", ""))
             if name in documents:
                 continue
-            tree = documents[name] = _xml(read_markup(name), xhtml=media_type == "application/xhtml+xml")
+            xhtml = media_type in EPUB_XHTML_TYPES
+            tree = documents[name] = parse_markup(name, xhtml=xhtml, referrer=package_name)
+            if xhtml:
+                xhtml_documents.add(name)
+                _strip_ruby_annotations(tree.getroot())
+                if _horizontal_markup(tree.getroot()):
+                    rewritten.add(name)
             resources[name] = (identifier, media_type, tree)
 
+        def navigation_document(identifier: str) -> bool:
+            return "nav" in manifest[identifier].get("properties", "").split()
+
         reading = {}
-        ncx_id = package.find("./{*}spine").get("toc")
+        ncx_id = spine_node.get("toc")
         navigation_links = []
         ncx_links = []
         if with_chapters:
             for name, (identifier, media_type, tree) in resources.items():
-                properties = manifest[identifier].get("properties", "").split()
-                if "nav" in properties:
+                if navigation_document(identifier):
                     navigation_links.extend(_epub_toc_links(name, tree, navigation=True))
                 elif media_type == "application/x-dtbncx+xml" and identifier == ncx_id:
                     ncx_links.extend(_epub_toc_links(name, tree, navigation=False))
@@ -891,9 +1372,11 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if (heading := _epub_target_heading(target)) is not None
         }
         chapter_levels = {_name(heading) for heading in listed_headings}
+        # Tables of contents and landmarks are translated after the book: they are never part of a chapter,
+        # and a sample then starts with the story rather than with a list of titles.
+        navigation_sections = []
         for name, (identifier, media_type, tree) in resources.items():
-            item = manifest[identifier]
-            if identifier in linear_resources and "nav" not in item.get("properties", "").split():
+            if identifier in linear_resources and not navigation_document(identifier):
                 narrative_sections.add(len(sections))
             root = tree.getroot()
             body = reading.get(name)
@@ -914,11 +1397,19 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 sections.append(_svg_units(root, positions))
             else:
                 _language(root)
-                sections.append(_xml_units([*root.findall("./{*}head/{*}title"),
-                                            *root.findall("./{*}body")], xhtml=True, positions=positions))
+                navigation = [node for node in root.iter("{*}nav") if _epub_navigation(node)
+                              and not any(_epub_navigation(parent) for parent in node.iterancestors())]
+                sections.append(_xml_units([*root.findall("./{*}head/{*}title"), *root.findall("./{*}body")],
+                                           xhtml=True, positions=positions, excluded=set(navigation)))
+                if units := _xml_units(navigation, xhtml=True):
+                    navigation_sections.append(units)
+                    rewritten.add(name)
+            if sections[index]:
+                rewritten.add(name)
             if positions is not None:
                 chapter_regions.append((index, positions[body], len(sections[index])))
                 chapter_starts.update({(index, positions[node]): label for node, label in headings.items()})
+        sections.extend(navigation_sections)
 
     def write(output: Path) -> None:
         with path.open("rb") as stream:
@@ -934,11 +1425,14 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                         name = info.filename
                         if name == "mimetype":
                             continue
-                        if name in documents:
-                            target.writestr(info, _serialize(documents[name]))
+                        if name in rewritten:
+                            target.writestr(info, _serialize(documents[name], xhtml=name in xhtml_documents))
+                        elif name in stylesheets and info.file_size <= MAX_EPUB_MARKUP:
+                            target.writestr(info, _horizontal_stylesheet(source.read(info)))
                         else:
-                            with source.open(info) as resource, target.open(info, "w") as copy:
-                                shutil.copyfileobj(resource, copy, length=1024 * 1024)
+                            # Untouched documents keep their bytes: a rewrite would only change their formatting.
+                            with source.open(info) as resource, target.open(info, "w") as duplicate:
+                                shutil.copyfileobj(resource, duplicate, length=1024 * 1024)
                     target.comment = source.comment
             if file_version(stream) != version:
                 raise ValueError("Исходный EPUB изменился во время записи результата.")
@@ -948,8 +1442,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
 
 def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = False,
               txt_map: Path | None = None) -> Book:
-    suffix = path.suffix.lower()
-    if suffix in (".txt", ".fb2", ".epub") and not path.is_file():
+    suffix = ".fb2.zip" if path.name.lower().endswith(".fb2.zip") else path.suffix.lower()
+    if suffix in (".txt", ".fb2", ".epub", ".fb2.zip") and not path.is_file():
         raise ValueError(f"Нужен обычный файл книги: {path}")
     if suffix == ".txt":
         return _txt(path, encoding, with_chapters=with_chapters, txt_map=txt_map)
@@ -959,6 +1453,8 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
         raise ValueError("--encoding применяется только к TXT.")
     if suffix == ".fb2":
         return _fb2(path, with_chapters=with_chapters)
+    if suffix == ".fb2.zip":
+        return _fb2_zip(path, with_chapters=with_chapters)
     if suffix == ".epub":
         return _epub(path, with_chapters=with_chapters)
-    raise ValueError("Поддерживаются файлы TXT, EPUB и FB2.")
+    raise ValueError("Поддерживаются файлы TXT, EPUB, FB2 и FB2.ZIP.")

@@ -3,6 +3,7 @@
 import os
 import select
 import signal
+import stat
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -30,6 +31,9 @@ def main(argv: list[str]) -> None:
         raise RuntimeError("Expected a dedicated process group")
     owner, report = map(int, argv[:2])
     try:
+        # Both descriptors must be the pipes the worker passed, never a file or socket inherited by accident.
+        if not all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (owner, report)):
+            raise RuntimeError("Expected pipe descriptors from the worker")
         # The write end stays solely in the worker. EOF also covers a hard kill.
         owner_watch = select.poll()
         owner_watch.register(owner, select.POLLIN)
