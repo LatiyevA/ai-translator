@@ -49,6 +49,10 @@ class StoredPreferenceTests(TestCase):
         self.assertEqual((window.budget.value(), window.batch_size.value(), window.parallel.value()), (-1, 5000, 3))
         self.assertEqual(window.context_chars, (0, 900))
 
+    def test_a_damaged_window_layout_does_not_stop_the_window_from_opening(self):
+        window = self.open("geometry=abc\nsplitter=xyz\n")
+        self.assertGreater(window.width(), 0)
+
     def test_a_text_line_that_reads_back_as_a_list_is_ignored(self):
         window = self.open("fandom=Гарри Поттер, Мир\nstyle=a, b\n")
         self.assertEqual(window.fandom.text(), "")

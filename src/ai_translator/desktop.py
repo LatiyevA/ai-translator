@@ -28,7 +28,8 @@ from .windows_job import taskkill_command
 
 try:
     from PySide6.QtCore import (
-        QEvent, QLibraryInfo, QLocale, QProcess, QProcessEnvironment, QSettings, QTimer, QTranslator, Qt, QUrl,
+        QByteArray, QEvent, QLibraryInfo, QLocale, QProcess, QProcessEnvironment, QSettings, QTimer, QTranslator, Qt,
+        QUrl,
     )
     from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
     from PySide6.QtWidgets import (
@@ -593,7 +594,10 @@ class Window(QMainWindow):
 
     def _restore_layout(self, splitter):
         self.splitter = splitter
+        # A damaged entry reads back as text, which restoreGeometry and restoreState refuse with TypeError.
         geometry = self.preferences.value("geometry")
+        if not isinstance(geometry, (QByteArray, bytes)):
+            geometry = None
         screen = self.screen() or QGuiApplication.primaryScreen()
         available = screen.availableGeometry() if screen is not None else None
         if geometry is None or not self.restoreGeometry(geometry):
@@ -605,7 +609,7 @@ class Window(QMainWindow):
         elif available is not None and (self.width() > available.width() or self.height() > available.height()):
             self.resize(min(self.width(), available.width()), min(self.height(), available.height()))
         state = self.preferences.value("splitter")
-        if state is not None:
+        if isinstance(state, (QByteArray, bytes)):
             splitter.restoreState(state)
         tab = self.preferences.value("optionsTab", 0)
         try:
