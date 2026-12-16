@@ -1,0 +1,124 @@
+"""Round 21: glossary aliases count as one name, near-identical paragraphs may share a translation, rough tens."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import io
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from ai_translator import pipeline
+from ai_translator.cli import main as cli
+from ai_translator.formats import Unit
+from ai_translator.numerals import numeric_verdict
+from ai_translator.pipeline import InvalidAnswer, Piece, _translations
+from ai_translator.provider import Usage
+
+HERMIONE = {"ru": "Гермиона", "forms": ["Гермионы", "Гермионе", "Гермиону", "Гермионой"]}
+STRICT = {"赫敏": HERMIONE, "妙丽": HERMIONE}
+
+
+def piece(text: str) -> Piece:
+    return Piece(Unit(text, lambda value: None), text, True, True, 0, 0)
+
+
+def answer(*texts: str) -> dict:
+    return {"translations": [{"id": index, "text": text} for index, text in enumerate(texts, 1)]}
+
+
+class AliasTests(TestCase):
+    def test_one_mention_of_the_name_covers_both_spellings_of_the_entry(self):
+        texts = ["Гермиона толкнула дверь.", "Она улыбнулась."]
+        self.assertEqual(_translations(answer(*texts), [piece("赫敏推开门。"), piece("妙丽笑了。")],
+                                       {"赫敏": "Гермиона", "妙丽": "Гермиона"}, STRICT), texts)
+
+    def test_the_name_is_still_required_somewhere_in_the_batch(self):
+        with self.assertRaisesRegex(InvalidAnswer, "Гермиона"):
+            _translations(answer("Она толкнула дверь.", "Она улыбнулась."), [piece("赫敏推开门。"), piece("妙丽笑了。")],
+                          {"赫敏": "Гермиона", "妙丽": "Гермиона"}, STRICT)
+
+    def test_a_spelling_repeated_in_one_block_still_asks_for_the_name_there(self):
+        with self.assertRaisesRegex(InvalidAnswer, "В блоке 1"):
+            _translations(answer("Она сказала, что она вернётся.", "Гермиона ушла."),
+                          [piece("妙丽说，妙丽会回来。"), piece("赫敏走了。")],
+                          {"赫敏": "Гермиона", "妙丽": "Гермиона"}, STRICT)
+
+
+class SameTranslationTests(TestCase):
+    def test_paragraphs_that_differ_by_an_alias_may_share_a_translation(self):
+        same = "Гермиона кивнула и ничего не сказала."
+        glossary = {"赫敏": "Гермиона", "妙丽": "Гермиона"}
+        self.assertEqual(_translations(answer(same, same), [piece("赫敏点了点头，没有说话。"), piece("妙丽点了点头，没有说话。")],
+                                       glossary), [same, same])
+
+    def test_paragraphs_that_differ_by_a_particle_may_share_a_translation(self):
+        same = "Он тихо кивнул и ничего не сказал."
+        self.assertEqual(_translations(answer(same, same), [piece("他轻轻地点了点头，什么也没说。"),
+                                                            piece("他轻轻点了点头，什么也没说。")]), [same, same])
+
+    def test_different_names_still_need_different_translations(self):
+        same = "Гермиона кивнула и ничего не сказала."
+        with self.assertRaisesRegex(InvalidAnswer, "одинаковый перевод"):
+            _translations(answer(same, same), [piece("赫敏点了点头，没有说话。"), piece("罗恩点了点头，没有说话。")],
+                          {"赫敏": "Гермиона", "罗恩": "Рон"})
+
+    def test_a_negation_is_not_a_particle(self):
+        same = "Он сегодня придёт в школу на занятия."
+        with self.assertRaisesRegex(InvalidAnswer, "одинаковый перевод"):
+            _translations(answer(same, same), [piece("他今天会来学校上课了。"), piece("他今天不会来学校上课了。")])
+
+
+class RoughTensTests(TestCase):
+    def test_neighbouring_digits_before_a_unit_are_a_range(self):
+        for source, target in (("七八十", "70–80"), ("三四十", "30-40"), ("两三百", "200–300"),
+                               ("五六千", "5000 или 6000"), ("十七八", "17–18")):
+            with self.subTest(source=source):
+                self.assertIs(numeric_verdict(source, target), True)
+
+    def test_a_rough_amount_read_as_one_number_is_left_for_proofreading(self):
+        for source, target in (("七八十", "78"), ("七八十", "780"), ("七八十", "70")):
+            with self.subTest(source=source, target=target):
+                self.assertIsNone(numeric_verdict(source, target))
+
+    def test_real_numbers_with_units_keep_their_check(self):
+        self.assertIs(numeric_verdict("七十八", "78"), True)
+        self.assertIs(numeric_verdict("七十八", "70–80"), False)
+
+
+class SplitGlossary:
+    def __init__(self, timeout):
+        self.usage = Usage()
+
+    def check(self):
+        pass
+
+    def complete(self, model, instructions, data, schema):
+        if "entries" in schema["properties"]:
+            return {"entries": [{"zh": "哈利", "ru": "Гарри"}, {"zh": "哈利", "ru": "Харри"}]}
+        raise AssertionError("Перевод не должен начаться.")
+
+
+class GlossaryBatchTests(TestCase):
+    def run_command(self, *arguments):
+        with TemporaryDirectory() as folder:
+            book = Path(folder) / "book.txt"
+            book.write_text("第一章\n哈利推开门。\n\n第二章\n赫敏笑了。\n", encoding="utf-8")
+            stderr = io.StringIO()
+            with patch.object(pipeline, "provider_backend", lambda name, timeout: SplitGlossary(timeout)), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                status = cli([*arguments, str(book)])
+        self.assertEqual(status, 1)
+        return stderr.getvalue()
+
+    def test_a_glossary_batch_that_fails_twice_is_named_with_a_way_out(self):
+        message = self.run_command("translate")
+        self.assertIn("указаны разные переводы", message)
+        self.assertRegex(message, r"Пакет 1 из \d+, начало: «")
+        self.assertIn("без автоматического сбора терминов", message)
+
+    def test_the_glossary_command_suggests_only_adding_the_terms_by_hand(self):
+        message = self.run_command("glossary")
+        self.assertRegex(message, r"Пакет 1 из \d+, начало: «")
+        self.assertIn("вручную", message)
+        self.assertNotIn("без автоматического сбора терминов", message)

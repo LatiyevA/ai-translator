@@ -2495,10 +2495,11 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
                 return {"entries": [{"zh": "妙丽", "ru": "Хермин"}]}
             self.assertEqual(payload["required_terms"], {"妙丽": entry, "妙麗": entry})
             answer = "Гермиона Грейнджер вернулась."
+            letter = "Я передал письмо Гермионе\u00a0Греи\u0306нджер."
             if "draft" in payload and "Предыдущий ответ отклонён" not in instructions:
-                answer = "Хермиона вернулась."
-            return {"translations": [{"id": 1, "text": answer},
-                                     {"id": 2, "text": "Я передал письмо Гермионе\u00a0Греи\u0306нджер."}]}
+                # Both spellings belong to one entry, so the edit is sent back only when no block keeps the name.
+                answer, letter = "Хермиона вернулась.", "Я передал письмо Хермионе."
+            return {"translations": [{"id": 1, "text": answer}, {"id": 2, "text": letter}]}
 
         args = ("translate", self.source, "--glossary", canon, "--edit", "--save-glossary", saved)
         with patch.object(FakeCodex, "complete", complete):

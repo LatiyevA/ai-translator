@@ -1,3 +1,4 @@
+import difflib
 import hashlib
 import json
 import os
@@ -905,6 +906,11 @@ class _RequiredTerms:
     def occurrences(self, source: str) -> Counter[str]:
         return Counter(match[0] for match in self.pattern.finditer(source)) if self.pattern else Counter()
 
+    def requirement(self, term: str) -> tuple:
+        """What a mention asks for. 赫敏 and its alias 妙丽 ask for the same name, so a batch needs it once."""
+        entry = self.strict[term]
+        return _normalize_form(entry["ru"]), tuple(sorted(_normalize_form(form) for form in entry["forms"]))
+
     def present(self, term: str, translation: str) -> bool:
         if (pattern := self.forms.get(term)) is None:
             entry = self.strict[term]
@@ -914,6 +920,38 @@ class _RequiredTerms:
 
     def missing(self, source: str, translation: str) -> str | None:
         return next((term for term in self.occurrences(source) if not self.present(term, translation)), None)
+
+
+# Particles that shade a sentence without changing what it says: 轻轻地点头 and 轻轻点头 both read "тихо кивнул".
+PARTICLES = frozenset("的地得了着过啊呀呢吧嘛么哦哟啦咯")
+SPELLING_MARKS = 0xE000
+
+
+class _SameSource:
+    """Tells whether two paragraphs say the same thing, so that one translation fits both.
+
+    Glossary spellings with one rendering, such as 赫敏 and its alias 妙丽, are read as one name, and a
+    difference made only of particles is ignored.
+    """
+
+    def __init__(self, renderings: dict[str, str]):
+        marks: dict[str, str] = {}
+        # Only the Han characters are compared, so 哈利·波特 and 哈利波特 stay one spelling.
+        self.marks = {"".join(HAN.findall(spelling)): marks.setdefault(_normalize_form(rendering),
+                                                                        chr(SPELLING_MARKS + len(marks)))
+                      for spelling, rendering in renderings.items() if HAN.search(spelling)}
+        terms = sorted(self.marks, key=lambda term: (-len(term), term))
+        self.pattern = re.compile("|".join(map(re.escape, terms))) if terms else None
+
+    def canonical(self, source: str) -> str:
+        han = "".join(HAN.findall(source))
+        return self.pattern.sub(lambda match: self.marks[match[0]], han) if self.pattern is not None else han
+
+    @staticmethod
+    def same(first: str, second: str) -> bool:
+        operations = difflib.SequenceMatcher(None, first, second, autojunk=False).get_opcodes()
+        return all(tag == "equal" or set(first[start:end] + second[begin:finish]) <= PARTICLES
+                   for tag, start, end, begin, finish in operations)
 
 
 def _missing_required_term(source: str, translation: str, strict: dict[str, GlossaryEntry]) -> str | None:
@@ -937,8 +975,10 @@ def _translations(
     # A strict term must appear in every block that repeats it, and at least once among the blocks that hold
     # it: a single mention may become a pronoun when the sentence makes the referent clear.
     term_blocks: dict[str, list[str]] = {}
+    names: dict[tuple, str] = {}
     unchecked: list[tuple[int, str]] = []
     prose: dict[int, tuple[str, str]] = {}
+    sources = _SameSource({**(glossary or {}), **{term: entry["ru"] for term, entry in (strict or {}).items()}})
     for entry in items:
         if not isinstance(entry, dict):
             raise InvalidAnswer("Каждая запись должна быть объектом с id и text.")
@@ -965,7 +1005,7 @@ def _translations(
         for term, count in required.occurrences(src).items():
             if count > 1 and not required.present(term, raw):
                 raise InvalidAnswer(f"В блоке {identifier} пропущена форма {required.strict[term]['ru']!r} для {term!r}.")
-            term_blocks.setdefault(term, []).append(raw)
+            term_blocks.setdefault(names.setdefault(required.requirement(term), term), []).append(raw)
         if src in approved and raw == approved[src]:
             result[identifier] = text.strip()
             continue
@@ -1015,13 +1055,13 @@ def _translations(
                 and letters < len(han_source) * LONG_BLOCK_LETTERS):
             raise InvalidAnswer(f"Блок {identifier} слишком короткий. Проверь, что переведена вся сцена.")
         if len(han_source) >= 8 and letters >= 20:
-            prose[identifier] = (han_source, " ".join(raw.casefold().split()))
+            prose[identifier] = (sources.canonical(src), " ".join(raw.casefold().split()))
         result[identifier] = text.strip()
     # Two different paragraphs with the same long translation: one of them was replaced by its neighbour.
     seen: dict[str, tuple[int, str]] = {}
     for identifier, (han_source, rendering) in sorted(prose.items()):
         earlier = seen.setdefault(rendering, (identifier, han_source))
-        if earlier[1] != han_source:
+        if not sources.same(earlier[1], han_source):
             raise InvalidAnswer(f"Блоки {earlier[0]} и {identifier} получили одинаковый перевод, хотя оригиналы "
                                 "разные. Переведи каждый блок по его собственному тексту.")
     for term, texts in term_blocks.items():
@@ -1054,19 +1094,29 @@ class Proofreading:
                           f"Пакет начинается здесь. Первый ответ отклонён: {requests.last_rejection}")
 
 
+# The terms can be added by hand, so a batch the model keeps getting wrong need not stop the translation.
+GLOSSARY_BY_HAND = "Термины этого пакета можно внести в глоссарий вручную."
+GLOSSARY_WAY_OUT = ("Термины этого пакета можно внести в глоссарий вручную или запустить перевод "
+                    "без автоматического сбора терминов.")
+
+
 def extract(requests: Requests, groups: list[Group], glossary: Glossary, progress: Progress,
-            *, proofreading: Proofreading | None = None) -> Glossary:
+            *, proofreading: Proofreading | None = None, translating: bool = False) -> Glossary:
+    """``translating`` is set when the terms are gathered before a translation, which can also run without them."""
     glossary = glossary.copy()
     known = expand_glossary(glossary)
     for index, group in enumerate(groups, 1):
         progress("Глоссарий", index, len(groups))
         source = [piece.unit.visible_text(piece.text) for piece in group]
         relevant = _relevant(known, source)
-        entries = requests.run("glossary", GLOSSARY_PROMPT, {
-            "fandom": requests.settings.fandom,
-            "blocks": _blocks(group),
-            "glossary": relevant,
-        }, GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant))
+        try:
+            entries = requests.run("glossary", GLOSSARY_PROMPT, {
+                "fandom": requests.settings.fandom,
+                "blocks": _blocks(group),
+                "glossary": relevant,
+            }, GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant))
+        except RejectedAnswer as exc:
+            raise RejectedAnswer(f"{exc} {_batch_location(groups, index - 1)} {GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
         if proofreading is not None:
             proofreading.rejection(requests, group, "glossary")
         glossary.update(entries)
@@ -1175,10 +1225,14 @@ def _located_group(requests: Requests, groups: list[Group], position: int, *args
     try:
         return _translate_group(requests, groups, position, *args, **options)
     except RejectedAnswer as exc:
-        # The same batch fails on every run, so the message says which one it is.
-        opening = " ".join(groups[position][0].unit.visible_text(groups[position][0].text).split())
-        excerpt = opening[:40] + ("…" if len(opening) > 40 else "")
-        raise RejectedAnswer(f"{exc} Пакет {position + 1} из {len(groups)}, начало: «{excerpt}».") from exc
+        raise RejectedAnswer(f"{exc} {_batch_location(groups, position)}") from exc
+
+
+def _batch_location(groups: list[Group], position: int) -> str:
+    """The same batch fails on every run, so a rejection says which one it is."""
+    opening = " ".join(groups[position][0].unit.visible_text(groups[position][0].text).split())
+    excerpt = opening[:40] + ("…" if len(opening) > 40 else "")
+    return f"Пакет {position + 1} из {len(groups)}, начало: «{excerpt}»."
 
 
 def _translate_group(

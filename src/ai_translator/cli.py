@@ -314,7 +314,8 @@ def _run(args: argparse.Namespace) -> None:
         sample: list[SamplePair] | None = [] if preview else None
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else work_groups
-            terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading)
+            terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading,
+                            translating=operation != "glossary")
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
                 if operation == "translate":

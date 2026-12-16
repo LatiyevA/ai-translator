@@ -137,12 +137,26 @@ def _date_time(source: str, target: str) -> bool | None:
     return False
 
 
+ROUGH_DIGIT = "[" + "".join(character for character in DIGITS if character not in "零〇") + "]"
+ROUGH_AMOUNT = re.compile(rf"([十拾]?)({ROUGH_DIGIT})({ROUGH_DIGIT})([十拾百佰千仟万]?)")
+
+
 def _estimate(source: str) -> tuple[int, int] | None:
-    """一两 · 三四 · 三五: two neighbouring digits name a rough amount, "one or two", not the number 12."""
-    if len(source) != 2 or not all(character in DIGITS and character not in "零〇" for character in source):
+    """一两 · 三四 · 三五: two neighbouring digits name a rough amount, "one or two", not the number 12.
+
+    A unit after them scales both ends (七八十 is 70–80, 两三百 is 200–300), and 十 before them adds ten
+    (十七八 is 17–18).
+    """
+    match = ROUGH_AMOUNT.fullmatch(source)
+    if match is None or match[1] and match[4]:
         return None
-    first, second = (int(DIGITS[character]) for character in source)
-    return (first, second) if second == first + 1 or (first, second) == (3, 5) else None
+    first, second = int(DIGITS[match[2]]), int(DIGITS[match[3]])
+    if not (second == first + 1 or (first, second) == (3, 5)):
+        return None
+    if match[1]:
+        return 10 + first, 10 + second
+    scale = UNITS.get(match[4], 1)
+    return first * scale, second * scale
 
 
 def _compare(source: str, target: str) -> bool | None:
