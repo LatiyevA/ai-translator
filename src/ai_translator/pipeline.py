@@ -1198,21 +1198,20 @@ def translate(
     results: dict[int, _GroupResult] = {}
     stop = threading.Event()
     progress_lock = threading.Lock()
-    started = 0
+    # Lanes reach each stage in their own order, so every stage counts the batches that reached it.
+    # The count never goes back, unlike the number of the batch that happens to report.
+    reached: dict[str, int] = {}
 
     def run_lane(lane: list[int]) -> None:
-        nonlocal started
         tails: tuple[dict[int, str], dict[int, str]] = ({}, {})
         for position in lane:
             if stop.is_set():
                 return
-            with progress_lock:
-                started += 1
-                step = started
 
             def report(stage: str) -> None:
                 with progress_lock:
-                    progress(stage, step, total)
+                    reached[stage] = reached.get(stage, 0) + 1
+                    progress(stage, reached[stage], total)
             try:
                 results[position] = _translate_group(
                     requests, groups, position, glossary, edit, report, tails,

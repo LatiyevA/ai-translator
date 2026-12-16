@@ -2649,6 +2649,19 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
         self.assertEqual(sum("preceding_source" in payload for _, payload in FakeCodex.calls), 3)
         self.assertNotIn("哈利", (self.directory / "Book.ru.txt").read_text(encoding="utf-8"))
 
+    def test_parallel_progress_counts_never_go_back_within_a_stage(self):
+        self.write_chapters(*["哈利来了。"] * 6)
+        output, _ = self.invoke("translate", self.source, "--no-auto-glossary", "--edit", "--json-events",
+                                "--parallel", "3")
+        events = [json.loads(line) for line in output.splitlines()]
+        steps: dict[str, list[int]] = {}
+        for event in events:
+            if event["event"] == "progress":
+                steps.setdefault(event["stage"], []).append(event["current"])
+        total = next(event["total"] for event in events if event["event"] == "progress")
+        for stage in ("Перевод", "Редактура"):
+            self.assertEqual(steps[stage], list(range(1, total + 1)), stage)
+
     def test_parallel_setting_is_validated(self):
         self.assertEqual(parse_config("parallel = 4\n").parallel, 4)
         self.assertEqual(parse_config("").parallel, 1)

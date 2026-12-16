@@ -438,11 +438,15 @@ class DesktopFixTests(TestCase):
         window._show_progress(1, 12, "Перевод 1/12", "Перевод")
         self.assertTrue(window.progress.isTextVisible())
         self.assertTrue(window.progress.format().startswith("Перевод 1/12 · 1:0"))
-        window.progress_stage = (window.progress_stage[0], 1, 1, monotonic() - 20)
+        window.progress_stages[("Перевод", 12)] = (1, 1, monotonic() - 20)
         window._show_progress(3, 12, "Перевод 3/12", "Перевод")
         self.assertIn("осталось ≈", window.progress.format())
         self.assertEqual(window.progress.maximum(), 12)
         self.assertEqual(window.progress.value(), 2)
+        # Parallel chapters interleave stages; switching to another stage and back keeps the estimate.
+        window._show_progress(1, 12, "Редактура 1/12", "Редактура")
+        window._show_progress(4, 12, "Перевод 4/12", "Перевод")
+        self.assertIn("осталось ≈", window.progress.format())
 
     def test_keyboard_shortcuts_run_the_main_actions(self):
         window = self.window

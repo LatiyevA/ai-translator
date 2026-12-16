@@ -168,7 +168,7 @@ class Window(QMainWindow):
         self.job_selection = None
         self.job_versions = False
         self.job_started = None
-        self.progress_stage = None
+        self.progress_stages: dict = {}
         self.inspect_files = None
         self.pending_glossary = {}
         self.collected_glossary = {}
@@ -193,6 +193,7 @@ class Window(QMainWindow):
         self.pending_review = None
         self.output_paths = {}
         self.glossary_paths = {}
+        self.encodings = {}
         self.output_selection = None
         self.worker_success = ""
         self.worker_error = ""
@@ -622,7 +623,11 @@ class Window(QMainWindow):
 
         def browse():
             selection = filters
-            extension = suffix or (".json" if filters else Path(field.placeholderText()).suffix)
+            placeholder = field.placeholderText()
+            # A zipped FB2 keeps both extensions, so the dialog offers and appends .fb2.zip, not .zip.
+            default_extension = (".fb2.zip" if placeholder.lower().endswith(".fb2.zip")
+                                 else Path(placeholder).suffix)
+            extension = suffix or (".json" if filters else default_extension)
             if save and not selection:
                 selection = f"{extension[1:].upper()} (*{extension})" if extension else FORMATS
             if save:
@@ -1306,16 +1311,21 @@ class Window(QMainWindow):
                 glossary, export = self.glossary_paths.get(source, ("", ""))
                 self.glossary.setText(glossary)
                 self.save_glossary.setText(export)
-            blocked = self.txt_map.blockSignals(True)
-            self.txt_map.clear()
-            self.txt_map.blockSignals(blocked)
+            # A TXT encoding belongs to one book: keep it for that book and restore it when the reader returns.
+            if previous_source:
+                self.encodings[previous_source] = self.encoding.text()
+            for field, value in ((self.txt_map, ""), (self.encoding, self.encodings.get(source, ""))):
+                blocked = field.blockSignals(True)
+                field.setText(value)
+                field.blockSignals(blocked)
             self.chapter_search.clear()
             self._set_chapters(())
             self.cache.clear()
         chapter = self.chapter.currentData() if operation == "sample" else None
         selection = (source, operation, chapter, self.chapter_revision if chapter is not None else None)
         result_selection = self._result_selection(selection)
-        if (self.last_output_selection and self.last_output_selection[1] == "sample"
+        # Looking at another action keeps the sample: it is dropped only when the sample's own settings change.
+        if (self.last_output_selection and self.last_output_selection[1] == "sample" and operation == "sample"
                 and result_selection != self.last_output_selection):
             self.preview.set_pairs(None, [])
             self.last_output = self.last_output_selection = None
@@ -1530,15 +1540,15 @@ class Window(QMainWindow):
             if self.job_snapshot is None:
                 self.log.appendPlainText("Не удалось сохранить параметры последнего запуска.")
         if action in OPERATIONS:
+            # A new result replaces the kept sample, whichever action produces it.
             self.last_output = self.last_output_selection = None
-        if action == "sample":
             self.preview.set_pairs(None, [])
         self.results.setCurrentIndex(0)
         self.status.setText({"doctor": "Проверка входа…", "chapters": "Чтение оглавления…"}.get(action, "Подготовка книги…"))
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
         self.job_started = monotonic()
-        self.progress_stage = None
+        self.progress_stages.clear()
         self.close_when_finished = False
         self.pending_output = None
         self.pending_export = None
@@ -1711,10 +1721,12 @@ class Window(QMainWindow):
         """Show «Перевод 3/12» on the bar with the elapsed time and a rough estimate of the rest of the stage."""
         now = monotonic()
         key = (stage, total)
-        if self.progress_stage is None or self.progress_stage[0] != key or current <= self.progress_stage[2]:
-            self.progress_stage = (key, current, current, now)
-        _, first, _, stage_started = self.progress_stage
-        self.progress_stage = (key, first, current, stage_started)
+        # Parallel chapters interleave stages («Перевод 4/9», «Редактура 2/9»), so each stage keeps its own pace.
+        entry = self.progress_stages.get(key)
+        if entry is None or current <= entry[1]:
+            entry = (current, current, now)
+        first, _, stage_started = entry
+        self.progress_stages[key] = (first, current, stage_started)
         self.progress.setRange(0, total)
         self.progress.setValue(current - 1)
         label = message.replace("%", "%%")
