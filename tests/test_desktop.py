@@ -319,7 +319,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertFalse(default_output(self.source, "sample", chapter=1).exists())
 
     def test_map_editor_can_mark_and_remove_boundary_and_load_result(self):
-        self.source.write_bytes("序言\r\nPart One\r\n春雨来了。\r\n\r\nPart Two\r\n她回家了。\r\n".encode("gb18030"))
+        self.source.write_bytes("说明\r\nPart One\r\n春雨来了。\r\n\r\nPart Two\r\n她回家了。\r\n".encode("gb18030"))
         window = self.window
         window.operation.setCurrentIndex(window.operation.findData("sample"))
         window.encoding.setText("gb18030")

@@ -39,7 +39,7 @@ XHTML = "{http://www.w3.org/1999/xhtml}"
 SVG_TEXT_POSITION = frozenset(("x", "y", "dx", "dy", "rotate"))
 TXT_NUMBER = "〇零一二三四五六七八九十百千万两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟0-9０-９"
 # Separators that may follow a chapter number: punctuation, brackets, dots and dashes used by Chinese typesetters.
-TXT_SEPARATOR = r"\s:：、.．·・•—–―－\-~～_＿|｜,，(（\[【《〈「『〔"
+TXT_SEPARATOR = r"\s:：、.．·・•—–―－\-~～_＿|｜,，(（\[【《〈「『〔)）\]】》〉」』〕"
 TXT_HEADING = re.compile(rf"第([{TXT_NUMBER}]+)([章节節回卷部篇集])(?=$|[{TXT_SEPARATOR}])")
 # In a short line a numbered heading may run straight into its title: 第七章风起云涌. A particle or pronoun
 # after the number means a sentence that mentions a chapter instead: 第二章里他才明白.
@@ -47,7 +47,8 @@ TXT_BARE_HEADING = re.compile(
     rf"第([{TXT_NUMBER}]+)([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還在和与與跟时時后後前以之所把被将將会會要能已经經没沒不让讓给給我你他她它这這那])"
 )
 TXT_SPECIAL_HEADING = re.compile(
-    rf"(?:序章|楔子|引子|尾声|尾聲|后记|後記|终章|終章|番外篇?[{TXT_NUMBER}]*|卷[{TXT_NUMBER}]+)"
+    rf"(?:序章|序言|序|前言|引言|楔子|引子|尾声|尾聲|后记|後記|后序|後序|终章|終章|完本感言|内容简介|內容簡介|作品简介|简介|簡介"
+    rf"|番外篇?[{TXT_NUMBER}]*|卷[{TXT_NUMBER}]+|[上中下]卷)"
     rf"(?=$|[{TXT_SEPARATOR}])"
 )
 TXT_LATIN_HEADING = re.compile(r"(?:chapter|глава)\s+(?:[0-9]+|[ivxlcdm]+)\b", re.IGNORECASE)
@@ -55,8 +56,8 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 4
-FORMAT_CATALOG_VERSIONS = {".fb2": 7, ".zip": 7, ".epub": 6}
+CHAPTER_CATALOG_VERSION = 5
+FORMAT_CATALOG_VERSIONS = {".fb2": 7, ".zip": 7, ".epub": 7}
 BLOCKS = frozenset("""
     address article aside blockquote body caption dd div dl dt epigraph figcaption
     figure footer h1 h2 h3 h4 h5 h6 header li main nav ol p poem pre section
@@ -420,11 +421,18 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
         if xhtml and name == "li" and any(
             _epub_navigation(parent) for parent in node.iterancestors()
         ):
-            # EPUB navigation permits a label element and a nested list, but no free text.
+            # EPUB navigation permits a label element and a nested list. Many books still put a bare group
+            # label such as 第一卷 in the item, so free text becomes a unit of its own beside the links.
             flush()
+            if HAN.search(node.text or ""):
+                slots.append((node, "text"))
+                flush()
             for child in node:
                 visit(child)
                 flush()
+                if HAN.search(child.tail or ""):
+                    slots.append((child, "tail"))
+                    flush()
             return
         is_block = name in BLOCKS or node.tag == SVG + "desc"
         if is_block:
@@ -583,7 +591,13 @@ def _short_heading(core: str) -> bool:
     return len(core) <= TXT_SHORT_HEADING and not TXT_SENTENCE_END.search(core)
 
 
+# A numbered heading may sit in brackets, 【第一章】, or after the word 正文 that opens the story.
+TXT_HEADING_PREFIX = re.compile(r"(?:正文[\s:：]*|[【\[〔「『《〈(（]\s*)")
+
+
 def _numbered_heading(core: str) -> re.Match | None:
+    if prefix := TXT_HEADING_PREFIX.match(core):
+        core = core[prefix.end():]
     return TXT_HEADING.match(core) or (TXT_BARE_HEADING.match(core) if _short_heading(core) else None)
 
 
@@ -1058,8 +1072,36 @@ def _epub_chapter_targets(links, reading: dict[str, etree._Element]):
                         identifiers[name].setdefault(identifier, root)
             target = identifiers[name].get(fragment)
         if target is not None:
+            target = _epub_block_target(root, target, label)
             targets.setdefault(name, {}).setdefault(target, label or fragment[:180] or posixpath.basename(name))
     return targets
+
+
+XHTML_INLINE = frozenset((
+    "a", "abbr", "b", "big", "br", "cite", "code", "em", "font", "i", "img", "mark", "q", "s", "small", "span",
+    "strong", "sub", "sup", "u",
+))
+# Blocks that hold running text: a chapter that starts inside one starts with the whole block instead.
+XHTML_TEXT_BLOCKS = frozenset(("p", "li", "dd", "dt", "td", "th", "pre", "blockquote", "figcaption", *XHTML_HEADINGS))
+
+
+def _epub_block_target(root: etree._Element, target: etree._Element, label: str | None) -> etree._Element:
+    """Move a TOC target placed inside a line of text to a node where a chapter can start.
+
+    An anchor such as <a id="c1"/> in the middle of a paragraph would otherwise cut the paragraph in two.
+    The heading that carries the entry's title comes first; without one, the paragraph itself is the start.
+    """
+    if _name(target) not in XHTML_INLINE:
+        return target
+    block = next((node for node in target.iterancestors() if _name(node) not in XHTML_INLINE), None)
+    if block is not None and _name(block) in XHTML_HEADINGS:
+        return block
+    if label:
+        wanted = _heading_key(label)
+        heading = next((node for node, title in _epub_headings(root).items() if _heading_key(title) == wanted), None)
+        if heading is not None:
+            return heading
+    return block if block is not None and _name(block) in XHTML_TEXT_BLOCKS else target
 
 
 def _epub_headings(body: etree._Element) -> dict[etree._Element, str]:
@@ -1070,7 +1112,7 @@ def _epub_headings(body: etree._Element) -> dict[etree._Element, str]:
     }
 
 
-def _epub_target_heading(target: etree._Element) -> etree._Element | None:
+def _epub_target_heading(target: etree._Element, label: str | None = None) -> etree._Element | None:
     for node in (target, *target.iterancestors()):
         if _name(node) in XHTML_HEADINGS:
             return node
@@ -1080,7 +1122,17 @@ def _epub_target_heading(target: etree._Element) -> etree._Element | None:
             first = next(first.iter(*(f"{{*}}{level}" for level in XHTML_HEADINGS)), None)
         if first is not None and _name(first) in XHTML_HEADINGS:
             return first
+    if label and _name(target) in {"article", "body", "div", "section"}:
+        # A TOC entry often points at the page while the page opens with a word count or an image
+        # before its heading. The heading that carries the entry's own title is that entry's heading,
+        # so it is not listed a second time as a chapter of its own.
+        wanted = _heading_key(label)
+        return next((node for node, title in _epub_headings(target).items() if _heading_key(title) == wanted), None)
     return None
+
+
+def _heading_key(title: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", title).split()).casefold()
 
 
 def _epub_document_chapters(body: etree._Element, title: str, listed: dict[etree._Element, str],
@@ -1415,6 +1467,11 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
 
         reading = {}
         ncx_id = spine_node.get("toc")
+        if ncx_id is None:
+            # Some packers list the NCX in the manifest but leave out spine@toc; a single NCX is still the table.
+            tables = [identifier for identifier, media_type, _ in resources.values()
+                      if media_type == "application/x-dtbncx+xml"]
+            ncx_id = tables[0] if len(tables) == 1 else None
         navigation_links = []
         ncx_links = []
         if with_chapters:
@@ -1432,14 +1489,14 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         targets = _epub_chapter_targets(ncx_links, reading)
         for name, entries in _epub_chapter_targets(navigation_links, reading).items():
             # NAV supplies the label and anchor for entries found in both tables.
-            nav_headings = {_epub_target_heading(node) for node in entries}
+            nav_headings = {_epub_target_heading(node, label) for node, label in entries.items()}
             nav_headings.discard(None)
             supplemental = {node: label for node, label in targets.get(name, {}).items()
-                            if node not in entries and _epub_target_heading(node) not in nav_headings}
+                            if node not in entries and _epub_target_heading(node, label) not in nav_headings}
             targets[name] = {**supplemental, **entries}
         listed_headings = {
-            heading for entries in targets.values() for target in entries
-            if (heading := _epub_target_heading(target)) is not None
+            heading for entries in targets.values() for target, label in entries.items()
+            if (heading := _epub_target_heading(target, label)) is not None
         }
         chapter_levels = {_name(heading) for heading in listed_headings}
         # Tables of contents and landmarks are translated after the book: they are never part of a chapter,
