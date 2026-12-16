@@ -12,6 +12,7 @@ import unicodedata
 import zipfile
 import zlib
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
@@ -174,6 +175,45 @@ def _chapter_catalog(regions: list[tuple[int, int, int]], starts: dict[tuple[int
                               base + min(end, edges[index + 1]) - edges[index]))
         chapters.append(Chapter(title, tuple(spans)))
     return tuple(chapters)
+
+
+def _mirror_table_labels(lines: list[Unit], labels: list[Unit]) -> None:
+    """Give a table-of-contents entry the translation of the one line in the book with the same original.
+
+    The tables are translated after the book in their own requests, so the model may word a title again
+    differently; the reader would then see one name in the contents and another above the chapter.
+    """
+    def key(unit: Unit) -> str | None:
+        return None if ANCHOR.search(unit.source) else " ".join(unit.source.split()) or None
+
+    counts = Counter(key(unit) for unit in lines)
+    translated: dict[str, str] = {}
+    written: dict[str, list[Callable[[str], None]]] = {}
+
+    def heading(text: str, original: Callable[[str], None]) -> Callable[[str], None]:
+        def replace(value: str) -> None:
+            original(value)
+            translated[text] = value
+            for label in written.get(text, ()):
+                label(value)
+        return replace
+
+    def label(text: str, original: Callable[[str], None]) -> Callable[[str], None]:
+        def replace(value: str) -> None:
+            written.setdefault(text, []).append(original)
+            original(translated.get(text, value))
+        return replace
+
+    wanted = {key(unit) for unit in labels}
+    for unit in lines:
+        text = key(unit)
+        # A line found twice, such as the same title above two chapters, may be translated differently in each.
+        if text is not None and text in wanted and counts[text] == 1:
+            unit.replace = heading(text, unit.replace)
+    for unit in labels:
+        text = key(unit)
+        if text is not None and counts[text] == 1:
+            unit.replace = label(text, unit.replace)
 
 
 class _XHTMLResolver(etree.Resolver):
@@ -1653,6 +1693,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         # Tables of contents and landmarks are translated after the book: they are never part of a chapter,
         # and a sample then starts with the story rather than with a list of titles.
         navigation_sections = []
+        table_units: list[Unit] = []
+        book_lines: list[Unit] = []
         for name, (identifier, media_type, tree) in resources.items():
             if identifier in linear_resources and not navigation_document(identifier):
                 narrative_sections.add(len(sections))
@@ -1671,6 +1713,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 if _language(root):
                     rewritten.add(name)
                 sections.append(_xml_units(root.findall(".//{*}text")))
+                table_units.extend(sections[index])
             elif media_type == "image/svg+xml":
                 if _name(root) != "svg":
                     raise ValueError(f"Раздел EPUB с типом SVG не содержит SVG: {name}")
@@ -1680,10 +1723,17 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                     rewritten.add(name)
                 navigation = [node for node in root.iter("{*}nav") if _epub_navigation(node)
                               and not any(_epub_navigation(parent) for parent in node.iterancestors())]
+                page_body = root.find("./{*}body")
+                marks = positions if positions is not None or page_body is None else {page_body: -1}
                 sections.append(_xml_units([*root.findall("./{*}head/{*}title"), *root.findall("./{*}body")],
-                                           xhtml=True, positions=positions, excluded=set(navigation)))
+                                           xhtml=True, positions=marks, excluded=set(navigation)))
+                if (marks is not None and page_body is not None and marks[page_body] >= 0
+                        and identifier in linear_resources and not navigation_document(identifier)):
+                    # The page title in <head> is left out: it often repeats the heading word for word.
+                    book_lines.extend(sections[index][marks[page_body]:])
                 if units := _xml_units(navigation, xhtml=True):
                     navigation_sections.append(units)
+                    table_units.extend(units)
                     rewritten.add(name)
             if sections[index]:
                 rewritten.add(name)
@@ -1691,6 +1741,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 chapter_regions.append((index, positions[body], len(sections[index])))
                 chapter_starts.update({(index, positions[node]): label for node, label in headings.items()})
         sections.extend(navigation_sections)
+        _mirror_table_labels(book_lines, table_units)
 
     def _spelled(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
         if info.filename not in decomposed:

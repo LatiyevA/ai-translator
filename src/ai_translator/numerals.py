@@ -80,6 +80,31 @@ def _numbers(target: str) -> list[int]:
     return [int(value) for value in re.findall(r"[0-9]+", target)]
 
 
+def _clock(parts: dict[str, str | None]) -> list[int]:
+    """Hour, minute and, when given, second of a parsed DATE_TIME, on the 24-hour clock; empty without a time."""
+    if not parts["hour"]:
+        return []
+    hour = _integer(parts["hour"])
+    period = PERIODS.get(parts["period"] or "", "")
+    if hour == 12 and period in ("night", "late", "evening"):
+        hour = 0
+    elif period == "late" and 6 <= hour < 12:
+        # 夜里十一点 is 23:00, while 半夜两点 stays 02:00.
+        hour += 12
+    elif period in ("pm", "evening") and hour < 12:
+        hour += 12
+    elif period == "noon" and hour < 6:
+        hour += 12
+    if parts["quarter"]:
+        minute = 15 * int(DIGITS.get(parts["quarter"], parts["quarter"]))
+    else:
+        minute = 30 if parts["half"] else _integer(parts["minute"] or "0")
+    time = [hour, minute]
+    if parts["second"]:
+        time.append(_integer(parts["second"]))
+    return time
+
+
 def _date_time(source: str, target: str) -> bool | None:
     match = DATE_TIME.fullmatch(source)
     if not match or not source:
@@ -96,27 +121,8 @@ def _date_time(source: str, target: str) -> bool | None:
     }
     fields = tuple(key for key in ("year", "month", "day") if parts[key])
     date_formats = date_patterns.get(fields, ())
-    times: list[list[int]] = [[]]
-    if parts["hour"]:
-        hour = _integer(parts["hour"])
-        period = PERIODS.get(parts["period"] or "", "")
-        if hour == 12 and period in ("night", "late", "evening"):
-            hour = 0
-        elif period == "late" and 6 <= hour < 12:
-            # 夜里十一点 is 23:00, while 半夜两点 stays 02:00.
-            hour += 12
-        elif period in ("pm", "evening") and hour < 12:
-            hour += 12
-        elif period == "noon" and hour < 6:
-            hour += 12
-        if parts["quarter"]:
-            minute = 15 * int(DIGITS.get(parts["quarter"], parts["quarter"]))
-        else:
-            minute = 30 if parts["half"] else _integer(parts["minute"] or "0")
-        time = [hour, minute]
-        if parts["second"]:
-            time.append(_integer(parts["second"]))
-        times = [time]
+    time = _clock(parts)
+    times: list[list[int]] = [time] if time else [[]]
     for date_format, separator in date_formats:
         ordering = re.findall(r"[a-z]+", date_format)
         date = [_integer(parts[key]) for key in ordering]
@@ -238,3 +244,69 @@ def looks_numeric(text: str) -> bool:
     normalized = unicodedata.normalize("NFKC", text).strip()
     return bool(re.fullmatch(r"[0-9 .,:/–—+\-]+(?:[Tt][0-9 :.+\-]+[Zz]?)?", normalized)
                 and any(character.isdecimal() for character in normalized))
+
+
+# A Russian word that scales the number written before it, as in 10 тысяч or 1,5 млн.
+SCALED_NUMBER = re.compile(r"[0-9] ?(?:тыс|сот|млн|миллион|млрд|миллиард|трлн|триллион|десят)", re.IGNORECASE)
+STATED_DECIMAL = re.compile(r"([0-9]+)[,.]([0-9]+)")
+# 第十二章 风起: a numbered heading followed by its title.
+NUMBERED_HEADING = re.compile(rf"第(?P<number>{NUMBER})[章节回卷部集篇幕]\s*(?P<title>[^。！？；…!?;]{{1,30}})")
+STATED_NUMBER = re.compile(r"[0-9]{1,3}(?: [0-9]{3})+|[0-9]+")
+
+
+def _stated(text: str) -> list[int]:
+    return [int(value.replace(" ", "")) for value in STATED_NUMBER.findall(text)]
+
+
+def _values(source: str) -> set[int] | None:
+    """The values a recognized numeric form may show in digits, or None when the form is not recognized."""
+    if _estimate(source):
+        return None
+    if re.fullmatch(NUMBER, source):
+        values = {_integer(source), _integer(source, shorthand=True)}
+        if all(character in DIGITS or character.isdecimal() for character in source):
+            values.update(int(DIGITS.get(character, character)) for character in source)
+        return values
+    if match := ORDINAL.fullmatch(source):
+        return {_integer(match["number"], shorthand=True)}
+    if match := MARKER.fullmatch(source):
+        return {_integer(match["number"] or match["bracketed"] or match["plain"], shorthand=True)}
+    if match := PERCENT.fullmatch(source):
+        fraction = "".join(DIGITS.get(character, character) for character in match["fraction"] or "")
+        return {_integer(match["whole"], shorthand=True), *([int(fraction)] if fraction else [])}
+    if FRACTION.fullmatch(source):
+        return None
+    if RANGE.fullmatch(source) or ENUMERATION.fullmatch(source):
+        return {_integer(item, shorthand=True) for item in re.findall(NUMBER, source)}
+    if match := DECIMAL.fullmatch(source):
+        fraction = "".join(DIGITS.get(character, character) for character in match["fraction"])
+        values = {_integer(match["whole"], shorthand=True), int(fraction)}
+    else:
+        values = set()
+    if match := DATE_TIME.fullmatch(source):
+        parts = match.groupdict()
+        values.update(_integer(parts[key]) for key in ("year", "month", "day") if parts[key])
+        if time := _clock(parts):
+            # 下午三点 may be written 15:00 or "3 часа дня".
+            values.update(time)
+            values.add(time[0] % 12 or 12)
+    return values or None
+
+
+def numeric_contradiction(source: str, translation: str) -> bool:
+    """The digits in a worded translation state another value than the numeric original.
+
+    A heading such as 第十二章 风起 must keep its number first. Numbers scaled by a word (10 тысяч) are not judged.
+    """
+    source, target = _normalize(source), _normalize(translation)
+    stated = _stated(target)
+    if not stated or len(source) > 120 or len(target) > 120 or SCALED_NUMBER.search(target):
+        return False
+    if (match := NUMBERED_HEADING.fullmatch(source)) and match["title"]:
+        return stated[0] != _integer(match["number"], shorthand=True)
+    if (match := DECIMAL.fullmatch(source)) and (found := STATED_DECIMAL.search(target)):
+        # 三点五 is 3,5: the two parts of a decimal are checked together, so 3,3 is not taken for it.
+        fraction = "".join(DIGITS.get(character, character) for character in match["fraction"])
+        return (int(found[1]), found[2]) != (_integer(match["whole"], shorthand=True), fraction)
+    values = _values(source)
+    return values is not None and not set(stated) <= values
