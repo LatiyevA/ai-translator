@@ -212,8 +212,10 @@ def _decode_declared(data: bytes) -> bytes:
         # Without an XML declaration the file must be UTF-8, yet HTML tools often save GB pages that declare
         # their charset only in <meta>.
         meta = HTML_META_CHARSET.search(data[:4096])
-        if meta is None or _is_utf8(data):
+        if _is_utf8(data):
             return data
+        if meta is None:
+            return _undeclared_gb(data)
         declared = meta[1]
     else:
         declared = match[1]
@@ -229,6 +231,37 @@ def _decode_declared(data: bytes) -> bytes:
     # Ties keep the first candidate.
     text = min(decoded, key=_private_use_share)
     return XML_DECLARATION_ENCODING.sub(r"\g<1>UTF-8", text, count=1).encode("utf-8")
+
+
+def _utf8_breaks(data: bytes) -> tuple[int, int]:
+    """Characters that fail as UTF-8 and non-ASCII characters that read cleanly, to tell GB text from a stray byte."""
+    text = data.decode("utf-8", errors="replace")
+    broken = text.count("\ufffd")
+    return broken, sum(character >= "\x80" for character in text) - broken
+
+
+def _mostly_not_utf8(data: bytes) -> bool:
+    # GB, Big5 and random bytes break at most characters, a UTF-8 page with a damaged byte at a few among many.
+    # A short page with three Chinese characters and one bad byte can show three breaks against two clean ones.
+    broken, clean = _utf8_breaks(data)
+    return broken > 2 * clean
+
+
+def _undeclared_gb(data: bytes) -> bytes:
+    # Some packers save GB or Big5 pages with no declaration at all. Only text that is mostly not UTF-8 and
+    # reads as Chinese is converted, so a UTF-8 page with one broken byte keeps its error and position.
+    if not _mostly_not_utf8(data):
+        return data
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        try:
+            _, text = _decode_legacy_chinese(data, error)
+        except ValueError:
+            return data
+        if HAN.search(text):
+            return text.encode("utf-8")
+    return data
 
 
 def _xhtml_numeric_entities(data: bytes) -> bytes:
@@ -1301,12 +1334,12 @@ def _looks_binary(data: bytes) -> bool:
     head = data[:4096]
     if b"\x00" in head and not head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return True
-    try:
-        head.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        # A cut at the end of the probe can split a character.
-        return exc.start < len(head) - 4 and XML_DECLARED_ENCODING.match(data) is None
-    return False
+    if XML_DECLARED_ENCODING.match(data) is not None:
+        return False
+    # Encrypted bytes fail as UTF-8 almost everywhere; a page with one stray byte is text with a typo.
+    head = head[:-4] if len(head) > 4 else head
+    # A handful of bad bytes is a damaged page, which libxml2 reports with its position, not protection.
+    return _mostly_not_utf8(head) and _utf8_breaks(head)[0] >= 16
 
 
 def _epub(path: Path, *, with_chapters: bool) -> Book:

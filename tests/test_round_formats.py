@@ -164,3 +164,35 @@ class PipelineEdgeTests(TestCase):
         busy.winerror = 32
         self.assertEqual(os_error(busy), "файл открыт в другой программе: book.ru.epub")
         self.assertEqual(describe(ValueError("сбой")), "сбой")
+
+
+class UndeclaredEncodingTests(TestCase):
+    PAGE = ('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>章</title></head>'
+            '<body><p>{}</p></body></html>')
+
+    def test_gb_and_big5_pages_without_any_declaration_are_read(self):
+        from ai_translator.formats import _xml
+        for encoding, text in (("gbk", "她轻轻地推开门。"), ("big5", "她輕輕地推開門。")):
+            with self.subTest(encoding=encoding):
+                tree = _xml(self.PAGE.format(text).encode(encoding), xhtml=True, name="p.xhtml")
+                self.assertEqual(tree.getroot()[1][0].text, text)
+
+    def test_a_stray_byte_is_a_markup_error_not_drm(self):
+        import os
+
+        from ai_translator.formats import _looks_binary, _xml
+        data = self.PAGE.format("她轻轻地推开门。").encode().replace("推".encode(), b"\xcd\xc6", 1)
+        with self.assertRaisesRegex(ValueError, "байты не соответствуют кодировке"):
+            _xml(data, xhtml=True, name="p.xhtml")
+        self.assertFalse(_looks_binary(data))
+        self.assertTrue(_looks_binary(os.urandom(4096).replace(b"\x00", b"\x01")))
+
+    def test_a_short_page_with_one_damaged_byte_stays_utf8(self):
+        from ai_translator.formats import _looks_binary, _undeclared_gb
+        page = '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>{}</p></body></html>'
+        damaged = page.format("推开门").encode().replace("开".encode(), "开".encode()[:1] + b"A" + "开".encode()[2:])
+        self.assertEqual(_undeclared_gb(damaged), damaged)
+        self.assertFalse(_looks_binary(damaged))
+        gb = page.format("她轻轻地推开门").encode("gbk")
+        self.assertIn("推开门".encode(), _undeclared_gb(gb))
+        self.assertEqual(_undeclared_gb(damaged), damaged)
