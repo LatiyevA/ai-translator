@@ -93,6 +93,36 @@ class EditingFallbackTests(Book):
         self.assertEqual([(item["stage"], item["status"]) for item in items], [("edit", "draft_kept")])
         self.assertEqual([stage for stage, _ in Scripted.calls], ["translate", "edit", "edit"])
 
+    def test_a_kept_draft_is_reused_by_a_later_run_without_requests(self):
+        Scripted.edit = lambda payload: {"translations": []}
+        first = self.translate("--proofreading")
+        published = default_output(self.source, "translate").read_bytes()
+        calls = len(Scripted.calls)
+        replay = self.translate("--proofreading", "--force", "--max-calls", "0")
+        self.assertEqual(len(Scripted.calls), calls)
+        self.assertEqual(default_output(self.source, "translate").read_bytes(), published)
+        items = [(e["stage"], e["status"]) for e in replay if e["event"] == "proofreading_item"]
+        self.assertEqual(items, [(e["stage"], e["status"]) for e in first if e["event"] == "proofreading_item"])
+        inspection = self.invoke("inspect", "--json-events", "--edit", "--no-auto-glossary", "--glossary",
+                                 self.glossary, self.source)
+        self.assertTrue(next(e for e in inspection if e["event"] == "cache_replay")["complete"])
+
+    def test_retry_kept_drafts_asks_for_the_edit_again(self):
+        Scripted.edit = lambda payload: {"translations": []}
+        self.translate()
+        inspection = self.invoke("inspect", "--json-events", "--edit", "--no-auto-glossary", "--glossary",
+                                 self.glossary, "--retry-kept-drafts", self.source)
+        replay = next(e for e in inspection if e["event"] == "cache_replay")
+        self.assertEqual((replay["complete"], replay["first_missing_stage"]), (False, "edit"))
+        Scripted.edit = None
+        events = self.translate("--force", "--retry-kept-drafts")
+        self.assertNotIn("kept_drafts", [event["event"] for event in events])
+        self.assertIn("Тихо. Гарри", default_output(self.source, "translate").read_text(encoding="utf-8"))
+        Scripted.edit = lambda payload: {"translations": []}
+        calls = len(Scripted.calls)
+        self.translate("--force", "--max-calls", "0")
+        self.assertEqual(len(Scripted.calls), calls)
+
     def test_without_proofreading_the_report_says_how_to_find_the_batches(self):
         Scripted.edit = lambda payload: {"translations": []}
         events = self.translate()

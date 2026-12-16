@@ -135,6 +135,8 @@ def _parser() -> argparse.ArgumentParser:
                                 help="Сверить черновик и редактуру с оригиналом. Требуется --edit.")
             review.add_argument("--repair-review", action="store_true",
                                 help="Сверить все пакеты и разрешить исправление общих ошибок. Требуется --edit.")
+            sub.add_argument("--retry-kept-drafts", action="store_true",
+                             help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик.")
         sub.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
         if command != "glossary":
             sub.add_argument("--parallel", type=int, metavar="N",
@@ -382,7 +384,8 @@ def _run(args: argparse.Namespace) -> None:
                 cached_count, foreign_count = cached_answers(db)
                 request_budget = read_request_budget(db)
                 if cached_count:
-                    probe = Requests(db, settings, inspect_cache=True)
+                    probe = Requests(db, settings, inspect_cache=True,
+                                     retry_kept_drafts=getattr(args, "retry_kept_drafts", False))
                     first_missing = None
                     try:
                         process_book(probe, lambda *_: None, remember_groups)
@@ -482,7 +485,7 @@ def _run(args: argparse.Namespace) -> None:
 
         requests = Requests(db, settings, args.max_calls, max_total_calls=args.max_total_calls,
                             tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
-                            on_retry=retry)
+                            retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry)
         initial_attempts = requests.total_calls
         if args.tighten_total_calls is not None:
             budget_message = "Применён наиболее строгий общий лимит."
@@ -515,6 +518,7 @@ def _run(args: argparse.Namespace) -> None:
         if requests.kept_drafts:
             stage_note = "Адреса этих пакетов есть в сводке вычитки." if proofreading is not None else (
                 "Укажите --proofreading, чтобы получить их адреса.")
+            stage_note += " Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
             report("kept_drafts", f"Редактура или сверка дважды не прошла проверку в пакетах: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
         if not groups:
