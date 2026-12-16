@@ -10,6 +10,16 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+# A packaged app has no .py files on disk: it runs this supervisor through its own executable and this flag.
+SUPERVISOR_FLAG = "--provider-supervisor"
+
+
+def _launcher(kind: str, script: Path) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, SUPERVISOR_FLAG, kind]
+    return [sys.executable, "-I", str(script)]
+
+
 @contextmanager
 def _pipe():
     reader, writer = os.pipe()
@@ -22,7 +32,7 @@ def _pipe():
 
 def run_posix_supervised(command: list[str], execute):
     with _pipe() as (owner, _keep_open), _pipe() as (status, report):
-        launcher = [sys.executable, "-I", str(Path(__file__).resolve()), str(owner), str(report), *command]
+        launcher = [*_launcher("posix", Path(__file__).resolve()), str(owner), str(report), *command]
         return execute(launcher, {"process_group": 0, "pass_fds": (owner, report)}, status_fd=status)
 
 

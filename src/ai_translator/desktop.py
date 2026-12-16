@@ -18,6 +18,7 @@ from .console import configure_output
 from .errors import describe
 from .formats import chapter_revision, read_txt_document, txt_auto_title
 from .paths import book_suffix, default_output
+from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
     SamplePair, default_state_path, load_glossary, open_state_readonly, read_request_budget,
     state_for_reading,
@@ -83,6 +84,8 @@ def is_book(path: Path) -> bool:
 MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
 DEFAULT_TIMEOUT = 300
 WORKER_FLAG = "--worker"
+# Seconds per batch below which a progress step came from the cache rather than from a request.
+FAST_STEP = 0.25
 _TRANSLATORS: list = []
 STAGE_LABELS = ("Глоссарий", "Перевод", "Редактура", "Сверка")
 EXTRA_MODELS = {
@@ -1761,17 +1764,23 @@ class Window(QMainWindow):
         key = (stage, total)
         # Parallel chapters interleave stages («Перевод 4/9», «Редактура 2/9»), so each stage keeps its own pace.
         entry = self.progress_stages.get(key)
-        if entry is None or current <= entry[1]:
-            entry = (current, current, now)
-        first, _, stage_started = entry
-        self.progress_stages[key] = (first, current, stage_started)
+        if entry is None or current <= entry[0]:
+            entry = (current, now, [])
+        previous, previous_at, paces = entry
+        if current > previous:
+            pace = (now - previous_at) / (current - previous)
+            # Batches read from the cache arrive at once after a resume; only steps that did work set the pace,
+            # and only the latest few, so the estimate follows the current speed.
+            if pace >= FAST_STEP:
+                paces = [*paces, pace][-5:]
+        self.progress_stages[key] = (current, now, paces)
         self.progress.setRange(0, total)
         self.progress.setValue(current - 1)
         label = message.replace("%", "%%")
         if self.job_started is not None:
             label += f" · {duration_text(now - self.job_started)}"
-            if current > first:
-                remaining = (now - stage_started) / (current - first) * (total - current + 1)
+            if paces:
+                remaining = sum(paces) / len(paces) * (total - current + 1)
                 label += f" · осталось ≈ {duration_text(remaining)}"
         self.progress.setFormat(label)
         self.progress.setTextVisible(True)
@@ -2081,6 +2090,10 @@ def main(argv: list[str] | None = None) -> int:
     if arguments[:1] == [WORKER_FLAG]:
         from .cli import main as cli_main
         return cli_main(arguments[1:])
+    if arguments[:1] == [SUPERVISOR_FLAG]:
+        # The worker of a packaged app starts each provider supervisor through the app itself.
+        from .cli import main as cli_main
+        return cli_main(arguments)
     configure_output()
     parser = argparse.ArgumentParser(
         prog="ai-translator-desktop", description="Десктопное приложение для литературного перевода книг.",
