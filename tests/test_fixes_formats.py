@@ -1,5 +1,6 @@
 """Regressions for the format and publication findings of the December 2026 QA review (F-*, FI-*, R-5)."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import contextlib
 import errno
 import io

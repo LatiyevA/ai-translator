@@ -1,5 +1,6 @@
 """Round 12: OpenAI cuts name their cause, Windows shims keep their environment, a stuck batch is named."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
 import json
 from contextlib import redirect_stderr, redirect_stdout

@@ -1,5 +1,6 @@
 """Round 13: a packaged app can start provider CLIs, publish errors name the user's file, resumed runs estimate time."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import errno
 import os
 import stat

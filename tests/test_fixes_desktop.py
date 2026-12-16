@@ -1,5 +1,6 @@
 """Regression tests for the desktop fixes from the QA report (D-*, R-1, R-2 and the desktop improvements)."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import codecs
 import json
 import os

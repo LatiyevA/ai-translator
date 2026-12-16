@@ -1,5 +1,6 @@
 """Regression tests for the correctness fixes of the December 16 review round."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event

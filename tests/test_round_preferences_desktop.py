@@ -1,5 +1,6 @@
 """Round 16: damaged desktop preferences fall back to their defaults."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import os
 from pathlib import Path
 from time import monotonic

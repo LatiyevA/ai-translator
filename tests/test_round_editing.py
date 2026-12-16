@@ -1,5 +1,6 @@
 """Round 15: a batch whose editing fails keeps its draft, and the mixed review result keeps strict names."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
 import json
 import os

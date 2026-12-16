@@ -1,5 +1,6 @@
 """Round 10: large books stay fast, more Chinese numerals are understood, damaged books fail before translation."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import os
 import time
 import zipfile
