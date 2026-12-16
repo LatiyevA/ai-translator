@@ -6,6 +6,7 @@ import select
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import tomllib
 from contextlib import closing
@@ -17,7 +18,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from threading import BoundedSemaphore, Event, Lock, Thread
 from time import monotonic
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .config import Model
@@ -417,10 +418,24 @@ def _decode_envelope(text: str, provider: str) -> dict:
         raise ProviderError(f"{provider} вернул некорректный служебный ответ.") from exc
 
 
-def _codex_failure(detail: str, default: str = "Codex завершился без результата.") -> str:
+_CODEX_SIGN_IN = "Требуется вход через ChatGPT. Выполните codex login."
+_CODEX_SIGNED_OUT = re.compile(r"\b401\b|unauthorized|sign in again|log in again|log out|refresh token")
+
+
+def _codex_failure(detail: str, default: str = "Codex завершился без результата.") -> ProviderError:
+    message = _codex_failure_text(detail, default)
+    if message == _CODEX_SIGN_IN:
+        return AuthenticationError(message)
+    return ProviderError(message)
+
+
+def _codex_failure_text(detail: str, default: str) -> str:
     detail = detail.casefold()
     if any(phrase in detail for phrase in ("quota", "rate limit", "usage limit", "too many requests")):
         return "Достигнут лимит Codex."
+    # An expired ChatGPT sign-in shows up only when a request is sent: codex login status reads the local file.
+    if _CODEX_SIGNED_OUT.search(detail):
+        return _CODEX_SIGN_IN
     if any(phrase in detail for phrase in ("unexpected argument", "unknown option", "unrecognized option")):
         return "Версия Codex CLI не поддерживает параметры запуска переводчика."
     if "model" in detail and any(phrase in detail for phrase in ("not supported", "not available", "not found")):
@@ -466,8 +481,8 @@ class Codex:
         if any(line.startswith(("not logged in", "not signed in", "login required")) for line in lines) or (
             not status.returncode and any(line.startswith(("logged in using ", "api key configured")) for line in lines)
         ):
-            raise AuthenticationError("Требуется вход через ChatGPT. Выполните codex login.")
-        raise ProviderError(_codex_failure(" ".join(lines), "Не удалось подтвердить вход через Codex."))
+            raise AuthenticationError(_CODEX_SIGN_IN)
+        raise _codex_failure(" ".join(lines), "Не удалось подтвердить вход через Codex.")
 
     def complete(self, model: Model, instructions: str, data: str, schema: dict) -> dict:
         with TemporaryDirectory(prefix="ai-translator-") as temporary:
@@ -512,7 +527,8 @@ class Codex:
                 if not line.strip():
                     continue
                 if _UNDECODABLE_UTF8.search(line):
-                    damaged_utf8 = True
+                    # Lines after the finished turn carry nothing the answer depends on.
+                    damaged_utf8 = damaged_utf8 or not turn_completed
                     continue
                 try:
                     event = json.loads(line)
@@ -526,7 +542,11 @@ class Codex:
                 if not isinstance(kind, str) or not kind:
                     malformed_stream = True
                     continue
-                if kind == "turn.failed":
+                if kind == "error":
+                    # A failure that ends the run before any turn is reported only as a top-level event.
+                    if not detail and isinstance(event.get("message"), str):
+                        detail = event["message"]
+                elif kind == "turn.failed":
                     failed = True
                     error = event.get("error")
                     if isinstance(error, dict) and isinstance(error.get("message"), str):
@@ -553,9 +573,9 @@ class Codex:
             if failed or result.returncode:
                 if not detail:
                     detail = next(
-                        (line for line in StringIO(result.stderr) if line.startswith("error:")), ""
+                        (line for line in StringIO(result.stderr) if line.casefold().startswith("error:")), ""
                     )
-                raise ProviderError(_codex_failure(detail))
+                raise _codex_failure(detail)
             if damaged_utf8:
                 raise ProviderError("Ответ Codex содержит повреждённый UTF-8.")
             if malformed_stream or not turn_completed or not isinstance(last_message, str):
@@ -832,9 +852,14 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
                 raise ProviderError(f"OpenAI API не ответил за {timeout} с.") from exc
             if isinstance(exc, IncompleteRead):
                 raise ProviderError("Соединение с OpenAI API прервано до конца ответа.") from exc
-            detail = (type(exc).__name__ if isinstance(exc, HTTPException)
-                      else redact_proxy_credentials(str(exc).replace(key, "[скрыто]")))
-            raise ProviderError(f"OpenAI API недоступен. {detail[:500]}") from exc
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if isinstance(reason, ssl.SSLError):
+                # A company proxy with its own root certificate is the usual cause; its detail helps the user.
+                detail = redact_proxy_credentials(str(reason).replace(key, "[скрыто]"))
+                raise ProviderError(f"OpenAI API: не удалось установить защищённое соединение. {detail[:300]}. "
+                                    "Если сеть идёт через прокси компании, укажите его сертификат в SSL_CERT_FILE."
+                                    ) from exc
+            raise ProviderError("OpenAI API недоступен. Проверьте подключение к сети или прокси.") from exc
         if deadline.cancelled:
             raise ProviderCancelled
         if deadline.expired():
@@ -887,7 +912,10 @@ class OpenAIAPI:
                 raise ProviderRefusal("OpenAI API прервал ответ фильтром содержимого.")
             raise ProviderError("OpenAI API вернул неполный ответ.")
         if status != "completed":
-            raise ProviderError("OpenAI API не завершил ответ.")
+            error = result.get("error")
+            cause = error.get("message") if isinstance(error, dict) else None
+            detail = f": {redact_proxy_credentials(cause.replace(key, '[скрыто]'))[:500]}" if isinstance(cause, str) else ""
+            raise ProviderError(f"OpenAI API не завершил ответ{detail}.")
         output = result.get("output")
         text_output = []
         malformed = False
