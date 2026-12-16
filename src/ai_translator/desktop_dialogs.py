@@ -67,16 +67,20 @@ def sample_overview_html(pairs: list[SamplePair], versions: bool) -> str:
 
 
 def _confirm_replace(parent, title: str, paths: str) -> bool:
+    return confirm(parent, title, paths, "Заменить", "Отмена")
+
+
+def confirm(parent, title: str, text: str, accept: str, reject: str, *, default_accept: bool = False) -> bool:
     dialog = QMessageBox(parent)
     dialog.setIcon(QMessageBox.Icon.Question)
     dialog.setWindowTitle(title)
     dialog.setTextFormat(Qt.TextFormat.PlainText)
-    dialog.setText(paths)
+    dialog.setText(text)
     dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
     # Named explicitly so the buttons stay Russian even where Qt's own translations are not installed.
-    dialog.button(QMessageBox.StandardButton.Yes).setText("Заменить")
-    dialog.button(QMessageBox.StandardButton.Cancel).setText("Отмена")
-    dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+    dialog.button(QMessageBox.StandardButton.Yes).setText(accept)
+    dialog.button(QMessageBox.StandardButton.Cancel).setText(reject)
+    dialog.setDefaultButton(QMessageBox.StandardButton.Yes if default_accept else QMessageBox.StandardButton.Cancel)
     try:
         return dialog.exec() == QMessageBox.StandardButton.Yes.value
     finally:
@@ -418,7 +422,11 @@ class GlossaryDialog(QDialog):
 
     @staticmethod
     def _parse_list(value, label, term):
-        rows = list(csv.reader(io.StringIO(value), delimiter=";", strict=True)) if value else [[]]
+        try:
+            rows = list(csv.reader(io.StringIO(value), delimiter=";", strict=True)) if value else [[]]
+        except csv.Error:
+            raise ValueError(f"В поле «{label}» для термина {term!r} нарушены кавычки. Заключайте в кавычки "
+                             "весь вариант целиком, а кавычку внутри него удваивайте.") from None
         if len(rows) != 1:
             raise ValueError(f"Поле «{label}» должно занимать одну строку для термина {term!r}.")
         return rows[0]

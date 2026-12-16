@@ -31,14 +31,15 @@ try:
     from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
     from PySide6.QtWidgets import (
         QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-        QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+        QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
         QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
         QVBoxLayout, QWidget,
     )
     from . import desktop_dialogs as dialogs
     from .desktop_dialogs import GlossaryDialog, SamplePreview
     from .desktop_dialogs import _confirm_replace as _confirm_replace  # re-exported for callers and tests
-    from .desktop_panels import ChapterListModel, ChapterPicker, ProofreadingRows, ProofreadingView, TxtMapEditor, chapter_matches
+    from .desktop_dialogs import confirm
+    from .desktop_panels import ChapterListModel, ChapterPicker, ProofreadingRows, ProofreadingView, TxtMapEditor, ask_item, chapter_matches
 except ModuleNotFoundError as exc:
     if exc.name not in {"PySide6", "shiboken6"}:
         raise
@@ -355,7 +356,7 @@ class Window(QMainWindow):
         stage_grid.setColumnStretch(0, 3)
         stage_grid.setColumnStretch(1, 2)
         stage_grid.addWidget(QLabel("Модель"), 0, 0)
-        stage_grid.addWidget(QLabel("Reasoning"), 0, 1)
+        stage_grid.addWidget(QLabel("Уровень рассуждения"), 0, 1)
         self.models = []
         for row, stage in enumerate(STAGE_LABELS):
             model, effort = QComboBox(), QComboBox()
@@ -732,8 +733,7 @@ class Window(QMainWindow):
             term, spelling = terms[0]
         else:
             choices = {f"{spelling} · {term}": (term, spelling) for term, spelling in terms}
-            choice, accepted = QInputDialog.getItem(self, "Глоссарий пробы", "Термин в оригинале",
-                                                    list(choices), editable=False)
+            choice, accepted = ask_item(self, "Глоссарий пробы", "Термин в оригинале", list(choices))
             if not accepted:
                 return
             term, spelling = choices[choice]
@@ -2002,9 +2002,8 @@ class Window(QMainWindow):
         if self.process is not None:
             # A pending «yes» from an earlier question must not close the window while this one is still open.
             self.close_when_finished = False
-            answer = QMessageBox.question(self, "Остановить работу и выйти?", "Готовые пакеты останутся в кеше.",
-                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            if answer != QMessageBox.StandardButton.Yes:
+            if not confirm(self, "Остановить работу и выйти?", "Готовые пакеты останутся в кеше.",
+                           "Остановить и выйти", "Продолжить работу"):
                 event.ignore()
                 return
             if self.process is not None:

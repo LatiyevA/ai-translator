@@ -25,9 +25,10 @@ from .console import configure_output
 from .formats import chapter_revision, chapter_selection, read_book, read_chapters
 from .paths import default_output
 from .pipeline import (
-    BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
+    STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
+from .errors import decode_error, json_error, xml_error
 from .provider import AuthenticationError, ProviderError
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
@@ -387,9 +388,8 @@ def _run(args: argparse.Namespace) -> None:
             report("cache_replay", f"Кеш покрывает весь выбранный запуск. Будет использовано ответов: {cached_hits}.",
                    reusable_answers=cached_hits, complete=True, first_missing_stage=None)
         else:
-            stage_labels = {"glossary": "глоссарий", "translate": "перевод", "edit": "редактура", "review": "сверка"}
             report("cache_replay", f"До первого нового запроса будет использовано ответов из кеша: "
-                   f"{cached_hits}. Следующий этап · {stage_labels[first_missing]}.",
+                   f"{cached_hits}. Следующий этап · {STAGE_NAMES[first_missing]}.",
                    reusable_answers=cached_hits, complete=False, first_missing_stage=first_missing)
         if request_budget is not None:
             attempts, ceiling = request_budget
@@ -441,7 +441,8 @@ def _run(args: argparse.Namespace) -> None:
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
         def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:
-            report("retry", f"{error} Повтор этапа {stage} через {delay:g} с (попытка {attempt}).",
+            report("retry", f"{error} Повтор этапа «{STAGE_NAMES.get(stage, stage)}» через {delay:g} с "
+                   f"(попытка {attempt}).",
                    error_stream=True, stage=stage, attempt=attempt, delay=delay)
 
         requests = Requests(db, settings, args.max_calls, max_total_calls=args.max_total_calls,
@@ -613,13 +614,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _run(args)
     except KeyboardInterrupt:
-        failure("cancelled", "Прервано. Повторите команду для продолжения из SQLite-кеша.")
+        failure("cancelled", "Прервано. Полученные ответы сохранены в кеше: следующий запуск продолжит с места остановки.")
         return 130
     except BrokenPipeError:
         _discard_output()
         return 141
     except BudgetExceeded as exc:
-        failure("budget", str(exc))
+        message = str(exc)
+        if exc.option is not None and not args.json_events:
+            message += f" Параметр командной строки: {exc.option}."
+        failure("budget", message, **({"option": exc.option} if exc.option is not None else {}))
         return 3
     except AuthenticationError as exc:
         failure("authentication", str(exc))
@@ -633,8 +637,16 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         failure("error", _file_error(exc))
         return 1
-    except (ValueError, LookupError, EOFError, etree.XMLSyntaxError, sqlite3.Error, zipfile.BadZipFile,
-            zlib.error) as exc:
+    except etree.XMLSyntaxError as exc:
+        failure("error", f"Ошибка: не удалось разобрать XML: {xml_error(exc)}.")
+        return 1
+    except UnicodeDecodeError as exc:
+        failure("error", f"Ошибка: {decode_error(exc, exc.encoding)}")
+        return 1
+    except json.JSONDecodeError as exc:
+        failure("error", f"Ошибка: файл {json_error(exc)}.")
+        return 1
+    except (ValueError, LookupError, EOFError, sqlite3.Error, zipfile.BadZipFile, zlib.error) as exc:
         failure("error", f"Ошибка: {exc}")
         return 1
     except Exception as exc:

@@ -21,6 +21,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .config import Model
+from .errors import toml_error
 from .posix_job import run_posix_supervised
 from .windows_job import run_supervised
 
@@ -434,8 +435,13 @@ class Codex:
         auth_config = Path(self.env.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
         credentials = "file"
         if auth_config.is_file():
-            with auth_config.open("rb") as stream:
-                credentials = tomllib.load(stream).get("cli_auth_credentials_store", "file")
+            try:
+                with auth_config.open("rb") as stream:
+                    credentials = tomllib.load(stream).get("cli_auth_credentials_store", "file")
+            except tomllib.TOMLDecodeError as exc:
+                raise ProviderError(f"Не удалось прочитать настройки Codex {auth_config}: {toml_error(exc)}.") from None
+            except OSError as exc:
+                raise ProviderError(f"Не удалось прочитать настройки Codex {auth_config}: {exc.strerror or exc}.") from None
         if credentials not in ("file", "keyring", "auto"):
             raise ProviderError("Для перевода нужен постоянный вход Codex через ChatGPT.")
         self.auth_override = f"cli_auth_credentials_store={json.dumps(credentials)}"

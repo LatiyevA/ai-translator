@@ -23,6 +23,7 @@ from urllib.parse import unquote, urlsplit
 
 from lxml import etree
 
+from .errors import decode_error, json_error, text_codec, xml_error
 from .numerals import _integer
 
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
@@ -252,7 +253,7 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
     except etree.XMLSyntaxError as exc:
         if name is None:
             raise
-        raise ValueError(f"Не удалось разобрать файл {name} внутри EPUB: {exc}") from exc
+        raise ValueError(f"Не удалось разобрать файл {name} внутри EPUB: {xml_error(exc)}.") from exc
     if any(isinstance(node, etree._Entity) for node in tree.iter()):
         raise ValueError("Встроенные XML-сущности в книге не поддерживаются.")
     return tree
@@ -464,7 +465,12 @@ class TxtDocument:
         }, ensure_ascii=False, indent=2) + "\n"
 
     def load_map(self, path: Path) -> dict[int, str]:
-        data = json.loads(_read_limited(path, MAX_TXT_BYTES).decode("utf-8-sig"))
+        try:
+            data = json.loads(_read_limited(path, MAX_TXT_BYTES).decode("utf-8-sig"))
+        except UnicodeDecodeError:
+            raise ValueError(f"Карта TXT {path} должна быть в кодировке UTF-8.") from None
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Карта TXT {path} {json_error(exc)}.") from None
         if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
             raise ValueError("Версия карты TXT не поддерживается.")
         if data.get("source_sha256") != self.digest or data.get("encoding") != self.encoding:
@@ -526,8 +532,12 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
         raise ValueError("Для карты нужен обычный файл TXT.")
     data = _read_limited(path, MAX_TXT_BYTES)
     if encoding:
-        encoding = codecs.lookup(encoding).name
-        content = data.decode(encoding)
+        encoding = text_codec(encoding)
+        try:
+            # GB2312 and GBK files often contain characters only GB18030 has, and GB18030 reads both.
+            content = data.decode("gb18030" if encoding in {"gb2312", "gbk"} else encoding)
+        except UnicodeDecodeError as exc:
+            raise ValueError(decode_error(exc, encoding)) from None
         if encoding in {"utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"}:
             content = content.removeprefix("\ufeff")
     else:
@@ -778,15 +788,18 @@ def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
 
 def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[], bytes]]:
     try:
-        tree = _xml(original)
+        try:
+            tree = _xml(original)
+        except etree.XMLSyntaxError as exc:
+            if "Text node too long" not in str(exc):
+                raise
+            tree = _xml(original, large_fb2=True)
+            for node in tree.iter():
+                if ((len(node.text or "") >= 10_000_000 and _name(node) != "binary")
+                        or len(node.tail or "") >= 10_000_000):
+                    raise exc
     except etree.XMLSyntaxError as exc:
-        if "Text node too long" not in str(exc):
-            raise
-        tree = _xml(original, large_fb2=True)
-        for node in tree.iter():
-            if ((len(node.text or "") >= 10_000_000 and _name(node) != "binary")
-                    or len(node.tail or "") >= 10_000_000):
-                raise exc
+        raise ValueError(f"Не удалось разобрать FB2: {xml_error(exc)}.") from exc
     root = tree.getroot()
     if _name(root) != "FictionBook":
         raise ValueError("В файле FB2 отсутствует корневой элемент FictionBook.")

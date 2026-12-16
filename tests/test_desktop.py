@@ -334,7 +334,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
             editor.add.click()
             editor.accept()
 
-        with patch("ai_translator.desktop_panels.QInputDialog.getText", return_value=("Глава", True)), patch(
+        with patch("ai_translator.desktop_panels.ask_text", return_value=("Глава", True)), patch(
             "ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(destination), "")
         ):
             QTimer.singleShot(0, edit)

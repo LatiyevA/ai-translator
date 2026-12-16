@@ -109,3 +109,94 @@ class WatchdogTests(TestCase):
         stream = Stream()
         watchdog.watch(stream)
         self.assertTrue(stream.closed)
+
+
+class RussianMessageTests(TestCase):
+    """Parser, codec and stage errors reach the user in Russian, with the file and position."""
+
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        self._directory = TemporaryDirectory()
+        self.directory = __import__("pathlib").Path(self._directory.name)
+
+    def tearDown(self):
+        self._directory.cleanup()
+
+    def run_cli(self, *args) -> tuple[int, str]:
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        from ai_translator.cli import main as cli
+        stderr = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            status = cli([str(arg) for arg in args])
+        return status, stderr.getvalue()
+
+    def assert_russian(self, message: str):
+        import re
+        self.assertNotRegex(message, r"(?i)\b(expecting|invalid value|codec|mismatch|document is empty|line \d)")
+        self.assertTrue(re.search("[А-Яа-я]", message), message)
+
+    def test_broken_glossary_profile_and_map_name_the_file(self):
+        book = self.directory / "book.txt"
+        book.write_text("第一章\n雨。\n", encoding="utf-8")
+        glossary = self.directory / "glossary.json"
+        glossary.write_text("{oops", encoding="utf-8")
+        status, log = self.run_cli("inspect", book, "--glossary", glossary, "--no-auto-glossary")
+        self.assertEqual(status, 1)
+        self.assertIn(str(glossary), log)
+        self.assertIn("не является корректным JSON (строка 1, столбец 2)", log)
+        profile = self.directory / "profile.toml"
+        profile.write_text("timeout = = 3\n", encoding="utf-8")
+        status, log = self.run_cli("inspect", book, "--config", profile, "--no-auto-glossary")
+        self.assertEqual(status, 1)
+        self.assertIn(f"профиль {profile}: ошибка синтаксиса TOML (строка 1", log)
+        self.assert_russian(log)
+
+    def test_txt_encoding_errors_are_russian(self):
+        book = self.directory / "book.txt"
+        book.write_bytes("第一章\n雨。\n".encode("utf-8"))
+        for encoding, expected in (("nonsense", "Неизвестная кодировка: nonsense"),
+                                   ("hex", "не является текстовой кодировкой"),
+                                   ("ascii", "Файл не читается в кодировке ascii")):
+            with self.subTest(encoding=encoding):
+                status, log = self.run_cli("inspect", book, "--encoding", encoding, "--no-auto-glossary")
+                self.assertEqual(status, 1)
+                self.assertIn(expected, log)
+                self.assert_russian(log)
+
+    def test_gbk_option_reads_gb18030_only_characters(self):
+        from ai_translator.formats import read_txt_document
+        book = self.directory / "book.txt"
+        book.write_bytes("第一章\n𠀀雨。\n".encode("gb18030"))
+        document = read_txt_document(book, "gbk")
+        self.assertIn("𠀀雨。\n", document.lines)
+        self.assertEqual(document.encoding, "gbk")
+
+    def test_malformed_fb2_reports_line_and_column(self):
+        for content, expected in ((b"", "файл пуст"),
+                                  (b"<FictionBook><body><p>\xe9\x9b\xa8</section></FictionBook>",
+                                   "открывающий и закрывающий теги не совпадают")):
+            book = self.directory / "book.fb2"
+            book.write_bytes(content)
+            with self.subTest(content=content[:20]):
+                status, log = self.run_cli("inspect", book, "--no-auto-glossary")
+                self.assertEqual(status, 1)
+                self.assertIn("Не удалось разобрать FB2", log)
+                self.assertIn(expected, log)
+                self.assert_russian(log)
+
+    def test_stage_names_and_limits_are_described_in_russian(self):
+        from ai_translator.pipeline import STAGE_NAMES
+        self.assertEqual(STAGE_NAMES["review"], "сверка")
+
+    def test_xml_errors_tell_an_undeclared_prefix_from_an_unknown_entity(self):
+        from lxml import etree
+
+        from ai_translator.errors import xml_error
+        for markup, expected in ((b"<a><x:b/></a>", "префикс пространства имён"),
+                                 (b"<a>&nbsp;</a>", "именованная сущность")):
+            with self.subTest(markup=markup):
+                with self.assertRaises(etree.XMLSyntaxError) as caught:
+                    etree.fromstring(markup)
+                self.assertIn(expected, xml_error(caught.exception))
