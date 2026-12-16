@@ -91,3 +91,24 @@ class CatalogTests(TestCase):
         self.assertEqual([chapter.title for chapter in book.chapters], ["Начало книги", "第一章 开始", "他说"])
         # The bare volume label in the table of contents is translated too.
         self.assertIn("第一卷", sources)
+
+    def test_inline_anchors_keep_their_own_heading_when_titles_repeat(self):
+        items = ('<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+                 '<item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>')
+        nav = ('<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" '
+               'xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目录</title></head><body><nav epub:type="toc">'
+               '<ol><li><a href="ch1.xhtml#a1">番外</a></li><li><a href="ch1.xhtml#a2">番外</a></li></ol>'
+               '</nav></body></html>')
+        body = ('<h2>番外</h2><p>第一段<a id="a1"></a>内容。</p><p>正文一。</p>'
+                '<h2>番外</h2><p>第二段<a id="a2"></a>内容。</p><p>正文二。</p>')
+        path = self.epub({"content.opf": package(items, '<spine><itemref idref="c1"/></spine>'),
+                          "nav.xhtml": nav, "ch1.xhtml": page(body)})
+        book = read_book(path, with_chapters=True)
+        self.assertEqual([chapter.title for chapter in book.chapters], ["番外", "番外"])
+        from lxml import etree
+
+        from ai_translator.formats import _epub_block_target
+        root = etree.fromstring(page(body).encode())
+        first, second = root.iter("{*}h2")
+        self.assertIs(_epub_block_target(root, root.find(".//{*}a[@id='a2']"), "番外"), second)
+        self.assertIs(_epub_block_target(root, root.find(".//{*}a[@id='a1']"), "番外"), first)

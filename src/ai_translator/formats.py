@@ -1098,9 +1098,11 @@ def _epub_block_target(root: etree._Element, target: etree._Element, label: str 
         return block
     if label:
         wanted = _heading_key(label)
-        heading = next((node for node, title in _epub_headings(root).items() if _heading_key(title) == wanted), None)
-        if heading is not None:
-            return heading
+        matches = [node for node, title in _epub_headings(root).items() if _heading_key(title) == wanted]
+        if matches:
+            # A title may repeat in one document; each anchor belongs to the heading nearest to it.
+            order = {node: index for index, node in enumerate(root.iter())}
+            return min(matches, key=lambda node: abs(order[node] - order[target]))
     return block if block is not None and _name(block) in XHTML_TEXT_BLOCKS else target
 
 
