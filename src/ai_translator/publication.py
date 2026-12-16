@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 from uuid import uuid4
 
+from .errors import describe
 from .paths import PUBLICATION_DIRECTORY, path_too_long, private_artifact
 
 _JOURNAL_NAME = re.compile(r"\.ai-translator-transaction-([0-9a-f]{32})\.json")
@@ -152,10 +153,11 @@ def _sync_directories(paths: Iterable[Path]) -> None:
         _sync_directory(path)
 
 
-def _atomic_text(path: Path, content: str | bytes) -> None:
+def _atomic_text(path: Path, content: str | bytes, owner: Path) -> None:
+    """Replace a small recovery file; its temporary name is one the holder of owner's lock may clean up."""
     temporary = None
     try:
-        with NamedTemporaryFile(dir=path.parent, prefix=".ai-translator-", delete=False) as stream:
+        with NamedTemporaryFile(dir=path.parent, prefix=_temporary_prefix(owner), delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(content.encode("utf-8") if isinstance(content, str) else content)
             stream.flush()
@@ -491,7 +493,7 @@ def check_publication(paths: list[Path], force: bool | set[Path]) -> None:
         try:
             _publish_new(source, probe)
         except OSError as exc:
-            raise ValueError(f"Папка не поддерживает безопасное создание выходных файлов: {directory}. {exc}. "
+            raise ValueError(f"Папка не поддерживает безопасное создание выходных файлов: {directory}. {describe(exc)}. "
                              "Чтобы записать файл без этой проверки, повторите команду с --force.") from exc
         else:
             probe.unlink(missing_ok=True)
@@ -509,9 +511,9 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
                         "backup": str(backup) if path in replacements and _identity(path) is not None else None})
     record = {"version": 2, "entries": entries, "committed": False}
     try:
-        _atomic_text(journal, json.dumps(record))
+        _atomic_text(journal, json.dumps(record), paths[0])
         for path in paths:
-            _atomic_text(_marker(path, create=True), os.fsencode(journal))
+            _atomic_text(_marker(path, create=True), os.fsencode(journal), path)
         for path, entry, writer in zip(paths, entries, writers):
             temporary = Path(entry["staged"])
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -527,7 +529,7 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
         _sync_directories(marker.parent.parent for path in paths
                           if (marker := _marker(path)).parent != path.parent)
         _sync_directories(path.parent for path in paths)
-        _atomic_text(journal, json.dumps(record))
+        _atomic_text(journal, json.dumps(record), paths[0])
         for entry, path in zip(entries, paths):
             temporary = Path(entry["staged"])
             if path in replacements:
@@ -536,7 +538,7 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
                 _publish_new(temporary, path)
         _sync_directories(path.parent for path in paths)
         record["committed"] = True
-        _atomic_text(journal, json.dumps(record))
+        _atomic_text(journal, json.dumps(record), paths[0])
     finally:
         if any(_identity(_marker(path)) is not None for path in paths):
             _recover(paths)
@@ -548,6 +550,39 @@ def _temporary_prefix(path: Path) -> str:
     return f".ai-translator-tmp-{hashlib.sha256(os.fsencode(path.name)).hexdigest()[:16]}-"
 
 
+def _remove_leftovers(paths: list[Path]) -> None:
+    """Remove what a killed run left beside these outputs once recovery has nothing more to do with it."""
+    for path in paths:
+        prefix = glob.escape(_temporary_prefix(path)) + "*"
+        # Only the holder of this lock writes files with this prefix, so any that exist were left by a killed run.
+        for directory in {path.parent, _marker(path).parent}:
+            for stale in directory.glob(prefix):
+                with suppress(OSError):
+                    if stat.S_ISREG(stale.lstat().st_mode):
+                        stale.unlink()
+    # A journal with no marker pointing at it was written just before its markers or after they were removed:
+    # either way no output was touched, so it and anything it lists can go.
+    owned = set(paths)
+    for journal in {path.parent for path in paths}:
+        for candidate in journal.glob(".ai-translator-transaction-*.json"):
+            match = _JOURNAL_NAME.fullmatch(candidate.name)
+            if match is None or not stat.S_ISREG(candidate.lstat().st_mode):
+                continue
+            try:
+                _, entries = _read_journal(candidate, match[1])
+            except (OSError, ValueError):
+                continue
+            if not entries or {entry.path for entry in entries} != owned:
+                continue
+            for entry in entries:
+                for artifact in (entry.staged, entry.restoring, entry.backup):
+                    if artifact is not None:
+                        with suppress(OSError):
+                            artifact.unlink()
+            with suppress(OSError):
+                candidate.unlink()
+
+
 def write_outputs(outputs: list[tuple[Path, Callable[[Path], None]]], force: bool | set[Path]) -> None:
     paths = [output_path(path) for path, _ in outputs]
     for path in paths:
@@ -556,17 +591,13 @@ def write_outputs(outputs: list[tuple[Path, Callable[[Path], None]]], force: boo
     replacements = {output_path(path) for path in force} if isinstance(force, set) else set(paths) if force else set()
     with _locked(paths):
         _recover(paths)
+        _remove_leftovers(paths)
         if len(paths) > 1:
             _replace_pair(paths, [writer for _, writer in outputs], replacements)
             return
         path = paths[0]
         writer = outputs[0][1]
         prefix = _temporary_prefix(path)
-        # Only the holder of this lock writes files with this prefix, so any that exist were left by a killed run.
-        for stale in path.parent.glob(glob.escape(prefix) + "*"):
-            with suppress(OSError):
-                if stat.S_ISREG(stale.lstat().st_mode):
-                    stale.unlink()
         with NamedTemporaryFile(dir=path.parent, prefix=prefix, delete=False) as stream:
             temporary = Path(stream.name)
         try:

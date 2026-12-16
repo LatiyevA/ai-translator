@@ -616,7 +616,18 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
         except UnicodeDecodeError as utf8_error:
             if encoding != "utf-8-sig":
                 raise
-            encoding, content = _decode_legacy_chinese(data, utf8_error)
+            if utf8_error.reason == "unexpected end of data" and utf8_error.end == len(data):
+                # A download cut short ends in half a character; that character is lost either way.
+                content = data[:utf8_error.start].decode(encoding)
+            elif not _mostly_not_utf8(data):
+                damaged = data.decode(encoding, errors="replace").count("\ufffd")
+                raise ValueError(
+                    f"TXT похож на UTF-8, но повреждён: недопустимые байты на позиции {utf8_error.start} "
+                    f"(повреждённых мест: {damaged}). Исправьте или заново скачайте файл, а если он не в UTF-8, "
+                    "укажите кодировку параметром --encoding."
+                ) from None
+            else:
+                encoding, content = _decode_legacy_chinese(data, utf8_error)
     return TxtDocument(content.splitlines(keepends=True), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None)
 
 
@@ -848,9 +859,16 @@ def _original_name(entry: zipfile.ZipInfo) -> zipfile.ZipInfo:
     return legacy
 
 
+def _file_version(stream) -> tuple:
+    """What changes when the file behind an open stream is replaced or rewritten."""
+    stat = os.fstat(stream.fileno())
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
     """Read a zipped FB2, the usual form on Russian libraries; the result is zipped the same way."""
     with path.open("rb") as stream, _checked_zip(stream) as archive:
+        version = _file_version(stream)
         books = [info for info in archive.infolist() if info.filename.lower().endswith(".fb2") and not info.is_dir()
                  # macOS adds resource forks such as __MACOSX/._book.fb2 to the archives it makes.
                  and not info.filename.startswith("__MACOSX/") and not posixpath.basename(info.filename).startswith("._")]
@@ -865,14 +883,19 @@ def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
     inner_name = info.filename
 
     def write(output: Path) -> None:
-        with path.open("rb") as stream, _checked_zip(stream) as source, \
-                zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
-            for entry in map(_original_name, source.infolist()):
-                if entry.filename == inner_name:
-                    target.writestr(entry, serialize())
-                else:
-                    with source.open(entry) as resource, target.open(entry, "w") as duplicate:
-                        shutil.copyfileobj(resource, duplicate, length=1024 * 1024)
+        with path.open("rb") as stream:
+            if _file_version(stream) != version:
+                raise ValueError("Исходный FB2.ZIP изменился. Повторите команду с обновлённой книгой.")
+            with _checked_zip(stream) as source, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
+                for entry in map(_original_name, source.infolist()):
+                    if entry.filename == inner_name:
+                        target.writestr(entry, serialize())
+                    else:
+                        with source.open(entry) as resource, target.open(entry, "w") as duplicate:
+                            shutil.copyfileobj(resource, duplicate, length=1024 * 1024)
+                target.comment = source.comment
+            if _file_version(stream) != version:
+                raise ValueError("Исходный FB2.ZIP изменился во время записи результата.")
 
     book.write = write
     return book
@@ -1352,12 +1375,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
     chapter_regions = []
     chapter_starts = {}
 
-    def file_version(stream) -> tuple:
-        stat = os.fstat(stream.fileno())
-        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
-
     with path.open("rb") as stream, _checked_zip(stream) as archive:
-        version = file_version(stream)
+        version = _file_version(stream)
         if len(archive.infolist()) > MAX_EPUB_ENTRIES:
             raise ValueError("EPUB содержит больше 20 000 ресурсов.")
         names = archive.namelist()
@@ -1578,7 +1597,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
 
     def write(output: Path) -> None:
         with path.open("rb") as stream:
-            if file_version(stream) != version:
+            if _file_version(stream) != version:
                 raise ValueError("Исходный EPUB изменился. Повторите команду с обновлённой книгой.")
             if not any(sections):
                 with output.open("wb") as destination:
@@ -1599,7 +1618,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                             with source.open(info) as resource, target.open(info, "w") as duplicate:
                                 shutil.copyfileobj(resource, duplicate, length=1024 * 1024)
                     target.comment = source.comment
-            if file_version(stream) != version:
+            if _file_version(stream) != version:
                 raise ValueError("Исходный EPUB изменился во время записи результата.")
 
     return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts))

@@ -169,7 +169,7 @@ class Window(QMainWindow):
         self.job_selection = None
         self.job_versions = False
         self.job_started = None
-        self.progress_stages: dict = {}
+        self.progress_stages = {}
         self.inspect_files = None
         self.pending_glossary = {}
         self.collected_glossary = {}
@@ -1502,7 +1502,7 @@ class Window(QMainWindow):
                 validate_job_paths(reads, state, destinations, force=True)
                 existing = [str(path) for path in destinations if path.exists() or path.is_symlink()]
             except (ValueError, OSError) as exc:
-                self.status.setText(str(exc))
+                self.status.setText(describe(exc))
                 return
             if existing:
                 if not dialogs._confirm_replace(self, "Заменить файлы?", "\n".join(existing)):

@@ -4,6 +4,7 @@ import codecs
 import errno
 import json
 import re
+import sqlite3
 import tomllib
 import zipfile
 import zlib
@@ -127,6 +128,31 @@ def os_error(exc: OSError) -> str:
     return f"{description}: {name}" if name is not None else description
 
 
+# SQLite's own wording for the failures a user can do something about.
+_SQLITE_ERRORS = (
+    ("database is locked", "кеш занят другим запуском переводчика; дождитесь его окончания"),
+    ("database disk image is malformed", "файл кеша повреждён"),
+    ("file is not a database", "файл кеша не является базой SQLite"),
+    ("unable to open database file", "не удалось открыть файл кеша"),
+    ("disk I/O error", "ошибка чтения или записи диска при работе с кешем"),
+    ("database or disk is full", "на диске закончилось место для кеша"),
+    ("attempt to write a readonly database", "файл кеша доступен только для чтения"),
+)
+
+
+def sqlite_error(exc: sqlite3.Error) -> str:
+    """'кеш занят другим запуском переводчика…' in place of SQLite's English message."""
+    message = str(exc)
+    for needle, text in _SQLITE_ERRORS:
+        if needle in message:
+            return text
+    return f"ошибка базы кеша ({message})"
+
+
 def describe(exc: BaseException) -> str:
-    """The text of an error for a message: OSError in Russian, anything else as it reads."""
-    return os_error(exc) if isinstance(exc, OSError) else str(exc)
+    """The text of an error for a message: OSError and SQLite errors in Russian, anything else as it reads."""
+    if isinstance(exc, OSError):
+        return os_error(exc)
+    if isinstance(exc, sqlite3.Error):
+        return sqlite_error(exc)
+    return str(exc)

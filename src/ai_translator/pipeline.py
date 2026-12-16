@@ -19,7 +19,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, NotRequired, TypedDict
 
 from .config import Settings
-from .errors import json_error
+from .errors import describe, json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
 from .numerals import looks_numeric, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
@@ -472,6 +472,9 @@ class Requests:
                     task += CORRECTION_NOTE
                     request = _json({**payload, "rejected": correction})
                 response = self.backend.complete(model, task, request, schema)
+                if _has_lone_surrogate(response):
+                    # SQLite cannot store it and lxml cannot write it, so the answer is sent back for a correction.
+                    raise InvalidStructuredOutput("Ответ содержит повреждённый символ: одиночную половину пары UTF-16.")
                 value = validate(response)
             except TransientProviderError as exc:
                 with self.lock:
@@ -520,6 +523,16 @@ class Requests:
                         return value
                     stored = self.db.execute("SELECT body FROM responses WHERE key = ?", (key,)).fetchone()
                 return validate(json.loads(stored[0]))
+
+
+def _has_lone_surrogate(value: object) -> bool:
+    if isinstance(value, str):
+        return any("\ud800" <= character <= "\udfff" for character in value)
+    if isinstance(value, dict):
+        return any(_has_lone_surrogate(key) or _has_lone_surrogate(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(map(_has_lone_surrogate, value))
+    return False
 
 
 LabelBounds = tuple[str | None, str | None]
@@ -1295,7 +1308,7 @@ def _copy_legacy_state(legacy: Path, path: Path) -> None:
             if not path.exists():
                 temporary.replace(path)
         except (OSError, sqlite3.Error) as exc:
-            raise ValueError(f"Не удалось перенести прежний кеш. {legacy}. {exc}") from exc
+            raise ValueError(f"Не удалось перенести прежний кеш. {legacy}. {describe(exc)}") from exc
         finally:
             temporary.unlink(missing_ok=True)
 

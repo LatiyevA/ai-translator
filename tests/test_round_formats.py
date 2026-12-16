@@ -196,3 +196,118 @@ class UndeclaredEncodingTests(TestCase):
         gb = page.format("她轻轻地推开门").encode("gbk")
         self.assertIn("推开门".encode(), _undeclared_gb(gb))
         self.assertEqual(_undeclared_gb(damaged), damaged)
+
+
+class EnglishLeftoverTests(TestCase):
+    def test_sqlite_errors_are_described_in_russian(self):
+        import sqlite3
+
+        from ai_translator.errors import describe
+        self.assertEqual(describe(sqlite3.OperationalError("database is locked")),
+                         "кеш занят другим запуском переводчика; дождитесь его окончания")
+        self.assertEqual(describe(sqlite3.DatabaseError("database disk image is malformed")), "файл кеша повреждён")
+        self.assertIn("ошибка базы кеша", describe(sqlite3.OperationalError("no such table: x")))
+
+    def test_a_broken_chapter_file_is_described_in_russian(self):
+        import tempfile
+        from pathlib import Path
+
+        from ai_translator.cli import _read_chapter_file
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "chapters.json")
+            path.write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"не является корректным JSON \(строка 1"):
+                _read_chapter_file(path)
+            path.write_bytes(b"\xff\xfe{}")
+            with self.assertRaisesRegex(ValueError, "должен быть в кодировке UTF-8"):
+                _read_chapter_file(path)
+
+
+class Round8Tests(TestCase):
+    def test_a_txt_cut_inside_its_last_character_is_read(self):
+        import tempfile
+        from pathlib import Path
+
+        from ai_translator.formats import read_txt_document
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "book.txt")
+            text = "第一章\n她轻轻地推开门。\n" * 200
+            path.write_bytes(text.encode()[:-2])
+            document = read_txt_document(path)
+            self.assertEqual(document.encoding, "utf-8-sig")
+            self.assertEqual("".join(document.lines), text[:-2])
+
+    def test_a_txt_with_a_damaged_utf8_byte_says_so(self):
+        import tempfile
+        from pathlib import Path
+
+        from ai_translator.formats import read_txt_document
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "book.txt")
+            data = ("第一章\n她轻轻地推开门。\n" * 200).encode()
+            path.write_bytes(data[:500] + b"\xff" + data[500:])
+            with self.assertRaisesRegex(ValueError, "похож на UTF-8, но повреждён: .* позиции 500"):
+                read_txt_document(path)
+
+    def test_a_chapter_file_may_start_with_a_bom(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from ai_translator.cli import _read_chapter_file
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "chapters.json")
+            path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"version": 1, "chapters": [1]}).encode())
+            try:
+                _read_chapter_file(path)
+            except ValueError as exc:
+                self.assertNotIn("JSON", str(exc))
+
+    def test_a_lone_surrogate_answer_is_sent_back_for_a_correction(self):
+        from ai_translator.pipeline import _has_lone_surrogate
+        self.assertTrue(_has_lone_surrogate({"entries": [{"zh": "\ud83d", "ru": "x"}]}))
+        self.assertFalse(_has_lone_surrogate({"entries": [{"zh": "😀", "ru": "x"}]}))
+
+    def test_a_fb2_zip_replaced_before_writing_is_not_published(self):
+        import os
+        import tempfile
+        import zipfile
+        from pathlib import Path
+
+        from ai_translator.formats import read_book
+        fb2 = ('<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
+               '<body><section><p>她推开门。</p></section></body></FictionBook>').encode()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "book.fb2.zip")
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("book.fb2", fb2)
+            book = read_book(path)
+            with zipfile.ZipFile(path.with_name("other.zip"), "w") as archive:
+                archive.writestr("Book (1).fb2", fb2)
+            os.replace(path.with_name("other.zip"), path)
+            with self.assertRaisesRegex(ValueError, "Исходный FB2.ZIP изменился"):
+                book.write(Path(directory, "out.fb2.zip"))
+
+    def test_a_publication_cleans_up_what_a_killed_run_left(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from ai_translator import publication
+        with tempfile.TemporaryDirectory() as directory:
+            book, glossary = Path(directory, "book.ru.txt"), Path(directory, "book.glossary.json")
+            outputs = [(book, lambda path: path.write_text("BOOK")), (glossary, lambda path: path.write_text("{}"))]
+            unlink = Path.unlink
+
+            def keep_journal(path, missing_ok=False):
+                if not path.name.startswith(".ai-translator-transaction-"):
+                    unlink(path, missing_ok=missing_ok)
+
+            # The run dies after its markers are gone but before its journal is.
+            with mock.patch.object(Path, "unlink", keep_journal):
+                publication.write_outputs(outputs, True)
+            stale = Path(directory, publication._temporary_prefix(book) + "abcd1234")
+            stale.write_text("half")
+            self.assertEqual(len(list(Path(directory).glob(".ai-translator-transaction-*"))), 1)
+            publication.write_outputs(outputs, True)
+            self.assertEqual(sorted(path.name for path in Path(directory).iterdir()), ["book.glossary.json", "book.ru.txt"])
