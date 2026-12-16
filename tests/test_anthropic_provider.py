@@ -164,6 +164,8 @@ class AnthropicProviderTests(TestCase):
             (error(529, "overloaded_error", {"retry-after": "9"}), TransientProviderError, 9.0),
             (error(429, "rate_limit_error"), TransientProviderError, None),
             (error(500, "api_error"), TransientProviderError, None),
+            # A gateway timeout may come after the model has worked on the request, so it is not resent.
+            (error(504, "timeout_error"), ProviderError, None),
             (error(400, "invalid_request_error"), ProviderError, None),
             (error(404, "not_found_error"), ProviderError, None),
             (error(401, "authentication_error"), AuthenticationError, None),

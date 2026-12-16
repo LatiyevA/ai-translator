@@ -80,6 +80,14 @@ class _Watchdog:
         self._thread: Thread | None = None
 
     def watch(self, stream: Any) -> None:
+        if self._done.is_set() or self.reason is not None:
+            # The caller has already given up on this request, so a stream that opens late is closed at once.
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001 - the reading thread reports the failure
+                pass
+            return
+
         def run():
             while not self._done.wait(max(0.0, min(0.05, self.end - monotonic()))):
                 if self.reason is not None or CANCELLED.is_set() or monotonic() >= self.end:
@@ -139,8 +147,9 @@ class AnthropicAPI:
             return ProviderError("Claude API не нашёл модель. Проверьте имя модели в профиле.")
         if isinstance(exc, (sdk.RateLimitError, sdk.InternalServerError)):
             message = f"Claude API HTTP {exc.status_code}. {_detail(exc)}".rstrip()
-            # Only a rejection before the stream opened means the request was not processed.
-            if not opened:
+            # Only a rejection before the stream opened means the request was not processed. A gateway timeout
+            # (504) can come after the model has already worked on the request, so it is not resent.
+            if not opened and exc.status_code != 504:
                 return TransientProviderError(message, _retry_after(exc.response.headers))
             return ProviderError(message)
         if isinstance(exc, sdk.APIStatusError):

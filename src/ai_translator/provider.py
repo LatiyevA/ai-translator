@@ -78,7 +78,8 @@ class TransientProviderError(ProviderError):
 
 # Statuses that mean the request was not processed. Timeouts and dropped connections stay final
 # because the provider may already have billed the request.
-_TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
+# 504 is left out: a gateway timeout can arrive after the model has processed and billed the request.
+_TRANSIENT_HTTP = frozenset({429, 500, 502, 503})
 
 
 def _retry_after(headers) -> float | None:

@@ -706,6 +706,9 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
         letters = [char for char in ru if char.isalpha()]
         if letters and all(HAN.fullmatch(char) for char in letters):
             raise InvalidAnswer(f"Запись {zh!r} осталась без русского соответствия.")
+        if HAN.search(ru) or len(ru) > max(80, 8 * len(zh)):
+            # A half-translated or rambling form would leak into every block, so it is left out of the glossary.
+            continue
         if _normalize_form(result.setdefault(zh, ru)) != _normalize_form(ru):
             raise InvalidAnswer(f"Для {zh!r} указаны разные переводы. Выбери один по контексту.")
     return result
@@ -816,9 +819,11 @@ def _translations(
                 raise InvalidAnswer(f"Число, дата или время в блоке {identifier} не соответствуют оригиналу.")
         if han_source and not any(char.isalpha() for char in raw):
             raise InvalidAnswer(f"В блоке {identifier} нужны переведённые слова.")
+        # Latin text already in the original, such as an English quote, may stay as it is.
+        added_latin = len(latin_letters) - len(LATIN.findall(src))
         if (len(han_source) >= 12 and len(russian_letters) < 4
-                or len(han_source) >= 5 and len(latin_letters) >= 12
-                and len(russian_letters) < len(latin_letters)):
+                or len(han_source) >= 5 and added_latin >= 12
+                and len(russian_letters) < added_latin):
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
         if (len(han_source) >= 16 and len(set(han_source)) >= 10
                 and sum(char.isalpha() for char in raw) < len(han_source) * 0.65):
@@ -1208,7 +1213,7 @@ def translate(
         CANCELLED.clear()
     # Report the failure that comes first in the book, after every lane has stopped.
     for future in futures:
-        if (failure := future.exception()) is not None:
+        if not future.cancelled() and (failure := future.exception()) is not None:
             raise failure
     for position in positions:
         publish(position, results[position])
@@ -1218,9 +1223,10 @@ def _wait_for_lanes(pool: ThreadPoolExecutor, futures: list[Future]) -> None:
     pool.shutdown(wait=False, cancel_futures=True)
     # Wait on the futures rather than Thread.join: before Python 3.13 an interrupted join can mark
     # a running thread as finished (bpo-45274), and later joins then return at once.
+    # A future cancelled in the queue never counts as done for wait(), so only started lanes are awaited.
     while True:
         try:
-            futures_wait(futures)
+            futures_wait([future for future in futures if not future.cancelled()])
             break
         except KeyboardInterrupt:
             CANCELLED.set()

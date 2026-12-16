@@ -6,6 +6,8 @@ from pathlib import Path
 STAGES = ("glossary", "translate", "edit", "review")
 MAX_PARALLEL = 8
 MAX_CONTEXT_CHARS = 6000
+# A week: larger values overflow the timers of sockets and thread waits.
+MAX_TIMEOUT = 7 * 24 * 3600
 DEFAULT_MODELS = {
     "codex": ("gpt-6.2-sol",) * 4,
     "openai-api": ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-sol"),
@@ -79,8 +81,8 @@ def parse_config(content: str, provider: str | None = None) -> Settings:
     timeout = data.get("timeout", 300)
     if type(batch_chars) is not int or not 400 <= batch_chars <= 12000:
         raise ValueError("batch_chars должен быть целым числом от 400 до 12000.")
-    if type(timeout) is not int or timeout < 1:
-        raise ValueError("timeout должен быть положительным целым числом.")
+    if type(timeout) is not int or not 1 <= timeout <= MAX_TIMEOUT:
+        raise ValueError(f"timeout должен быть целым числом от 1 до {MAX_TIMEOUT} секунд.")
     parallel = data.get("parallel", 1)
     if type(parallel) is not int or not 1 <= parallel <= MAX_PARALLEL:
         raise ValueError(f"parallel должен быть целым числом от 1 до {MAX_PARALLEL}.")
