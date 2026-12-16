@@ -1245,13 +1245,34 @@ class _GroupResult:
     kept_draft: tuple[str, str] | None = None
 
 
-def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
-    """Batch positions that start a new chapter lane: the first batch that opens inside a new chapter."""
+def _chapter_owners(book: Book) -> dict[int, int]:
     owner = {}
     for number, chapter in enumerate(book.chapters):
         for section, start, end in chapter.spans:
             for block in range(start, end):
                 owner[id(book.sections[section][block])] = number
+    return owner
+
+
+def chapter_lane_count(book: Book, groups: list[Group], breaks: frozenset[int], selected: range) -> int:
+    """Lanes among the selected batches that hold chapter text.
+
+    Text outside every chapter, such as an EPUB title in the package metadata, gets a lane of its own but is
+    not a chapter, so the message about parallel chapters does not count it.
+    """
+    owner = _chapter_owners(book)
+    lanes: list[list[int]] = []
+    for position in range(selected.start, min(selected.stop, len(groups))):
+        if not lanes or position in breaks:
+            lanes.append([])
+        lanes[-1].append(position)
+    counted = sum(1 for lane in lanes if any(id(piece.unit) in owner for position in lane for piece in groups[position]))
+    return counted or len(lanes) or 1
+
+
+def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
+    """Batch positions that start a new chapter lane: the first batch that opens inside a new chapter."""
+    owner = _chapter_owners(book)
     breaks = set()
     previous = None
     for position, group in enumerate(groups):

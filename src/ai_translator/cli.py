@@ -26,7 +26,7 @@ from .formats import chapter_revision, chapter_selection, read_book, read_chapte
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
+    STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -332,7 +332,7 @@ def _run(args: argparse.Namespace) -> None:
             breaks = chapter_breaks(book, work_groups) if settings.parallel > 1 else frozenset()
             if settings.parallel > 1 and not requests.inspect_cache and work_groups:
                 selected = range(offset, offset + limit) if preview else range(len(work_groups))
-                lanes = 1 + sum(1 for position in breaks if position in selected and position != selected.start)
+                lanes = chapter_lane_count(book, work_groups, breaks, selected)
                 workers = min(settings.parallel, lanes)
                 message = (f"Глав для одновременного перевода: {lanes}, потоков: {workers}." if lanes > 1
                            else "Выбранные пакеты относятся к одной главе. Перевод идёт последовательно."
@@ -552,7 +552,7 @@ def _run(args: argparse.Namespace) -> None:
         if not groups:
             pass  # only the glossary below
         elif sample is not None:
-            comparison = "\n\n".join(f"{pair.original}\n{pair.translation}" for pair in sample)
+            comparison = "\n\n".join(f"{pair.original}\n{_sample_line(pair)}" for pair in sample)
             writers.append((output, lambda path: path.write_text(
                 comparison + ("\n" if comparison else ""), encoding="utf-8"
             )))
@@ -750,6 +750,13 @@ def _cache_error(exc: sqlite3.Error, path: Path | None) -> str:
     if path is None or not any(phrase in str(exc) for phrase in ("malformed", "not a database")):
         return text
     return f"{text}: {path}. Если удалить этот файл, ответы, полученные раньше, придётся запросить заново."
+
+
+def _sample_line(pair: SamplePair) -> str:
+    """The translation of a one-line original stays on one line, so each pair keeps its two lines."""
+    if "\n" in pair.original:
+        return pair.translation
+    return " ".join(part.strip() for part in pair.translation.splitlines() if part.strip())
 
 
 if __name__ == "__main__":
