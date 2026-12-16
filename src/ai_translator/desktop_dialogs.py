@@ -329,7 +329,10 @@ class GlossaryDialog(QDialog):
         self.delete_term = QPushButton("Удалить выбранные")
         self.save = QPushButton("Сохранить…")
         cancel = QPushButton("Отмена")
-        self.suggestions = {term: entry for term, entry in (suggestions or {}).items() if term not in data}
+        # A term already in the file under another spelling, such as an alias, would make the file unsavable.
+        taken = set(expand_glossary(data))
+        self.suggestions = {term: entry for term, entry in (suggestions or {}).items()
+                            if not self._spellings(term, entry) & taken}
         self.add_found = QPushButton(f"Добавить найденные термины ({len(self.suggestions)})")
         self.add_found.setToolTip("Термины, которые собрал автосбор глоссария в последних запусках этой книги.")
         self.add_found.setVisible(bool(self.suggestions))
@@ -377,13 +380,23 @@ class GlossaryDialog(QDialog):
         else:
             self._add_row(key, entry)
 
+    @staticmethod
+    def _spellings(term, entry) -> set:
+        aliases = entry.get("aliases", []) if isinstance(entry, dict) else []
+        return {term, *(alias for alias in aliases if isinstance(alias, str))} if isinstance(aliases, list) else {term}
+
     def _add_suggestions(self):
         self.search.clear()
-        present = {self._cell(row, 0).text().strip() for row in range(self.table.rowCount())}
+        present = set()
+        for row in range(self.table.rowCount()):
+            present.add(self._cell(row, 0).text().strip())
+            present.update(alias.strip() for alias in self._cell(row, 1).text().split(";") if alias.strip())
         added = 0
         for term, entry in self.suggestions.items():
-            if term not in present and (isinstance(entry, str) or isinstance(entry, dict) and isinstance(entry.get("ru"), str)):
+            if (not self._spellings(term, entry) & present
+                    and (isinstance(entry, str) or isinstance(entry, dict) and isinstance(entry.get("ru"), str))):
                 self._add_entry(term, entry)
+                present |= self._spellings(term, entry)
                 added += 1
         self.suggestions = {}
         self.add_found.hide()

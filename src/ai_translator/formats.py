@@ -177,6 +177,32 @@ def _chapter_catalog(regions: list[tuple[int, int, int]], starts: dict[tuple[int
     return tuple(chapters)
 
 
+def _drop_chinese_sort_keys(metadata: etree._Element) -> None:
+    """Remove the Chinese sort spellings of the title, the authors and the series that are being translated.
+
+    Readers sort a book by file-as and calibre:title_sort when they are present, so a kept 雪夜的故事 would file
+    the Russian book under its Chinese title. Without them the reader sorts by the translated name.
+    """
+    translated = {child.get("id") for child in metadata
+                  if (child.tag in EPUB_METADATA or _name(child) == "meta"
+                      and child.get("property") == "belongs-to-collection")
+                  and child.get("id") and HAN.search("".join(child.itertext()))}
+    for child in list(metadata):
+        if not isinstance(child.tag, str):
+            continue
+        if child.tag in EPUB_METADATA:
+            for attribute in [name for name in child.attrib if etree.QName(name).localname == "file-as"]:
+                if HAN.search(child.get(attribute, "")):
+                    del child.attrib[attribute]
+        if _name(child) != "meta":
+            continue
+        refined = child.get("refines", "").strip().removeprefix("#")
+        if (child.get("property") == "file-as" and refined in translated and HAN.search(child.text or "")
+                or child.get("name") in ("calibre:title_sort", "calibre:author_sort")
+                and HAN.search(child.get("content", ""))):
+            metadata.remove(child)
+
+
 def _mirror_table_labels(lines: list[Unit], labels: list[Unit]) -> None:
     """Give a table-of-contents entry the translation of the one line in the book with the same original.
 
@@ -1590,6 +1616,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 elif name_attribute == "calibre:series" and HAN.search(meta.get("content", "")):
                     metadata_units.append(Unit(meta.get("content", "").strip(), partial(meta.set, "content")))
             sections.append(metadata_units)
+            _drop_chinese_sort_keys(metadata)
             for language in metadata.findall(DC + "language"):
                 if _chinese_language(language.text or ""):
                     language.text = "ru"

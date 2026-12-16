@@ -20,7 +20,7 @@ from .formats import chapter_revision, read_txt_document, txt_auto_title
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    SamplePair, default_state_path, load_glossary, open_state_readonly, read_request_budget,
+    SamplePair, default_state_path, expand_glossary, load_glossary, open_state_readonly, read_request_budget,
     state_for_reading,
 )
 from .publication import validate_job_paths, write_outputs
@@ -177,6 +177,8 @@ class Window(QMainWindow):
         self.inspect_files = None
         self.pending_glossary = {}
         self.collected_glossary = {}
+        # Spellings of the glossaries the runs read: the user's own terms, not ones the runs collected.
+        self.user_terms: set[str] = set()
         self.review_read_error = ""
         self.stderr_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.stderr = ""
@@ -751,11 +753,11 @@ class Window(QMainWindow):
         cache = self.cache.text().strip()
         protected = [source] if source is not None else []
         if txt_map := self.txt_map.text().strip():
-            protected.append(Path(txt_map))
+            protected.append(self._beside_book(txt_map))
         if self.last_output is not None:
             protected.append(self.last_output)
         if cache:
-            state = Path(cache)
+            state = self._beside_book(cache)
         elif source is not None and is_book(source):
             state = default_state_path(source)
         else:
@@ -783,10 +785,10 @@ class Window(QMainWindow):
         protected = self._protected_inputs()
         if current:
             # The glossary being edited may be saved back over itself, even when the last run collected it.
-            edited = Path(current).absolute()
+            edited = self._beside_book(current).absolute()
             protected = [path for path in protected if path.absolute() != edited]
         try:
-            dialog = GlossaryDialog(Path(current) if current else None, self, protected=protected, context=context,
+            dialog = GlossaryDialog(self._beside_book(current) if current else None, self, protected=protected, context=context,
                                     suggestions=self._collected_terms())
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось открыть глоссарий. {describe(exc)}")
@@ -804,7 +806,13 @@ class Window(QMainWindow):
         terms = dict(self.collected_glossary)
         for term, entry in self.preview.glossary.items():
             terms.setdefault(term, entry)
-        return terms
+        return {term: entry for term, entry in terms.items() if term not in self.user_terms}
+
+    def _beside_book(self, typed: str) -> Path:
+        """A bare name in a path field means a file beside the book, as a run reads it."""
+        path = Path(typed).expanduser()
+        source = self.source.text().strip()
+        return Path(source).absolute().parent / path if source and not path.is_absolute() else path
 
     def _collect_glossary(self) -> None:
         paths = [self.pending_export] if self.pending_export is not None else []
@@ -1154,7 +1162,7 @@ class Window(QMainWindow):
 
     def _map_path(self):
         value = self.txt_map.text().strip()
-        return Path(value) if value and Path(self.source.text().strip()).suffix.lower() == ".txt" else None
+        return self._beside_book(value) if value and Path(self.source.text().strip()).suffix.lower() == ".txt" else None
 
     def _edit_txt_map(self):
         source = Path(self.source.text().strip())
@@ -1174,10 +1182,10 @@ class Window(QMainWindow):
                 raise ValueError("Для карты TXT укажите путь с расширением .json.")
             protected = self._protected_inputs()
             if old_map is not None and path.absolute() == old_map.absolute():
-                protected.remove(old_map)
+                protected = [item for item in protected if item.absolute() != old_map.absolute()]
             for control in (self.glossary, self.save_glossary, self.output):
                 if value := control.text().strip():
-                    protected.append(Path(value))
+                    protected.append(self._beside_book(value))
             validate_job_paths(protected, None, [path], force=True)
             force = path.exists() or path.is_symlink()
             if force and not dialogs._confirm_replace(dialog, "Заменить карту?", str(path)):
@@ -1324,6 +1332,8 @@ class Window(QMainWindow):
             rows.close()
         self.pending_sample = []
         self.collected_glossary = {}
+        # Spellings of the glossaries the runs read: the user's own terms, not ones the runs collected.
+        self.user_terms = set()
         self.job_events.clear()
         self.last_output = self.last_output_selection = None
         self.preview.set_pairs(None, [])
@@ -1511,6 +1521,11 @@ class Window(QMainWindow):
                     path = base / path
                 if str(path) != typed:
                     field.setText(str(path))
+            if glossary := self.glossary.text().strip():
+                try:
+                    self.user_terms.update(expand_glossary(load_glossary(Path(glossary))))
+                except (OSError, ValueError, RecursionError):
+                    pass  # The run reports an unreadable glossary itself.
         sampling = action == "sample" or (action in ("inspect", "boundaries") and self.operation.currentData() == "sample")
         if sampling and self.chapter.currentData() is not None and not self._chapter_is_current(source):
             return
