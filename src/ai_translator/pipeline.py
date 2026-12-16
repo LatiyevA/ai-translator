@@ -249,6 +249,10 @@ class InvalidAnswer(ValueError):
     pass
 
 
+class RejectedAnswer(ProviderError):
+    """The answer and its correction both failed validation."""
+
+
 class BudgetExceeded(ProviderError):
     """A request limit stopped the run. option names the CLI flag, which the command line adds to the message."""
 
@@ -537,7 +541,7 @@ class Requests:
                 if correction is not None:
                     with self.lock, self.db:
                         self.db.execute("DELETE FROM corrections WHERE key = ?", (key,))
-                    raise ProviderError(f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc}") from exc
+                    raise RejectedAnswer(f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc}") from exc
                 correction = str(exc)
                 with self.lock:
                     with self.db:
@@ -1067,6 +1071,16 @@ def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
     return frozenset(breaks)
 
 
+def _located_group(requests: Requests, groups: list[Group], position: int, *args, **options) -> "_GroupResult":
+    try:
+        return _translate_group(requests, groups, position, *args, **options)
+    except RejectedAnswer as exc:
+        # The same batch fails on every run, so the message says which one it is.
+        opening = " ".join(groups[position][0].unit.visible_text(groups[position][0].text).split())
+        excerpt = opening[:40] + ("…" if len(opening) > 40 else "")
+        raise RejectedAnswer(f"{exc} Пакет {position + 1} из {len(groups)}, начало: «{excerpt}».") from exc
+
+
 def _translate_group(
     requests: Requests, groups: list[Group], position: int, glossary: Glossary, edit: bool,
     report: Callable[[str], None], tails: tuple[dict[int, str], dict[int, str]], *, source_context: bool,
@@ -1255,7 +1269,7 @@ def translate(
             for position in lane:
                 def report(stage: str, step: int = position - start + 1) -> None:
                     progress(stage, step, total)
-                publish(position, _translate_group(
+                publish(position, _located_group(
                     requests, groups, position, glossary, edit, report, tails,
                     source_context=position == lane[0] and position > 0, **options,
                 ))
@@ -1279,7 +1293,7 @@ def translate(
                     reached[stage] = reached.get(stage, 0) + 1
                     progress(stage, reached[stage], total)
             try:
-                results[position] = _translate_group(
+                results[position] = _located_group(
                     requests, groups, position, glossary, edit, report, tails,
                     source_context=position == lane[0] and position > 0, **options,
                 )
