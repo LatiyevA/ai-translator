@@ -27,6 +27,7 @@ _XML_MESSAGES = (
     ("PCDATA invalid Char value", "недопустимый управляющий символ"),
     ("Char 0x", "недопустимый управляющий символ"),
     ("not proper UTF-8", "байты не соответствуют кодировке UTF-8"),
+    ("Invalid bytes in character encoding", "байты не соответствуют кодировке файла"),
     ("Unsupported encoding", "неподдерживаемая кодировка в объявлении XML"),
     ("AttValue", "ошибка в значении атрибута"),
     ("attributes construct error", "ошибка в атрибутах тега"),

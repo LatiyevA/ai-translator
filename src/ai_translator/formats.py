@@ -212,8 +212,10 @@ def _decode_declared(data: bytes) -> bytes:
         # Without an XML declaration the file must be UTF-8, yet HTML tools often save GB pages that declare
         # their charset only in <meta>.
         meta = HTML_META_CHARSET.search(data[:4096])
-        if meta is None or _is_utf8(data):
+        if _is_utf8(data):
             return data
+        if meta is None:
+            return _undeclared_gb(data)
         declared = meta[1]
     else:
         declared = match[1]
@@ -229,6 +231,29 @@ def _decode_declared(data: bytes) -> bytes:
     # Ties keep the first candidate.
     text = min(decoded, key=_private_use_share)
     return XML_DECLARATION_ENCODING.sub(r"\g<1>UTF-8", text, count=1).encode("utf-8")
+
+
+def _utf8_error_share(data: bytes) -> float:
+    """How much of the non-ASCII text fails as UTF-8: near 0 for a stray byte, about half for GB text."""
+    non_ascii = sum(byte >= 0x80 for byte in data)
+    return data.decode("utf-8", errors="replace").count("\ufffd") / non_ascii if non_ascii else 0.0
+
+
+def _undeclared_gb(data: bytes) -> bytes:
+    # Some packers save GB or Big5 pages with no declaration at all. Only text that is mostly not UTF-8 and
+    # reads as Chinese is converted, so a UTF-8 page with one broken byte keeps its error and position.
+    if _utf8_error_share(data) < 0.2:
+        return data
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        try:
+            _, text = _decode_legacy_chinese(data, error)
+        except ValueError:
+            return data
+        if HAN.search(text):
+            return text.encode("utf-8")
+    return data
 
 
 def _xhtml_numeric_entities(data: bytes) -> bytes:
@@ -1301,12 +1326,10 @@ def _looks_binary(data: bytes) -> bool:
     head = data[:4096]
     if b"\x00" in head and not head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return True
-    try:
-        head.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        # A cut at the end of the probe can split a character.
-        return exc.start < len(head) - 4 and XML_DECLARED_ENCODING.match(data) is None
-    return False
+    if XML_DECLARED_ENCODING.match(data) is not None:
+        return False
+    # Encrypted bytes fail as UTF-8 almost everywhere; a page with one stray byte is text with a typo.
+    return _utf8_error_share(head[:-4] if len(head) > 4 else head) >= 0.2
 
 
 def _epub(path: Path, *, with_chapters: bool) -> Book:
