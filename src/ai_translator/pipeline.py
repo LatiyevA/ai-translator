@@ -1262,12 +1262,12 @@ def chapter_lane_count(book: Book, groups: list[Group], breaks: frozenset[int], 
     """
     owner = _chapter_owners(book)
     lanes: list[list[int]] = []
-    for position in selected:
+    for position in range(selected.start, min(selected.stop, len(groups))):
         if not lanes or position in breaks:
             lanes.append([])
         lanes[-1].append(position)
     counted = sum(1 for lane in lanes if any(id(piece.unit) in owner for position in lane for piece in groups[position]))
-    return counted or len(lanes)
+    return counted or len(lanes) or 1
 
 
 def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:

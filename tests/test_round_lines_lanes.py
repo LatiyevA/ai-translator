@@ -86,3 +86,11 @@ class LaneMessageTests(Base):
         events = self.run_command(book, "translate", "--parallel", "4", "-o", str(self.folder / "out.epub"))
         message = next(event for event in events if event["event"] == "parallel")["message"]
         self.assertEqual(message, "Глав для одновременного перевода: 3, потоков: 3.")
+
+    def test_a_sample_that_asks_for_more_batches_than_the_book_has_still_runs(self):
+        book = self.folder / "book.txt"
+        book.write_text("哈利推开门。\n\n赫敏笑了。\n", encoding="utf-8")
+        events = self.run_command(book, "sample", "--parallel", "3", "--batches", "9",
+                                  "-o", str(self.folder / "sample.txt"))
+        message = next(event for event in events if event["event"] == "parallel")["message"]
+        self.assertEqual(message, "Границы глав не найдены. Перевод идёт последовательно.")
