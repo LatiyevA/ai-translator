@@ -689,17 +689,26 @@ def _codec_family(encoding: str) -> str:
     return _CODEC_FAMILIES.get(name, name)
 
 
+def _cut_short(error: UnicodeDecodeError, data: bytes) -> bool:
+    """Whether the bytes only end in half a character, as a download cut short does."""
+    return error.end == len(data) and error.reason in {"unexpected end of data", "truncated data",
+                                                       "incomplete multibyte sequence"}
+
+
 def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: bool = True) -> TxtDocument:
     if path.suffix.lower() != ".txt" or not path.is_file():
         raise ValueError("Для карты нужен обычный файл TXT.")
     data = _read_limited(path, MAX_TXT_BYTES)
     if encoding:
         encoding = text_codec(encoding)
+        # GB2312 and GBK files often contain characters only GB18030 has, and GB18030 reads both.
+        codec = "gb18030" if encoding in {"gb2312", "gbk"} else encoding
         try:
-            # GB2312 and GBK files often contain characters only GB18030 has, and GB18030 reads both.
-            content = data.decode("gb18030" if encoding in {"gb2312", "gbk"} else encoding)
+            content = data.decode(codec)
         except UnicodeDecodeError as exc:
-            raise ValueError(decode_error(exc, encoding)) from None
+            if not _cut_short(exc, data):
+                raise ValueError(decode_error(exc, encoding)) from None
+            content = data[:exc.start].decode(codec)
         if encoding in {"utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"}:
             content = content.removeprefix("\ufeff")
     else:
@@ -712,7 +721,7 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
         try:
             content = data.decode(encoding)
         except UnicodeDecodeError as utf8_error:
-            if utf8_error.reason in {"unexpected end of data", "truncated data"} and utf8_error.end == len(data):
+            if _cut_short(utf8_error, data):
                 # A download cut short ends in half a character; that character is lost either way.
                 content = data[:utf8_error.start].decode(encoding)
             elif encoding != "utf-8-sig":

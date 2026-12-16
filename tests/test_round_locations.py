@@ -78,6 +78,13 @@ class EncodingTests(Base):
                 book.write_bytes("第一章\n他走了。\n".encode(codec)[:-1])
                 self.assertEqual("".join(read_txt_document(book).lines), "第一章\n他走了。")
 
+    def test_a_file_cut_in_half_a_character_is_read_with_an_explicit_encoding_too(self):
+        book = self.folder / "book.txt"
+        for codec in ("utf-16-le", "utf-32-be", "utf-8", "gb18030", "big5"):
+            with self.subTest(codec=codec):
+                book.write_bytes("第一章\n他走了。\n".encode(codec)[:-1])
+                self.assertEqual("".join(read_txt_document(book, codec).lines), "第一章\n他走了。")
+
     def test_a_damaged_utf16_file_does_not_suggest_removing_an_option_that_was_not_given(self):
         book = self.folder / "book.txt"
         book.write_bytes("第一章\n".encode("utf-16") + b"\x00\xd8\x41\x00" + "他走了。\n".encode("utf-16-le"))
