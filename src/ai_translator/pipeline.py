@@ -609,16 +609,26 @@ class Requests:
                     body = _json(response)
                     cursor = self.db.execute("INSERT OR IGNORE INTO responses VALUES (?, ?)", (key, body))
                     self._forget_correction(key)
-                    if cursor.rowcount:
-                        self.db.execute("INSERT OR REPLACE INTO response_seals VALUES (?, ?)",
-                                        (key, seal("response", key, body)))
-                        if correction is not None:
-                            self.last_rejection = correction[:500]
-                            self.db.execute("INSERT OR REPLACE INTO response_rejections VALUES (?, ?)",
-                                            (key, self.last_rejection))
-                        return value
-                    stored = self.db.execute("SELECT body FROM responses WHERE key = ?", (key,)).fetchone()
-                return validate(json.loads(stored[0]))
+                    if not cursor.rowcount:
+                        # Another writer stored this key first. Its answer is reused only if this computer sealed it.
+                        stored = self.db.execute(
+                            "SELECT r.body, s.mac FROM responses r LEFT JOIN response_seals s ON s.key = r.key "
+                            "WHERE r.key = ?", (key,)
+                        ).fetchone()
+                        if stored and isinstance(stored[0], str) and sealed("response", key, stored[0], stored[1]):
+                            try:
+                                return validate(json.loads(stored[0]))
+                            except (InvalidAnswer, json.JSONDecodeError):
+                                pass
+                        self.db.execute("INSERT OR REPLACE INTO responses VALUES (?, ?)", (key, body))
+                        self.db.execute("DELETE FROM response_rejections WHERE key = ?", (key,))
+                    self.db.execute("INSERT OR REPLACE INTO response_seals VALUES (?, ?)",
+                                    (key, seal("response", key, body)))
+                    if correction is not None:
+                        self.last_rejection = correction[:500]
+                        self.db.execute("INSERT OR REPLACE INTO response_rejections VALUES (?, ?)",
+                                        (key, self.last_rejection))
+                    return value
 
 
 def _has_lone_surrogate(value: object) -> bool:

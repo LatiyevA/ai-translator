@@ -156,6 +156,46 @@ class CacheSealTests(TestCase):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM corrections").fetchone()[0], 0)
         self.assertNotIn("rejected", self.backend.sent[-1])
 
+    def test_an_unmarked_answer_stored_by_another_writer_first_is_replaced(self):
+        with closing(sqlite3.connect(self.state)) as connection:
+            self.ask(connection)
+            key = connection.execute("SELECT key FROM responses").fetchone()[0]
+            connection.execute("DELETE FROM responses")
+            connection.execute("DELETE FROM response_seals")
+            connection.commit()
+            complete = self.backend.complete
+
+            def race(*args):
+                # Another process with a different key writes the same request while this one waits.
+                connection.execute("INSERT INTO responses VALUES (?, ?)", (key, '{"text": "чужой"}'))
+                connection.commit()
+                return complete(*args)
+
+            self.backend.complete = race
+            _, value = self.ask(connection)
+            self.backend.complete = complete
+            self.assertEqual(value, {"text": "ответ 2"})
+            self.assertEqual(cached_answers(connection), (1, 0))
+            requests, again = self.ask(connection)
+        self.assertEqual((again, requests.hits, len(self.backend.sent)), ({"text": "ответ 2"}, 1, 2))
+
+    def test_a_marked_answer_stored_by_another_writer_first_is_reused(self):
+        with closing(sqlite3.connect(self.state)) as connection:
+            self.ask(connection)
+            key, body = connection.execute("SELECT key, body FROM responses").fetchone()
+            connection.execute("DELETE FROM responses")
+            connection.commit()
+            complete = self.backend.complete
+
+            def race(*args):
+                connection.execute("INSERT INTO responses VALUES (?, ?)", (key, body))
+                connection.commit()
+                return complete(*args)
+
+            self.backend.complete = race
+            _, value = self.ask(connection)
+        self.assertEqual(value, {"text": "ответ 1"})
+
     @skipIf(os.name == "nt", "права доступа POSIX")
     def test_the_key_is_private_and_a_damaged_key_is_named(self):
         path = seal.key_path()
