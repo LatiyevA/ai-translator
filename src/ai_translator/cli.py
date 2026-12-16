@@ -288,6 +288,10 @@ def _run(args: argparse.Namespace) -> None:
     state: Path | None = None if boundaries_only else args.state or default_state_path(args.input)
     if not boundaries_only and args.state is not None and not args.state.parent.is_dir():
         raise UsageError(f"Папка для файла кеша не существует: {args.state.parent}")
+    if state is not None and args.state is None and state.is_symlink():
+        # A hidden cache beside a downloaded book is not chosen by the user; a link could send answers anywhere.
+        raise ValueError(f"Кеш рядом с книгой оказался символической ссылкой: {state}. "
+                         "Удалите её или укажите кеш явно параметром --state.")
     if args.command == "inspect" and state is not None:
         state = state_for_reading(state)
         if state.exists() and not state.is_file():
