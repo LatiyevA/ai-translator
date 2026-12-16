@@ -463,7 +463,7 @@ class Requests:
 
     def _check_budget(self) -> None:
         if self.max_calls is not None and self.calls >= self.max_calls:
-            raise BudgetExceeded("Достигнут лимит запросов на один запуск. Запустите перевод снова, "
+            raise BudgetExceeded("Достигнут лимит запросов на один запуск. Запустите команду снова, "
                                  "чтобы продолжить с места остановки.", "--max-calls")
         if self.total_limit is not None and self.total_calls >= self.total_limit:
             raise BudgetExceeded(
@@ -648,7 +648,7 @@ class Requests:
                     exhausted = self.max_calls is not None and self.calls >= self.max_calls
                 if exhausted:
                     raise BudgetExceeded(
-                        f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc} Запустите перевод снова, "
+                        f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc} Запустите команду снова, "
                         "чтобы отправить запрос на исправление.", "--max-calls"
                     ) from exc
             else:
@@ -1143,8 +1143,13 @@ GLOSSARY_WAY_OUT = ("Термины этого пакета можно внес�
 
 
 def extract(requests: Requests, groups: list[Group], glossary: Glossary, progress: Progress,
-            *, proofreading: Proofreading | None = None, translating: bool = False) -> Glossary:
-    """``translating`` is set when the terms are gathered before a translation, which can also run without them."""
+            *, proofreading: Proofreading | None = None, translating: bool = False,
+            book_groups: list[Group] | None = None, first: int = 0) -> Glossary:
+    """``translating`` is set when the terms are gathered before a translation, which can also run without them.
+
+    When ``groups`` is a slice of the book's batches, ``book_groups`` and ``first`` place it, so a rejection names
+    the batch by the same number as the translation does.
+    """
     glossary = glossary.copy()
     known = expand_glossary(glossary)
     for index, group in enumerate(groups, 1):
@@ -1158,7 +1163,7 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
                 "glossary": relevant,
             }, GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant))
         except RejectedAnswer as exc:
-            raise RejectedAnswer(f"{exc} {_batch_location(groups, index - 1)} {GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
+            raise RejectedAnswer(f"{exc} {_batch_location(book_groups or groups, first + index - 1)} {GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
         if proofreading is not None:
             proofreading.rejection(requests, group, "glossary")
         glossary.update(entries)

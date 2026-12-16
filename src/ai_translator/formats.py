@@ -144,7 +144,7 @@ def chapter_revision(path: Path, encoding: str | None, txt_map: Path | None = No
     stat = path.stat()
     version = FORMAT_CATALOG_VERSIONS.get(path.suffix.lower(), CHAPTER_CATALOG_VERSION)
     identity: tuple[object, ...] = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
-                                    encoding or "", version)
+                                    _codec_family(encoding) if encoding else "", version)
     if txt_map is not None:
         identity += (chapter_revision(txt_map, None),)
     return hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
@@ -671,11 +671,22 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
     return encoding, content
 
 
+# Both UTF-8 spellings drop a byte order mark here, and GB2312 and GBK files are read as GB18030.
+_CODEC_FAMILIES = {"utf-8-sig": "utf-8", "gb2312": "gb18030", "gbk": "gb18030"}
+
+
 def _same_text_codec(first: object, second: str) -> bool:
     """Whether two codec names read the same bytes into the same text, as read_txt_document applies them."""
-    # Both UTF-8 spellings drop a byte order mark here, and GB2312 and GBK files are read as GB18030.
-    family = {"utf-8-sig": "utf-8", "gb2312": "gb18030", "gbk": "gb18030"}
-    return isinstance(first, str) and family.get(first, first) == family.get(second, second)
+    return isinstance(first, str) and _CODEC_FAMILIES.get(first, first) == _CODEC_FAMILIES.get(second, second)
+
+
+def _codec_family(encoding: str) -> str:
+    """One name for every spelling of an encoding that reads a book the same way, such as GBK and gbk."""
+    try:
+        name = text_codec(encoding)
+    except ValueError:
+        return encoding
+    return _CODEC_FAMILIES.get(name, name)
 
 
 def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: bool = True) -> TxtDocument:
@@ -701,11 +712,14 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
         try:
             content = data.decode(encoding)
         except UnicodeDecodeError as utf8_error:
-            if encoding != "utf-8-sig":
-                raise
-            if utf8_error.reason == "unexpected end of data" and utf8_error.end == len(data):
+            if utf8_error.reason in {"unexpected end of data", "truncated data"} and utf8_error.end == len(data):
                 # A download cut short ends in half a character; that character is lost either way.
                 content = data[:utf8_error.start].decode(encoding)
+            elif encoding != "utf-8-sig":
+                raise ValueError(
+                    f"TXT начинается с метки {encoding.upper()}, но дальше повреждён: недопустимые байты на позиции "
+                    f"{utf8_error.start}. Исправьте или заново скачайте файл."
+                ) from None
             elif not _mostly_not_utf8(data):
                 damaged = data.decode(encoding, errors="replace").count("\ufffd")
                 raise ValueError(
