@@ -22,7 +22,7 @@ from typing import Any, NotRequired, TypedDict
 from .config import Settings
 from .errors import describe, json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
-from .numerals import looks_numeric, numeric_source, numeric_verdict
+from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
     CANCELLED, Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, TransientProviderError,
@@ -951,6 +951,7 @@ class _RequiredTerms:
 # Particles that shade a sentence without changing what it says: 轻轻地点头 and 轻轻点头 both read "тихо кивнул".
 # Aspect markers such as 了, 过 and 着 can change the meaning, so they are not among them.
 PARTICLES = frozenset("的地得啊呀呢吧嘛么哦哟啦咯")
+SPEECH_VERBS = frozenset("说說知问問笑喊叫答骂罵叹嘆想")
 SPELLING_MARKS = 0xE000
 
 
@@ -976,9 +977,19 @@ class _SameSource:
 
     @staticmethod
     def same(first: str, second: str) -> bool:
+        def ignorable(tag: str, start: int, end: int, begin: int, finish: int) -> bool:
+            changed = first[start:end] + second[begin:finish]
+            if tag == "equal" or set(changed) <= PARTICLES:
+                return True
+            if tag == "replace":
+                # 什么也没说 and 什么都没说 say the same thing.
+                return {first[start:end], second[begin:finish]} == {"也", "都"}
+            # 他说道 is 他说 and 不知道 is 不知: 道 after a verb of speech or knowing adds nothing.
+            longer, position = (first, start) if tag == "delete" else (second, begin)
+            return changed == "道" and position > 0 and longer[position - 1] in SPEECH_VERBS
+
         operations = difflib.SequenceMatcher(None, first, second, autojunk=False).get_opcodes()
-        return all(tag == "equal" or set(first[start:end] + second[begin:finish]) <= PARTICLES
-                   for tag, start, end, begin, finish in operations)
+        return all(ignorable(*operation) for operation in operations)
 
 
 def _missing_required_term(source: str, translation: str, strict: dict[str, GlossaryEntry]) -> str | None:
@@ -1064,11 +1075,15 @@ def _translations(
                 continue
             if verdict is False or looks_numeric(raw):
                 raise InvalidAnswer(f"Число, дата или время в блоке {identifier} не соответствуют оригиналу.")
+        if han_source and numeric_contradiction(src, raw):
+            # "Глава 13" for 第十二章 or "16:00 дня" for 下午三点: the words do not excuse a wrong number.
+            raise InvalidAnswer(f"Число, дата или время в блоке {identifier} не соответствуют оригиналу.")
         if han_source and not any(char.isalpha() for char in raw):
             raise InvalidAnswer(f"В блоке {identifier} нужны переведённые слова.")
         # Latin text already in the original, such as an English quote, may stay as it is.
         added_latin = len(latin_letters) - len(LATIN.findall(src))
-        if (len(han_source) >= 12 and len(russian_letters) < 4
+        # A long run of one exclamation, such as 啊啊啊啊啊啊啊啊啊啊啊啊, may become a short "А-а-а!".
+        if (len(han_source) >= 12 and len(set(han_source)) >= 4 and len(russian_letters) < 4
                 or len(han_source) >= 5 and added_latin >= 12
                 and len(russian_letters) < added_latin
                 # Kept Latin text alone does not translate the Chinese around it.
