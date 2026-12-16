@@ -2,6 +2,7 @@
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
+import json
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -63,6 +64,11 @@ class SameTranslationTests(TestCase):
             _translations(answer(same, same), [piece("赫敏点了点头，没有说话。"), piece("罗恩点了点头，没有说话。")],
                           {"赫敏": "Гермиона", "罗恩": "Рон"})
 
+    def test_an_aspect_marker_is_not_a_particle(self):
+        same = "Он больше не учится в этой школе, теперь он работает."
+        with self.assertRaisesRegex(InvalidAnswer, "одинаковый перевод"):
+            _translations(answer(same, same), [piece("他现在不是那个学校的学生了。"), piece("他现在不是那个学校的学生。")])
+
     def test_a_negation_is_not_a_particle(self):
         same = "Он сегодня придёт в школу на занятия."
         with self.assertRaisesRegex(InvalidAnswer, "одинаковый перевод"):
@@ -72,7 +78,7 @@ class SameTranslationTests(TestCase):
 class RoughTensTests(TestCase):
     def test_neighbouring_digits_before_a_unit_are_a_range(self):
         for source, target in (("七八十", "70–80"), ("三四十", "30-40"), ("两三百", "200–300"),
-                               ("五六千", "5000 или 6000"), ("十七八", "17–18")):
+                               ("五六千", "5000 или 6000"), ("十七八", "17–18"), ("七八亿", "700000000–800000000")):
             with self.subTest(source=source):
                 self.assertIs(numeric_verdict(source, target), True)
 
@@ -122,3 +128,51 @@ class GlossaryBatchTests(TestCase):
         self.assertRegex(message, r"Пакет 1 из \d+, начало: «")
         self.assertIn("вручную", message)
         self.assertNotIn("без автоматического сбора терминов", message)
+
+
+class Recording:
+    calls: list[str] = []
+    TEXTS = {"第一章": "Глава первая", "第二章": "Глава вторая", "哈利推开门。": "Гарри толкнул дверь.",
+             "赫敏笑了。": "Гермиона улыбнулась."}
+
+    def __init__(self, timeout):
+        self.usage = Usage()
+
+    def check(self):
+        pass
+
+    def complete(self, model, instructions, data, schema):
+        if "entries" in schema["properties"]:
+            Recording.calls.append("glossary")
+            return {"entries": []}
+        Recording.calls.append("translate")
+        blocks = json.loads(data)["blocks"]
+        return {"translations": [{"id": block["id"], "text": self.TEXTS[block["text"]]} for block in blocks]}
+
+
+class ParallelGlossaryTests(TestCase):
+    def check(self, *glossary_options):
+        with TemporaryDirectory() as folder:
+            book = Path(folder) / "book.txt"
+            book.write_text("第一章\n哈利推开门。\n\n第二章\n赫敏笑了。\n", encoding="utf-8")
+            config = Path(folder) / "config.toml"
+            config.write_text("parallel = 2\n", encoding="utf-8")
+            options = [option.replace("CONFIG", str(config)) for option in glossary_options]
+            Recording.calls = []
+            with patch.object(pipeline, "provider_backend", lambda name, timeout: Recording(timeout)), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
+                status = cli(["glossary", *options, str(book), "-o", str(Path(folder) / "terms.json")])
+                self.assertEqual(status, 0, stderr.getvalue())
+                gathered = list(Recording.calls)
+                Recording.calls = []
+                status = cli(["translate", "--parallel", "2", str(book)])
+                self.assertEqual(status, 0, stderr.getvalue())
+        self.assertEqual(gathered, ["glossary", "glossary"])
+        # The translation splits the book by chapters too, so every glossary answer comes from the cache.
+        self.assertEqual(Recording.calls, ["translate", "translate"])
+
+    def test_the_glossary_command_splits_the_book_as_a_parallel_translation(self):
+        self.check("--parallel", "2")
+
+    def test_the_parallel_setting_in_the_configuration_splits_the_glossary_batches(self):
+        self.check("--config", "CONFIG")

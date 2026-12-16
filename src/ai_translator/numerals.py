@@ -138,7 +138,7 @@ def _date_time(source: str, target: str) -> bool | None:
 
 
 ROUGH_DIGIT = "[" + "".join(character for character in DIGITS if character not in "零〇") + "]"
-ROUGH_AMOUNT = re.compile(rf"([十拾]?)({ROUGH_DIGIT})({ROUGH_DIGIT})([十拾百佰千仟万]?)")
+ROUGH_AMOUNT = re.compile(rf"([十拾]?)({ROUGH_DIGIT})({ROUGH_DIGIT})([十拾百佰千仟万亿]?)")
 
 
 def _estimate(source: str) -> tuple[int, int] | None:

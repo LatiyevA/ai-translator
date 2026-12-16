@@ -923,7 +923,8 @@ class _RequiredTerms:
 
 
 # Particles that shade a sentence without changing what it says: 轻轻地点头 and 轻轻点头 both read "тихо кивнул".
-PARTICLES = frozenset("的地得了着过啊呀呢吧嘛么哦哟啦咯")
+# Aspect markers such as 了, 过 and 着 can change the meaning, so they are not among them.
+PARTICLES = frozenset("的地得啊呀呢吧嘛么哦哟啦咯")
 SPELLING_MARKS = 0xE000
 
 
