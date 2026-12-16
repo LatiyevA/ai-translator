@@ -1,6 +1,7 @@
 """Russian descriptions of parser and codec errors, which the libraries report in English."""
 
 import codecs
+import errno
 import json
 import re
 import tomllib
@@ -93,3 +94,38 @@ def archive_error(exc: zipfile.BadZipFile | zlib.error) -> str:
     if isinstance(exc, zlib.error):
         return "архив повреждён: не удалось распаковать сжатые данные."
     return "архив повреждён или не является ZIP-файлом."
+
+
+_OS_ERRORS = {
+    "ENOSPC": "на диске закончилось место",
+    "EDQUOT": "превышена дисковая квота",
+    "EROFS": "диск доступен только для чтения",
+    "ENAMETOOLONG": "слишком длинное имя файла или путь",
+    "EMFILE": "открыто слишком много файлов",
+    "ENFILE": "открыто слишком много файлов",
+    "EIO": "ошибка чтения или записи диска",
+    "EBUSY": "файл занят другой программой",
+    "ENOTDIR": "часть пути не является папкой",
+    "EEXIST": "файл уже существует",
+    "ENOENT": "файл или папка не найдены",
+    "EACCES": "нет доступа к файлу или папке",
+    "EPERM": "нет доступа к файлу или папке",
+    "EISDIR": "ожидался файл, а указана папка",
+}
+# Windows reports a file held open by another program as a permission error with its own code.
+_WINDOWS_ERRORS = {32: "файл открыт в другой программе", 33: "файл открыт в другой программе",
+                   112: "на диске закончилось место"}
+
+
+def os_error(exc: OSError) -> str:
+    """'на диске закончилось место: book.ru.epub' for an OSError, in place of the English strerror."""
+    names = {getattr(errno, name, None): text for name, text in _OS_ERRORS.items()}
+    description = (_WINDOWS_ERRORS.get(getattr(exc, "winerror", None) or 0)
+                   or names.get(exc.errno) or exc.strerror or str(exc))
+    name = exc.filename
+    return f"{description}: {name}" if name is not None else description
+
+
+def describe(exc: BaseException) -> str:
+    """The text of an error for a message: OSError in Russian, anything else as it reads."""
+    return os_error(exc) if isinstance(exc, OSError) else str(exc)

@@ -781,6 +781,26 @@ def _fb2(path: Path, *, with_chapters: bool) -> Book:
     return book
 
 
+class _LegacyName(zipfile.ZipInfo):
+    """An entry whose name was stored in a local code page (GBK, cp866) without the UTF-8 flag."""
+
+    __slots__ = ()
+
+    def _encodeFilenameFlags(self):  # noqa: N802 - the name zipfile calls
+        # zipfile read the bytes as cp437, so encoding back gives them unchanged, whatever the code page was.
+        return self.orig_filename.encode("cp437"), self.flag_bits & ~0x800
+
+
+def _original_name(entry: zipfile.ZipInfo) -> zipfile.ZipInfo:
+    """Write a name back as the archiver stored it, instead of as UTF-8 of its cp437 reading."""
+    # A name read back as UTF-8 or GBK when the archive opened is written as UTF-8 under its real spelling.
+    if entry.flag_bits & 0x800 or entry.filename.isascii() or entry.filename != entry.orig_filename:
+        return entry
+    legacy = copy.copy(entry)
+    legacy.__class__ = _LegacyName
+    return legacy
+
+
 def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
     """Read a zipped FB2, the usual form on Russian libraries; the result is zipped the same way."""
     with path.open("rb") as stream, _checked_zip(stream) as archive:
@@ -800,7 +820,7 @@ def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
     def write(output: Path) -> None:
         with path.open("rb") as stream, _checked_zip(stream) as source, \
                 zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
-            for entry in source.infolist():
+            for entry in map(_original_name, source.infolist()):
                 if entry.filename == inner_name:
                     target.writestr(entry, serialize())
                 else:
@@ -1146,6 +1166,10 @@ def _horizontal_stylesheet(data: bytes) -> bytes:
         try:
             css = body.decode(encoding)
             changed = _horizontal_css(css)
+            if declared is None and encoding != "utf-8":
+                # A stylesheet without @charset takes the encoding of the page that links it, and the
+                # rewritten pages are UTF-8. A BOM wins over both, so GB text stays readable in any page.
+                return codecs.BOM_UTF8 + changed.encode("utf-8")
             if changed == css:
                 return data
             return (codecs.BOM_UTF8 if bom else b"") + changed.encode(encoding)
@@ -1470,7 +1494,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             else:
                 with _checked_zip(stream) as source, zipfile.ZipFile(output, "w") as target:
                     target.writestr("mimetype", b"application/epub+zip", compress_type=zipfile.ZIP_STORED)
-                    for info in source.infolist():
+                    for info in map(_original_name, source.infolist()):
                         name = info.filename
                         if name == "mimetype":
                             continue

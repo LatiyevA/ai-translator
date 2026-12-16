@@ -28,7 +28,7 @@ from .pipeline import (
     STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .errors import archive_error, decode_error, json_error, xml_error
+from .errors import archive_error, decode_error, json_error, os_error, xml_error
 from .provider import AuthenticationError, ProviderError
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
@@ -580,15 +580,7 @@ def _pipe_is_open(descriptor: int) -> bool:
 
 
 def _file_error(exc: OSError) -> str:
-    name = exc.filename
-    if name is not None:
-        if isinstance(exc, FileNotFoundError):
-            return f"Ошибка: файл или папка не найдены: {name}"
-        if isinstance(exc, PermissionError):
-            return f"Ошибка: нет доступа к файлу или папке: {name}"
-        if isinstance(exc, IsADirectoryError):
-            return f"Ошибка: ожидался файл, а указана папка: {name}"
-    return f"Ошибка: {exc}"
+    return f"Ошибка: {os_error(exc)}"
 
 
 def _install_termination_handlers() -> dict[int, object]:

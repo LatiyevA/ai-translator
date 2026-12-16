@@ -104,3 +104,63 @@ class RoundFormatTests(TestCase):
             for name, data in entries.items():
                 archive.writestr(name, data, compress_type=zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED)
         self.assertIn("他走了。", [unit.source for section in read_book(source).sections for unit in section])
+
+    def test_a_gb_stylesheet_without_charset_is_written_as_utf8_with_a_bom(self):
+        from ai_translator.formats import _horizontal_stylesheet
+        css = 'p { font-family: "宋体"; } .x:before { content: "【注】"; }'.encode("gbk")
+        written = _horizontal_stylesheet(css)
+        self.assertTrue(written.startswith(b"\xef\xbb\xbf"))
+        self.assertIn("【注】", written[3:].decode("utf-8"))
+        self.assertNotIn("宋体", written[3:].decode("utf-8"))
+        # A plain ASCII or UTF-8 stylesheet is left alone.
+        self.assertEqual(_horizontal_stylesheet(b"p { color: red; }"), b"p { color: red; }")
+
+    def test_a_legacy_code_page_name_in_an_fb2_zip_is_kept_byte_for_byte(self):
+        source = self.directory / "book.fb2.zip"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("Kniga.fb2", FB2)
+            archive.writestr("Opisa.txt", b"note")
+        raw_book, raw_note = "Книга".encode("cp866"), "Описа".encode("cp866")
+        source.write_bytes(source.read_bytes().replace(b"Kniga", raw_book).replace(b"Opisa", raw_note))
+        book = read_book(source)
+        translate_all(book)
+        output = self.directory / "book.ru.fb2.zip"
+        book.write(output)
+        with zipfile.ZipFile(output) as archive:
+            entries = archive.infolist()
+        self.assertEqual([entry.orig_filename.encode("cp437") for entry in entries],
+                         [raw_book + b".fb2", raw_note + b".txt"])
+        self.assertFalse(any(entry.flag_bits & 0x800 for entry in entries))
+        self.assertEqual([unit.source for section in read_book(output).sections for unit in section], [])
+
+
+class PipelineEdgeTests(TestCase):
+    def test_a_cut_moved_past_the_end_leaves_no_empty_piece(self):
+        from ai_translator.pipeline import _split
+        text = "甲" + "乙" * 401
+        pieces = list(_split(text, 400, (text[0:10], text[5:402])))
+        self.assertEqual("".join(pieces), text)
+        self.assertTrue(all(pieces), pieces)
+        self.assertEqual(list(_split("", 400)), [""])
+
+    def test_proxy_and_certificate_settings_reach_the_cli_providers(self):
+        from unittest.mock import patch
+
+        from ai_translator.provider import _cli_environment
+        names = ("ALL_PROXY", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_USE_SYSTEM_CA")
+        with patch.dict("os.environ", {name: "x" for name in names} | {"UNRELATED_SECRET": "y"}):
+            environment = _cli_environment()
+        self.assertTrue(set(names) <= environment.keys())
+        self.assertNotIn("UNRELATED_SECRET", environment)
+
+    def test_disk_errors_are_described_in_russian(self):
+        import errno
+
+        from ai_translator.errors import describe, os_error
+        self.assertEqual(os_error(OSError(errno.ENOSPC, "No space left on device", "book.ru.epub")),
+                         "на диске закончилось место: book.ru.epub")
+        self.assertEqual(os_error(OSError(errno.EROFS, "Read-only file system")), "диск доступен только для чтения")
+        busy = PermissionError(errno.EACCES, "Access is denied", "book.ru.epub")
+        busy.winerror = 32
+        self.assertEqual(os_error(busy), "файл открыт в другой программе: book.ru.epub")
+        self.assertEqual(describe(ValueError("сбой")), "сбой")

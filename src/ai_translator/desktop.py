@@ -15,6 +15,7 @@ from time import monotonic
 
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
+from .errors import describe
 from .formats import chapter_revision, read_txt_document, txt_auto_title
 from .paths import default_output
 from .pipeline import (
@@ -54,7 +55,7 @@ except ImportError as exc:
     QMainWindow = object  # type: ignore[misc, assignment]
     QDialog = object  # type: ignore[misc, assignment]
     QWidget = object  # type: ignore[misc, assignment]
-    QT_ERROR = f"Не удалось загрузить системные библиотеки Qt. {exc}"
+    QT_ERROR = f"Не удалось загрузить системные библиотеки Qt. {describe(exc)}"
     if "libEGL.so.1" in str(exc) and sys.platform.startswith("linux"):
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
 
@@ -751,7 +752,7 @@ class Window(QMainWindow):
             dialog = GlossaryDialog(Path(current) if current else None, self, protected=self._protected_inputs(), context=context,
                                     suggestions=self._collected_terms())
         except (ValueError, OSError) as exc:
-            self.status.setText(f"Не удалось открыть глоссарий. {exc}")
+            self.status.setText(f"Не удалось открыть глоссарий. {describe(exc)}")
             return
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted and dialog.saved_path is not None:
@@ -776,7 +777,7 @@ class Window(QMainWindow):
             try:
                 self.collected_glossary.update(load_glossary(path))
             except (OSError, ValueError, RecursionError) as exc:
-                self.log.appendPlainText(f"Не удалось прочитать собранный глоссарий. {exc}")
+                self.log.appendPlainText(f"Не удалось прочитать собранный глоссарий. {describe(exc)}")
         if isinstance(self.pending_glossary, dict):
             self.collected_glossary.update(self.pending_glossary)
 
@@ -1020,7 +1021,7 @@ class Window(QMainWindow):
                 raise ValueError(f"Исходный файл не найден: {source}")
             self._apply_profile(settings)
         except (OSError, TypeError, ValueError) as exc:
-            self.status.setText(f"Не удалось восстановить запуск. {exc}")
+            self.status.setText(f"Не удалось восстановить запуск. {describe(exc)}")
             return
         self.source.setText(source)
         self.operation.setCurrentIndex(self.operation.findData(action))
@@ -1085,7 +1086,7 @@ class Window(QMainWindow):
         try:
             self._load_profile(Path(filename))
         except (ValueError, OSError) as exc:
-            self.status.setText(f"Не удалось загрузить настройки. {exc}")
+            self.status.setText(f"Не удалось загрузить настройки. {describe(exc)}")
             return
         self.status.setText(f"Профиль загружен · {Path(filename).name}")
 
@@ -1110,7 +1111,7 @@ class Window(QMainWindow):
             content = self._profile_text()
             write_outputs([(path, lambda target: target.write_text(content, encoding="utf-8"))], force=force)
         except (ValueError, OSError) as exc:
-            self.status.setText(f"Не удалось сохранить настройки. {exc}")
+            self.status.setText(f"Не удалось сохранить настройки. {describe(exc)}")
             return
         self.status.setText(f"Профиль сохранён · {path.name}")
 
@@ -1163,7 +1164,7 @@ class Window(QMainWindow):
             finally:
                 dialog.deleteLater()
         except (ValueError, OSError, LookupError) as exc:
-            self.status.setText(f"Не удалось подготовить карту TXT. {exc}")
+            self.status.setText(f"Не удалось подготовить карту TXT. {describe(exc)}")
             return
         self.txt_map.setText(str(path))
         self._invalidate_plan()
@@ -1252,7 +1253,7 @@ class Window(QMainWindow):
             if self.chapter_revision == chapter_revision(source, encoding, self._map_path()):
                 return True
         except OSError as exc:
-            self.status.setText(f"Не удалось проверить выбранную главу. {exc}")
+            self.status.setText(f"Не удалось проверить выбранную главу. {describe(exc)}")
             return False
         self.status.setText("Выбор главы устарел. Загрузите оглавление заново и выберите главу.")
         return False
@@ -1472,7 +1473,7 @@ class Window(QMainWindow):
                 cache = self.cache.text().strip()
                 state = Path(cache) if cache else default_state_path(source)
         except (OSError, ValueError) as exc:
-            self.status.setText(f"Не удалось открыть кеш. {exc}")
+            self.status.setText(f"Не удалось открыть кеш. {describe(exc)}")
             return
         output = None
         replacements = []
@@ -1528,7 +1529,7 @@ class Window(QMainWindow):
                 if self.job_config is not None:
                     self.job_config.cleanup()
                     self.job_config = None
-                self.status.setText(f"Не удалось подготовить настройки запуска. {exc}")
+                self.status.setText(f"Не удалось подготовить настройки запуска. {describe(exc)}")
                 return
 
         self._store_preferences()
@@ -1662,7 +1663,7 @@ class Window(QMainWindow):
                         self.destroyed.connect(self.pending_review.close)
                     self.pending_review.append(message)
                 except OSError as exc:
-                    self.review_read_error = f"Не удалось загрузить адреса вычитки. {exc}"
+                    self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
             return
         if kind == "sample_pair":
@@ -1883,7 +1884,7 @@ class Window(QMainWindow):
             with open_state_readonly(path, timeout=0.2) as db:
                 budget = read_request_budget(db)
         except (sqlite3.Error, OSError) as exc:
-            self.log.appendPlainText(f"Не удалось прочитать общий лимит. {exc}")
+            self.log.appendPlainText(f"Не удалось прочитать общий лимит. {describe(exc)}")
             return None
         if budget is None:
             return None
