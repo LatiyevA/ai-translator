@@ -70,9 +70,21 @@ def _chapter_reference(value: str) -> tuple[int, str | None]:
         chapter = int(number)
     except ValueError:
         raise argparse.ArgumentTypeError("Укажите номер главы или идентификатор из оглавления.") from None
+    if chapter < 1:
+        raise argparse.ArgumentTypeError("Номер главы начинается с 1.")
     if separator and not re.fullmatch(r"[0-9a-f]{16}", revision):
         raise argparse.ArgumentTypeError("Скопируйте идентификатор главы целиком из оглавления.")
     return chapter, revision if separator else None
+
+
+def _positive(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Укажите целое число.") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError("Число должно быть не меньше 1.")
+    return number
 
 
 def _read_chapter_file(path: Path) -> tuple[list[int], str]:
@@ -91,7 +103,8 @@ def _read_chapter_file(path: Path) -> tuple[list[int], str]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = _Parser(description="Литературный перевод книг с китайского на русский.")
+    # A fixed name keeps usage and --version readable when the CLI runs as python -m ai_translator.
+    parser = _Parser(prog="ai-translator", description="Литературный перевод книг с китайского на русский.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     doctor = commands.add_parser("doctor", help="Проверить вход у провайдера без перевода.")
@@ -131,8 +144,8 @@ def _parser() -> argparse.ArgumentParser:
             chapters.add_argument("--chapter-file", type=Path, metavar="JSON",
                                   help="Выбрать главы из JSON с полями version (1), chapters и revision.")
             sub.add_argument("--chapter-revision", help=argparse.SUPPRESS)
-            sub.add_argument("--batches", type=int, help="Сколько пакетов взять для пробы по пакетам.")
-            sub.add_argument("--start-batch", type=int, help="Номер первого пакета пробы по пакетам.")
+            sub.add_argument("--batches", type=_positive, help="Сколько пакетов взять для пробы по пакетам.")
+            sub.add_argument("--start-batch", type=_positive, help="Номер первого пакета пробы по пакетам.")
         if command == "inspect":
             sub.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
                              default="translate", help="Действие для расчёта запросов.")
@@ -377,11 +390,17 @@ def _run(args: argparse.Namespace) -> None:
         estimate = "Предварительный план без кеша и повторов" if provisional else "Запросов без кеша и повторов"
         maximum = "до " if review_edits and not provisional else ""
         detail = " Разбиение может измениться после глоссария." if provisional else ""
+        auto_glossary = operation == "glossary" or not args.no_auto_glossary
+        stages = [f"глоссарий: {glossary_calls}"] if auto_glossary or glossary_calls else []
+        if operation != "glossary":
+            stages.append(f"перевод: {translated}")
+        if args.edit and operation != "glossary":
+            stages.append(f"редактура: {edit_calls}")
         report("plan", f"{estimate}: {maximum}{glossary_calls + translated + edit_calls + review_calls} "
-               f"(глоссарий: {glossary_calls}, перевод: {translated}, редактура: {edit_calls}{review_detail}).{detail}",
+               f"({', '.join(stages)}{review_detail}).{detail}",
                glossary=glossary_calls, translate=translated, edit=edit_calls, review=review_calls,
                provisional=provisional, conditional_review=review_edits, repair_review=repair_review,
-               auto_glossary=operation == "glossary" or not args.no_auto_glossary,
+               auto_glossary=auto_glossary,
                edit_enabled=bool(edit_calls) or getattr(args, "edit", False) and operation != "glossary")
         report("cache", f"Ответов в базе кеша: {cached_count}.", cached_answers=cached_count)
         if first_missing is None:
