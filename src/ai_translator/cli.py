@@ -138,7 +138,12 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--retry-kept-drafts", action="store_true",
                              help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик.")
         sub.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
-        if command != "glossary":
+        if command == "glossary":
+            # The terms are gathered one batch at a time; N only splits the book as the translation will.
+            sub.add_argument("--parallel", type=int, metavar="N",
+                             help=f"Делить книгу на пакеты так же, как перевод с --parallel N (1–{MAX_PARALLEL}), "
+                                  "чтобы перевод взял собранные термины из кеша.")
+        else:
             sub.add_argument("--parallel", type=int, metavar="N",
                              help=f"Переводить до N глав одновременно (1–{MAX_PARALLEL}). При N > 1 каждая глава "
                                   "начинается с китайского контекста вместо русского перевода предыдущей.")
@@ -257,8 +262,6 @@ def _run(args: argparse.Namespace) -> None:
             if not 1 <= parallel <= MAX_PARALLEL:
                 raise UsageError(f"--parallel должен быть от 1 до {MAX_PARALLEL}.")
             settings = replace(settings, parallel=parallel)
-        if operation == "glossary":
-            settings = replace(settings, parallel=1)
         # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
         book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1,
                          txt_map=args.txt_map)
@@ -314,7 +317,8 @@ def _run(args: argparse.Namespace) -> None:
         sample: list[SamplePair] | None = [] if preview else None
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else work_groups
-            terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading)
+            terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading,
+                            translating=operation != "glossary")
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
                 if operation == "translate":
