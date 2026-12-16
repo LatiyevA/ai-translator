@@ -23,7 +23,7 @@ from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .console import configure_output
 from .formats import chapter_revision, chapter_selection, read_book, read_chapters
-from .paths import default_output
+from .paths import book_suffix, default_output
 from .pipeline import (
     STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
@@ -196,6 +196,11 @@ def _run(args: argparse.Namespace) -> None:
         report("authentication_ok", message)
         return
 
+    if args.input.suffix.lower() != ".txt":
+        if getattr(args, "txt_map", None) is not None:
+            raise UsageError("--txt-map применяется только к TXT.")
+        if getattr(args, "encoding", None):
+            raise UsageError("--encoding применяется только к TXT.")
     sample_pairs = getattr(args, "sample_pairs", False)
     sample_versions = getattr(args, "sample_versions", False)
     if sample_pairs and not args.json_events:
@@ -281,6 +286,8 @@ def _run(args: argparse.Namespace) -> None:
                           separate_gaps=len(numbers) > 1, addresses=proofreading_enabled,
                           split_chapters=settings.parallel > 1))
     state: Path | None = None if boundaries_only else args.state or default_state_path(args.input)
+    if not boundaries_only and args.state is not None and not args.state.parent.is_dir():
+        raise UsageError(f"Папка для файла кеша не существует: {args.state.parent}")
     if args.command == "inspect" and state is not None:
         state = state_for_reading(state)
         if state.exists() and not state.is_file():
@@ -429,8 +436,8 @@ def _run(args: argparse.Namespace) -> None:
     glossary_output = output if collect else getattr(args, "save_glossary", None)
     if preview and output.suffix.lower() != ".txt":
         raise UsageError("Выходной файл пробы должен иметь формат TXT.")
-    if not collect and not preview and output.suffix.lower() != args.input.suffix.lower():
-        raise UsageError("Выходной файл должен иметь тот же формат, что и исходный.")
+    if not collect and not preview and book_suffix(output) != book_suffix(args.input):
+        raise UsageError(f"Выходной файл должен иметь тот же формат, что и исходный: {book_suffix(args.input)}.")
     if glossary_output is not None and glossary_output.suffix.lower() != ".json":
         raise UsageError("Выходной глоссарий должен иметь расширение .json.")
 
@@ -529,7 +536,9 @@ def _run(args: argparse.Namespace) -> None:
                             if sample_versions else {})
                 report("sample_pair", "", original=pair.original, translation=pair.translation, **versions)
         for path in outputs:
-            report("output", str(path), path=str(path.resolve()))
+            # The extra --save-glossary file is told apart from the result, which may be missing.
+            role = "glossary" if not collect and path == glossary_output else "result"
+            report("output", str(path), path=str(path.resolve()), role=role)
         if proofreading is not None and groups:
             report("proofreading", f"Вычитка: замечаний {proofreading.findings}, "
                    f"сверено частей {proofreading.checked} из {proofreading.parts}.",
@@ -547,7 +556,9 @@ def _run(args: argparse.Namespace) -> None:
 
 
 def _json_events_requested(argv: list[str]) -> bool:
-    return "--json-events" in (argv[:argv.index("--")] if "--" in argv else argv)
+    # argparse also accepts an unambiguous abbreviation such as --json.
+    options = argv[:argv.index("--")] if "--" in argv else argv
+    return any(len(option) > 2 and "--json-events".startswith(option) for option in options)
 
 
 def _discard_output() -> None:
@@ -627,7 +638,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _run(args)
     except KeyboardInterrupt:
-        failure("cancelled", "Прервано. Полученные ответы сохранены в кеше: следующий запуск продолжит с места остановки.")
+        failure("cancelled", "Прервано. Полученные ответы сохранены в кеше: следующий запуск продолжит с места остановки."
+                if getattr(args, "command", None) in ("translate", "sample", "glossary") else "Прервано.")
         return 130
     except BrokenPipeError:
         _discard_output()

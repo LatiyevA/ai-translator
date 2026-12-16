@@ -17,7 +17,7 @@ from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelS
 from .console import configure_output
 from .errors import describe
 from .formats import chapter_revision, read_txt_document, txt_auto_title
-from .paths import default_output
+from .paths import book_suffix, default_output
 from .pipeline import (
     SamplePair, default_state_path, load_glossary, open_state_readonly, read_request_budget,
     state_for_reading,
@@ -113,7 +113,7 @@ def config_text(provider: str, values: dict) -> str:
     rows = [f"provider = {json.dumps(provider)}"]
     for key in ("fandom", "style", "batch_chars", "timeout", "parallel"):
         rows.append(f"{key} = {json.dumps(values[key], ensure_ascii=False)}")
-    # The window has no controls for the context lengths, so a loaded profile's values are kept as they were.
+    # The context lengths are written only when they differ from the defaults, to keep profiles short.
     for key, default in (("preceding_chars", 700), ("following_chars", 400)):
         if values.get(key, default) != default:
             rows.append(f"{key} = {json.dumps(values[key])}")
@@ -185,7 +185,6 @@ class Window(QMainWindow):
         self.provider_key = None
         self.cancel_requested = False
         self.close_when_finished = False
-        self.context_chars = (700, 400)
         self.last_output = None
         self.last_output_selection = None
         self.pending_output = None
@@ -394,6 +393,12 @@ class Window(QMainWindow):
         model_form.addRow("Стиль", self.style_edit)
         self.batch_size = self._spin(model_form, "Символов в пакете", 400, 12000, 2400)
         self.parallel = self._spin(model_form, "Глав одновременно", 1, MAX_PARALLEL, 1)
+        # The text sent around each batch is part of every request, so a change means new answers, not cached ones.
+        self.context_before = self._spin(model_form, "Контекст до пакета, символов", 0, MAX_CONTEXT_CHARS, 700)
+        self.context_after = self._spin(model_form, "Контекст после пакета, символов", 0, MAX_CONTEXT_CHARS, 400)
+        for spin in (self.context_before, self.context_after):
+            spin.setToolTip("Соседний текст, который модель видит рядом с пакетом. "
+                            "После изменения пакеты переводятся заново, а не берутся из кеша.")
         self.parallel.setToolTip(
             "Больше 1 — главы переводятся параллельно. Каждая глава начинается с китайского контекста "
             "вместо русского перевода предыдущей, поэтому прежний кеш используется только для первой главы."
@@ -501,6 +506,7 @@ class Window(QMainWindow):
             self.encoding.textChanged, self.txt_map.textChanged, self.batches.valueChanged, self.start_batch.valueChanged,
             self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
+            self.context_before.valueChanged, self.context_after.valueChanged,
             self.glossary.textChanged,
             self.auto_glossary.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
@@ -665,6 +671,15 @@ class Window(QMainWindow):
                 return str(folder)
         last = str(self.preferences.value("lastDirectory", "") or "")
         return last if last and Path(last).is_dir() else ""
+
+    @property
+    def context_chars(self) -> tuple[int, int]:
+        return self.context_before.value(), self.context_after.value()
+
+    @context_chars.setter
+    def context_chars(self, values: tuple[int, int]) -> None:
+        self.context_before.setValue(values[0])
+        self.context_after.setValue(values[1])
 
     @staticmethod
     def _spin(form, label, minimum, maximum, value):
@@ -1123,6 +1138,34 @@ class Window(QMainWindow):
         source = Path(self.source.text().strip())
         encoding = self.encoding.text().strip() or None
         old_map = self._map_path()
+
+        def save(anchors):
+            filename, _ = QFileDialog.getSaveFileName(
+                dialog, "Сохранить карту", str(old_map or source.with_suffix(".chapters.json")), "JSON (*.json)",
+                options=QFileDialog.Option.DontConfirmOverwrite)
+            if not filename:
+                return None
+            path = Path(filename)
+            if not path.suffix:
+                path = path.with_suffix(".json")
+            if path.suffix.lower() != ".json":
+                raise ValueError("Для карты TXT укажите путь с расширением .json.")
+            protected = self._protected_inputs()
+            if old_map is not None and path.absolute() == old_map.absolute():
+                protected.remove(old_map)
+            for control in (self.glossary, self.save_glossary, self.output):
+                if value := control.text().strip():
+                    protected.append(Path(value))
+            validate_job_paths(protected, None, [path], force=True)
+            force = path.exists() or path.is_symlink()
+            if force and not dialogs._confirm_replace(dialog, "Заменить карту?", str(path)):
+                return None
+            if revision != chapter_revision(source, encoding, old_map):
+                raise ValueError("Книга или карта изменилась. Откройте редактор заново.")
+            content = document.map_content(anchors)
+            write_outputs([(path, lambda target: target.write_text(content, encoding="utf-8"))], force)
+            return path
+
         try:
             # Reading and decoding a large TXT takes a moment; show that the window is busy rather than frozen.
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -1131,41 +1174,18 @@ class Window(QMainWindow):
                 document = read_txt_document(source, encoding)
                 anchors = (document.load_map(old_map) if old_map is not None else
                            {line: title for line, text in enumerate(document.lines, 1) if (title := txt_auto_title(text))})
-                dialog = TxtMapEditor(document, anchors, self, source=source)
+                dialog = TxtMapEditor(document, anchors, self, source=source, save=save)
             finally:
                 QApplication.restoreOverrideCursor()
-            try:
-                if dialog.exec() != QDialog.DialogCode.Accepted:
-                    return
-                filename, _ = QFileDialog.getSaveFileName(
-                    self, "Сохранить карту", str(old_map or source.with_suffix(".chapters.json")), "JSON (*.json)",
-                    options=QFileDialog.Option.DontConfirmOverwrite)
-                if not filename:
-                    return
-                path = Path(filename)
-                if not path.suffix:
-                    path = path.with_suffix(".json")
-                if path.suffix.lower() != ".json":
-                    raise ValueError("Для карты TXT укажите путь с расширением .json.")
-                protected = self._protected_inputs()
-                if old_map is not None and path.absolute() == old_map.absolute():
-                    protected.remove(old_map)
-                for control in (self.glossary, self.save_glossary, self.output):
-                    if value := control.text().strip():
-                        protected.append(Path(value))
-                validate_job_paths(protected, None, [path], force=True)
-                force = path.exists() or path.is_symlink()
-                if force and not dialogs._confirm_replace(self, "Заменить карту?", str(path)):
-                    return
-                if revision != chapter_revision(source, encoding, old_map):
-                    raise ValueError("Книга или карта изменилась. Откройте редактор заново.")
-                content = document.map_content(dialog.anchors)
-                write_outputs([(path, lambda target: target.write_text(content, encoding="utf-8"))], force)
-            finally:
-                dialog.deleteLater()
         except (ValueError, OSError, LookupError) as exc:
             self.status.setText(f"Не удалось подготовить карту TXT. {describe(exc)}")
             return
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted or dialog.saved_path is None:
+                return
+            path = dialog.saved_path
+        finally:
+            dialog.deleteLater()
         self.txt_map.setText(str(path))
         self._invalidate_plan()
         self.status.setText(f"Карта сохранена · {path}")
@@ -1454,6 +1474,18 @@ class Window(QMainWindow):
         if action != "doctor" and not source.is_file():
             self.status.setText("Исходный файл не найден.")
             return
+        if action != "doctor":
+            # A bare name means a file beside the book, as the placeholders suggest, not in the app's own folder.
+            base = source.absolute().parent
+            for field in (self.output, self.cache, self.glossary, self.save_glossary):
+                typed = field.text().strip()
+                if not typed:
+                    continue
+                path = Path(typed).expanduser()
+                if not path.is_absolute():
+                    path = base / path
+                if str(path) != typed:
+                    field.setText(str(path))
         sampling = action == "sample" or (action in ("inspect", "boundaries") and self.operation.currentData() == "sample")
         if sampling and self.chapter.currentData() is not None and not self._chapter_is_current(source):
             return
@@ -1475,14 +1507,17 @@ class Window(QMainWindow):
         except (OSError, ValueError) as exc:
             self.status.setText(f"Не удалось открыть кеш. {describe(exc)}")
             return
+        if self.cache.text().strip() and state is not None and not state.parent.is_dir():
+            self.status.setText(f"Папка для файла кеша не существует: {state.parent}")
+            return
         output = None
         replacements = []
         chapter = self.chapter.currentData() if action == "sample" else None
         if action in OPERATIONS:
             suggested = default_output(source, action, chapter=chapter)
             output = Path(self.output.text().strip()) if self.output.text().strip() else suggested
-            if output.suffix.lower() != suggested.suffix:
-                self.status.setText(f"Для этого действия укажите выходной файл {suggested.suffix.upper()}.")
+            if book_suffix(output) != book_suffix(suggested):
+                self.status.setText(f"Для этого действия укажите выходной файл {book_suffix(suggested).upper()}.")
                 return
             destinations = [output]
             if action != "glossary" and self.save_glossary.text().strip():
@@ -1677,6 +1712,7 @@ class Window(QMainWindow):
             entries, revision = event.get("chapters"), event.get("revision")
             if not isinstance(entries, list) or not all(
                 isinstance(entry, dict) and type(entry.get("number")) is int and isinstance(entry.get("title"), str)
+                and type(entry.get("units")) is int
                 for entry in entries
             ) or not (revision is None or isinstance(revision, str)):
                 raise TypeError("chapters")
@@ -1713,10 +1749,11 @@ class Window(QMainWindow):
             path = event.get("path")
             if not isinstance(path, str):
                 raise TypeError("output")
-            if self.pending_output is None:
-                self.pending_output = Path(path)
-            else:
+            role = event.get("role")
+            if role == "glossary" or role is None and self.pending_output is not None:
                 self.pending_export = Path(path)
+            else:
+                self.pending_output = Path(path)
 
     def _show_progress(self, current: int, total: int, message: str, stage=None) -> None:
         """Show «Перевод 3/12» on the bar with the elapsed time and a rough estimate of the rest of the stage."""
@@ -1994,7 +2031,8 @@ class Window(QMainWindow):
                                            versions_enabled=self.job_versions)
                     self.results.setCurrentWidget(self.preview)
         elif self.cancel_requested:
-            self.status.setText("Остановлено. Повторный запуск использует готовые пакеты из кеша.")
+            self.status.setText("Остановлено. Повторный запуск использует готовые пакеты из кеша."
+                                if self.job_action in OPERATIONS else "Остановлено.")
         else:
             self.status.setText(self.worker_error or f"Переводчик завершился с кодом {code}. См. журнал.")
         if self.job_matches_source:

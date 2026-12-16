@@ -71,12 +71,14 @@ def parse_config(content: str, provider: str | None = None) -> Settings:
     if unknown := data.keys() - {*known, *STAGES}:
         raise ValueError(f"Неизвестные настройки: {', '.join(sorted(unknown))}")
 
+    # A profile's models are names of its own provider: another provider from the command line uses its defaults.
+    foreign = provider is not None and "provider" in data and data["provider"] != provider
     provider = provider or data.get("provider", "codex")
     if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
         raise ValueError(f"Допустимые провайдеры: {', '.join(DEFAULT_MODELS)}.")
     models = {}
     for stage, default_model in zip(STAGES, DEFAULT_MODELS[provider]):
-        table = data.get(stage, {})
+        table = {} if foreign else data.get(stage, {})
         if not isinstance(table, dict) or table.keys() - {"model", "reasoning"}:
             raise ValueError(f"[{stage}] принимает только model и reasoning.")
         name = table.get("model", default_model)

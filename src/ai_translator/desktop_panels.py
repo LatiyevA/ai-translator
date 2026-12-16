@@ -5,9 +5,11 @@ from tempfile import TemporaryFile
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QListView, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QListView, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
+    QWidget,
 )
 
+from .errors import describe
 from .formats import txt_number_gaps
 
 
@@ -188,12 +190,16 @@ class ChapterPicker(QDialog):
 class TxtMapEditor(QDialog):
     PAGE_SIZE = 80
 
-    def __init__(self, document, anchors, parent, *, source: Path | None = None):
+    def __init__(self, document, anchors, parent, *, source: Path | None = None, save=None):
         super().__init__(parent)
         self.setWindowTitle("Карта глав TXT")
         self.resize(680, 500)
         self.document = document
         self.anchors = dict(anchors)
+        self.initial = dict(anchors)
+        # save(anchors) writes the map and returns its path, or None when the user backed out of the file dialog.
+        self.save = save
+        self.saved_path = None
         self.line = QSpinBox()
         self.line.setRange(1, max(1, len(document.lines)))
         self.line.setAccessibleName("Номер строки исходника")
@@ -297,6 +303,37 @@ class TxtMapEditor(QDialog):
     def _show_error(self, text: str) -> None:
         self.error.setText(text)
         self.error.setVisible(bool(text))
+
+    def accept(self):
+        """Save from inside the editor, so a failed or cancelled save keeps every boundary on screen."""
+        if self.save is not None:
+            try:
+                path = self.save(dict(self.anchors))
+            except (ValueError, OSError, LookupError) as exc:
+                self._show_error(f"Не удалось сохранить карту. {describe(exc)}")
+                return
+            if path is None:
+                return
+            self.saved_path = path
+        super().accept()
+
+    def reject(self):
+        """Ask before throwing away boundaries: Esc, the close button and «Отмена» all end up here."""
+        if self.anchors != self.initial:
+            question = QMessageBox(self)
+            question.setIcon(QMessageBox.Icon.Question)
+            question.setWindowTitle("Карта глав TXT")
+            question.setText("Закрыть без сохранения? Изменённые границы глав будут потеряны.")
+            question.setStandardButtons(QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
+            question.button(QMessageBox.StandardButton.Discard).setText("Закрыть без сохранения")
+            question.button(QMessageBox.StandardButton.Cancel).setText("Продолжить правку")
+            question.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            try:
+                if question.exec() != QMessageBox.StandardButton.Discard.value:
+                    return
+            finally:
+                question.deleteLater()
+        super().reject()
 
     def _find(self):
         query = self.search.text().strip().casefold()
