@@ -2041,6 +2041,9 @@ class Window(QMainWindow):
             self.job_config = None
         self.options.setEnabled(True)
         self.stop.setDisabled(True)
+        if self.job_action in {"translate", "sample"}:
+            # A retry is asked for one run at a time; the next run reuses whatever this one stored.
+            self.retry_kept_drafts.setChecked(False)
         self._update_form()
         self.progress.setRange(0, 1)
         self.progress.setTextVisible(False)

@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from time import monotonic
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf
 from unittest.mock import patch
@@ -10,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from ai_translator.desktop import QApplication, QSettings, Window
     from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtTest import QTest
 except ImportError:
     if os.environ.get("AI_TRANSLATOR_REQUIRE_QT") == "1":
         raise
@@ -88,3 +90,28 @@ class RetryKeptDraftsTests(Opened):
         self.assertIn("в пакетах: 2", summary)
         self.assertIn(window.retry_kept_drafts.text(), summary)
         self.assertNotIn("--retry-kept-drafts", summary)
+
+    def run_once(self, window, action):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        source = directory / "notes.txt"
+        # No Chinese text, so the run finishes without asking the provider anything.
+        source.write_text("Hello\n", encoding="utf-8")
+        window.source.setText(str(source))
+        window.budget.setValue(0)
+        window.edit.setChecked(True)
+        window.retry_kept_drafts.setChecked(True)
+        window.start(action)
+        deadline = monotonic() + 20
+        while window.process is not None and monotonic() < deadline:
+            QTest.qWait(20)
+        self.assertIsNone(window.process, window.log.toPlainText())
+
+    def test_the_retry_box_is_cleared_after_a_translation(self):
+        window = self.open("")
+        self.run_once(window, "translate")
+        self.assertFalse(window.retry_kept_drafts.isChecked())
+
+    def test_the_retry_box_stays_checked_after_an_estimate(self):
+        window = self.open("")
+        self.run_once(window, "inspect")
+        self.assertTrue(window.retry_kept_drafts.isChecked())
