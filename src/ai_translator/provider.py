@@ -367,7 +367,9 @@ def _cli_environment(config_var: str = "") -> dict[str, str]:
     runtime_vars = {
         "PATH", "HOME", "USER", "LOGNAME", config_var, "TMPDIR", "LANG", "LC_ALL",
         "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "DBUS_SESSION_BUS_ADDRESS",
-        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        # A company proxy with its own root certificate: Node-based CLIs read these, others read the bundle paths.
+        "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
         "SYSTEMROOT", "WINDIR", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TMP", "TEMP",
     }
     return {key: value for key, value in os.environ.items() if key.upper() in runtime_vars}

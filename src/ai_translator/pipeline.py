@@ -554,7 +554,9 @@ def _split(text: str, limit: int, glossary: tuple[str, ...] = (),
         cut = _safe_cut(cut, protected)
         yield text[offset:offset + cut]
         offset += cut
-    yield text[offset:]
+    # A cut moved past a protected span at the very end already took the rest, so no empty piece follows.
+    if offset < len(text) or not offset:
+        yield text[offset:]
 
 
 def _safe_cut(cut: int, protected: list[tuple[int, int]]) -> int:
