@@ -31,6 +31,8 @@ jobs:
       - name: Install Qt runtime on Linux
         if: runner.os == 'Linux'
         run: |
+          # Only Ubuntu packages are needed; the runner's Microsoft repository sometimes answers 403.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y libegl1
       - name: Install Qt X11 dependencies
