@@ -95,6 +95,37 @@ class GlossaryEditorTests(TestCase):
         window.source.setText(str(books / "Book.txt"))
         window.txt_map.setText("Book.chapters.json")
         self.assertEqual(window._map_path(), books / "Book.chapters.json")
+        self.assertIn(books / "Book.chapters.json", window._protected_inputs())
+
+    def test_a_bare_txt_map_name_can_be_saved_over_itself(self):
+        from ai_translator.formats import read_txt_document
+
+        window = self.window()
+        books = self.directory / "books"
+        books.mkdir()
+        book = books / "Book.txt"
+        book.write_text("第一章\n哈利来了。\n", encoding="utf-8")
+        chapters = books / "Book.chapters.json"
+        chapters.write_text(read_txt_document(book, None).map_content({1: "第一章"}), encoding="utf-8")
+        window.source.setText(str(book))
+        window.txt_map.setText("Book.chapters.json")
+
+        class Editor:
+            def __init__(self, document, anchors, parent, *, source, save):
+                self.anchors, self.save, self.saved_path = anchors, save, None
+
+            def exec(self):
+                self.saved_path = self.save(self.anchors)
+                return QDialog.DialogCode.Accepted
+
+            def deleteLater(self):
+                pass
+
+        with patch("ai_translator.desktop.TxtMapEditor", Editor), \
+                patch.object(QFileDialog, "getSaveFileName", return_value=(str(chapters), "")), \
+                patch.object(desktop_dialogs, "_confirm_replace", return_value=True):
+            window._edit_txt_map()
+        self.assertEqual(window.status.text(), f"Карта сохранена · {chapters}")
 
     @staticmethod
     def _close(window):

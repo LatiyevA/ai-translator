@@ -753,11 +753,11 @@ class Window(QMainWindow):
         cache = self.cache.text().strip()
         protected = [source] if source is not None else []
         if txt_map := self.txt_map.text().strip():
-            protected.append(Path(txt_map))
+            protected.append(self._beside_book(txt_map))
         if self.last_output is not None:
             protected.append(self.last_output)
         if cache:
-            state = Path(cache)
+            state = self._beside_book(cache)
         elif source is not None and is_book(source):
             state = default_state_path(source)
         else:
@@ -1182,10 +1182,10 @@ class Window(QMainWindow):
                 raise ValueError("Для карты TXT укажите путь с расширением .json.")
             protected = self._protected_inputs()
             if old_map is not None and path.absolute() == old_map.absolute():
-                protected.remove(old_map)
+                protected = [item for item in protected if item.absolute() != old_map.absolute()]
             for control in (self.glossary, self.save_glossary, self.output):
                 if value := control.text().strip():
-                    protected.append(Path(value))
+                    protected.append(self._beside_book(value))
             validate_job_paths(protected, None, [path], force=True)
             force = path.exists() or path.is_symlink()
             if force and not dialogs._confirm_replace(dialog, "Заменить карту?", str(path)):
