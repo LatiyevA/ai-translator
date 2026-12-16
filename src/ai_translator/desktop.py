@@ -780,8 +780,13 @@ class Window(QMainWindow):
     def _edit_glossary(self, context=None):
         context = context or None
         current = self.glossary.text().strip()
+        protected = self._protected_inputs()
+        if current:
+            # The glossary being edited may be saved back over itself, even when the last run collected it.
+            edited = Path(current).absolute()
+            protected = [path for path in protected if path.absolute() != edited]
         try:
-            dialog = GlossaryDialog(Path(current) if current else None, self, protected=self._protected_inputs(), context=context,
+            dialog = GlossaryDialog(Path(current) if current else None, self, protected=protected, context=context,
                                     suggestions=self._collected_terms())
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось открыть глоссарий. {describe(exc)}")

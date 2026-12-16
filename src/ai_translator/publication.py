@@ -18,7 +18,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 from uuid import uuid4
 
-from .errors import describe
+from .errors import describe, os_error
 from .paths import PUBLICATION_DIRECTORY, path_too_long, private_artifact
 
 _JOURNAL_NAME = re.compile(r"\.ai-translator-transaction-([0-9a-f]{32})\.json")
@@ -482,21 +482,32 @@ def check_publication(paths: list[Path], force: bool | set[Path]) -> None:
         if _sidecar(target, "lock").parent != target.parent:
             with _locked([target]):
                 pass
-    if force is True:
-        return
     replacements = {output_path(path) for path in force} if isinstance(force, set) else set()
-    directories = {target.parent for path in paths if (target := output_path(path)) not in replacements}
-    for directory in directories:
-        with NamedTemporaryFile(dir=directory, prefix=".ai-translator-", delete=False) as stream:
-            source = Path(stream.name)
-        probe = source.with_name(source.name + "-probe")
+    if force is True:
+        replacements = {output_path(path) for path in paths}
+    # Every output folder is tried before the first request, so a folder that cannot be written to is found
+    # now and not after the whole book has been translated.
+    for directory in sorted({output_path(path).parent for path in paths}):
         try:
-            _publish_new(source, probe)
+            with NamedTemporaryFile(dir=directory, prefix=".ai-translator-", delete=False) as stream:
+                source = Path(stream.name)
         except OSError as exc:
-            raise ValueError(f"Папка не поддерживает безопасное создание выходных файлов: {directory}. {describe(exc)}. "
-                             "Чтобы записать файл без этой проверки, повторите команду с --force.") from exc
-        else:
-            probe.unlink(missing_ok=True)
+            # The probe's own name means nothing to the user, so only the folder is named.
+            raise ValueError(f"Не удалось записать файл в папку вывода {directory}: "
+                             f"{os_error(exc, named=False)}.") from exc
+        try:
+            if all(target in replacements for path in paths
+                   if (target := output_path(path)).parent == directory):
+                continue
+            probe = source.with_name(source.name + "-probe")
+            try:
+                _publish_new(source, probe)
+            except OSError as exc:
+                raise ValueError(f"Папка не поддерживает безопасное создание выходных файлов: {directory}. "
+                                 f"{describe(exc)}. Чтобы записать файл без этой проверки, повторите команду "
+                                 "с --force.") from exc
+            else:
+                probe.unlink(missing_ok=True)
         finally:
             source.unlink(missing_ok=True)
 

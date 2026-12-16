@@ -1,0 +1,63 @@
+"""Round 24: a glossary that the last run collected can be edited and saved back over itself."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipIf
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from ai_translator import desktop_dialogs
+    from ai_translator.desktop import QApplication, QSettings, Window
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QDialog, QFileDialog
+except ImportError:
+    if os.environ.get("AI_TRANSLATOR_REQUIRE_QT") == "1":
+        raise
+    QApplication = None
+
+
+@skipIf(QApplication is None, "PySide6 не установлен")
+class CollectedGlossaryTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_the_collected_glossary_is_saved_in_place(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        prefs = QSettings(str(directory / "desktop.ini"), QSettings.Format.IniFormat)
+        with patch("ai_translator.desktop.QSettings", return_value=prefs):
+            window = Window()
+        self.addCleanup(self._close, window)
+        book = directory / "Book.txt"
+        book.write_text("哈利来了。\n", encoding="utf-8")
+        glossary = directory / "Book.glossary.json"
+        glossary.write_text(json.dumps({"哈利": "Гарри"}, ensure_ascii=False), encoding="utf-8")
+        window.source.setText(str(book))
+        window.last_output = glossary  # a glossary collection run wrote this file
+        window.glossary.setText(str(glossary))
+        messages = []
+
+        def save_in_place(dialog):
+            dialog._cell(0, 2).setText("Гарри Поттер")
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(glossary), "")), \
+                    patch.object(desktop_dialogs, "_confirm_replace", return_value=True):
+                dialog._save()
+            messages.append(dialog.message.text())
+            return QDialog.DialogCode.Accepted if dialog.saved_path else QDialog.DialogCode.Rejected
+
+        with patch.object(desktop_dialogs.GlossaryDialog, "exec", save_in_place):
+            window._edit_glossary()
+        self.assertEqual(messages, [""])
+        self.assertIn("Гарри Поттер", glossary.read_text(encoding="utf-8"))
+        # The book and its cache stay protected.
+        self.assertIn(book, window._protected_inputs())
+
+    @staticmethod
+    def _close(window):
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

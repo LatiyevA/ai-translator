@@ -302,6 +302,8 @@ def _run(args: argparse.Namespace) -> None:
         state = state_for_reading(state)
         if state.exists() and not state.is_file():
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
+    # Kept for the error message: a hidden cache beside the book is a file the user never chose.
+    args.cache_file = state
     offset = args.start_batch - 1 if preview and args.start_batch is not None else 0
     limit = (len(groups) if chapter is not None else
              args.batches if preview and args.batches is not None else 1)
@@ -724,7 +726,7 @@ def main(argv: list[str] | None = None) -> int:
         failure("error", f"Ошибка: {archive_error(exc)}")
         return 1
     except sqlite3.Error as exc:
-        failure("error", f"Ошибка: {sqlite_error(exc)}")
+        failure("error", f"Ошибка: {_cache_error(exc, getattr(args, 'cache_file', None))}")
         return 1
     except (ValueError, LookupError, EOFError) as exc:
         failure("error", f"Ошибка: {exc}")
@@ -741,6 +743,13 @@ def main(argv: list[str] | None = None) -> int:
         for number, handler in previous_handlers.items():
             signal.signal(number, handler)  # type: ignore[arg-type]
     return 0
+
+
+def _cache_error(exc: sqlite3.Error, path: Path | None) -> str:
+    text = sqlite_error(exc)
+    if path is None or not any(phrase in str(exc) for phrase in ("malformed", "not a database")):
+        return text
+    return f"{text}: {path}. Если удалить этот файл, ответы, полученные раньше, придётся запросить заново."
 
 
 if __name__ == "__main__":
