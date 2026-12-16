@@ -28,7 +28,8 @@ from .windows_job import taskkill_command
 
 try:
     from PySide6.QtCore import (
-        QEvent, QLibraryInfo, QLocale, QProcess, QProcessEnvironment, QSettings, QTimer, QTranslator, Qt, QUrl,
+        QByteArray, QEvent, QLibraryInfo, QLocale, QProcess, QProcessEnvironment, QSettings, QTimer, QTranslator, Qt,
+        QUrl,
     )
     from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
     from PySide6.QtWidgets import (
@@ -486,12 +487,14 @@ class Window(QMainWindow):
         self.review_edits.setChecked(self.preferences.value("reviewEdits", False, type=bool))
         self.repair_review.setChecked(self.preferences.value("repairReview", False, type=bool))
         self.auto_glossary.setChecked(self.preferences.value("autoGlossary", True, type=bool))
-        self.fandom.setText(self.preferences.value("fandom", ""))
-        self._set_style(self.preferences.value("style", ""))
-        self.budget.setValue(self.preferences.value("budget", 20, type=int))
-        self.batch_size.setValue(self.preferences.value("batchSize", 2400, type=int))
-        self.parallel.setValue(self.preferences.value("parallel", 1, type=int))
-        self.timeout.setValue(self._stored_timeout())
+        self.fandom.setText(self._stored_text("fandom"))
+        self._set_style(self._stored_text("style"))
+        # A hand-edited or damaged value falls back to the default rather than to 0, which would forbid requests.
+        self.budget.setValue(self._stored_int("budget", 20, self.budget.minimum(), self.budget.maximum()))
+        self.batch_size.setValue(self._stored_int("batchSize", 2400, self.batch_size.minimum(),
+                                                  self.batch_size.maximum()))
+        self.parallel.setValue(self._stored_int("parallel", 1, self.parallel.minimum(), self.parallel.maximum()))
+        self.timeout.setValue(self._stored_int("timeout", DEFAULT_TIMEOUT, 1, MAX_TIMEOUT))
         self.context_chars = self._stored_context()
         self.provider.setCurrentIndex(max(0, self.provider.findData(self.preferences.value("provider", "codex"))))
         self._provider_changed()
@@ -530,21 +533,23 @@ class Window(QMainWindow):
         self._update_form()
 
     def _stored_context(self) -> tuple[int, int]:
-        values = []
-        for key, default in (("precedingChars", 700), ("followingChars", 400)):
-            try:
-                value = int(str(self.preferences.value(key, default)).strip())
-            except (TypeError, ValueError):
-                value = default
-            values.append(value if 0 <= value <= MAX_CONTEXT_CHARS else default)
-        return values[0], values[1]
+        return (self._stored_int("precedingChars", 700, 0, MAX_CONTEXT_CHARS),
+                self._stored_int("followingChars", 400, 0, MAX_CONTEXT_CHARS))
 
-    def _stored_timeout(self) -> int:
+    def _stored_int(self, key: str, default: int, low: int, high: int) -> int:
+        raw = self.preferences.value(key, default)
+        if isinstance(raw, bool):
+            return default
         try:
-            value = int(str(self.preferences.value("timeout", DEFAULT_TIMEOUT)).strip())
+            value = int(str(raw).strip())
         except (TypeError, ValueError):
-            return DEFAULT_TIMEOUT
-        return value if 1 <= value <= MAX_TIMEOUT else DEFAULT_TIMEOUT
+            return default
+        return value if low <= value <= high else default
+
+    def _stored_text(self, key: str) -> str:
+        # A hand-edited INI line with a comma reads back as a list, which a text field cannot take.
+        raw = self.preferences.value(key, "")
+        return raw if isinstance(raw, str) else ""
 
     def _add_shortcuts(self):
         for keys, handler in (
@@ -589,7 +594,10 @@ class Window(QMainWindow):
 
     def _restore_layout(self, splitter):
         self.splitter = splitter
+        # A damaged entry reads back as text, which restoreGeometry and restoreState refuse with TypeError.
         geometry = self.preferences.value("geometry")
+        if not isinstance(geometry, (QByteArray, bytes)):
+            geometry = None
         screen = self.screen() or QGuiApplication.primaryScreen()
         available = screen.availableGeometry() if screen is not None else None
         if geometry is None or not self.restoreGeometry(geometry):
@@ -601,7 +609,7 @@ class Window(QMainWindow):
         elif available is not None and (self.width() > available.width() or self.height() > available.height()):
             self.resize(min(self.width(), available.width()), min(self.height(), available.height()))
         state = self.preferences.value("splitter")
-        if state is not None:
+        if isinstance(state, (QByteArray, bytes)):
             splitter.restoreState(state)
         tab = self.preferences.value("optionsTab", 0)
         try:
