@@ -7,7 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -43,7 +43,8 @@ def run(*args):
 
 class StorageTests(TestCase):
     def setUp(self):
-        self.directory = Path(self.enterContext(TemporaryDirectory()))
+        # Resolved, because Windows may give the temporary folder as a short 8.3 name.
+        self.directory = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.book = self.directory / "Book.txt"
         self.book.write_text("哈利来了。\n\n他走了。\n", encoding="utf-8")
         Fake.calls = 0
@@ -57,7 +58,7 @@ class StorageTests(TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn("файл ключа кеша повреждён", stderr)
         self.assertEqual(Fake.calls, 0)
-        with sqlite3.connect(pipeline.default_state_path(self.book)) as db:
+        with closing(sqlite3.connect(pipeline.default_state_path(self.book))) as db:
             self.assertEqual(db.execute("SELECT attempts FROM request_budget").fetchone(), (0,))
 
     def test_an_estimate_after_an_interrupted_cache_write_still_works(self):
@@ -76,7 +77,7 @@ class StorageTests(TestCase):
         status, stdout, stderr = run("inspect", self.book, "--no-auto-glossary")
         self.assertEqual(status, 0, stderr)
         self.assertIn("кеш", stdout.casefold())
-        with sqlite3.connect(state) as db:
+        with closing(sqlite3.connect(state)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM response_rejections").fetchone(), (0,))
 
     def test_an_output_folder_that_cannot_be_written_is_named_before_the_run(self):
