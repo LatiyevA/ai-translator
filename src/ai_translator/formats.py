@@ -500,17 +500,20 @@ def _svg_units(root: etree._Element, positions: dict[etree._Element, int] | None
                position_offset: int = 0) -> list[Unit]:
     prefix = SVG if root.tag == SVG + "svg" else ""
     labels = {prefix + name for name in ("title", "desc", "text")}
+    # A foreignObject holds ordinary XHTML, such as the heading on a title page drawn as a picture.
+    foreign = prefix + "foreignObject"
     _language(root)
-    if positions is None:
-        return _xml_units(node for node in root.iter(*labels)
-                          if not any(parent.tag in labels for parent in node.iterancestors()))
     units: list[Unit] = []
 
     def visit(node: etree._Element) -> None:
-        if node in positions:
+        if positions is not None and node in positions:
             positions[node] = position_offset + len(units)
         if node.tag in labels:
             units.extend(_xml_units([node], positions=positions, position_offset=position_offset + len(units)))
+            return
+        if node.tag == foreign:
+            units.extend(_xml_units(list(node), xhtml=True, positions=positions,
+                                    position_offset=position_offset + len(units)))
             return
         for child in node:
             visit(child)
