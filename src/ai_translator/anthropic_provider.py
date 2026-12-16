@@ -145,6 +145,16 @@ class AnthropicAPI:
             return AuthenticationError(f"Claude API отклонил вход: HTTP {exc.status_code}. {SIGN_IN}")
         if isinstance(exc, sdk.NotFoundError):
             return ProviderError("Claude API не нашёл модель. Проверьте имя модели в профиле.")
+        spend_limits = tuple(
+            error for name in ("EnforcedSpendLimitReachedError", "ContractSpendLimitReachedError",
+                               "LinkedOrganizationSpendLimitReachedError")
+            if isinstance(error := getattr(sdk, name, None), type)
+        )
+        if spend_limits and isinstance(exc, spend_limits):
+            # A spend limit is reported as HTTP 429 but does not lift after a pause, so it is not resent.
+            status = getattr(exc, "status_code", 429)
+            return ProviderError(f"Claude API: достигнут лимит расходов (HTTP {status}). Повысьте лимит "
+                                 "в консоли Claude или дождитесь его сброса, затем запустите перевод снова.")
         if isinstance(exc, (sdk.RateLimitError, sdk.InternalServerError)):
             message = f"Claude API HTTP {exc.status_code}. {_detail(exc)}".rstrip()
             # Only a rejection before the stream opened means the request was not processed. A gateway timeout
@@ -269,6 +279,10 @@ class AnthropicAPI:
             raise ProviderRefusal("Claude API отклонил запрос.")
         if message.stop_reason == "max_tokens":
             raise ProviderError("Ответ Claude API обрезан по лимиту длины.")
+        if message.stop_reason == "model_context_window_exceeded":
+            # A correction would resend an even longer request, so the batch size is the thing to change.
+            raise ProviderError("Ответ Claude API обрезан: запрос не помещается в контекст модели. "
+                                "Уменьшите batch_chars в профиле.")
         content = list(message.content)
         # After a mid-stream refusal the partial output stays before the fallback block; only the text the
         # fallback model wrote after the last boundary is the answer.

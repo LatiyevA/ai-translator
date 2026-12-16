@@ -363,6 +363,8 @@ class Requests:
         self.inspect_cache = inspect_cache
         self.report_rejections = report_rejections
         self.lock = threading.RLock()
+        self._connecting = threading.Lock()
+        self._check_error: ProviderError | None = None
         self._local = threading.local()
         if inspect_cache:
             return
@@ -392,6 +394,51 @@ class Requests:
             self.total_calls, self.total_limit = self.db.execute(
                 "SELECT attempts, ceiling FROM request_budget WHERE id = 1"
             ).fetchone()
+
+    def _check_budget(self) -> None:
+        if self.max_calls is not None and self.calls >= self.max_calls:
+            raise BudgetExceeded("Достигнут лимит запросов на один запуск. Запустите перевод снова, "
+                                 "чтобы продолжить с места остановки.", "--max-calls")
+        if self.total_limit is not None and self.total_calls >= self.total_limit:
+            raise BudgetExceeded(
+                f"Исчерпан общий лимит запросов: {self.total_calls}/{self.total_limit}. "
+                "Чтобы продолжить, увеличьте или снимите общий лимит.", "--max-total-calls"
+            )
+
+    def _connect(self, stage: str) -> None:
+        """Sign in once for every parallel lane.
+
+        A sign-in the provider could not process now is retried with the usual pauses and costs no attempt.
+        A refused one is remembered, so the other lanes report it at once instead of asking again.
+        """
+        with self._connecting:
+            if self.backend is not None:
+                return
+            if self._check_error is not None:
+                raise self._check_error
+            backend = provider_backend(self.settings.provider, self.settings.timeout)
+            retries = 0
+            while True:
+                try:
+                    # An explicit login error blocks submission. A silent Antigravity probe is inconclusive.
+                    backend.check()
+                except TransientProviderError as exc:
+                    if retries >= len(self.retry_delays):
+                        self._check_error = exc
+                        raise
+                    delay = self.retry_delays[retries]
+                    if exc.retry_after is not None:
+                        delay = max(delay, min(exc.retry_after, MAX_RETRY_AFTER))
+                    retries += 1
+                    if self.on_retry is not None:
+                        self.on_retry(stage, retries, delay, exc)
+                    self.sleep(delay)
+                except ProviderError as exc:
+                    self._check_error = exc
+                    raise
+                else:
+                    self.backend = backend
+                    return
 
     def _budget_left(self) -> bool:
         return ((self.max_calls is None or self.calls < self.max_calls)
@@ -447,20 +494,12 @@ class Requests:
         while True:
             # A cancelled run starts no new request; answers already received are kept.
             check_cancelled()
+            if self.backend is None:
+                with self.lock:
+                    self._check_budget()
+                self._connect(stage)
             with self.lock:
-                if self.max_calls is not None and self.calls >= self.max_calls:
-                    raise BudgetExceeded("Достигнут лимит запросов на один запуск. Запустите перевод снова, "
-                                         "чтобы продолжить с места остановки.", "--max-calls")
-                if self.total_limit is not None and self.total_calls >= self.total_limit:
-                    raise BudgetExceeded(
-                        f"Исчерпан общий лимит запросов: {self.total_calls}/{self.total_limit}. "
-                        "Чтобы продолжить, увеличьте или снимите общий лимит.", "--max-total-calls"
-                    )
-                if self.backend is None:
-                    backend = provider_backend(self.settings.provider, self.settings.timeout)
-                    # An explicit login error blocks submission. A silent Antigravity probe is inconclusive.
-                    backend.check()
-                    self.backend = backend
+                self._check_budget()
                 # Reserve a call before sending it so a killed worker cannot free an uncertain attempt.
                 with self.db:
                     self.db.execute("UPDATE request_budget SET attempts = attempts + 1 WHERE id = 1")
