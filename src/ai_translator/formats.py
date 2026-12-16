@@ -186,7 +186,9 @@ class _XHTMLResolver(etree.Resolver):
 XML_DECLARED_ENCODING = re.compile(rb"\A\s*<\?xml[^>]*?\bencoding\s*=\s*[\"']([A-Za-z0-9._:-]+)[\"']")
 XML_DECLARATION_ENCODING = re.compile(r"(\A\s*<\?xml[^>]*?\bencoding\s*=\s*[\"'])[A-Za-z0-9._:-]+")
 HTML_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?([A-Za-z0-9._:-]+)", re.IGNORECASE)
-XHTML_NAMED_ENTITY = re.compile(r"&([A-Za-z][A-Za-z0-9]*);")
+CDATA_STYLE = re.compile(rb"(<(?:[\w.-]+:)?style\b[^>]*>)<!\[CDATA\[(\s*)/\*\*/(.*?)/\*\*/(\s*)\]\]>(</(?:[\w.-]+:)?style>)",
+                         re.DOTALL)
+XHTML_NAMED_ENTITY = re.compile(r"<!\[CDATA\[.*?\]\]>|<!--.*?-->|&([A-Za-z][A-Za-z0-9]*);", re.DOTALL)
 # Chinese files often declare a legacy charset but use characters of its superset; libxml2 then rejects the file.
 LEGACY_XML_ENCODINGS = {
     **dict.fromkeys(("gb2312", "gbk", "cp936", "x-gbk", "gb-2312-80", "euc-cn", "csgb2312", "gb18030", "windows-936"),
@@ -271,7 +273,8 @@ def _xhtml_numeric_entities(data: bytes) -> bytes:
 
     def numeric(match: re.Match) -> str:
         name = match[1]
-        if name in ("amp", "lt", "gt", "quot", "apos") or name not in name2codepoint:
+        if name is None or name in ("amp", "lt", "gt", "quot", "apos") or name not in name2codepoint:
+            # CDATA sections and comments hold literal text, such as "&copy;" in a script.
             return match[0]
         return f"&#{name2codepoint[name]};"
 
@@ -323,10 +326,17 @@ def _serialize(tree: etree._ElementTree, *, xhtml: bool = False) -> bytes:
             meta.set("content", HTML_CHARSET.sub(r"\g<1>utf-8", meta.get("content")))
     if xhtml:
         # Readers that parse chapters as HTML take <a/> or <script/> for an unclosed start tag.
-        for node in tree.iter(XHTML + "*"):
+        # Some packers leave out the XHTML namespace; their elements are HTML all the same.
+        plain = etree.QName(tree.getroot()).namespace is None
+        for node in tree.iter(XHTML + "*", *(("{}*",) if plain else ())):
             if node.text is None and not len(node) and etree.QName(node).localname not in XHTML_EMPTY_OUTPUT:
                 node.text = ""
-    return etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
+    data = etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
+    if xhtml:
+        # A rewritten style sheet loses the /*<![CDATA[*/ … /*]]>*/ comments that hide the markers from HTML readers.
+        # Moving the comment marks outside the section keeps the same XML text and restores them.
+        data = CDATA_STYLE.sub(rb"\1\2/*<![CDATA[*/\3/*]]>*/\4\5", data)
+    return data
 
 
 def _name(node: etree._Element) -> str:
@@ -490,17 +500,20 @@ def _svg_units(root: etree._Element, positions: dict[etree._Element, int] | None
                position_offset: int = 0) -> list[Unit]:
     prefix = SVG if root.tag == SVG + "svg" else ""
     labels = {prefix + name for name in ("title", "desc", "text")}
+    # A foreignObject holds ordinary XHTML, such as the heading on a title page drawn as a picture.
+    foreign = prefix + "foreignObject"
     _language(root)
-    if positions is None:
-        return _xml_units(node for node in root.iter(*labels)
-                          if not any(parent.tag in labels for parent in node.iterancestors()))
     units: list[Unit] = []
 
     def visit(node: etree._Element) -> None:
-        if node in positions:
+        if positions is not None and node in positions:
             positions[node] = position_offset + len(units)
         if node.tag in labels:
             units.extend(_xml_units([node], positions=positions, position_offset=position_offset + len(units)))
+            return
+        if node.tag == foreign:
+            units.extend(_xml_units(list(node), xhtml=True, positions=positions,
+                                    position_offset=position_offset + len(units)))
             return
         for child in node:
             visit(child)
@@ -1087,16 +1100,27 @@ def _legacy_name(name: str) -> str:
     return name
 
 
+def _decoded_spelling(info: zipfile.ZipInfo) -> str:
+    """The entry's name as the archiver stored it, before NFC normalization."""
+    name = info.orig_filename
+    if not info.flag_bits & 0x800 and not name.isascii():
+        name = _legacy_name(name)
+    return name
+
+
+def _manifest_spellings(archive: zipfile.ZipFile, items) -> frozenset[str]:
+    """Entries whose decomposed spelling the manifest uses itself, so the output keeps that spelling."""
+    referenced = {posixpath.basename(unquote(urlsplit(item.get("href", "")).path)) for item in items}
+    return frozenset(info.filename for info in archive.infolist()
+                     if (spelling := _decoded_spelling(info)) != info.filename
+                     and posixpath.basename(spelling) in referenced)
+
+
 def _recover_utf8_names(archive: zipfile.ZipFile) -> None:
     # Many EPUB tools store UTF-8 or GBK names without the UTF-8 flag, which zipfile then decodes as CP437.
     # Reading such names properly keeps manifest links working and stops the writer from renaming them.
     # zipfile checks local headers against orig_filename, so only the public name changes.
-    names = []
-    for info in archive.infolist():
-        name = info.filename
-        if not info.flag_bits & 0x800 and not name.isascii():
-            name = _legacy_name(name)
-        names.append(unicodedata.normalize("NFC", name))
+    names = [unicodedata.normalize("NFC", _decoded_spelling(info)) for info in archive.infolist()]
     # Two entries that end up with one name make the archive ambiguous, whichever spelling they had.
     if len(set(names)) != len(names):
         raise ValueError("В EPUB обнаружены повторяющиеся имена файлов.")
@@ -1483,6 +1507,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         rewritten.add(package_name)
         _language(package.getroot())
         manifest = {item.get("id"): item for item in package.findall("./{*}manifest/{*}item")}
+        # macOS packers store decomposed names. When the manifest spells them the same way, so do the output's.
+        decomposed = _manifest_spellings(archive, manifest.values())
         spine_node = package.find("./{*}spine")
         spine = package.findall("./{*}spine/{*}itemref")
         if not manifest or not spine or None in manifest or any(not ref.get("idref") for ref in spine):
@@ -1645,6 +1671,13 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 chapter_starts.update({(index, positions[node]): label for node, label in headings.items()})
         sections.extend(navigation_sections)
 
+    def _spelled(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
+        if info.filename not in decomposed:
+            return info
+        renamed = copy.copy(info)
+        renamed.filename = _decoded_spelling(info)
+        return renamed
+
     def write(output: Path) -> None:
         with path.open("rb") as stream:
             if _file_version(stream) != version:
@@ -1660,12 +1693,12 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                         if name == "mimetype":
                             continue
                         if name in rewritten:
-                            target.writestr(info, _serialize(documents[name], xhtml=name in xhtml_documents))
+                            target.writestr(_spelled(info), _serialize(documents[name], xhtml=name in xhtml_documents))
                         elif name in stylesheets and info.file_size <= MAX_EPUB_MARKUP:
-                            target.writestr(info, _horizontal_stylesheet(source.read(info)))
+                            target.writestr(_spelled(info), _horizontal_stylesheet(source.read(info)))
                         else:
                             # Untouched documents keep their bytes: a rewrite would only change their formatting.
-                            with source.open(info) as resource, target.open(info, "w") as duplicate:
+                            with source.open(info) as resource, target.open(_spelled(info), "w") as duplicate:
                                 shutil.copyfileobj(resource, duplicate, length=1024 * 1024)
                     target.comment = source.comment
             if _file_version(stream) != version:
