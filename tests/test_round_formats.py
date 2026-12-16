@@ -186,3 +186,13 @@ class UndeclaredEncodingTests(TestCase):
             _xml(data, xhtml=True, name="p.xhtml")
         self.assertFalse(_looks_binary(data))
         self.assertTrue(_looks_binary(os.urandom(4096).replace(b"\x00", b"\x01")))
+
+    def test_a_short_page_with_one_damaged_byte_stays_utf8(self):
+        from ai_translator.formats import _looks_binary, _undeclared_gb
+        page = '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>{}</p></body></html>'
+        damaged = page.format("推开门").encode().replace("开".encode(), "开".encode()[:1] + b"A" + "开".encode()[2:])
+        self.assertEqual(_undeclared_gb(damaged), damaged)
+        self.assertFalse(_looks_binary(damaged))
+        gb = page.format("她轻轻地推开门").encode("gbk")
+        self.assertIn("推开门".encode(), _undeclared_gb(gb))
+        self.assertEqual(_undeclared_gb(damaged), damaged)

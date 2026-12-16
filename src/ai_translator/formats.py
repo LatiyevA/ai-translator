@@ -233,16 +233,24 @@ def _decode_declared(data: bytes) -> bytes:
     return XML_DECLARATION_ENCODING.sub(r"\g<1>UTF-8", text, count=1).encode("utf-8")
 
 
-def _utf8_error_share(data: bytes) -> float:
-    """How much of the non-ASCII text fails as UTF-8: near 0 for a stray byte, about half for GB text."""
-    non_ascii = sum(byte >= 0x80 for byte in data)
-    return data.decode("utf-8", errors="replace").count("\ufffd") / non_ascii if non_ascii else 0.0
+def _utf8_breaks(data: bytes) -> tuple[int, int]:
+    """Characters that fail as UTF-8 and non-ASCII characters that read cleanly, to tell GB text from a stray byte."""
+    text = data.decode("utf-8", errors="replace")
+    broken = text.count("\ufffd")
+    return broken, sum(character >= "\x80" for character in text) - broken
+
+
+def _mostly_not_utf8(data: bytes) -> bool:
+    # GB, Big5 and random bytes break at most characters, a UTF-8 page with a damaged byte at a few among many.
+    # A short page with three Chinese characters and one bad byte can show three breaks against two clean ones.
+    broken, clean = _utf8_breaks(data)
+    return broken > 2 * clean
 
 
 def _undeclared_gb(data: bytes) -> bytes:
     # Some packers save GB or Big5 pages with no declaration at all. Only text that is mostly not UTF-8 and
     # reads as Chinese is converted, so a UTF-8 page with one broken byte keeps its error and position.
-    if _utf8_error_share(data) < 0.2:
+    if not _mostly_not_utf8(data):
         return data
     try:
         data.decode("utf-8")
@@ -1329,7 +1337,9 @@ def _looks_binary(data: bytes) -> bool:
     if XML_DECLARED_ENCODING.match(data) is not None:
         return False
     # Encrypted bytes fail as UTF-8 almost everywhere; a page with one stray byte is text with a typo.
-    return _utf8_error_share(head[:-4] if len(head) > 4 else head) >= 0.2
+    head = head[:-4] if len(head) > 4 else head
+    # A handful of bad bytes is a damaged page, which libxml2 reports with its position, not protection.
+    return _mostly_not_utf8(head) and _utf8_breaks(head)[0] >= 16
 
 
 def _epub(path: Path, *, with_chapters: bool) -> Book:
