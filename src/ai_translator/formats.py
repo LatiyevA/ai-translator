@@ -10,6 +10,7 @@ import shutil
 import struct
 import unicodedata
 import zipfile
+import zlib
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -886,6 +887,7 @@ def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
             raise ValueError("Зашифрованные архивы FB2.ZIP не поддерживаются.")
         if info.file_size > MAX_FB2_BYTES or sum(entry.file_size for entry in archive.infolist()) > MAX_EPUB_EXPANDED:
             raise ValueError(f"Файл FB2 в архиве превышает предел {MAX_FB2_BYTES // (1024 * 1024)} МиБ.")
+        _verify_entries(archive, "архиве FB2.ZIP")
         book, serialize = _fb2_book(archive.read(info), with_chapters=with_chapters)
     inner_name = info.filename
 
@@ -1055,6 +1057,20 @@ def _checked_zip(stream) -> zipfile.ZipFile:
     return archive
 
 
+def _verify_entries(archive: zipfile.ZipFile, kind: str) -> None:
+    """Read every resource once, so a damaged image is reported before translation, not when writing."""
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        try:
+            with archive.open(info) as entry:
+                while entry.read(1024 * 1024):
+                    pass
+        except (zipfile.BadZipFile, zlib.error, EOFError) as error:
+            raise ValueError(f"Файл {info.filename} в {kind} повреждён и не читается ({error}). "
+                             "Скачайте книгу заново.") from error
+
+
 def _legacy_name(name: str) -> str:
     # zipfile decodes names without the UTF-8 flag as CP437; get the stored bytes back.
     try:
@@ -1109,6 +1125,7 @@ def _epub_toc_links(name: str, tree: etree._ElementTree, *, navigation: bool):
 def _epub_chapter_targets(links, reading: dict[str, etree._Element]):
     targets: dict[str, dict[etree._Element, str]] = {}
     identifiers = {}
+    headings: dict[str, _HeadingIndex] = {}
     for base, href, label in links:
         if not href:
             continue
@@ -1135,7 +1152,7 @@ def _epub_chapter_targets(links, reading: dict[str, etree._Element]):
                         identifiers[name].setdefault(identifier, root)
             target = identifiers[name].get(fragment)
         if target is not None:
-            target = _epub_block_target(root, target, label)
+            target = _epub_block_target(root, target, label, headings.setdefault(name, _HeadingIndex(root)))
             targets.setdefault(name, {}).setdefault(target, label or fragment[:180] or posixpath.basename(name))
     return targets
 
@@ -1148,7 +1165,30 @@ XHTML_INLINE = frozenset((
 XHTML_TEXT_BLOCKS = frozenset(("p", "li", "dd", "dt", "td", "th", "pre", "blockquote", "figcaption", *XHTML_HEADINGS))
 
 
-def _epub_block_target(root: etree._Element, target: etree._Element, label: str | None) -> etree._Element:
+class _HeadingIndex:
+    """Headings of one document by title, and document order, built once for all of its TOC entries."""
+
+    def __init__(self, root: etree._Element) -> None:
+        self.root = root
+        self._keys: dict[str, list[etree._Element]] | None = None
+        self._order: dict[etree._Element, int] | None = None
+
+    def matches(self, label: str) -> list[etree._Element]:
+        if self._keys is None:
+            self._keys = {}
+            for node, title in _epub_headings(self.root).items():
+                self._keys.setdefault(_heading_key(title), []).append(node)
+        return self._keys.get(_heading_key(label), [])
+
+    def position(self, node: etree._Element) -> int:
+        if self._order is None:
+            self._order = {item: index for index, item in enumerate(self.root.iter())}
+        return self._order[node]
+
+
+def _epub_block_target(
+    root: etree._Element, target: etree._Element, label: str | None, index: _HeadingIndex | None = None
+) -> etree._Element:
     """Move a TOC target placed inside a line of text to a node where a chapter can start.
 
     An anchor such as <a id="c1"/> in the middle of a paragraph would otherwise cut the paragraph in two.
@@ -1160,12 +1200,12 @@ def _epub_block_target(root: etree._Element, target: etree._Element, label: str 
     if block is not None and _name(block) in XHTML_HEADINGS:
         return block
     if label:
-        wanted = _heading_key(label)
-        matches = [node for node, title in _epub_headings(root).items() if _heading_key(title) == wanted]
+        index = index if index is not None and index.root is root else _HeadingIndex(root)
+        matches = index.matches(label)
         if matches:
             # A title may repeat in one document; each anchor belongs to the heading nearest to it.
-            order = {node: index for index, node in enumerate(root.iter())}
-            return min(matches, key=lambda node: abs(order[node] - order[target]))
+            where = index.position(target)
+            return min(matches, key=lambda node: abs(index.position(node) - where))
     return block if block is not None and _name(block) in XHTML_TEXT_BLOCKS else target
 
 
@@ -1228,7 +1268,9 @@ CSS_VERTICAL_WRITING = re.compile(
     re.IGNORECASE,
 )
 CSS_FONT_FAMILY = re.compile(r"(?<![\w-])(font-family\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
-CSS_FONT_FACE = re.compile(r"(@font-face\s*\{[^}]*\})", re.IGNORECASE)
+# An unterminated rule runs to the end of the sheet; without \Z the search would rescan the rest of it at
+# every "@font-face{", which takes minutes on a small hostile stylesheet.
+CSS_FONT_FACE = re.compile(r"(@font-face\s*\{[^}]*(?:\}|\Z))", re.IGNORECASE)
 CSS_CHARSET = re.compile(rb'\A@charset\s+"([A-Za-z0-9._:-]+)"\s*;')
 # Chinese system fonts lack proper Cyrillic, so a Russian book falls back to the reader's own font instead.
 CHINESE_FONTS = frozenset(name.casefold() for name in (
@@ -1391,6 +1433,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             raise ValueError("Распакованный EPUB превышает 512 МиБ.")
         if any(info.flag_bits & 1 for info in archive.infolist()):
             raise ValueError("Зашифрованные EPUB не поддерживаются.")
+        _verify_entries(archive, "EPUB")
 
         markup_size = 0
 

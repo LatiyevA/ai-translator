@@ -10,8 +10,10 @@ DIGITS = {
 }
 UNITS = {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000,
          "万": 10000, "亿": 100000000}
+# 廿 · 卅 · 卌: old single characters for twenty, thirty and forty, still common in dates such as 廿五日.
+TENS = {"廿": "二十", "卅": "三十", "卌": "四十"}
 TRAILING_PUNCTUATION = "。.!?"
-NUMBER = rf"[0-9{''.join(DIGITS)}{''.join(UNITS)}]+"
+NUMBER = rf"[0-9{''.join(DIGITS)}{''.join(UNITS)}{''.join(TENS)}]+"
 PERIODS = {"凌晨": "night", "半夜": "late", "夜里": "late", "早上": "", "早晨": "", "清晨": "", "上午": "",
            "中午": "noon", "下午": "pm", "傍晚": "pm", "晚上": "evening"}
 DATE_TIME = re.compile(
@@ -26,12 +28,17 @@ MARKER = re.compile(rf"(?:(?P<number>{NUMBER})[、:：]|[（(](?P<bracketed>{NUM
 PERCENT = re.compile(rf"百分之(?P<whole>{NUMBER})(?:点(?P<fraction>[0-9{''.join(DIGITS)}]+))?")
 RANGE = re.compile(rf"(?P<first>{NUMBER})(?:到|至|~|-|—|–)(?P<last>{NUMBER})")
 ENUMERATION = re.compile(rf"{NUMBER}(?:[、,，和与及]{NUMBER})+")
+# 三十五点六 is 35,6. The same text also reads as a time (35 past), which the date check still accepts.
+DECIMAL = re.compile(rf"(?P<whole>{NUMBER})点(?P<fraction>[0-9{''.join(DIGITS)}]+)")
+# 三分之一 is 1/3: the denominator comes first.
+FRACTION = re.compile(rf"(?P<denominator>{NUMBER})分之(?P<numerator>{NUMBER})")
 # Han characters a numeric block may contain. A block with other Han words needs words in translation.
-NUMERIC_HAN = set(DIGITS) | set(UNITS) | set("年月日号点时分秒半刻钟第章节回卷部集篇页课幕场条名次天个百之到至和与及") | {
+NUMERIC_HAN = set(DIGITS) | set(UNITS) | set(TENS) | set("年月日号点时分秒半刻钟第章节回卷部集篇页课幕场条名次天个百之到至和与及") | {
     character for period in PERIODS for character in period}
 
 
 def _integer(text: str, *, shorthand: bool = False) -> int:
+    text = "".join(TENS.get(character, character) for character in text)
     if not any(character in UNITS for character in text):
         return int("".join(DIGITS.get(character, character) for character in text))
     result = group = 0
@@ -160,6 +167,18 @@ def _compare(source: str, target: str) -> bool | None:
     if ENUMERATION.fullmatch(source):
         expected = [_integer(item, shorthand=True) for item in re.findall(NUMBER, source)]
         return bool(re.fullmatch(r"[0-9]+(?:(?:, ?|; ?| )[0-9]+)+", target)) and _numbers(target) == expected
+    if match := DECIMAL.fullmatch(source):
+        found = re.fullmatch(r"([0-9]{1,3}(?: [0-9]{3})+|[0-9]+)[,.]([0-9]+)", target)
+        fraction = "".join(DIGITS.get(character, character) for character in match["fraction"])
+        if (found and _plain_number(found[1]) == _integer(match["whole"], shorthand=True)
+                and found[2] == fraction):
+            return True
+    if match := FRACTION.fullmatch(source):
+        found = re.fullmatch(r"([0-9]+) ?/ ?([0-9]+)", target)
+        if found and [int(found[1]), int(found[2])] == [_integer(match["numerator"]), _integer(match["denominator"])]:
+            return True
+        # Other renderings, such as "одна треть", are left to proofreading.
+        return None
     return _date_time(source, target)
 
 

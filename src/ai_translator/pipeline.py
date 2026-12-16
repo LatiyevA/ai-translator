@@ -754,13 +754,25 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
     return result
 
 
+def _latin_letter(character: str) -> bool:
+    return character.isascii() and character.isalpha()
+
+
 class _RequiredTerms:
     """Strict glossary terms, with their regular expressions compiled once per batch."""
 
-    def __init__(self, strict: dict[str, GlossaryEntry]):
+    def __init__(self, strict: dict[str, GlossaryEntry], *, whole_words: bool = False):
+        """``whole_words`` is set when checking a translation: a Latin term such as AI inside EMAIL is not a mention.
+
+        A longer glossary phrase around a Han term, such as 妙丽小姐, still asks for the strict name.
+        """
         self.strict = strict
         terms = sorted(strict, key=lambda term: (-len(term), term))
-        self.pattern = re.compile("|".join(re.escape(term) for term in terms)) if terms else None
+        pieces = [re.escape(term) for term in terms]
+        if whole_words:
+            pieces = [(r"(?<![A-Za-z])" if _latin_letter(term[0]) else "") + piece
+                      + (r"(?![A-Za-z])" if _latin_letter(term[-1]) else "") for term, piece in zip(terms, pieces)]
+        self.pattern = re.compile("|".join(pieces)) if terms else None
         self.forms: dict[str, re.Pattern[str]] = {}
 
     def occurrences(self, source: str) -> Counter[str]:
@@ -794,7 +806,7 @@ def _translations(
     if not isinstance(items, list) or len(items) != len(group):
         raise InvalidAnswer("Число переводов должно совпадать с числом исходных блоков.")
     result = {}
-    required = _RequiredTerms(strict or {})
+    required = _RequiredTerms(strict or {}, whole_words=True)
     # A strict term must appear in every block that repeats it, and at least once among the blocks that hold
     # it: a single mention may become a pronoun when the sentence makes the referent clear.
     term_blocks: dict[str, list[str]] = {}
