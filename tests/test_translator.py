@@ -627,7 +627,7 @@ class TranslatorTests(TestCase):
         self.assertEqual([event["original"] for event in map(json.loads, output.splitlines())
                           if event["event"] == "sample_pair"], ["门关上了。"])
 
-    def test_inline_chapter_catalog_preserves_existing_batch_cache(self):
+    def test_inline_chapter_anchor_keeps_its_paragraph_and_the_batch_cache(self):
         base = self.directory / "base.epub"
         source = self.directory / "inline.epub"
         write_epub(base)
@@ -650,9 +650,10 @@ class TranslatorTests(TestCase):
                     output, _ = self.invoke("sample", *args, "--max-calls", "0", "-o", self.directory / "replay.txt")
                 pairs = [item for item in map(json.loads, output.splitlines()) if item["event"] == "sample_pair"]
                 self.assertEqual(pairs, first)
-                output, _ = self.invoke("sample", *args, "--chapter", "2")
+                # A TOC anchor inside a sentence starts its chapter with the whole paragraph, not halfway through.
+                output, _ = self.invoke("sample", *args, "--chapter", "1")
                 self.assertEqual([item["original"] for item in map(json.loads, output.splitlines())
-                                  if item["event"] == "sample_pair"], ["乙丙。"])
+                                  if item["event"] == "sample_pair"], ["甲乙丙。"])
 
     def test_fb2_chapter_sample_covers_all_its_batches_and_omits_notes(self):
         source = self.directory / "book.fb2"
