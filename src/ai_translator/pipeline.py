@@ -29,6 +29,7 @@ from .provider import (
     cancellable_sleep, check_cancelled,
 )
 from .publication import exclusive_lock
+from . import seal as seal_key
 from .seal import seal, sealed
 
 GUIDANCE = """Ты работаешь над художественным изданием на русском языке.
@@ -342,8 +343,27 @@ def _sqlite_uri(path: Path) -> str:
     return uri
 
 
+def _finish_interrupted_write(path: Path) -> None:
+    """Roll back a write that a stopped run left half done.
+
+    A read-only connection cannot undo it and reports the cache as read-only, so the cache is opened for
+    writing once, while no other run holds it. If that is not possible the read goes on and reports the error.
+    """
+    journal = path.with_name(path.name + "-journal")
+    if path_too_long(journal):
+        return
+    try:
+        if journal.stat().st_size == 0:
+            return
+        with exclusive_lock(_state_lock(path), "busy"), closing(sqlite3.connect(path, timeout=0.2)) as db:
+            db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+
+
 def open_state_readonly(path: Path, *, timeout: float = 5):
     path = path.resolve()
+    _finish_interrupted_write(path)
     uri = _sqlite_uri(path) + "?mode=ro"
     if path_too_long(path.with_name(path.name + "-journal")):
         # An oversized legacy cache cannot have a rollback journal. Windows SQLite
@@ -462,6 +482,9 @@ class Requests:
                 return
             if self._check_error is not None:
                 raise self._check_error
+            # Every answer is sealed with the cache key, so a key that cannot be read or created is reported
+            # before the first paid request rather than after it, when the answer could not be stored.
+            seal_key.key()
             backend = provider_backend(self.settings.provider, self.settings.timeout)
             retries = 0
             while True:
