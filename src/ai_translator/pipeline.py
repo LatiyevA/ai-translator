@@ -372,7 +372,7 @@ class Requests:
     def __init__(
         self, connection: sqlite3.Connection, settings: Settings, max_calls: int | None = None,
         *, max_total_calls: int | None = None, tighten_total_calls: int | None = None, inspect_cache: bool = False,
-        report_rejections: bool = False,
+        report_rejections: bool = False, retry_kept_drafts: bool = False,
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
         retry_delays: tuple[float, ...] = RETRY_DELAYS, sleep: Callable[[float], None] | None = None,
     ):
@@ -390,16 +390,19 @@ class Requests:
         self.max_calls = max_calls
         self.inspect_cache = inspect_cache
         self.report_rejections = report_rejections
+        # A stored decision to keep a draft is reused unless the user asks to try editing again.
+        self.retry_kept_drafts = retry_kept_drafts
         self.lock = threading.RLock()
         self._connecting = threading.Lock()
         self._check_error: ProviderError | None = None
         self._local = threading.local()
         if inspect_cache:
             # A read-only cache from an older version has no marks, so none of its answers count as this user's.
-            self._marked = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='response_seals'"
-            ).fetchone() is not None
+            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self._marked = "response_seals" in tables
+            self._kept = "kept_drafts" in tables
             return
+        self._kept = True
         self._marked = True
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY, body TEXT NOT NULL)"
@@ -413,6 +416,9 @@ class Requests:
         # Marks live in their own tables, so older versions still open and extend the same cache.
         self.db.execute("CREATE TABLE IF NOT EXISTS response_seals (key TEXT PRIMARY KEY, mac TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS correction_seals (key TEXT PRIMARY KEY, mac TEXT NOT NULL)")
+        # Editing or review rejected twice: the batch keeps its draft, and a later run reuses that outcome.
+        self.db.execute("CREATE TABLE IF NOT EXISTS kept_drafts (key TEXT PRIMARY KEY, reason TEXT NOT NULL, "
+                        "mac TEXT NOT NULL)")
         with self.db:
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS request_budget (id INTEGER PRIMARY KEY CHECK (id = 1), "
@@ -493,7 +499,9 @@ class Requests:
     def last_rejection(self, value: str | None) -> None:
         self._local.last_rejection = value
 
-    def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable[[Any], Any]) -> Any:
+    def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable[[Any], Any],
+            *, keep_rejection: bool = False) -> Any:
+        """Return the validated answer. With ``keep_rejection`` a final rejection is stored and raised again later."""
         self.last_rejection = None
         model = self.settings.models[stage]
         instructions = f"{GUIDANCE}\n\n{prompt}"
@@ -531,6 +539,12 @@ class Requests:
                         self.last_rejection = record[0] if record else None
                     return value
 
+            if keep_rejection and self._kept:
+                kept = self.db.execute("SELECT reason, mac FROM kept_drafts WHERE key = ?", (key,)).fetchone()
+                # A retry keeps the stored outcome until a new answer passes or is rejected again,
+                # so an interrupted retry still leaves later runs able to replay the draft.
+                if kept and sealed("kept", key, kept[0], kept[1]) and not self.retry_kept_drafts:
+                    raise RejectedAnswer(kept[0])
             if self.inspect_cache:
                 raise CacheMiss(stage)
             pending = self.db.execute(
@@ -590,9 +604,13 @@ class Requests:
                 self.sleep(delay)
             except (InvalidAnswer, InvalidStructuredOutput) as exc:
                 if correction is not None:
+                    message = f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc}"
                     with self.lock, self.db:
                         self._forget_correction(key)
-                    raise RejectedAnswer(f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc}") from exc
+                        if keep_rejection:
+                            self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
+                                            (key, message, seal("kept", key, message)))
+                    raise RejectedAnswer(message) from exc
                 correction = str(exc)
                 with self.lock:
                     with self.db:
@@ -611,6 +629,7 @@ class Requests:
                     body = _json(response)
                     cursor = self.db.execute("INSERT OR IGNORE INTO responses VALUES (?, ?)", (key, body))
                     self._forget_correction(key)
+                    self.db.execute("DELETE FROM kept_drafts WHERE key = ?", (key,))
                     if not cursor.rowcount:
                         # Another writer stored this key first. Its answer is reused only if this computer sealed it.
                         stored = self.db.execute(
@@ -1257,7 +1276,7 @@ def _translate_group(
         try:
             edited_text = requests.run("edit", EDIT_PROMPT + instructions, {
                 **context, "draft": draft, "preceding": preceding_edit,
-            }, TRANSLATION_SCHEMA, validate)
+            }, TRANSLATION_SCHEMA, validate, keep_rejection=True)
         except RejectedAnswer as exc:
             kept_draft = ("edit", str(exc))
         else:
@@ -1281,6 +1300,7 @@ def _translate_group(
                         result, choices = requests.run(
                             "review", REPAIR_PROMPT + instructions, review_context, REPAIR_SCHEMA,
                             lambda response: _repair_choices(response, draft_text, edited, validate),
+                            keep_rejection=True,
                         )
                     else:
                         def mixed(response: dict) -> tuple[list[str], set[int]]:
@@ -1292,7 +1312,7 @@ def _translate_group(
                             ]}), restored
 
                         result, restored = requests.run("review", REVIEW_PROMPT + instructions, review_context,
-                                                        REVIEW_SCHEMA, mixed)
+                                                        REVIEW_SCHEMA, mixed, keep_rejection=True)
                         choices = {key: "draft" if key in restored else "edited" for key in changed}
                 except RejectedAnswer as exc:
                     kept_draft = ("review", str(exc))
