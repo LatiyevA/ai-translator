@@ -1725,7 +1725,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
-                    "requests", "usage", "output", "notice", "proofreading"}:
+                    "requests", "usage", "output", "notice", "proofreading", "kept_drafts"}:
             self.job_events.setdefault(kind, event)
         self.log.appendPlainText(message)
         if kind == "progress":
@@ -1893,7 +1893,7 @@ class Window(QMainWindow):
             if "notice" in events and success:
                 self.status.setText("Китайский текст не найден.")
             rows.append(self.status.text())
-            rows.extend(events[kind]["message"] for kind in ("requests", "usage") if kind in events)
+            rows.extend(events[kind]["message"] for kind in ("kept_drafts", "requests", "usage") if kind in events)
             if "request_budget" in events:
                 budget = events["request_budget"]
                 ceiling = budget["ceiling"]
