@@ -27,7 +27,8 @@ class WordedNumberTests(TestCase):
     def test_a_wrong_number_beside_words_is_sent_back(self):
         for source, translation in (("第十二章", "Глава 13"), ("二〇二三年十月一日", "1 октября 2032 года"),
                                     ("下午三点", "16:00 дня"), ("百分之五十", "60 процентов"),
-                                    ("三十五", "36 человек"), ("第十二章 风起", "Глава 13. Поднимается ветер")):
+                                    ("三十五", "36 человек"), ("第十二章 风起", "Глава 13. Поднимается ветер"),
+                                    ("三点五", "3,3 балла"), ("第十二章 风起", "Глава 13. Сотня лет назад")):
             with self.subTest(source=source), self.assertRaisesRegex(InvalidAnswer, "не соответствуют оригиналу"):
                 check((source, translation))
 

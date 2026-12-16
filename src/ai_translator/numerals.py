@@ -246,8 +246,9 @@ def looks_numeric(text: str) -> bool:
                 and any(character.isdecimal() for character in normalized))
 
 
-# Russian words that scale a number written in digits, as in 10 тысяч or 1,5 млн.
-SCALE_WORDS = re.compile(r"тыс|сот|млн|миллион|млрд|миллиард|трлн|триллион|десят", re.IGNORECASE)
+# A Russian word that scales the number written before it, as in 10 тысяч or 1,5 млн.
+SCALED_NUMBER = re.compile(r"[0-9] ?(?:тыс|сот|млн|миллион|млрд|миллиард|трлн|триллион|десят)", re.IGNORECASE)
+STATED_DECIMAL = re.compile(r"([0-9]+)[,.]([0-9]+)")
 # 第十二章 风起: a numbered heading followed by its title.
 NUMBERED_HEADING = re.compile(rf"第(?P<number>{NUMBER})[章节回卷部集篇幕]\s*(?P<title>[^。！？；…!?;]{{1,30}})")
 STATED_NUMBER = re.compile(r"[0-9]{1,3}(?: [0-9]{3})+|[0-9]+")
@@ -299,9 +300,13 @@ def numeric_contradiction(source: str, translation: str) -> bool:
     """
     source, target = _normalize(source), _normalize(translation)
     stated = _stated(target)
-    if not stated or len(source) > 120 or len(target) > 120 or SCALE_WORDS.search(target):
+    if not stated or len(source) > 120 or len(target) > 120 or SCALED_NUMBER.search(target):
         return False
     if (match := NUMBERED_HEADING.fullmatch(source)) and match["title"]:
         return stated[0] != _integer(match["number"], shorthand=True)
+    if (match := DECIMAL.fullmatch(source)) and (found := STATED_DECIMAL.search(target)):
+        # 三点五 is 3,5: the two parts of a decimal are checked together, so 3,3 is not taken for it.
+        fraction = "".join(DIGITS.get(character, character) for character in match["fraction"])
+        return (int(found[1]), found[2]) != (_integer(match["whole"], shorthand=True), fraction)
     values = _values(source)
     return values is not None and not set(stated) <= values
