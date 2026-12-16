@@ -438,7 +438,7 @@ class DesktopFixTests(TestCase):
         window._show_progress(1, 12, "Перевод 1/12", "Перевод")
         self.assertTrue(window.progress.isTextVisible())
         self.assertTrue(window.progress.format().startswith("Перевод 1/12 · 1:0"))
-        window.progress_stages[("Перевод", 12)] = (1, 1, monotonic() - 20)
+        window.progress_stages[("Перевод", 12)] = (1, monotonic() - 20, [])
         window._show_progress(3, 12, "Перевод 3/12", "Перевод")
         self.assertIn("осталось ≈", window.progress.format())
         self.assertEqual(window.progress.maximum(), 12)
@@ -447,6 +447,22 @@ class DesktopFixTests(TestCase):
         window._show_progress(1, 12, "Редактура 1/12", "Редактура")
         window._show_progress(4, 12, "Перевод 4/12", "Перевод")
         self.assertIn("осталось ≈", window.progress.format())
+
+    def test_a_resumed_run_estimates_from_batches_that_did_work(self):
+        window = self.window
+        clock = [1000.0]
+        with patch.object(desktop, "monotonic", lambda: clock[0]):
+            window.job_started = clock[0]
+            # Fifteen batches come from the cache at once, then each new one takes 60 s.
+            for step in range(1, 16):
+                window._show_progress(step, 20, f"Перевод {step}/20", "Перевод")
+                clock[0] += 0.01
+            self.assertNotIn("осталось", window.progress.format())
+            for step in (16, 17):
+                clock[0] += 60
+                window._show_progress(step, 20, f"Перевод {step}/20", "Перевод")
+        # Four batches are left, about four minutes, not the seconds the cached batches would suggest.
+        self.assertIn("осталось ≈ 4:00", window.progress.format())
 
     def test_keyboard_shortcuts_run_the_main_actions(self):
         window = self.window

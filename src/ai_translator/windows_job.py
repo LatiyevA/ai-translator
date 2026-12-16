@@ -13,6 +13,16 @@ from threading import Thread
 _JOB_UNAVAILABLE = "Windows не разрешила создать управляемую группу для процессов провайдера."
 
 
+# A packaged app has no .py files on disk: it runs this supervisor through its own executable and this flag.
+SUPERVISOR_FLAG = "--provider-supervisor"
+
+
+def _launcher(kind: str, script: Path) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, SUPERVISOR_FLAG, kind]
+    return [sys.executable, "-I", str(script)]
+
+
 def taskkill_command(pid: int) -> list[str]:
     tool = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
     return [str(tool), "/PID", str(pid), "/T", "/F"]
@@ -39,7 +49,7 @@ def run_supervised(command: list[str], execute):
     with _parent_handle() as parent, TemporaryDirectory(prefix="ai-translator-job-") as directory:
         rejected = Path(directory, "rejected")
         supervisor = Path(__file__).with_name("windows_job.py")
-        launcher = [sys.executable, "-I", str(supervisor), str(parent), str(rejected), *command]
+        launcher = [*_launcher("windows", supervisor), str(parent), str(rejected), *command]
         startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [parent]})
         for breakaway in (0, subprocess.CREATE_BREAKAWAY_FROM_JOB):
             try:

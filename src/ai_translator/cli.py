@@ -24,6 +24,7 @@ from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .console import configure_output
 from .formats import chapter_revision, chapter_selection, read_book, read_chapters
 from .paths import book_suffix, default_output
+from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
     STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
@@ -618,9 +619,26 @@ def _install_termination_handlers() -> dict[int, object]:
     return previous
 
 
+def _supervise(arguments: list[str]) -> int:
+    """Run a provider supervisor inside a packaged app, which starts it as app --provider-supervisor KIND ..."""
+    kind, rest = (arguments[0], arguments[1:]) if arguments else ("", [])
+    if kind == "posix":
+        from . import posix_job
+        posix_job.main(rest)
+        return 0
+    if kind == "windows" and len(rest) >= 2:
+        from . import windows_job
+        return windows_job.main(int(rest[0]), Path(rest[1]), rest[2:])
+    print("Неизвестный режим запуска провайдера.", file=sys.stderr)
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
-    configure_output()
     arguments = sys.argv[1:] if argv is None else list(argv)
+    if arguments[:1] == [SUPERVISOR_FLAG]:
+        # Its standard streams belong to the provider, so nothing is printed or reconfigured first.
+        return _supervise(arguments[1:])
+    configure_output()
     _Parser.json_events = _json_events_requested(arguments)
     try:
         args = _parser().parse_args(arguments)

@@ -124,7 +124,8 @@ def os_error(exc: OSError) -> str:
     names = {getattr(errno, name, None): text for name, text in _OS_ERRORS.items()}
     description = (_WINDOWS_ERRORS.get(getattr(exc, "winerror", None) or 0)
                    or names.get(exc.errno) or exc.strerror or str(exc))
-    name = exc.filename
+    # A rename or replace reports its own temporary file first; the second name is the file the user chose.
+    name = exc.filename2 if getattr(exc, "filename2", None) is not None else exc.filename
     return f"{description}: {name}" if name is not None else description
 
 
