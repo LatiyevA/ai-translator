@@ -189,3 +189,14 @@ class RussianMessageTests(TestCase):
     def test_stage_names_and_limits_are_described_in_russian(self):
         from ai_translator.pipeline import STAGE_NAMES
         self.assertEqual(STAGE_NAMES["review"], "сверка")
+
+    def test_xml_errors_tell_an_undeclared_prefix_from_an_unknown_entity(self):
+        from lxml import etree
+
+        from ai_translator.errors import xml_error
+        for markup, expected in ((b"<a><x:b/></a>", "префикс пространства имён"),
+                                 (b"<a>&nbsp;</a>", "именованная сущность")):
+            with self.subTest(markup=markup):
+                with self.assertRaises(etree.XMLSyntaxError) as caught:
+                    etree.fromstring(markup)
+                self.assertIn(expected, xml_error(caught.exception))

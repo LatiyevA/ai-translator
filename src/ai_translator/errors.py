@@ -16,6 +16,8 @@ _XML_MESSAGES = (
     ("Start tag expected", "ожидался открывающий тег"),
     ("Couldn't find end of Start Tag", "тег не закрыт"),
     ("EntityRef: expecting ';'", "после знака & нет точки с запятой"),
+    # "Namespace prefix x on y is not defined" also ends in "not defined", so it is matched first.
+    ("Namespace prefix", "не объявлен префикс пространства имён"),
     ("not defined", "неизвестная именованная сущность"),
     ("xmlParseCharRef", "недопустимая ссылка на символ"),
     ("invalid xmlChar value", "недопустимая ссылка на символ"),
@@ -26,7 +28,6 @@ _XML_MESSAGES = (
     ("AttValue", "ошибка в значении атрибута"),
     ("attributes construct error", "ошибка в атрибутах тега"),
     ("Attribute", "ошибка в атрибутах тега"),
-    ("Namespace prefix", "не объявлен префикс пространства имён"),
     ("Huge input lookup", "слишком большой текстовый узел"),
     ("Text node too long", "слишком большой текстовый узел"),
 )
