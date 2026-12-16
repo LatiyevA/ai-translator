@@ -26,7 +26,7 @@ from .formats import chapter_revision, chapter_selection, read_book, read_chapte
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
+    STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -367,7 +367,7 @@ def _run(args: argparse.Namespace) -> None:
         choices = ", ".join(f"{stage}={model.name}/{model.reasoning or 'auto'}"
                             for stage, model in settings.models.items())
         report("settings", f"{settings.provider} · {choices}", provider=settings.provider, models=models)
-        cached_count = cached_hits = 0
+        cached_count = cached_hits = foreign_count = 0
         resolved_groups = None
 
         def remember_groups(amount):
@@ -379,8 +379,7 @@ def _run(args: argparse.Namespace) -> None:
         if state.is_file():
             with open_state_readonly(state) as db:
                 db.execute("BEGIN")
-                table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='responses'").fetchone()
-                cached_count = db.execute("SELECT COUNT(*) FROM responses").fetchone()[0] if table else 0
+                cached_count, foreign_count = cached_answers(db)
                 request_budget = read_request_budget(db)
                 if cached_count:
                     probe = Requests(db, settings, inspect_cache=True)
@@ -416,7 +415,10 @@ def _run(args: argparse.Namespace) -> None:
                provisional=provisional, conditional_review=review_edits, repair_review=repair_review,
                auto_glossary=auto_glossary,
                edit_enabled=bool(edit_calls) or getattr(args, "edit", False) and operation != "glossary")
-        report("cache", f"Ответов в базе кеша: {cached_count}.", cached_answers=cached_count)
+        foreign = (f" Ещё {foreign_count} сохранены не на этом компьютере или старой версией и будут запрошены заново."
+                   if foreign_count else "")
+        report("cache", f"Ответов в базе кеша: {cached_count}.{foreign}", cached_answers=cached_count,
+               untrusted_answers=foreign_count)
         if first_missing is None:
             report("cache_replay", f"Кеш покрывает весь выбранный запуск. Будет использовано ответов: {cached_hits}.",
                    reusable_answers=cached_hits, complete=True, first_missing_stage=None)

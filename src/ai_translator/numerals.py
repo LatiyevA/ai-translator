@@ -137,8 +137,22 @@ def _date_time(source: str, target: str) -> bool | None:
     return False
 
 
+def _estimate(source: str) -> tuple[int, int] | None:
+    """一两 · 三四 · 三五: two neighbouring digits name a rough amount, "one or two", not the number 12."""
+    if len(source) != 2 or not all(character in DIGITS and character not in "零〇" for character in source):
+        return None
+    first, second = (int(DIGITS[character]) for character in source)
+    return (first, second) if second == first + 1 or (first, second) == (3, 5) else None
+
+
 def _compare(source: str, target: str) -> bool | None:
     """True or False when the source is a recognized numeric form, None when it is not."""
+    if estimate := _estimate(source):
+        found = re.fullmatch(r"([0-9]+)(?: ?(?:-|–|—|или) ?|, ?)([0-9]+)", target)
+        if found and (int(found[1]), int(found[2])) == estimate:
+            return True
+        # "Пара", "несколько" or a slip such as 12 are left to proofreading.
+        return None
     if re.fullmatch(NUMBER, source):
         value = _plain_number(target)
         if value is not None and value == _integer(source, shorthand=True):
