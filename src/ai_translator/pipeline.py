@@ -271,8 +271,11 @@ STAGE_NAMES = {"glossary": "глоссарий", "translate": "перевод", 
 
 
 class CacheMiss(Exception):
+    """``per_chapter`` is set when parallel chapters were replayed past this miss: each counts up to its own."""
+
     def __init__(self, stage: str):
         self.stage = stage
+        self.per_chapter = False
 
 
 def provider_backend(name: str, timeout: int):
@@ -1453,15 +1456,26 @@ def translate(
                 unit_parts.clear()
 
     if workers <= 1 or len(lanes) <= 1:
+        missing: CacheMiss | None = None
         for lane in lanes:
             tails: tuple[dict[int, str], dict[int, str]] = ({}, {})
-            for position in lane:
-                def report(stage: str, step: int = position - start + 1) -> None:
-                    progress(stage, step, total)
-                publish(position, _located_group(
-                    requests, groups, position, glossary, edit, report, tails,
-                    source_context=position == lane[0] and position > 0, **options,
-                ))
+            try:
+                for position in lane:
+                    def report(stage: str, step: int = position - start + 1) -> None:
+                        progress(stage, step, total)
+                    publish(position, _located_group(
+                        requests, groups, position, glossary, edit, report, tails,
+                        source_context=position == lane[0] and position > 0, **options,
+                    ))
+            except CacheMiss as miss:
+                if not requests.inspect_cache or len(lanes) == 1:
+                    raise
+                # Chapters do not wait for each other, so a real run still reuses what the later ones saved.
+                missing = missing or miss
+                unit_parts.clear()
+        if missing is not None:
+            missing.per_chapter = True
+            raise missing
         return
 
     results: dict[int, _GroupResult] = {}

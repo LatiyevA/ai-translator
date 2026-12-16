@@ -57,8 +57,8 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 5
-FORMAT_CATALOG_VERSIONS = {".fb2": 7, ".zip": 7, ".epub": 7}
+CHAPTER_CATALOG_VERSION = 6
+FORMAT_CATALOG_VERSIONS = {".fb2": 8, ".zip": 8, ".epub": 8}
 BLOCKS = frozenset("""
     address article aside blockquote body caption dd div dl dt epigraph figcaption
     figure footer h1 h2 h3 h4 h5 h6 header li main nav ol p poem pre section
@@ -649,7 +649,10 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                 ) from None
             else:
                 encoding, content = _decode_legacy_chinese(data, utf8_error)
-    return TxtDocument(content.splitlines(keepends=True), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None)
+    # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
+    # would hide a chapter heading.
+    lines = [line.removeprefix("\ufeff") for line in content.splitlines(keepends=True)]
+    return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None)
 
 
 def _short_heading(core: str) -> bool:
@@ -953,10 +956,12 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
         lang = title.find("{*}lang")
     _language(root)
     chapters = []
-    note_targets = _fb2_note_targets(root) if with_chapters else set()
+    # Notes are split out whether or not chapters are read, so a block keeps its place and its cache answer
+    # in a parallel run, a chapter selection and a sequential run alike.
+    note_targets = _fb2_note_targets(root)
     for body_index, body in enumerate(root.findall("{*}body")):
         body_name = body.get("name", "").strip().casefold()
-        if not with_chapters or body_name in FB2_AUXILIARY_BODIES:
+        if body_name in FB2_AUXILIARY_BODIES:
             sections.append(_xml_units([body]))
             continue
         body_title = _element_title(body.find("{*}title"))
@@ -1001,7 +1006,7 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
     def write(output: Path) -> None:
         output.write_bytes(serialize())
 
-    return Book(sections, write, chapters=tuple(chapters)), serialize
+    return Book(sections, write, chapters=tuple(chapters) if with_chapters else ()), serialize
 
 
 def _href(base: str, href: str) -> str:
@@ -1230,7 +1235,23 @@ def _epub_block_target(
             # A title may repeat in one document; each anchor belongs to the heading nearest to it.
             where = index.position(target)
             return min(matches, key=lambda node: abs(index.position(node) - where))
-    return block if block is not None and _name(block) in XHTML_TEXT_BLOCKS else target
+    if block is not None and (_name(block) in XHTML_TEXT_BLOCKS
+                              or _name(block) != "body" and _first_line(block, target)):
+        return block
+    return target
+
+
+def _first_line(block: etree._Element, target: etree._Element) -> bool:
+    """Whether the target sits in the first line of text of a container such as <div>, before any paragraph.
+
+    Starting the chapter at the container then cuts nothing and puts nothing of another chapter into it.
+    """
+    for child in block:
+        if child is target or any(node is target for node in child.iterdescendants()):
+            return True
+        if _name(child) not in XHTML_INLINE:
+            return False
+    return False
 
 
 def _epub_headings(body: etree._Element) -> dict[etree._Element, str]:

@@ -333,6 +333,8 @@ def _run(args: argparse.Namespace) -> None:
                 lanes = 1 + sum(1 for position in breaks if position in selected and position != selected.start)
                 workers = min(settings.parallel, lanes)
                 message = (f"Глав для одновременного перевода: {lanes}, потоков: {workers}." if lanes > 1
+                           else "Выбранные пакеты относятся к одной главе. Перевод идёт последовательно."
+                           if breaks or len(book.chapters) > 1
                            else "Границы глав не найдены. Перевод идёт последовательно.")
                 report("parallel", message, error_stream=True, lanes=lanes, workers=workers)
             translate(requests, work_groups, lookup, args.edit, progress,
@@ -382,6 +384,7 @@ def _run(args: argparse.Namespace) -> None:
 
         request_budget = None
         first_missing = ("glossary" if glossary_calls else "translate") if groups else None
+        per_chapter = False
         if state.is_file():
             with open_state_readonly(state) as db:
                 db.execute("BEGIN")
@@ -394,7 +397,7 @@ def _run(args: argparse.Namespace) -> None:
                     try:
                         process_book(probe, lambda *_: None, remember_groups)
                     except CacheMiss as miss:
-                        first_missing = miss.stage
+                        first_missing, per_chapter = miss.stage, miss.per_chapter
                     cached_hits = probe.hits
         translated = 0 if operation == "glossary" else initial_count
         if operation == "translate" and resolved_groups is not None:
@@ -433,7 +436,8 @@ def _run(args: argparse.Namespace) -> None:
             report("cache_replay", f"Кеш покрывает весь выбранный запуск. Будет использовано ответов: {cached_hits}.",
                    reusable_answers=cached_hits, complete=True, first_missing_stage=None)
         else:
-            report("cache_replay", f"До первого нового запроса будет использовано ответов из кеша: "
+            scope = " в каждой главе" if per_chapter else ""
+            report("cache_replay", f"До первого нового запроса{scope} будет использовано ответов из кеша: "
                    f"{cached_hits}. Следующий этап · {STAGE_NAMES[first_missing]}.",
                    reusable_answers=cached_hits, complete=False, first_missing_stage=first_missing)
         if request_budget is not None:
