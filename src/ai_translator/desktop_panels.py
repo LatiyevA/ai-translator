@@ -11,6 +11,37 @@ from PySide6.QtWidgets import (
 from .formats import txt_number_gaps
 
 
+def _input_dialog(parent, title: str, label: str) -> QInputDialog:
+    dialog = QInputDialog(parent)
+    dialog.setWindowTitle(title)
+    dialog.setLabelText(label)
+    # Named explicitly so the buttons stay Russian even where Qt's own translations are not installed.
+    dialog.setOkButtonText("ОК")
+    dialog.setCancelButtonText("Отмена")
+    return dialog
+
+
+def ask_text(parent, title: str, label: str, text: str = "") -> tuple[str, bool]:
+    dialog = _input_dialog(parent, title, label)
+    dialog.setTextValue(text)
+    try:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        return dialog.textValue(), accepted
+    finally:
+        dialog.deleteLater()
+
+
+def ask_item(parent, title: str, label: str, items: list[str]) -> tuple[str, bool]:
+    dialog = _input_dialog(parent, title, label)
+    dialog.setComboBoxItems(items)
+    dialog.setComboBoxEditable(False)
+    try:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        return dialog.textValue(), accepted
+    finally:
+        dialog.deleteLater()
+
+
 def chapter_matches(entry: dict, query: str) -> bool:
     number = str(entry["number"])
     return query in entry["title"].casefold() or query in number
@@ -253,7 +284,7 @@ class TxtMapEditor(QDialog):
     def _add(self):
         line = self.line.value()
         default = self.anchors.get(line, self.document.lines[line - 1].strip()[:240] or f"Строка {line}")
-        title, accepted = QInputDialog.getText(self, "Граница главы", "Заголовок", text=default)
+        title, accepted = ask_text(self, "Граница главы", "Заголовок", default)
         title = title.strip()
         if accepted and title and len(title) <= 240 and title.splitlines() == [title] and "\x00" not in title:
             self.anchors[line] = title

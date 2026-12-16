@@ -3,6 +3,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .errors import toml_error
+
 STAGES = ("glossary", "translate", "edit", "review")
 MAX_PARALLEL = 8
 MAX_CONTEXT_CHARS = 6000
@@ -38,6 +40,12 @@ class Settings:
     following_chars: int = 400
 
 
+class ProfileSyntaxError(ValueError):
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail or message
+
+
 class ModelSettingError(ValueError):
     def __init__(self, stage: str, field: str, message: str):
         super().__init__(f"[{stage}] {field} {message}")
@@ -46,11 +54,19 @@ class ModelSettingError(ValueError):
 
 
 def load_config(path: Path | None, provider: str | None) -> Settings:
-    return parse_config(path.read_text(encoding="utf-8-sig") if path else "", provider)
+    try:
+        return parse_config(path.read_text(encoding="utf-8-sig") if path else "", provider)
+    except UnicodeDecodeError:
+        raise ValueError(f"Профиль {path} должен быть в кодировке UTF-8.") from None
+    except ProfileSyntaxError as exc:
+        raise ProfileSyntaxError(f"Не удалось прочитать профиль {path}: {exc.detail}.") from None
 
 
 def parse_config(content: str, provider: str | None = None) -> Settings:
-    data = tomllib.loads(content.removeprefix("\ufeff"))
+    try:
+        data = tomllib.loads(content.removeprefix("\ufeff"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ProfileSyntaxError(f"Не удалось прочитать профиль: {toml_error(exc)}.", toml_error(exc)) from None
     known = {"provider", "batch_chars", "timeout", "fandom", "style", "parallel", "preceding_chars", "following_chars"}
     if unknown := data.keys() - {*known, *STAGES}:
         raise ValueError(f"Неизвестные настройки: {', '.join(sorted(unknown))}")

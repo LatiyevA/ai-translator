@@ -105,9 +105,9 @@ class DesktopFixTests(TestCase):
 
             def answer_after_worker_exits(*args, **kwargs):
                 self._until(lambda: window.process is None)
-                return QMessageBox.StandardButton.Yes
+                return True
 
-            with patch.object(QMessageBox, "question", side_effect=answer_after_worker_exits):
+            with patch("ai_translator.desktop.confirm", side_effect=answer_after_worker_exits):
                 self.assertTrue(window.close())
         self.assertFalse(window.isVisible())
         self.assertFalse(window.close_when_finished)
@@ -120,7 +120,7 @@ class DesktopFixTests(TestCase):
         window = self.window
         with patch("ai_translator.desktop.worker_command", _worker("time.sleep(0.3)")):
             window.start("doctor")
-            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+            with patch("ai_translator.desktop.confirm", return_value=False):
                 self.assertFalse(window.close())
             self.assertFalse(window.close_when_finished)
             self._until(lambda: window.process is None)
@@ -133,7 +133,7 @@ class DesktopFixTests(TestCase):
         window = self.window
         with patch("ai_translator.desktop.worker_command", _worker("time.sleep(30)")):
             window.start("doctor")
-            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            with patch("ai_translator.desktop.confirm", return_value=True):
                 self.assertFalse(window.close())
             self.assertTrue(window.close_when_finished)
             self._until(lambda: window.process is None)
@@ -524,7 +524,7 @@ class DesktopFixTests(TestCase):
         self.assertIn("Строк 4", editor.count.text())
         editor.starts.itemClicked.emit(editor.starts.item(0))
         self.assertEqual(editor.line.value(), 3)
-        with patch("ai_translator.desktop_panels.QInputDialog.getText", return_value=("две\nстроки", True)):
+        with patch("ai_translator.desktop_panels.ask_text", return_value=("две\nстроки", True)):
             editor.add.click()
         self.assertIn("одну строку", editor.error.text())
         self.assertIn("Строк 4", editor.count.text())

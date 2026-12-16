@@ -1060,7 +1060,8 @@ class TranslatorTests(TestCase):
         self.source.write_text("哈利来了。\n", encoding="utf-8")
         args = ("translate", self.source, "--max-calls", "1")
         _, log = self.invoke(*args, expected=3)
-        self.assertIn("Достигнут лимит --max-calls", log)
+        self.assertIn("Достигнут лимит запросов на один запуск", log)
+        self.assertIn("Параметр командной строки: --max-calls.", log)
         self.assertEqual(len(FakeCodex.calls), 1)
         _, log = self.invoke(*args)
         self.assertIn("Ответов из кеша: 1", log)
@@ -2688,11 +2689,13 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
         cache = self.directory / ".Book.txt.ai-translator.sqlite3"
         busy = TransientProviderError("OpenAI API HTTP 503.")
         with patch.object(FakeCodex, "complete", side_effect=busy) as complete, patch("ai_translator.pipeline.cancellable_sleep") as sleep:
-            _, log = self.invoke("translate", self.source, "--no-auto-glossary", "--max-calls", "2", expected=1)
+            _, log = self.invoke("translate", self.source, "--no-auto-glossary", "--max-calls", "2", expected=3)
             # The budget is checked before pausing, so no wait precedes a refused attempt.
             self.assertEqual(complete.call_count, 2)
             self.assertEqual(sleep.call_count, 1)
             self.assertIn("HTTP 503", log)
+            self.assertIn("исчерпан лимит запросов на один запуск", log)
+            self.assertIn("Параметр командной строки: --max-calls.", log)
             complete.reset_mock()
             sleep.reset_mock()
             self.invoke("translate", self.source, "--no-auto-glossary", expected=1)

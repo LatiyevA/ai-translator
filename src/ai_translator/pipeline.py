@@ -19,6 +19,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, NotRequired, TypedDict
 
 from .config import Settings
+from .errors import json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
 from .numerals import looks_numeric, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
@@ -162,7 +163,12 @@ def _json(value: object) -> str:
 def load_glossary(path: Path | None) -> Glossary:
     if path is None:
         return {}
-    return parse_glossary(path.read_text(encoding="utf-8-sig"))
+    try:
+        return parse_glossary(path.read_text(encoding="utf-8-sig"))
+    except UnicodeDecodeError:
+        raise ValueError(f"Глоссарий {path} должен быть в кодировке UTF-8.") from None
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
 
 
 def parse_glossary(content: str) -> Glossary:
@@ -174,7 +180,10 @@ def parse_glossary(content: str) -> Glossary:
             result[key] = value
         return result
 
-    data = json.loads(content, object_pairs_hook=unique_keys)
+    try:
+        data = json.loads(content, object_pairs_hook=unique_keys)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Глоссарий {json_error(exc)}.") from None
     if not isinstance(data, dict):
         raise ValueError("Глоссарий должен быть объектом JSON со строками «китайский → русский».")
     result: Glossary = {}
@@ -241,7 +250,15 @@ class InvalidAnswer(ValueError):
 
 
 class BudgetExceeded(ProviderError):
-    pass
+    """A request limit stopped the run. option names the CLI flag, which the command line adds to the message."""
+
+    def __init__(self, message: str, option: str | None = None):
+        super().__init__(message)
+        self.option = option
+
+
+# Russian names of the stages for messages; the keys stay in events and the cache.
+STAGE_NAMES = {"glossary": "глоссарий", "translate": "перевод", "edit": "редактура", "review": "сверка"}
 
 
 class CacheMiss(Exception):
@@ -432,11 +449,12 @@ class Requests:
             check_cancelled()
             with self.lock:
                 if self.max_calls is not None and self.calls >= self.max_calls:
-                    raise BudgetExceeded("Достигнут лимит --max-calls. Повторите команду для продолжения.")
+                    raise BudgetExceeded("Достигнут лимит запросов на один запуск. Запустите перевод снова, "
+                                         "чтобы продолжить с места остановки.", "--max-calls")
                 if self.total_limit is not None and self.total_calls >= self.total_limit:
                     raise BudgetExceeded(
                         f"Исчерпан общий лимит запросов: {self.total_calls}/{self.total_limit}. "
-                        "При необходимости измените --max-total-calls."
+                        "Чтобы продолжить, увеличьте или снимите общий лимит.", "--max-total-calls"
                     )
                 if self.backend is None:
                     backend = provider_backend(self.settings.provider, self.settings.timeout)
@@ -458,7 +476,13 @@ class Requests:
             except TransientProviderError as exc:
                 with self.lock:
                     budget_left = self._budget_left()
-                if retries >= len(self.retry_delays) or not budget_left:
+                    run_limit = self.max_calls is not None and self.calls >= self.max_calls
+                if not budget_left:
+                    # The limit, not the provider, ends the retries, so the user is told which one to change.
+                    scope = "на один запуск" if run_limit else "общий"
+                    raise BudgetExceeded(f"{exc} Повторить запрос не удалось: исчерпан лимит запросов {scope}.",
+                                         "--max-calls" if run_limit else "--max-total-calls") from exc
+                if retries >= len(self.retry_delays):
                     raise
                 delay = self.retry_delays[retries]
                 if exc.retry_after is not None:
@@ -471,7 +495,7 @@ class Requests:
                 if correction is not None:
                     with self.lock, self.db:
                         self.db.execute("DELETE FROM corrections WHERE key = ?", (key,))
-                    raise ProviderError(f"Этап {stage}: {exc}") from exc
+                    raise ProviderError(f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc}") from exc
                 correction = str(exc)
                 with self.lock:
                     with self.db:
@@ -479,7 +503,8 @@ class Requests:
                     exhausted = self.max_calls is not None and self.calls >= self.max_calls
                 if exhausted:
                     raise BudgetExceeded(
-                        f"Этап {stage}: {exc} Повторите команду, чтобы отправить запрос на исправление."
+                        f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc} Запустите перевод снова, "
+                        "чтобы отправить запрос на исправление.", "--max-calls"
                     ) from exc
             else:
                 with self.lock, self.db:
