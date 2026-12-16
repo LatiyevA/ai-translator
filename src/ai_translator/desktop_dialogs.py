@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from .errors import describe
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
 
@@ -507,7 +508,7 @@ class GlossaryDialog(QDialog):
                 return
             write_outputs([(path, lambda target: target.write_text(content, encoding="utf-8"))], force=force)
         except (ValueError, OSError, csv.Error) as exc:
-            self.message.setText(f"Не удалось сохранить глоссарий. {exc}")
+            self.message.setText(f"Не удалось сохранить глоссарий. {describe(exc)}")
             return
         self.saved_path = path
         self.accept()

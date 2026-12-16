@@ -152,3 +152,15 @@ class PipelineEdgeTests(TestCase):
             environment = _cli_environment()
         self.assertTrue(set(names) <= environment.keys())
         self.assertNotIn("UNRELATED_SECRET", environment)
+
+    def test_disk_errors_are_described_in_russian(self):
+        import errno
+
+        from ai_translator.errors import describe, os_error
+        self.assertEqual(os_error(OSError(errno.ENOSPC, "No space left on device", "book.ru.epub")),
+                         "на диске закончилось место: book.ru.epub")
+        self.assertEqual(os_error(OSError(errno.EROFS, "Read-only file system")), "диск доступен только для чтения")
+        busy = PermissionError(errno.EACCES, "Access is denied", "book.ru.epub")
+        busy.winerror = 32
+        self.assertEqual(os_error(busy), "файл открыт в другой программе: book.ru.epub")
+        self.assertEqual(describe(ValueError("сбой")), "сбой")
