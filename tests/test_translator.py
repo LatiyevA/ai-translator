@@ -1,3 +1,4 @@
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import base64
 import io
 import json

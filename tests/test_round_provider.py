@@ -1,5 +1,6 @@
 """Round 11: provider failures that cannot recover end at once, and the sign-in check is retried and shared."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import json
 import os
 import sqlite3

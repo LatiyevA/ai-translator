@@ -422,7 +422,10 @@ def _run(args: argparse.Namespace) -> None:
                    if foreign_count else "")
         report("cache", f"Ответов в базе кеша: {cached_count}.{foreign}", cached_answers=cached_count,
                untrusted_answers=foreign_count)
-        if first_missing is None:
+        if not groups:
+            report("cache_replay", "Китайский текст для обработки не найден. Запросов к модели не будет.",
+                   reusable_answers=0, complete=True, first_missing_stage=None)
+        elif first_missing is None:
             report("cache_replay", f"Кеш покрывает весь выбранный запуск. Будет использовано ответов: {cached_hits}.",
                    reusable_answers=cached_hits, complete=True, first_missing_stage=None)
         else:
@@ -469,13 +472,18 @@ def _run(args: argparse.Namespace) -> None:
                stage=stage, current=current, total=total)
 
     assert state is not None, "Без кеша работает только проверка границ."
+    update_limit = args.max_total_calls is not None or args.tighten_total_calls is not None
+    if not groups and glossary_output is None and not update_limit:
+        # Nothing would be asked or written, so no cache file is left next to the book.
+        report("requests", "Запросов к модели: 0. Ответов из кеша: 0.", error_stream=True, calls=0, cache_hits=0)
+        report("notice", "Китайский текст для обработки не найден. Выходной файл не создан.", error_stream=True, outputs=[])
+        return
     with ExitStack() as stack:
         db = stack.enter_context(open_state(state))
         proofreading = spool = None
         if proofreading_enabled:
             spool = stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8"))
             proofreading = Proofreading(lambda row: spool.write(json.dumps(row, ensure_ascii=False) + "\n"))
-        update_limit = args.max_total_calls is not None or args.tighten_total_calls is not None
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
         def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:

@@ -1,5 +1,6 @@
 """Regression tests for the window and command flows of the December 16 review round."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
 import json
 import os

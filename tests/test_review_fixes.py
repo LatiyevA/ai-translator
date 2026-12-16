@@ -1,5 +1,6 @@
 """Regressions for the issues fixed after the December 2026 code review."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import contextlib
 import io
 import json

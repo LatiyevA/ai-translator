@@ -1,5 +1,6 @@
 """Regression tests for the chapter catalog fixes approved on December 16: these change saved chapter choices."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory

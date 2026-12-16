@@ -1,5 +1,6 @@
 """Regression tests for the pipeline, CLI and provider fixes of the core review findings."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
 import json
 import os

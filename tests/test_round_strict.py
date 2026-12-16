@@ -1,5 +1,6 @@
 """Round 14: stricter answer checks and cache answers that only count on the computer that saved them."""
 
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import os
 import shutil
 import sqlite3
