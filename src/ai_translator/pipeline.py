@@ -541,12 +541,10 @@ class Requests:
 
             if keep_rejection and self._kept:
                 kept = self.db.execute("SELECT reason, mac FROM kept_drafts WHERE key = ?", (key,)).fetchone()
-                if kept and sealed("kept", key, kept[0], kept[1]):
-                    if not self.retry_kept_drafts:
-                        raise RejectedAnswer(kept[0])
-                    if not self.inspect_cache:
-                        with self.db:
-                            self.db.execute("DELETE FROM kept_drafts WHERE key = ?", (key,))
+                # A retry keeps the stored outcome until a new answer passes or is rejected again,
+                # so an interrupted retry still leaves later runs able to replay the draft.
+                if kept and sealed("kept", key, kept[0], kept[1]) and not self.retry_kept_drafts:
+                    raise RejectedAnswer(kept[0])
             if self.inspect_cache:
                 raise CacheMiss(stage)
             pending = self.db.execute(
@@ -631,6 +629,7 @@ class Requests:
                     body = _json(response)
                     cursor = self.db.execute("INSERT OR IGNORE INTO responses VALUES (?, ?)", (key, body))
                     self._forget_correction(key)
+                    self.db.execute("DELETE FROM kept_drafts WHERE key = ?", (key,))
                     if not cursor.rowcount:
                         # Another writer stored this key first. Its answer is reused only if this computer sealed it.
                         stored = self.db.execute(

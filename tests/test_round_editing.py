@@ -74,9 +74,9 @@ class Book(TestCase):
         self.assertEqual(status, expected, stderr.getvalue() or stdout.getvalue())
         return [json.loads(line) for line in stdout.getvalue().splitlines()]
 
-    def translate(self, *extra):
+    def translate(self, *extra, expected=0):
         return self.invoke("translate", "--json-events", "--edit", "--no-auto-glossary",
-                           "--glossary", self.glossary, *extra, self.source)
+                           "--glossary", self.glossary, *extra, self.source, expected=expected)
 
 
 class EditingFallbackTests(Book):
@@ -106,6 +106,14 @@ class EditingFallbackTests(Book):
         inspection = self.invoke("inspect", "--json-events", "--edit", "--no-auto-glossary", "--glossary",
                                  self.glossary, self.source)
         self.assertTrue(next(e for e in inspection if e["event"] == "cache_replay")["complete"])
+
+    def test_a_retry_that_sends_nothing_keeps_the_stored_outcome(self):
+        Scripted.edit = lambda payload: {"translations": []}
+        self.translate()
+        calls = len(Scripted.calls)
+        self.translate("--force", "--retry-kept-drafts", "--max-calls", "0", expected=3)
+        self.translate("--force", "--max-calls", "0")
+        self.assertEqual(len(Scripted.calls), calls)
 
     def test_retry_kept_drafts_asks_for_the_edit_again(self):
         Scripted.edit = lambda payload: {"translations": []}
