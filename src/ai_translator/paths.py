@@ -22,6 +22,11 @@ def path_too_long(path: Path) -> bool:
     return False
 
 
+def book_suffix(path: Path) -> str:
+    """The extension that names a book's format: .fb2.zip for a zipped FB2, otherwise the last suffix."""
+    return ".fb2.zip" if path.name.lower().endswith(".fb2.zip") else path.suffix.lower()
+
+
 def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ...] | None = None) -> Path:
     selection = ""
     if isinstance(chapter, tuple):

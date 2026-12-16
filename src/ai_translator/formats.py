@@ -537,7 +537,7 @@ class TxtDocument:
             raise ValueError(f"Карта TXT {path} {json_error(exc)}.") from None
         if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
             raise ValueError("Версия карты TXT не поддерживается.")
-        if data.get("source_sha256") != self.digest or data.get("encoding") != self.encoding:
+        if data.get("source_sha256") != self.digest or not _same_text_codec(data.get("encoding"), self.encoding):
             raise ValueError("Карта TXT устарела: изменился исходник или кодировка.")
         anchors = {}
         entries = data.get("anchors")
@@ -589,6 +589,13 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
             f"(не меньше {share:.0%}). Укажите кодировку параметром --encoding, например --encoding=big5hkscs."
         )
     return encoding, content
+
+
+def _same_text_codec(first: object, second: str) -> bool:
+    """Whether two codec names read the same bytes into the same text, as read_txt_document applies them."""
+    # Both UTF-8 spellings drop a byte order mark here, and GB2312 and GBK files are read as GB18030.
+    family = {"utf-8-sig": "utf-8", "gb2312": "gb18030", "gbk": "gb18030"}
+    return isinstance(first, str) and family.get(first, first) == family.get(second, second)
 
 
 def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: bool = True) -> TxtDocument:

@@ -48,3 +48,5 @@ uv sync --extra anthropic
 uv run ai-translator doctor --provider anthropic-api
 uv run ai-translator sample "книга.epub" --provider anthropic-api --edit --max-calls 4
 ```
+
+Если флаг `--provider` называет другого провайдера, чем `provider` в профиле, модели и reasoning из профиля не применяются: они заданы для другого провайдера, поэтому используются значения по умолчанию выбранного провайдера. Остальные настройки профиля сохраняются.
