@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 from uuid import uuid4
 
+from .errors import describe
 from .paths import PUBLICATION_DIRECTORY, path_too_long, private_artifact
 
 _JOURNAL_NAME = re.compile(r"\.ai-translator-transaction-([0-9a-f]{32})\.json")
@@ -491,7 +492,7 @@ def check_publication(paths: list[Path], force: bool | set[Path]) -> None:
         try:
             _publish_new(source, probe)
         except OSError as exc:
-            raise ValueError(f"Папка не поддерживает безопасное создание выходных файлов: {directory}. {exc}. "
+            raise ValueError(f"Папка не поддерживает безопасное создание выходных файлов: {directory}. {describe(exc)}. "
                              "Чтобы записать файл без этой проверки, повторите команду с --force.") from exc
         else:
             probe.unlink(missing_ok=True)

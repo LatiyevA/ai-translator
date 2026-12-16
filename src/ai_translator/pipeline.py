@@ -19,7 +19,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, NotRequired, TypedDict
 
 from .config import Settings
-from .errors import json_error
+from .errors import describe, json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
 from .numerals import looks_numeric, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
@@ -1295,7 +1295,7 @@ def _copy_legacy_state(legacy: Path, path: Path) -> None:
             if not path.exists():
                 temporary.replace(path)
         except (OSError, sqlite3.Error) as exc:
-            raise ValueError(f"Не удалось перенести прежний кеш. {legacy}. {exc}") from exc
+            raise ValueError(f"Не удалось перенести прежний кеш. {legacy}. {describe(exc)}") from exc
         finally:
             temporary.unlink(missing_ok=True)
 

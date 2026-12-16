@@ -28,7 +28,7 @@ from .pipeline import (
     STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .errors import archive_error, decode_error, json_error, os_error, xml_error
+from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .provider import AuthenticationError, ProviderError
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
@@ -90,8 +90,10 @@ def _positive(value: str) -> int:
 def _read_chapter_file(path: Path) -> tuple[list[int], str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        raise ValueError(f"Не удалось прочитать JSON выбора глав: {path}. {exc}") from exc
+    except UnicodeDecodeError:
+        raise ValueError(f"Файл выбора глав {path} должен быть в кодировке UTF-8.") from None
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Не удалось прочитать JSON выбора глав: файл {path} {json_error(exc)}.") from exc
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
         raise ValueError("Версия файла выбора глав не поддерживается. Ожидается version: 1.")
     numbers, revision = data.get("chapters"), data.get("revision")
@@ -660,7 +662,10 @@ def main(argv: list[str] | None = None) -> int:
     except (zipfile.BadZipFile, zlib.error) as exc:
         failure("error", f"Ошибка: {archive_error(exc)}")
         return 1
-    except (ValueError, LookupError, EOFError, sqlite3.Error) as exc:
+    except sqlite3.Error as exc:
+        failure("error", f"Ошибка: {sqlite_error(exc)}")
+        return 1
+    except (ValueError, LookupError, EOFError) as exc:
         failure("error", f"Ошибка: {exc}")
         return 1
     except Exception as exc:

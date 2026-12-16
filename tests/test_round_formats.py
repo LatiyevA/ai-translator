@@ -196,3 +196,28 @@ class UndeclaredEncodingTests(TestCase):
         gb = page.format("她轻轻地推开门").encode("gbk")
         self.assertIn("推开门".encode(), _undeclared_gb(gb))
         self.assertEqual(_undeclared_gb(damaged), damaged)
+
+
+class EnglishLeftoverTests(TestCase):
+    def test_sqlite_errors_are_described_in_russian(self):
+        import sqlite3
+
+        from ai_translator.errors import describe
+        self.assertEqual(describe(sqlite3.OperationalError("database is locked")),
+                         "кеш занят другим запуском переводчика; дождитесь его окончания")
+        self.assertEqual(describe(sqlite3.DatabaseError("database disk image is malformed")), "файл кеша повреждён")
+        self.assertIn("ошибка базы кеша", describe(sqlite3.OperationalError("no such table: x")))
+
+    def test_a_broken_chapter_file_is_described_in_russian(self):
+        import tempfile
+        from pathlib import Path
+
+        from ai_translator.cli import _read_chapter_file
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "chapters.json")
+            path.write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"не является корректным JSON \(строка 1"):
+                _read_chapter_file(path)
+            path.write_bytes(b"\xff\xfe{}")
+            with self.assertRaisesRegex(ValueError, "должен быть в кодировке UTF-8"):
+                _read_chapter_file(path)
