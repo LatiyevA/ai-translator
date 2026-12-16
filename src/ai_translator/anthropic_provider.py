@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from threading import Event, Thread
 from time import monotonic
 from typing import Any
@@ -42,6 +43,38 @@ def _retry_after(headers: Any) -> float | None:
     return value if 0 <= value < float("inf") else None
 
 
+def _credentials() -> dict[str, str]:
+    """A key from the environment, trimmed; a stray newline or space inside it would otherwise fail as a network error."""
+    found = {}
+    for variable, option in (("ANTHROPIC_API_KEY", "api_key"), ("ANTHROPIC_AUTH_TOKEN", "auth_token")):
+        value = os.environ.get(variable)
+        if value is None or not value.strip():
+            continue
+        value = value.strip()
+        if not all("!" <= char <= "~" for char in value):
+            raise AuthenticationError(f"{variable} содержит недопустимые символы.")
+        found[option] = value
+    return found
+
+
+# Error types an open stream can report in an event, with HTTP 200 already sent.
+_STREAM_ERRORS = {
+    "overloaded_error": "сервер перегружен",
+    "api_error": "внутренняя ошибка сервера",
+    "rate_limit_error": "превышен лимит запросов",
+    "timeout_error": "сервер не успел ответить",
+}
+
+
+def _stream_error(exc: Exception) -> str | None:
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    kind = error.get("type") if isinstance(error, dict) else None
+    if not isinstance(kind, str):
+        return None
+    return _STREAM_ERRORS.get(kind, kind[:60])
+
+
 def _detail(exc: Exception) -> str:
     return redact_proxy_credentials(str(getattr(exc, "message", "") or exc))[:300]
 
@@ -64,6 +97,8 @@ def _usage(usage: Any) -> dict[str, int]:
 
 # How long to wait for the reading thread after the stream was closed before leaving it behind.
 CLOSE_GRACE = 1.0
+# Checking the sign-in should not hold up a run for the whole request timeout.
+CHECK_TIMEOUT = 20
 
 
 class _Watchdog:
@@ -129,7 +164,7 @@ class AnthropicAPI:
         # The pipeline owns retries so every attempt is counted against the request budget, and a timed-out
         # request that may already be billed is never resent automatically.
         try:
-            self.client = self.sdk.Anthropic(timeout=float(timeout), max_retries=0)
+            self.client = self.sdk.Anthropic(timeout=float(timeout), max_retries=0, **_credentials())
         except (TypeError, self.sdk.AnthropicError) as exc:
             # Missing or broken credentials of an ant auth profile or workload identity fail here.
             raise self._failure(exc, opened=False) from exc
@@ -155,6 +190,9 @@ class AnthropicAPI:
             status = getattr(exc, "status_code", 429)
             return ProviderError(f"Claude API: достигнут лимит расходов (HTTP {status}). Повысьте лимит "
                                  "в консоли Claude или дождитесь его сброса, затем запустите перевод снова.")
+        if opened and getattr(exc, "status_code", None) == 200 and (kind := _stream_error(exc)) is not None:
+            # The answer broke off after the stream opened, so the request may be billed and is not resent.
+            return ProviderError(f"Claude API прервал ответ: {kind}. Запустите перевод снова позже.")
         if isinstance(exc, (sdk.RateLimitError, sdk.InternalServerError)):
             message = f"Claude API HTTP {exc.status_code}. {_detail(exc)}".rstrip()
             # Only a rejection before the stream opened means the request was not processed. A gateway timeout
@@ -173,11 +211,38 @@ class AnthropicAPI:
         return ProviderError(f"Claude API вернул ошибку: {type(exc).__name__}.")
 
     def check(self) -> None:
-        # Listing models confirms the credential without sending book text or spending tokens.
-        try:
-            self.client.models.list(limit=1)
-        except (TypeError, self.sdk.AnthropicError) as exc:
+        # Listing models confirms the credential without sending book text or spending tokens. It runs in its
+        # own thread so a stop request or a silent network ends the wait, as during a translation.
+        check_cancelled()
+        limit = float(min(self.timeout, CHECK_TIMEOUT))
+        outcome: dict[str, BaseException] = {}
+        finished = Event()
+
+        def list_models() -> None:
+            try:
+                self.client.with_options(timeout=limit).models.list(limit=1)
+            except BaseException as exc:  # noqa: BLE001 - handed to the calling thread
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+        Thread(target=list_models, daemon=True).start()
+        end = monotonic() + limit + CLOSE_GRACE
+        while not finished.wait(0.05):
+            if CANCELLED.is_set():
+                raise ProviderCancelled
+            if monotonic() >= end:
+                raise ProviderError(f"Claude API не ответил за {int(limit)} с.")
+        exc = outcome.get("error")
+        if exc is None:
+            return
+        if CANCELLED.is_set():
+            raise ProviderCancelled from exc
+        if isinstance(exc, self.sdk.APITimeoutError):
+            raise ProviderError(f"Claude API не ответил за {int(limit)} с.") from exc
+        if isinstance(exc, (TypeError, self.sdk.AnthropicError)):
             raise self._failure(exc, opened=False) from exc
+        raise exc
 
     def _rejected_feature(self, exc: Exception, sent: set[str]) -> str | None:
         """The optional feature a 400 response names, if the request sent it."""
