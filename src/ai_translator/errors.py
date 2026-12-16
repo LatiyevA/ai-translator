@@ -4,6 +4,8 @@ import codecs
 import json
 import re
 import tomllib
+import zipfile
+import zlib
 
 _TOML_POSITION = re.compile(r"\(at line (\d+), column (\d+)\)")
 # The most common libxml2 messages; anything else is reported as a markup error with its position.
@@ -75,3 +77,19 @@ def text_codec(encoding: str) -> str:
 def decode_error(exc: UnicodeDecodeError, encoding: str) -> str:
     return (f"Файл не читается в кодировке {encoding}: недопустимые байты на позиции {exc.start}. "
             "Укажите другую кодировку или уберите параметр, чтобы определить её автоматически.")
+
+
+_BAD_CRC = re.compile(r"Bad CRC-32 for file '(.+)'")
+_CYRILLIC = re.compile("[А-Яа-яЁё]")
+
+
+def archive_error(exc: zipfile.BadZipFile | zlib.error) -> str:
+    """A damaged ZIP (EPUB, FB2.ZIP) described in Russian; messages of this program pass through unchanged."""
+    message = str(exc)
+    if _CYRILLIC.search(message):
+        return message
+    if match := _BAD_CRC.search(message):
+        return f"архив повреждён: контрольная сумма файла {match[1]} не совпадает."
+    if isinstance(exc, zlib.error):
+        return "архив повреждён: не удалось распаковать сжатые данные."
+    return "архив повреждён или не является ZIP-файлом."

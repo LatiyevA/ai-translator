@@ -28,7 +28,7 @@ from .pipeline import (
     STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, chapter_breaks, default_state_path, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .errors import decode_error, json_error, xml_error
+from .errors import archive_error, decode_error, json_error, xml_error
 from .provider import AuthenticationError, ProviderError
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
@@ -646,7 +646,10 @@ def main(argv: list[str] | None = None) -> int:
     except json.JSONDecodeError as exc:
         failure("error", f"Ошибка: файл {json_error(exc)}.")
         return 1
-    except (ValueError, LookupError, EOFError, sqlite3.Error, zipfile.BadZipFile, zlib.error) as exc:
+    except (zipfile.BadZipFile, zlib.error) as exc:
+        failure("error", f"Ошибка: {archive_error(exc)}")
+        return 1
+    except (ValueError, LookupError, EOFError, sqlite3.Error) as exc:
         failure("error", f"Ошибка: {exc}")
         return 1
     except Exception as exc:

@@ -66,9 +66,12 @@ XHTML_OPAQUE = frozenset("""
     audio canvas iframe math rt rp script style svg video
 """.split())
 XHTML_VOID = frozenset("area br col embed hr img input source track wbr".split())
+# Elements HTML parsers treat as void; only output uses this, so text extraction stays unchanged.
+XHTML_EMPTY_OUTPUT = XHTML_VOID | frozenset("base link meta param".split())
 XHTML_HEADINGS = tuple(f"h{level}" for level in range(1, 7))
 XML_EMPTY = frozenset(("image", "empty-line"))
 MAX_EPUB_EXPANDED = 512 * 1024 * 1024
+SUPPORTED_COMPRESSION = frozenset((zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA))
 MAX_EPUB_ENTRIES = 20_000
 MAX_EPUB_DIRECTORY = 16 * 1024 * 1024
 MAX_EPUB_MARKUP = 32 * 1024 * 1024
@@ -180,6 +183,7 @@ class _XHTMLResolver(etree.Resolver):
 
 XML_DECLARED_ENCODING = re.compile(rb"\A\s*<\?xml[^>]*?\bencoding\s*=\s*[\"']([A-Za-z0-9._:-]+)[\"']")
 XML_DECLARATION_ENCODING = re.compile(r"(\A\s*<\?xml[^>]*?\bencoding\s*=\s*[\"'])[A-Za-z0-9._:-]+")
+HTML_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?([A-Za-z0-9._:-]+)", re.IGNORECASE)
 XHTML_NAMED_ENTITY = re.compile(r"&([A-Za-z][A-Za-z0-9]*);")
 # Chinese files often declare a legacy charset but use characters of its superset; libxml2 then rejects the file.
 LEGACY_XML_ENCODINGS = {
@@ -190,14 +194,29 @@ LEGACY_XML_ENCODINGS = {
 }
 
 
+def _is_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _decode_declared(data: bytes) -> bytes:
     """Re-encode a GB or Big5 document as UTF-8, decoding it with the superset of its declared charset."""
     if data.startswith((codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return data
     match = XML_DECLARED_ENCODING.match(data)
     if match is None:
-        return data
-    candidates = LEGACY_XML_ENCODINGS.get(match[1].decode("ascii").lower().replace("_", "-"))
+        # Without an XML declaration the file must be UTF-8, yet HTML tools often save GB pages that declare
+        # their charset only in <meta>.
+        meta = HTML_META_CHARSET.search(data[:4096])
+        if meta is None or _is_utf8(data):
+            return data
+        declared = meta[1]
+    else:
+        declared = match[1]
+    candidates = LEGACY_XML_ENCODINGS.get(declared.decode("ascii").lower().replace("_", "-"))
     if candidates is None:
         return data
     decoded = []
@@ -240,8 +259,9 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
         try:
             tree = parse(data)
         except etree.XMLSyntaxError as exc:
-            # <!DOCTYPE html> declares no entities, yet EPUB tools often write &nbsp; and the like.
-            if not xhtml or "not defined" not in str(exc):
+            # <!DOCTYPE html> declares no entities, yet EPUB tools often write &nbsp; and the like,
+            # also in the NCX and the package document.
+            if not (xhtml or name is not None) or "not defined" not in str(exc):
                 raise
             try:
                 converted = _xhtml_numeric_entities(data)
@@ -269,7 +289,7 @@ def _serialize(tree: etree._ElementTree, *, xhtml: bool = False) -> bytes:
     if xhtml:
         # Readers that parse chapters as HTML take <a/> or <script/> for an unclosed start tag.
         for node in tree.iter(XHTML + "*"):
-            if node.text is None and not len(node) and etree.QName(node).localname not in XHTML_VOID:
+            if node.text is None and not len(node) and etree.QName(node).localname not in XHTML_EMPTY_OUTPUT:
                 node.text = ""
     return etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
 
@@ -294,10 +314,13 @@ def _chinese_language(value: str) -> bool:
     return value.strip().lower().replace("_", "-").split("-")[0] in CHINESE_LANGUAGES
 
 
-def _language(node: etree._Element) -> None:
+def _language(node: etree._Element) -> bool:
+    changed = False
     for key in (XML_LANG, "lang"):
         if _chinese_language(node.get(key, "")):
             node.set(key, "ru")
+            changed = True
+    return changed
 
 
 def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
@@ -761,7 +784,9 @@ def _fb2(path: Path, *, with_chapters: bool) -> Book:
 def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
     """Read a zipped FB2, the usual form on Russian libraries; the result is zipped the same way."""
     with path.open("rb") as stream, _checked_zip(stream) as archive:
-        books = [info for info in archive.infolist() if info.filename.lower().endswith(".fb2") and not info.is_dir()]
+        books = [info for info in archive.infolist() if info.filename.lower().endswith(".fb2") and not info.is_dir()
+                 # macOS adds resource forks such as __MACOSX/._book.fb2 to the archives it makes.
+                 and not info.filename.startswith("__MACOSX/") and not posixpath.basename(info.filename).startswith("._")]
         if len(books) != 1:
             raise ValueError("В архиве FB2.ZIP должен быть ровно один файл FB2.")
         info = books[0]
@@ -921,6 +946,11 @@ def _checked_zip(stream) -> zipfile.ZipFile:
     _check_epub_directory(stream)
     archive = zipfile.ZipFile(stream)
     try:
+        for info in archive.infolist():
+            if info.compress_type not in SUPPORTED_COMPRESSION:
+                # Checked on opening, so the book is refused before translation rather than when it is written.
+                raise ValueError(f"Файл {info.filename} в архиве сжат неподдерживаемым методом "
+                                 f"(код {info.compress_type}). Пересохраните книгу с обычным сжатием Deflate.")
         _recover_utf8_names(archive)
     except BaseException:
         archive.close()
@@ -1262,7 +1292,10 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         if "META-INF/container.xml" not in archive.NameToInfo:
             raise ValueError("В EPUB нет файла META-INF/container.xml: это не EPUB или архив повреждён.")
         container = parse_markup("META-INF/container.xml")
-        rootfile = container.find(".//{*}rootfile")
+        rootfiles = container.findall(".//{*}rootfile")
+        # A container may also list other renditions, such as a PDF; the EPUB package is the one to read.
+        rootfile = next((node for node in rootfiles if node.get("media-type") == "application/oebps-package+xml"),
+                        rootfiles[0] if rootfiles else None)
         if rootfile is None or not rootfile.get("full-path"):
             raise ValueError("В EPUB отсутствует путь к файлу пакета.")
         package_name = unicodedata.normalize("NFC", rootfile.get("full-path"))
@@ -1401,15 +1434,18 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                                                     listed_headings=listed_headings, chapter_levels=chapter_levels)
                 positions = dict.fromkeys([body, *headings], -1)
             index = len(sections)
+            # A page without Chinese text, such as a cover, still gets the Russian language of the book.
             if media_type == "application/x-dtbncx+xml":
-                _language(root)
+                if _language(root):
+                    rewritten.add(name)
                 sections.append(_xml_units(root.findall(".//{*}text")))
             elif media_type == "image/svg+xml":
                 if _name(root) != "svg":
                     raise ValueError(f"Раздел EPUB с типом SVG не содержит SVG: {name}")
                 sections.append(_svg_units(root, positions))
             else:
-                _language(root)
+                if _language(root):
+                    rewritten.add(name)
                 navigation = [node for node in root.iter("{*}nav") if _epub_navigation(node)
                               and not any(_epub_navigation(parent) for parent in node.iterancestors())]
                 sections.append(_xml_units([*root.findall("./{*}head/{*}title"), *root.findall("./{*}body")],
