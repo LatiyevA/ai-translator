@@ -1497,7 +1497,7 @@ class Window(QMainWindow):
         if action != "doctor":
             # A bare name means a file beside the book, as the placeholders suggest, not in the app's own folder.
             base = source.absolute().parent
-            for field in (self.output, self.cache, self.glossary, self.save_glossary):
+            for field in (self.output, self.cache, self.glossary, self.save_glossary, self.txt_map):
                 typed = field.text().strip()
                 if not typed:
                     continue
@@ -2041,14 +2041,15 @@ class Window(QMainWindow):
             self.job_config = None
         self.options.setEnabled(True)
         self.stop.setDisabled(True)
-        if self.job_action in {"translate", "sample"}:
-            # A retry is asked for one run at a time; the next run reuses whatever this one stored.
+        success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
+        if success and self.job_action in {"translate", "sample"}:
+            # A retry is asked for one run at a time; the next run reuses whatever this one stored. After a
+            # failed or stopped run the drafts were not retried yet, so the choice stays.
             self.retry_kept_drafts.setChecked(False)
         self._update_form()
         self.progress.setRange(0, 1)
         self.progress.setTextVisible(False)
         self.job_started = None
-        success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
         self.progress.setValue(int(success and self.job_matches_source))
         if not self.job_matches_source:
             if self.status.text() == PREVIOUS_BOOK_RUNNING:

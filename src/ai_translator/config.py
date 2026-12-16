@@ -62,6 +62,22 @@ def load_config(path: Path | None, provider: str | None) -> Settings:
         raise ProfileSyntaxError(f"Не удалось прочитать профиль {path}: {exc.detail}.") from None
 
 
+def _stage_model(stage: str, table: dict, default_model: str) -> Model:
+    name = table.get("model", default_model)
+    default_effort = "medium" if stage in ("edit", "review") else "low"
+    reasoning = table.get("reasoning", default_effort)
+    if not isinstance(name, str) or not name.strip():
+        raise ModelSettingError(stage, "model", "должен быть непустой строкой.")
+    if not isinstance(reasoning, str):
+        raise ModelSettingError(stage, "reasoning", "должен быть строкой.")
+    name, reasoning = name.strip(), reasoning.strip()
+    if name.startswith("-") or any(char.isspace() or not char.isprintable() for char in name):
+        raise ModelSettingError(stage, "model", "должен быть идентификатором без пробелов и начального дефиса.")
+    if reasoning and not re.fullmatch(r"[a-z][a-z0-9_-]*", reasoning):
+        raise ModelSettingError(stage, "reasoning", "должен быть одним значением, например low, или пустой строкой.")
+    return Model(name, reasoning)
+
+
 def parse_config(content: str, provider: str | None = None) -> Settings:
     try:
         data = tomllib.loads(content.removeprefix("\ufeff"))
@@ -72,28 +88,23 @@ def parse_config(content: str, provider: str | None = None) -> Settings:
         raise ValueError(f"Неизвестные настройки: {', '.join(sorted(unknown))}")
 
     # A profile's models are names of its own provider: another provider from the command line uses its defaults.
-    foreign = provider is not None and "provider" in data and data["provider"] != provider
-    provider = provider or data.get("provider", "codex")
-    if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
-        raise ValueError(f"Допустимые провайдеры: {', '.join(DEFAULT_MODELS)}.")
+    # The profile is still checked in full, so a typo in it is not hidden by the override.
+    stored = data.get("provider", "codex")
+    for name in (stored, provider or stored):
+        if not isinstance(name, str) or name not in DEFAULT_MODELS:
+            raise ValueError(f"Допустимые провайдеры: {', '.join(DEFAULT_MODELS)}.")
+    foreign = provider is not None and "provider" in data and stored != provider
+    provider = provider or stored
+    # A profile without a provider line takes its models for whichever provider runs it.
+    own = stored if "provider" in data else provider
     models = {}
-    for stage, default_model in zip(STAGES, DEFAULT_MODELS[provider]):
-        table = {} if foreign else data.get(stage, {})
+    for stage, own_default, default_model in zip(STAGES, DEFAULT_MODELS[own], DEFAULT_MODELS[provider]):
+        table = data.get(stage, {})
         if not isinstance(table, dict) or table.keys() - {"model", "reasoning"}:
             raise ValueError(f"[{stage}] принимает только model и reasoning.")
-        name = table.get("model", default_model)
-        default_effort = "medium" if stage in ("edit", "review") else "low"
-        reasoning = table.get("reasoning", default_effort)
-        if not isinstance(name, str) or not name.strip():
-            raise ModelSettingError(stage, "model", "должен быть непустой строкой.")
-        if not isinstance(reasoning, str):
-            raise ModelSettingError(stage, "reasoning", "должен быть строкой.")
-        name, reasoning = name.strip(), reasoning.strip()
-        if name.startswith("-") or any(char.isspace() or not char.isprintable() for char in name):
-            raise ModelSettingError(stage, "model", "должен быть идентификатором без пробелов и начального дефиса.")
-        if reasoning and not re.fullmatch(r"[a-z][a-z0-9_-]*", reasoning):
-            raise ModelSettingError(stage, "reasoning", "должен быть одним значением, например low, или пустой строкой.")
-        models[stage] = Model(name, reasoning)
+        models[stage] = _stage_model(stage, table, own_default)
+        if foreign:
+            models[stage] = _stage_model(stage, {}, default_model)
 
     batch_chars = data.get("batch_chars", 2400)
     timeout = data.get("timeout", 300)
