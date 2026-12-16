@@ -34,6 +34,19 @@ class ParallelCancelTests(TestCase):
         self.assertLess(time.monotonic() - started, 3)
         self.assertTrue(all(future.cancelled() for future in queued))
 
+    def test_waiting_returns_when_every_lane_was_cancelled_before_starting(self):
+        blocker = ThreadPoolExecutor(max_workers=1)
+        gate = Event()
+        blocker.submit(gate.wait, 5)
+        pool = ThreadPoolExecutor(max_workers=1)
+        pool.submit(gate.wait, 5)
+        queued = [pool.submit(time.sleep, 0) for _ in range(2)]
+        pool.shutdown(wait=False, cancel_futures=True)
+        gate.set()
+        _wait_for_lanes(pool, queued)
+        blocker.shutdown()
+        self.assertTrue(all(future.cancelled() for future in queued))
+
 
 class ValidationTests(TestCase):
     def test_latin_text_from_the_original_may_stay(self):
@@ -42,6 +55,10 @@ class ValidationTests(TestCase):
         result = _translations(answer("Он написал на бумаге: Never give up on your dreams.",
                                       "На экране светилось: Connection lost, please try again later."), group)
         self.assertEqual(len(result), 2)
+
+    def test_the_kept_quote_alone_is_not_a_translation(self):
+        with self.assertRaisesRegex(InvalidAnswer, "ожидается связный русский текст"):
+            _translations(answer("Never give up on your dreams."), [piece("他在纸上写下：Never give up on your dreams.")])
 
     def test_an_answer_in_english_is_still_rejected(self):
         with self.assertRaisesRegex(InvalidAnswer, "ожидается связный русский текст"):

@@ -823,7 +823,9 @@ def _translations(
         added_latin = len(latin_letters) - len(LATIN.findall(src))
         if (len(han_source) >= 12 and len(russian_letters) < 4
                 or len(han_source) >= 5 and added_latin >= 12
-                and len(russian_letters) < added_latin):
+                and len(russian_letters) < added_latin
+                # Kept Latin text alone does not translate the Chinese around it.
+                or len(han_source) >= 5 and latin_letters and not russian_letters):
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
         if (len(han_source) >= 16 and len(set(han_source)) >= 10
                 and sum(char.isalpha() for char in raw) < len(han_source) * 0.65):
@@ -1226,7 +1228,8 @@ def _wait_for_lanes(pool: ThreadPoolExecutor, futures: list[Future]) -> None:
     # A future cancelled in the queue never counts as done for wait(), so only started lanes are awaited.
     while True:
         try:
-            futures_wait([future for future in futures if not future.cancelled()])
+            if started := [future for future in futures if not future.cancelled()]:
+                futures_wait(started)
             break
         except KeyboardInterrupt:
             CANCELLED.set()
