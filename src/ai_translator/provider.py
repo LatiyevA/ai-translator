@@ -371,6 +371,8 @@ def _cli_environment(config_var: str = "") -> dict[str, str]:
         # A company proxy with its own root certificate: Node-based CLIs read these, others read the bundle paths.
         "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
         "SYSTEMROOT", "WINDIR", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TMP", "TEMP",
+        # npm installs codex and claude as .cmd shims, which need cmd.exe and the executable extensions to start node.
+        "PATHEXT", "COMSPEC", "SYSTEMDRIVE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
     }
     return {key: value for key, value in os.environ.items() if key.upper() in runtime_vars}
 
@@ -877,6 +879,12 @@ class OpenAIAPI:
         self.usage.add(result.get("usage") or {})
         status = result.get("status")
         if status == "incomplete":
+            details = result.get("incomplete_details")
+            reason = details.get("reason") if isinstance(details, dict) else None
+            if reason == "max_output_tokens":
+                raise ProviderError("Ответ OpenAI API обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
+            if reason == "content_filter":
+                raise ProviderRefusal("OpenAI API прервал ответ фильтром содержимого.")
             raise ProviderError("OpenAI API вернул неполный ответ.")
         if status != "completed":
             raise ProviderError("OpenAI API не завершил ответ.")
