@@ -472,6 +472,9 @@ class Requests:
                     task += CORRECTION_NOTE
                     request = _json({**payload, "rejected": correction})
                 response = self.backend.complete(model, task, request, schema)
+                if _has_lone_surrogate(response):
+                    # SQLite cannot store it and lxml cannot write it, so the answer is sent back for a correction.
+                    raise InvalidStructuredOutput("Ответ содержит повреждённый символ: одиночную половину пары UTF-16.")
                 value = validate(response)
             except TransientProviderError as exc:
                 with self.lock:
@@ -520,6 +523,16 @@ class Requests:
                         return value
                     stored = self.db.execute("SELECT body FROM responses WHERE key = ?", (key,)).fetchone()
                 return validate(json.loads(stored[0]))
+
+
+def _has_lone_surrogate(value: object) -> bool:
+    if isinstance(value, str):
+        return any("\ud800" <= character <= "\udfff" for character in value)
+    if isinstance(value, dict):
+        return any(_has_lone_surrogate(key) or _has_lone_surrogate(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(map(_has_lone_surrogate, value))
+    return False
 
 
 LabelBounds = tuple[str | None, str | None]

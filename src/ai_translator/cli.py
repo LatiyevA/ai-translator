@@ -89,7 +89,7 @@ def _positive(value: str) -> int:
 
 def _read_chapter_file(path: Path) -> tuple[list[int], str]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except UnicodeDecodeError:
         raise ValueError(f"Файл выбора глав {path} должен быть в кодировке UTF-8.") from None
     except json.JSONDecodeError as exc:

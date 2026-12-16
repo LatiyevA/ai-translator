@@ -2308,10 +2308,10 @@ recover_outputs([book, glossary])
             sync_directory(path)
             events.append(("directory", path))
 
-        def observe_commit(path, content):
+        def observe_commit(path, content, owner):
             if path.name.startswith(".ai-translator-transaction-") and json.loads(content)["committed"]:
                 events.append(("commit", None))
-            atomic_text(path, content)
+            atomic_text(path, content, owner)
 
         def observe_replace(path, target):
             result = replace(path, target)
