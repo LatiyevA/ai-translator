@@ -283,6 +283,11 @@ class Window(QMainWindow):
                                       "Без кеша обычно нужен запрос на пакет. При ошибке возможен повтор.")
         self.repair_review.toggled.connect(self._update_form)
         form.addRow(self.repair_review)
+        # Not saved between sessions: a retry spends requests, so it is asked for one run at a time.
+        self.retry_kept_drafts = QCheckBox("Снова редактировать пакеты, где оставлен черновик")
+        self.retry_kept_drafts.setToolTip("Если редактура или сверка пакета дважды не прошла проверку, перевод хранит "
+                                          "черновик и больше не запрашивает её. Отметьте, чтобы запросить заново.")
+        form.addRow(self.retry_kept_drafts)
         self.proofreading = QCheckBox("Показать адресную сводку вычитки")
         form.addRow(self.proofreading)
         self.chapter = QComboBox()
@@ -515,6 +520,7 @@ class Window(QMainWindow):
             self.context_before.valueChanged, self.context_after.valueChanged,
             self.glossary.textChanged,
             self.auto_glossary.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
+            self.retry_kept_drafts.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
             *(editor.currentTextChanged for models in self.models for editor in models),
         ):
@@ -1388,6 +1394,7 @@ class Window(QMainWindow):
         self.edit.setEnabled(operation != "glossary")
         self.review_edits.setEnabled(operation != "glossary" and self.edit.isChecked())
         self.repair_review.setEnabled(self.review_edits.isEnabled() and self.review_edits.isChecked())
+        self.retry_kept_drafts.setEnabled(operation != "glossary" and self.edit.isChecked())
         package = "каждый пакет" if self.repair_review.isEnabled() and self.repair_review.isChecked() else "пакет с изменениями"
         self.review_edits.setToolTip(f"Без кеша обычно нужен один запрос на {package}. При ошибке возможен повтор.")
         self.auto_glossary.setEnabled(operation != "glossary")
@@ -1445,6 +1452,8 @@ class Window(QMainWindow):
                 args.append("--edit")
                 if self.review_edits.isChecked():
                     args.append("--repair-review" if self.repair_review.isChecked() else "--review-edits")
+                if self.retry_kept_drafts.isChecked():
+                    args.append("--retry-kept-drafts")
         if command != "inspect":
             args.append(f"--output={output}")
             if action == "translate" and self.proofreading.isChecked():
@@ -1901,7 +1910,12 @@ class Window(QMainWindow):
             if "notice" in events and success:
                 self.status.setText("Китайский текст не найден.")
             rows.append(self.status.text())
-            rows.extend(events[kind]["message"] for kind in ("kept_drafts", "requests", "usage") if kind in events)
+            if "kept_drafts" in events:
+                # The command line names its option; the window names its own checkbox instead.
+                rows.append(f"Редактура или сверка дважды не прошла проверку в пакетах: "
+                            f"{events['kept_drafts'].get('batches')}. Для них сохранён черновой перевод. "
+                            f"Чтобы запросить их снова, отметьте «{self.retry_kept_drafts.text()}».")
+            rows.extend(events[kind]["message"] for kind in ("requests", "usage") if kind in events)
             if "request_budget" in events:
                 budget = events["request_budget"]
                 ceiling = budget["ceiling"]
