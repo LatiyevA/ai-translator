@@ -512,6 +512,11 @@ def _run(args: argparse.Namespace) -> None:
                            f"({usage.cached_input} из кеша провайдера), {usage.output} на выходе.",
                            error_stream=True, input_tokens=usage.input, output_tokens=usage.output,
                            cached_input_tokens=usage.cached_input)
+        if requests.kept_drafts:
+            stage_note = "Адреса этих пакетов есть в сводке вычитки." if proofreading is not None else (
+                "Укажите --proofreading, чтобы получить их адреса.")
+            report("kept_drafts", f"Редактура или сверка дважды не прошла проверку в пакетах: {requests.kept_drafts}. "
+                   f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
         if not groups:
             # Nothing was translated, so no copy of the original is published under a translated name.
             # A requested glossary is a separate JSON file and is still written.

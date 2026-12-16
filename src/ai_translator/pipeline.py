@@ -385,6 +385,8 @@ class Requests:
         self.backend: Any = None
         self.calls = 0
         self.hits = 0
+        # Batches whose editing or review was rejected twice, so the draft translation was kept.
+        self.kept_drafts = 0
         self.max_calls = max_calls
         self.inspect_cache = inspect_cache
         self.report_rejections = report_rejections
@@ -1128,6 +1130,8 @@ class _GroupResult:
     rejections: list[tuple[str, str]]
     # (block id, stage, reason) for accepted text the validator could not fully check.
     notes: list[tuple[int, str, str]] = dataclasses.field(default_factory=list)
+    # (stage, reason) when editing or review was rejected twice and the draft was kept instead.
+    kept_draft: tuple[str, str] | None = None
 
 
 def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
@@ -1243,17 +1247,24 @@ def _translate_group(
     edited_text = None
     choices = {}
     checked = set()
+    kept_draft = None
     if edit:
         report("Редактура")
         draft = [{"id": key, "text": text} for key, text in enumerate(draft_text, 1)]
         preceding_edit = edit_tails.get(section, "")
-        edited_text = requests.run("edit", EDIT_PROMPT + instructions, {
-            **context, "draft": draft, "preceding": preceding_edit,
-        }, TRANSLATION_SCHEMA, validate)
-        keep_notes("edit")
-        note_rejection("edit")
-        result = edited_text
-        if review_edits or repair_review:
+        # A batch whose editing fails twice keeps its checked draft, so the rest of the book is still finished.
+        saved = (dict(unchecked), list(rejections))
+        try:
+            edited_text = requests.run("edit", EDIT_PROMPT + instructions, {
+                **context, "draft": draft, "preceding": preceding_edit,
+            }, TRANSLATION_SCHEMA, validate)
+        except RejectedAnswer as exc:
+            kept_draft = ("edit", str(exc))
+        else:
+            keep_notes("edit")
+            note_rejection("edit")
+            result = edited_text
+        if edited_text is not None and (review_edits or repair_review):
             changed = {key for key, (before, after) in enumerate(zip(draft_text, edited_text), 1) if before != after}
             if repair_review or changed:
                 if proofreading is not None:
@@ -1264,22 +1275,39 @@ def _translate_group(
                     "edited": [{"id": key, "text": text} for key, text in enumerate(edited_text, 1)],
                     "changed": sorted(changed),
                 }
-                if repair_review:
-                    result, choices = requests.run(
-                        "review", REPAIR_PROMPT + instructions, review_context, REPAIR_SCHEMA,
-                        lambda response: _repair_choices(response, draft_text, edited_text, validate),
-                    )
-                    keep_notes("review")
+                edited = edited_text
+                try:
+                    if repair_review:
+                        result, choices = requests.run(
+                            "review", REPAIR_PROMPT + instructions, review_context, REPAIR_SCHEMA,
+                            lambda response: _repair_choices(response, draft_text, edited, validate),
+                        )
+                    else:
+                        def mixed(response: dict) -> tuple[list[str], set[int]]:
+                            restored = _review_choices(response, changed)
+                            # Each version passed alone, but a mix can lose the one mention of a strict name.
+                            return validate({"translations": [
+                                {"id": key, "text": draft_text[key - 1] if key in restored else text}
+                                for key, text in enumerate(edited, 1)
+                            ]}), restored
+
+                        result, restored = requests.run("review", REVIEW_PROMPT + instructions, review_context,
+                                                        REVIEW_SCHEMA, mixed)
+                        choices = {key: "draft" if key in restored else "edited" for key in changed}
+                except RejectedAnswer as exc:
+                    kept_draft = ("review", str(exc))
                 else:
-                    restored = requests.run("review", REVIEW_PROMPT + instructions, review_context,
-                                            REVIEW_SCHEMA, lambda response: _review_choices(response, changed))
-                    choices = {key: "draft" if key in restored else "edited" for key in changed}
-                    result = [draft_text[key - 1] if key in restored else text
-                              for key, text in enumerate(edited_text, 1)]
-                note_rejection("review")
+                    keep_notes("review")
+                    note_rejection("review")
+        if kept_draft is not None:
+            stage_notes.clear()
+            unchecked.clear()
+            unchecked.update(saved[0])
+            rejections[:] = saved[1]
+            result, edited_text, choices, checked = draft_text, None, {}, set()
         _remember_context(edit_tails, group, result, requests.settings.preceding_chars)
     notes = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
-    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, notes)
+    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, notes, kept_draft)
 
 
 def translate(
@@ -1307,7 +1335,14 @@ def translate(
 
     def publish(position: int, record: _GroupResult) -> None:
         group = groups[position]
+        if record.kept_draft is not None:
+            requests.kept_drafts += 1
         if proofreading is not None:
+            if record.kept_draft is not None:
+                stage, reason = record.kept_draft
+                proofreading.decision(group[0], stage, "draft_kept",
+                                      f"Пакет начинается здесь. Оставлен черновой перевод, потому что этап "
+                                      f"дважды не прошёл проверку: {reason}")
             for stage, reason in record.rejections:
                 proofreading.decision(group[0], stage, "rejected_then_accepted",
                                       f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
