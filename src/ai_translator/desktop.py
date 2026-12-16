@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, STAGES, ModelSettingError, Settings, load_config, parse_config
+from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .formats import chapter_revision, read_txt_document, txt_auto_title
 from .paths import default_output
@@ -82,8 +82,6 @@ MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", 
 DEFAULT_TIMEOUT = 300
 WORKER_FLAG = "--worker"
 _TRANSLATORS: list = []
-# Doubles hold every integer exactly up to 2**53, far beyond any sensible request timeout.
-MAX_TIMEOUT = 2**53
 STAGE_LABELS = ("Глоссарий", "Перевод", "Редактура", "Сверка")
 EXTRA_MODELS = {
     "codex": ("gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"),
@@ -1032,12 +1030,12 @@ class Window(QMainWindow):
         self.total_budget_mode.setCurrentIndex(0)
         ceiling = self._refresh_budget(state)
         if pending_limit is not None:
-            if pending_limit < 0 or (ceiling is not None and ceiling <= pending_limit):
+            if pending_limit < 0 or ceiling == pending_limit:
                 self._clear_saved_limit(snapshot)
             else:
                 self.total_budget.setValue(pending_limit)
                 self.total_budget_mode.setCurrentIndex(1)
-                self._use_stricter_limit(True)
+                self._use_stricter_limit(ceiling is None or ceiling > pending_limit)
         if chapter is None or self._chapter_is_current(Path(source)):
             self.status.setText(f"Параметры восстановлены · {Path(source).name}")
 
@@ -1928,7 +1926,7 @@ class Window(QMainWindow):
 
     def _process_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
-            self.worker_error = self.process.errorString()
+            self.worker_error = f"Не удалось запустить переводчик. {self.process.errorString()}"
             self._finished(1, QProcess.ExitStatus.CrashExit)
 
     def _finished(self, code, exit_status):
@@ -1944,13 +1942,17 @@ class Window(QMainWindow):
             self.cancel_requested or exit_status == QProcess.ExitStatus.CrashExit or not self.budget_final_received
         ):
             ceiling = self._refresh_budget(self.job_state)
-            if self.total_budget_mode.currentIndex() != 1 or (
-                ceiling is not None and ceiling <= self.total_budget.value()
-            ):
+            mode, requested = self.total_budget_mode.currentIndex(), self.total_budget.value()
+            # Without a "changed" event the new limit may never have been written. It counts as applied only
+            # when the cache already holds it, or a stricter one when the limit could only be tightened.
+            if (mode == 0 or mode == 2 and ceiling is None
+                    or mode == 1 and ceiling is not None
+                    and (ceiling == requested or self.limit_tighten_only and ceiling <= requested)):
                 self.total_budget_mode.setCurrentIndex(0)
                 self._clear_saved_limit(self.job_snapshot)
-            else:
-                self._use_stricter_limit(True)
+            elif mode == 1:
+                # Raising a limit needs the plain setting; anything else may only tighten what the cache holds now.
+                self._use_stricter_limit(ceiling is None or ceiling > requested)
         self.job_state = None
         self.job_snapshot = None
         if self.job_config is not None:

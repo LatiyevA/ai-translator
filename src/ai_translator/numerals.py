@@ -12,7 +12,7 @@ UNITS = {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000,
          "万": 10000, "亿": 100000000}
 TRAILING_PUNCTUATION = "。.!?"
 NUMBER = rf"[0-9{''.join(DIGITS)}{''.join(UNITS)}]+"
-PERIODS = {"凌晨": "night", "半夜": "night", "夜里": "night", "早上": "", "早晨": "", "清晨": "", "上午": "",
+PERIODS = {"凌晨": "night", "半夜": "late", "夜里": "late", "早上": "", "早晨": "", "清晨": "", "上午": "",
            "中午": "noon", "下午": "pm", "傍晚": "pm", "晚上": "evening"}
 DATE_TIME = re.compile(
     rf"(?:(?P<year>{NUMBER})年)?(?:(?P<month>{NUMBER})月)?(?:(?P<day>{NUMBER})[日号])?"
@@ -93,8 +93,11 @@ def _date_time(source: str, target: str) -> bool | None:
     if parts["hour"]:
         hour = _integer(parts["hour"])
         period = PERIODS.get(parts["period"] or "", "")
-        if hour == 12 and period in ("night", "evening"):
+        if hour == 12 and period in ("night", "late", "evening"):
             hour = 0
+        elif period == "late" and 6 <= hour < 12:
+            # 夜里十一点 is 23:00, while 半夜两点 stays 02:00.
+            hour += 12
         elif period in ("pm", "evening") and hour < 12:
             hour += 12
         elif period == "noon" and hour < 6:

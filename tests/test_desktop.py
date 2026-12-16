@@ -970,6 +970,7 @@ with open_state(default_state_path(source)) as db:
     time.sleep(20)
 """
         self.window.total_budget_mode.setCurrentIndex(1)
+        self.window.total_budget.setValue(12)
         with patch.object(self.window, "_arguments", return_value=["-c", script, str(self.source)]):
             self.window.run.click()
         self._until(lambda: self.source.with_suffix(".ready").exists())
@@ -980,6 +981,35 @@ with open_state(default_state_path(source)) as db:
         self.window.restore_run.click()
         self.assertEqual(self.window.total_budget_mode.currentIndex(), 0)
         self.assertNotIn("pending_total_limit", json.loads(self.window.preferences.value("lastRun")))
+
+    def test_desktop_keeps_raised_limit_when_worker_stops_before_writing_it(self):
+        with open_state(default_state_path(self.source)) as db:
+            Requests(db, load_config(None, None), max_total_calls=1)
+        script = """
+import sys
+import time
+from pathlib import Path
+Path(sys.argv[1]).touch()
+time.sleep(20)
+"""
+        ready = self.directory / "ready"
+        self.window.total_budget_mode.setCurrentIndex(1)
+        self.window.total_budget.setValue(100)
+        with patch.object(self.window, "_arguments", return_value=["-c", script, str(ready)]):
+            self.window.run.click()
+        self._until(ready.exists)
+        self.window.process.kill()
+        self._until(lambda: self.window.process is None)
+        # The cache still holds 1, so the raise to 100 was never written and stays selected as a plain setting.
+        self.assertEqual(self.window.total_budget_mode.currentIndex(), 1)
+        self.assertEqual(self.window.total_budget.value(), 100)
+        self.assertFalse(self.window.limit_tighten_only)
+        self.assertEqual(json.loads(self.window.preferences.value("lastRun"))["pending_total_limit"], 100)
+        self.window.total_budget_mode.setCurrentIndex(0)
+        self.window.restore_run.click()
+        self.assertEqual(self.window.total_budget_mode.currentIndex(), 1)
+        self.assertEqual(self.window.total_budget.value(), 100)
+        self.assertFalse(self.window.limit_tighten_only)
 
     def test_desktop_retains_tighter_ceiling_after_worker_killed_before_commit(self):
         cache = self.directory / "общий кеш.sqlite3"
@@ -1455,7 +1485,7 @@ except KeyboardInterrupt:
         source = self.directory / "длинный профиль.toml"
         large_identifier = "a" * 40000
         source.write_text(
-            f'fandom = "{fandom}"\ntimeout = 2147483648\nstyle = "A\\u007fБ"\n'
+            f'fandom = "{fandom}"\ntimeout = 604800\nstyle = "A\\u007fБ"\n'
             f'[translate]\nmodel = "{large_identifier}"\nreasoning = "{large_identifier}"\n',
             encoding="utf-8",
         )
