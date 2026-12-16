@@ -1364,9 +1364,11 @@ def translate(
                 visible_text = piece.unit.visible_text
                 original = record.source[key - 1].strip()
                 translation = visible_text(text).strip()
-                if sample_versions and record.edited is not None:
+                if sample_versions and (record.edited is not None or record.kept_draft is not None):
+                    # A batch that kept its draft has no edited version, but its draft is still shown.
+                    edited = None if record.edited is None else visible_text(record.edited[key - 1]).strip()
                     sample.append(SamplePair(original, translation, visible_text(record.draft[key - 1]).strip(),
-                                             visible_text(record.edited[key - 1]).strip(), record.choices.get(key)))
+                                             edited, record.choices.get(key)))
                 else:
                     sample.append(SamplePair(original, translation))
                 continue

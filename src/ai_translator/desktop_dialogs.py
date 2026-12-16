@@ -259,7 +259,7 @@ class SamplePreview(QWidget):
     def _filter_changes(self):
         if self.change_filter.currentData() == "edit":
             self.matches = [i for i, pair in enumerate(self.pairs, 1)
-                            if pair.draft is not None and pair.draft != pair.edited]
+                            if pair.draft is not None and pair.edited is not None and pair.draft != pair.edited]
         else:
             self.matches = [i for i, pair in enumerate(self.pairs, 1) if pair.review_choice == "repaired"]
         self.change_filter.setEnabled(self.versions_enabled and bool(self.pairs))

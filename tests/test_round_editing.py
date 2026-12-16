@@ -6,7 +6,7 @@ import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipIf
 from unittest.mock import patch
 
 from ai_translator import seal
@@ -109,6 +109,14 @@ class EditingFallbackTests(Book):
         self.assertEqual([(item["stage"], item["status"]) for item in items], [("review", "draft_kept")])
         self.assertEqual(next(e for e in events if e["event"] == "proofreading")["checked"], 0)
 
+    def test_versioned_sample_pairs_keep_the_draft_of_a_batch_that_kept_it(self):
+        Scripted.edit = lambda payload: {"translations": []}
+        events = self.invoke("sample", "--json-events", "--edit", "--no-auto-glossary", "--glossary", self.glossary,
+                             "--sample-pairs", "--sample-versions", self.source)
+        pairs = [event for event in events if event["event"] == "sample_pair"]
+        self.assertEqual([(pair["draft"], pair["edited"]) for pair in pairs],
+                         [("Гарри открыл дверь.", None), ("Он улыбнулся.", None)])
+
     def test_a_working_edit_reports_no_kept_drafts(self):
         events = self.translate()
         self.assertNotIn("kept_drafts", [event["event"] for event in events])
@@ -141,3 +149,26 @@ class ReviewGlossaryTests(Book):
         # Both answers lose the name, so the batch keeps its draft, which names Harry in block 1.
         self.assertEqual(next(e for e in events if e["event"] == "kept_drafts")["batches"], 1)
         self.assertIn("Гарри открыл дверь.", default_output(self.source, "translate").read_text(encoding="utf-8"))
+
+
+try:
+    from ai_translator.desktop import QApplication
+    from ai_translator.desktop_dialogs import SamplePreview
+    from ai_translator.pipeline import SamplePair
+except ImportError:
+    if os.environ.get("AI_TRANSLATOR_REQUIRE_QT") == "1":
+        raise
+    QApplication = None
+
+
+@skipIf(QApplication is None, "PySide6 не установлен")
+class KeptDraftPreviewTests(TestCase):
+    def test_a_kept_draft_is_not_counted_as_an_edit(self):
+        QApplication.instance() or QApplication([])
+        preview = SamplePreview()
+        self.addCleanup(preview.deleteLater)
+        pairs = [SamplePair("哈利开门。", "Гарри открыл дверь.", "Гарри открыл дверь.", None, None),
+                 SamplePair("哈利笑了。", "Гарри улыбнулся.", "Он улыбнулся.", "Гарри улыбнулся.", None)]
+        preview.set_pairs(Path("sample.txt"), pairs, versions_enabled=True)
+        preview.change_filter.setCurrentIndex(preview.change_filter.findData("edit"))
+        self.assertEqual(preview.matches, [2])
