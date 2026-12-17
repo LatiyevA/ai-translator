@@ -1,6 +1,7 @@
 import difflib
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -17,6 +18,7 @@ from dataclasses import dataclass
 from itertools import accumulate
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import monotonic
 from typing import Any, NotRequired, TypedDict
 
 from .config import Settings
@@ -29,6 +31,7 @@ from .provider import (
     TransientProviderError,
     cancellable_sleep, check_cancelled,
 )
+from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from . import seal as seal_key
 from .seal import seal, sealed
@@ -125,6 +128,17 @@ STRING = {"type": "string"}
 # Pauses before resending a request the provider rejected without processing (rate limit, outage).
 RETRY_DELAYS = (5.0, 20.0, 60.0)
 MAX_RETRY_AFTER = 120.0
+
+
+class _LaneStopped(Exception):
+    """A parallel lane left its retry pause because another lane failed; that failure is the one reported."""
+
+
+def _wait_text(seconds: float) -> str:
+    minutes = math.ceil(seconds / 60)
+    if minutes < 120:
+        return f"{minutes} мин"
+    return f"{math.ceil(minutes / 60)} ч"
 # The reason of a rejected answer quotes the book, so it travels in the data, never in the system instructions.
 CORRECTION_NOTE = "\nПредыдущий ответ отклонён. Причина указана в поле rejected. Исправь ответ."
 
@@ -418,6 +432,8 @@ class Requests:
         # A stored decision to keep a draft is reused unless the user asks to try editing again.
         self.retry_kept_drafts = retry_kept_drafts
         self.lock = threading.RLock()
+        # Set while parallel lanes run: a lane waiting to retry stops waiting once another lane has failed.
+        self.stopping: threading.Event | None = None
         self._connecting = threading.Lock()
         self._check_error: ProviderError | None = None
         self._local = threading.local()
@@ -496,19 +512,47 @@ class Requests:
                     if retries >= len(self.retry_delays):
                         self._check_error = exc
                         raise
-                    delay = self.retry_delays[retries]
-                    if exc.retry_after is not None:
-                        delay = max(delay, min(exc.retry_after, MAX_RETRY_AFTER))
-                    retries += 1
-                    if self.on_retry is not None:
-                        self.on_retry(stage, retries, delay, exc)
-                    self.sleep(delay)
+                    try:
+                        retries = self._pause(stage, retries, exc)
+                    except ProviderError as error:
+                        self._check_error = error
+                        raise
                 except ProviderError as exc:
                     self._check_error = exc
                     raise
                 else:
                     self.backend = backend
                     return
+
+    def _pause(self, stage: str, retries: int, exc: TransientProviderError) -> int:
+        """Waits before a retry and returns the new retry count."""
+        delay = self.retry_delays[retries]
+        if exc.retry_after is not None:
+            if exc.retry_after > MAX_RETRY_AFTER:
+                # Retrying sooner than the provider asked would only be refused again and use up the retries,
+                # so the run stops and says how long the provider wants it to wait.
+                raise ProviderError(f"{exc} Провайдер просит повторить запрос не раньше чем через "
+                                    f"{_wait_text(exc.retry_after)}. Запустите команду снова позже: "
+                                    "готовые ответы сохранены в кеше.") from exc
+            delay = max(delay, exc.retry_after)
+        retries += 1
+        if self.on_retry is not None:
+            self.on_retry(stage, retries, delay, exc)
+        stopping = self.stopping
+        if stopping is None:
+            self.sleep(delay)
+        elif self.sleep is _default_sleep:
+            # A lane waits for its retry until another lane fails or the run is cancelled.
+            deadline = monotonic() + delay
+            while (left := deadline - monotonic()) > 0:
+                if stopping.wait(min(left, 0.2)):
+                    raise _LaneStopped from exc
+                check_cancelled()
+        else:
+            self.sleep(delay)
+        if stopping is not None and stopping.is_set():
+            raise _LaneStopped from exc
+        return retries
 
     def _forget_correction(self, key: str) -> None:
         self.db.execute("DELETE FROM corrections WHERE key = ?", (key,))
@@ -623,13 +667,7 @@ class Requests:
                                          "--max-calls" if run_limit else "--max-total-calls") from exc
                 if retries >= len(self.retry_delays):
                     raise
-                delay = self.retry_delays[retries]
-                if exc.retry_after is not None:
-                    delay = max(delay, min(exc.retry_after, MAX_RETRY_AFTER))
-                retries += 1
-                if self.on_retry is not None:
-                    self.on_retry(stage, retries, delay, exc)
-                self.sleep(delay)
+                retries = self._pause(stage, retries, exc)
             except ProviderRefusal as exc:
                 if not keep_rejection:
                     raise
@@ -1599,10 +1637,13 @@ def translate(
                     requests, groups, position, glossary, edit, report, tails,
                     source_context=position == lane[0] and position > 0, **options,
                 )
+            except _LaneStopped:
+                return
             except BaseException:
                 stop.set()
                 raise
 
+    requests.stopping = stop
     pool = ThreadPoolExecutor(max_workers=min(workers, len(lanes)), thread_name_prefix="chapter")
     futures = [pool.submit(run_lane, lane) for lane in lanes]
     try:
@@ -1618,6 +1659,7 @@ def translate(
         stop.set()
         # The caller closes the shared cache, so wait for every lane to leave it, even on a repeated Ctrl+C.
         _wait_for_lanes(pool, futures)
+        requests.stopping = None
         CANCELLED.clear()
     # Report the failure that comes first in the book, after every lane has stopped.
     for future in futures:

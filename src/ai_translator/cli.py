@@ -10,7 +10,7 @@ import threading
 import traceback
 import zipfile
 import zlib
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import NoReturn
@@ -391,8 +391,12 @@ def _run(args: argparse.Namespace) -> None:
         first_missing = ("glossary" if glossary_calls else "translate") if groups else None
         per_chapter = False
         if state.is_file():
-            with open_state_readonly(state) as db:
-                db.execute("BEGIN")
+            # The replay of a large book takes a while, and a read lock held that long would make a translation
+            # writing to the same cache give up on an answer it has already received. A copy in memory is taken
+            # under one short lock instead.
+            with open_state_readonly(state) as source, closing(sqlite3.connect(":memory:")) as db:
+                source.backup(db)
+                source.close()
                 cached_count, foreign_count = cached_answers(db)
                 request_budget = read_request_budget(db)
                 if cached_count:
