@@ -1313,7 +1313,8 @@ def _located_group(requests: Requests, groups: list[Group], position: int, *args
         raise type(exc)(f"{exc} {_batch_location(groups, position)}") from exc
 
 
-_CLOSING = tuple("»”’\"')）」』】》〉.,;:!?…")
+# Straight quotes both open and close a quotation, so a part that starts with one keeps its space.
+_CLOSING = tuple("»”’)）」』】》〉.,;:!?…")
 
 
 def _join_parts(parts: list[str]) -> str:

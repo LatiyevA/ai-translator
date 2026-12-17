@@ -67,6 +67,7 @@ class JoinTests(TestCase):
     def test_a_part_opening_with_a_closing_mark_gets_no_space(self):
         self.assertEqual(_join_parts(["Она сказала: «Пойдём.", "»"]), "Она сказала: «Пойдём.»")
         self.assertEqual(_join_parts(["Он ушёл.", "", "Она осталась."]), "Он ушёл. Она осталась.")
+        self.assertEqual(_join_parts(["Он сказал:", '"Пойдём."']), 'Он сказал: "Пойдём."')
 
 
 class SampleHintTests(TestCase):
