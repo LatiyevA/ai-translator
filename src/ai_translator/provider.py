@@ -72,6 +72,25 @@ def redact_proxy_credentials(text: str) -> str:
     return _CREDENTIALS_IN_URL.sub("[скрыто]@", text)
 
 
+_PROXY_AUTHENTICATION = re.compile(r"\b407\b")
+PROXY_AUTH_MESSAGE = ("Прокси требует авторизации (HTTP 407). Укажите логин и пароль в адресе прокси, например "
+                      "HTTPS_PROXY=http://логин:пароль@прокси:порт.")
+
+
+def proxy_auth_required(exc: BaseException) -> bool:
+    """Whether a connection failed because the proxy asked for credentials, anywhere in the cause chain."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        text = str(current)
+        if _PROXY_AUTHENTICATION.search(text) and ("proxy" in text.casefold() or "tunnel" in text.casefold()
+                                                    or "proxy" in type(current).__name__.casefold()):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 class TransientProviderError(ProviderError):
     """The provider rejected the request before processing it, so resending cannot double-bill it."""
 
@@ -902,6 +921,8 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
                 raise ProviderError(f"OpenAI API: не удалось установить защищённое соединение. {detail[:300]}. "
                                     "Если сеть идёт через прокси компании, укажите его сертификат в SSL_CERT_FILE."
                                     ) from exc
+            if proxy_auth_required(exc):
+                raise ProviderError(PROXY_AUTH_MESSAGE) from exc
             raise ProviderError("OpenAI API недоступен. Проверьте подключение к сети или прокси.") from exc
         if deadline.cancelled:
             raise ProviderCancelled
