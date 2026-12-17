@@ -537,9 +537,10 @@ def _run(args: argparse.Namespace) -> None:
                            error_stream=True, input_tokens=usage.input, output_tokens=usage.output,
                            cached_input_tokens=usage.cached_input)
         if requests.kept_drafts:
-            stage_note = "Адреса этих пакетов есть в сводке вычитки." if proofreading is not None else (
-                "Укажите --proofreading, чтобы получить их адреса.")
-            stage_note += " Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
+            # Only translate has --proofreading, so a sample does not point to it.
+            stage_note = ("Адреса этих пакетов есть в сводке вычитки. " if proofreading is not None else
+                          "Укажите --proofreading, чтобы получить их адреса. " if args.command == "translate" else "")
+            stage_note += "Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
             report("kept_drafts", f"Редактура или сверка не удалась в пакетах: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
         if not groups:

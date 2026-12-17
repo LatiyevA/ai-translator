@@ -303,7 +303,12 @@ def numeric_contradiction(source: str, translation: str) -> bool:
     if not stated or len(source) > 120 or len(target) > 120 or SCALED_NUMBER.search(target):
         return False
     if (match := NUMBERED_HEADING.fullmatch(source)) and match["title"]:
-        return stated[0] != _integer(match["number"], shorthand=True)
+        # The title may hold numbers of its own (第一卷 第三章, 风起（一）, 一九四五年) that come before or instead of
+        # a chapter number written in words.
+        allowed = {_integer(match["number"], shorthand=True)}
+        for item in re.findall(NUMBER, match["title"]):
+            allowed |= _values(item) or set()
+        return stated[0] not in allowed
     if (match := DECIMAL.fullmatch(source)) and (found := STATED_DECIMAL.search(target)):
         # 三点五 is 3,5: the two parts of a decimal are checked together, so 3,3 is not taken for it.
         fraction = "".join(DIGITS.get(character, character) for character in match["fraction"])

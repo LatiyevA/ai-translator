@@ -1313,6 +1313,18 @@ def _located_group(requests: Requests, groups: list[Group], position: int, *args
         raise type(exc)(f"{exc} {_batch_location(groups, position)}") from exc
 
 
+# Straight quotes both open and close a quotation, so a part that starts with one keeps its space.
+_CLOSING = tuple("»”’)）」』】》〉.,;:!?…")
+
+
+def _join_parts(parts: list[str]) -> str:
+    """Join the translated parts of a split paragraph; a part that opens with closing punctuation gets no space."""
+    joined = ""
+    for part in filter(None, parts):
+        joined += part if not joined or part.startswith(_CLOSING) else " " + part
+    return joined
+
+
 def _batch_location(groups: list[Group], position: int) -> str:
     """The same batch fails on every run, so a rejection says which one it is."""
     opening = " ".join(groups[position][0].unit.visible_text(groups[position][0].text).split())
@@ -1539,7 +1551,7 @@ def translate(
                 continue
             unit_parts.append(text)
             if piece.last:
-                piece.unit.replace(" ".join(part for part in unit_parts if part))
+                piece.unit.replace(_join_parts(unit_parts))
                 unit_parts.clear()
 
     if workers <= 1 or len(lanes) <= 1:
