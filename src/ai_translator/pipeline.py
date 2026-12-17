@@ -1358,13 +1358,16 @@ def _located_group(requests: Requests, groups: list[Group], position: int, *args
 
 # Straight quotes both open and close a quotation, so a part that starts with one keeps its space.
 _CLOSING = tuple("»”’)）」』】》〉.,;:!?…")
+# Markup markers carry no text, so the punctuation after them decides the join: ⟦A2⟧» closes a quotation.
+_LEADING_ANCHORS = re.compile(rf"(?:{ANCHOR.pattern})+")
 
 
 def _join_parts(parts: list[str]) -> str:
     """Join the translated parts of a split paragraph; a part that opens with closing punctuation gets no space."""
     joined = ""
     for part in filter(None, parts):
-        joined += part if not joined or part.startswith(_CLOSING) else " " + part
+        opening = _LEADING_ANCHORS.sub("", part, count=1) if _LEADING_ANCHORS.match(part) else part
+        joined += part if not joined or opening.startswith(_CLOSING) else " " + part
     return joined
 
 
