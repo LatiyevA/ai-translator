@@ -11,11 +11,12 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
+from .desktop_panels import EnterSafeDialog
 from .errors import describe
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
@@ -293,7 +294,7 @@ class SamplePreview(QWidget):
         self.translation.setPlainText(pair.translation if text is None else text)
 
 
-class GlossaryDialog(QDialog):
+class GlossaryDialog(EnterSafeDialog):
     def __init__(self, path: Path | None, parent, *, protected: list[Path] | None = None, context=None,
                  suggestions: dict | None = None):
         super().__init__(parent)

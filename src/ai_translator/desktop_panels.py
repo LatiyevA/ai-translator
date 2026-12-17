@@ -4,7 +4,7 @@ from tempfile import TemporaryFile
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QAbstractButton, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
     QWidget,
 )
@@ -75,6 +75,22 @@ def encoding_label(name: str, source: Path | None = None) -> str:
     return ENCODING_LABELS.get(name, name.upper())
 
 
+class EnterSafeDialog(QDialog):
+    """A dialog where Enter only presses the button that has focus.
+
+    In a search box, a number field or a list Enter means "find" or "go", so it must not save, apply or add.
+    """
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # QDialog would press its default button even when a button without autoDefault has focus.
+            if isinstance(focused := self.focusWidget(), QAbstractButton) and focused.isEnabled():
+                focused.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 def _buttons(dialog, layout, label):
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
     buttons.button(QDialogButtonBox.StandardButton.Ok).setText(label)
@@ -139,7 +155,7 @@ class ChapterListModel(QAbstractListModel):
         self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, 0), [Qt.ItemDataRole.CheckStateRole])
 
 
-class ChapterPicker(QDialog):
+class ChapterPicker(EnterSafeDialog):
     def __init__(self, entries, selected, parent):
         super().__init__(parent)
         self.setWindowTitle("Главы для двуязычной пробы")
@@ -187,7 +203,7 @@ class ChapterPicker(QDialog):
         return tuple(entry["number"] for entry in self.entries if entry["number"] in self.model.checked)
 
 
-class TxtMapEditor(QDialog):
+class TxtMapEditor(EnterSafeDialog):
     PAGE_SIZE = 80
 
     def __init__(self, document, anchors, parent, *, source: Path | None = None, save=None):
