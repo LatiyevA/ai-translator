@@ -1507,8 +1507,7 @@ def translate(
             if record.kept_draft is not None:
                 stage, reason = record.kept_draft
                 proofreading.decision(group[0], stage, "draft_kept",
-                                      f"Пакет начинается здесь. Оставлен черновой перевод, потому что этап "
-                                      f"дважды не прошёл проверку: {reason}")
+                                      f"Пакет начинается здесь. Оставлен черновой перевод. {reason}")
             for stage, reason in record.rejections:
                 proofreading.decision(group[0], stage, "rejected_then_accepted",
                                       f"Пакет начинается здесь. Первый ответ отклонён: {reason}")

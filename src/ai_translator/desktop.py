@@ -289,7 +289,7 @@ class Window(QMainWindow):
         form.addRow(self.repair_review)
         # Not saved between sessions: a retry spends requests, so it is asked for one run at a time.
         self.retry_kept_drafts = QCheckBox("Снова редактировать пакеты, где оставлен черновик")
-        self.retry_kept_drafts.setToolTip("Если редактура или сверка пакета дважды не прошла проверку, перевод хранит "
+        self.retry_kept_drafts.setToolTip("Если редактура или сверка пакета не удалась, перевод хранит "
                                           "черновик и больше не запрашивает её. Отметьте, чтобы запросить заново.")
         form.addRow(self.retry_kept_drafts)
         self.proofreading = QCheckBox("Показать адресную сводку вычитки")
@@ -1948,7 +1948,7 @@ class Window(QMainWindow):
             rows.append(self.status.text())
             if "kept_drafts" in events:
                 # The command line names its option; the window names its own checkbox instead.
-                rows.append(f"Редактура или сверка дважды не прошла проверку в пакетах: "
+                rows.append(f"Редактура или сверка не удалась в пакетах: "
                             f"{events['kept_drafts'].get('batches')}. Для них сохранён черновой перевод. "
                             f"Чтобы запросить их снова, отметьте «{self.retry_kept_drafts.text()}».")
             rows.extend(events[kind]["message"] for kind in ("requests", "usage") if kind in events)
