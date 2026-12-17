@@ -13,7 +13,7 @@ import zlib
 from contextlib import ExitStack, closing
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import NoReturn
+from typing import IO, Iterator, NoReturn
 
 from lxml import etree
 
@@ -596,13 +596,35 @@ def _run(args: argparse.Namespace) -> None:
                    parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
                    review_mode="repair" if repair_review else "changes" if review_edits else "off")
             assert spool is not None
-            spool.seek(0)
-            for line in spool:
-                row = json.loads(line)
+            for row in _book_order(spool):
                 address = f"{row['section']}/{row['block']}/{row['part']}"
                 reason = " ".join(row["reason"].split())
                 report("proofreading_item", f"{address} · {row['stage']} · {reason} · {row['original_excerpt']}",
                        revision=revision, **row)
+
+
+_STAGE_ORDER = {"glossary": 0, "translate": 1, "edit": 2, "review": 3}
+
+
+def _book_order(spool: IO[str]) -> Iterator[dict]:
+    """The proofreading rows in book order and, within a part, in stage order; ties keep the order they came in.
+
+    The glossary runs before the translation and the batches of parallel chapters finish in any order, so the
+    spool holds the rows in the order of the work. Only the keys are kept in memory; each row is read again.
+    """
+    spool.seek(0)
+    keys: list[tuple[int, int, int, int, int, int]] = []
+    while True:
+        offset = spool.tell()
+        line = spool.readline()
+        if not line:
+            break
+        row = json.loads(line)
+        keys.append((row["section"], row["block"], row["part"], _STAGE_ORDER.get(row["stage"], len(_STAGE_ORDER)),
+                     len(keys), offset))
+    for *_, offset in sorted(keys):
+        spool.seek(offset)
+        yield json.loads(spool.readline())
 
 
 def _json_events_requested(argv: list[str]) -> bool:

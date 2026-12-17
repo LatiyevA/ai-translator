@@ -645,6 +645,9 @@ class TxtDocument:
     lines: list[str]
     encoding: str
     digest: str | None
+    # Another name that reads these bytes the same way, such as the big5 that was asked for when cp950 was used.
+    # Maps written before the codec actually used was recorded carry that name.
+    alias: str | None = None
 
     def map_content(self, anchors: dict[int, str]) -> str:
         return json.dumps({
@@ -660,22 +663,31 @@ class TxtDocument:
         except json.JSONDecodeError as exc:
             raise ValueError(f"Карта TXT {path} {json_error(exc)}.") from None
         if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
-            raise ValueError("Версия карты TXT не поддерживается.")
-        if data.get("source_sha256") != self.digest or not _same_text_codec(data.get("encoding"), self.encoding):
-            raise ValueError("Карта TXT устарела: изменился исходник или кодировка.")
+            raise ValueError(f"Версия карты TXT {path} не поддерживается.")
+        recorded = data.get("encoding")
+        if data.get("source_sha256") != self.digest or not (
+                _same_text_codec(recorded, self.encoding)
+                or self.alias is not None and _same_text_codec(recorded, self.alias)):
+            raise StaleTxtMap(f"Карта TXT устарела: изменился исходник или кодировка. Файл карты: {path}.")
         anchors = {}
         entries = data.get("anchors")
         if not isinstance(entries, list):
-            raise ValueError("В карте TXT ожидается список anchors.")
-        for entry in entries:
-            line = entry.get("line") if isinstance(entry, dict) else None
-            title = entry.get("title") if isinstance(entry, dict) else None
+            raise ValueError(f"В карте TXT {path} ожидается список anchors.")
+        for number, entry in enumerate(entries, 1):
+            if not isinstance(entry, dict):
+                raise ValueError(f"Граница {number} карты TXT {path} должна быть объектом с полями line и title.")
+            line = entry.get("line")
+            title = entry.get("title")
             if (type(line) is not int or not 1 <= line <= len(self.lines) or line in anchors
                     or not isinstance(title, str) or not title.strip() or title.splitlines() != [title]
                     or "\x00" in title or len(title) > 240):
-                raise ValueError(f"Некорректная или повторная граница карты TXT: строка {line}.")
+                raise ValueError(f"Некорректная или повторная граница {number} карты TXT {path}: строка {line}.")
             anchors[line] = title.strip()
         return anchors
+
+
+class StaleTxtMap(ValueError):
+    """The TXT map was made for another version of the book or another encoding."""
 
 
 def _private_use_share(text: str) -> float:
@@ -753,6 +765,7 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
         # Taiwanese files called Big5 often use the cp950 or HKSCS additions. Those are tried only when strict
         # Big5 fails, so a file that reads as Big5 keeps its text.
         fallbacks = ["cp950", "big5hkscs"] if codec == "big5" else []
+        content = ""
         while True:
             try:
                 content = data.decode(codec)
@@ -765,9 +778,17 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                 else:
                     raise ValueError(decode_error(exc, encoding)) from None
             break
-        if encoding in {"utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"}:
+        alias = None
+        if _CODEC_FAMILIES.get(codec, codec) != _CODEC_FAMILIES.get(encoding, encoding):
+            # The map and inspect name the codec that read the book; the name asked for stays an alias.
+            alias, encoding = encoding, codec
+        if encoding in {"utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"} and content.startswith("\ufeff"):
             content = content.removeprefix("\ufeff")
+            # With its mark the book reads as automatic detection reads it, so a map made either way fits.
+            alias, encoding = encoding, {"utf-8": "utf-8-sig", "utf-16-le": "utf-16", "utf-16-be": "utf-16",
+                                         "utf-32-le": "utf-32", "utf-32-be": "utf-32"}[encoding]
     else:
+        alias = None
         if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
             encoding = "utf-32"
         elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
@@ -798,7 +819,7 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
     lines = [line.removeprefix("\ufeff") for line in content.splitlines(keepends=True)]
-    return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None)
+    return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
 
 
 def _short_heading(core: str) -> bool:
