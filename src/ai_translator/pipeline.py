@@ -117,7 +117,10 @@ REPAIR_PROMPT = """Сверь русский черновик draft и отре�
 glossary и style. Сохрани порядок служебных меток и непустые подписи ссылок."""
 
 INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
-BREAK = re.compile(r"[。！？；!?…]+[」』）”’】]*|\s+")
+# Closing quotes and brackets stay with the sentence they end, ASCII " and 》 included.
+BREAK = re.compile(r'[。！？；!?…]+[」』）”’】》〉"]*|\s+')
+# A sentence that ends right at the limit may still be closed by a few quotes just past it.
+BREAK_SLACK = 8
 LONG_HAN_RUN = re.compile(f"{HAN.pattern}{{8,}}")
 # A paragraph this long in Chinese needs at least this many letters per character in Russian.
 LONG_BLOCK = 40
@@ -807,12 +810,18 @@ Group = list[Piece]
 Progress = Callable[[str, int, int], None]
 
 
+def _context_text(piece: Piece) -> str:
+    """The visible text of a neighbouring block; a line break reads as a space, so two lines do not run together."""
+    return piece.unit.visible_text(piece.text).replace("\n", " ")
+
+
 def _split(text: str, limit: int, glossary: tuple[str, ...] = (),
            line_breaks: frozenset[str] = frozenset(), markup_markers: frozenset[str] = frozenset()) -> Iterator[str]:
     offset = 0
     while len(text) - offset > limit:
         cut = max(
-            (match.end() - offset for match in BREAK.finditer(text, offset + limit // 2, offset + limit)),
+            (match.end() - offset for match in BREAK.finditer(text, offset + limit // 2, offset + limit + BREAK_SLACK)
+             if match.start() < offset + limit and (match.end() - offset <= limit or not match[0].isspace())),
             default=limit,
         )
         protected = _protected_spans(text[offset:offset + 2 * limit + 24], limit, glossary, line_breaks, markup_markers)
@@ -1455,10 +1464,10 @@ def _translate_group(
             if piece.context_section != group[-1].context_section:
                 continue
             # Cut the visible text, so a markup marker is never split.
-            text = piece.unit.visible_text(piece.text, show_line_breaks=False)
+            text = _context_text(piece)
             following.append(text[:remaining])
             remaining -= len(text) + 1
-            if remaining < 0:
+            if remaining <= 0:
                 break
     source = [piece.unit.visible_text(piece.text) for piece in group]
     relevant = _relevant(glossary, source)
@@ -1484,7 +1493,7 @@ def _translate_group(
         for prior in reversed(groups[:position] if remaining else ()):
             for piece in reversed(prior):
                 if piece.context_section == section:
-                    text = piece.unit.visible_text(piece.text, show_line_breaks=False)[-remaining:]
+                    text = _context_text(piece)[-remaining:]
                     context_parts.append(text)
                     remaining -= len(text) + 1
                     if remaining <= 0:
