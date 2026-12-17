@@ -20,8 +20,8 @@ from .formats import chapter_revision, read_txt_document, txt_auto_title
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    SamplePair, default_state_path, expand_glossary, load_glossary, open_state_readonly, read_request_budget,
-    state_for_reading,
+    SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
+    read_request_budget, state_for_reading,
 )
 from .publication import validate_job_paths, write_outputs
 from .windows_job import taskkill_command
@@ -64,6 +64,20 @@ except ImportError as exc:
 HISTORY_LIMIT = 20
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 PLAN_STALE = "Оценка устарела. Нажмите «Оценить запросы» снова."
+# The worker's messages name its command-line options; the window names its own fields instead.
+WINDOW_WORDS = (
+    ("параметром --encoding, например --encoding=", "в поле «Кодировка TXT», например "),
+    ("параметром --encoding", "в поле «Кодировка TXT»"),
+    ("--start-batch вне диапазона", "«Первый пакет пробы» вне диапазона"),
+    ("Запустите команду снова", "Запустите снова"),
+)
+BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-total-calls": "Общий лимит запросов"}
+
+
+def window_words(message: str) -> str:
+    for command_line, window in WINDOW_WORDS:
+        message = message.replace(command_line, window)
+    return message
 PREVIOUS_BOOK_RUNNING = "Завершается запуск для предыдущей книги."
 
 OPERATIONS = {"translate": "Перевести", "sample": "Перевести пробу", "glossary": "Собрать глоссарий"}
@@ -785,12 +799,12 @@ class Window(QMainWindow):
     def _edit_glossary(self, context=None):
         context = context or None
         current = self.glossary.text().strip()
-        protected = self._protected_inputs()
-        if current:
-            # The glossary being edited may be saved back over itself, even when the last run collected it.
-            edited = self._beside_book(current).absolute()
-            protected = [path for path in protected if path.absolute() != edited]
         try:
+            protected = self._protected_inputs()
+            if current:
+                # The glossary being edited may be saved back over itself, even when the last run collected it.
+                edited = self._beside_book(current).absolute()
+                protected = [path for path in protected if path.absolute() != edited]
             dialog = GlossaryDialog(self._beside_book(current) if current else None, self, protected=protected, context=context,
                                     suggestions=self._collected_terms(),
                                     suggested_path=self._beside_book("glossary.json"))
@@ -1083,7 +1097,8 @@ class Window(QMainWindow):
         self._invalidate_plan()
         self.output.setText(output)
         self.total_budget_mode.setCurrentIndex(0)
-        ceiling = self._refresh_budget(state)
+        budget = self._refresh_budget(state)
+        ceiling = budget[1] if budget is not None else None
         if pending_limit is not None:
             if pending_limit < 0 or ceiling == pending_limit:
                 self._clear_saved_limit(snapshot)
@@ -1792,7 +1807,9 @@ class Window(QMainWindow):
             if type(current) is int and type(total) is int and 0 < current <= total:
                 self._show_progress(current, total, message, event.get("stage"))
         elif kind in ("error", "cancelled", "budget", "authentication", "usage_error"):
-            self.worker_error = message
+            self.worker_error = window_words(message)
+            if kind == "budget" and (field := BUDGET_FIELDS.get(str(event.get("option")))):
+                self.worker_error += f" Лимит задаётся в поле «{field}»."
         elif kind == "authentication_ok":
             self.worker_success = message
         elif kind == "request_budget":
@@ -1852,6 +1869,10 @@ class Window(QMainWindow):
         try:
             state = state_for_reading(Path(self.cache.text().strip()) if self.cache.text().strip()
                                       else default_state_path(source))
+            # The estimate rolls back a write that a stopped run left half done, which changes the cache file.
+            # Done first, the plan is not marked out of date by that change.
+            if state.is_file():
+                finish_interrupted_write(state.resolve())
             files.extend((state, state.with_name(state.name + "-wal")))
         except (OSError, ValueError):
             pass
@@ -1988,7 +2009,7 @@ class Window(QMainWindow):
         self.budget_status.setText(f"Запросов в базе · {attempts}{limit}")
         self.budget_status.show()
 
-    def _refresh_budget(self, path: Path) -> int | None:
+    def _refresh_budget(self, path: Path) -> tuple[int, int | None] | None:
         self.budget_status.hide()
         try:
             path = state_for_reading(path)
@@ -2002,7 +2023,7 @@ class Window(QMainWindow):
         if budget is None:
             return None
         self._show_budget(*budget)
-        return budget[1]
+        return budget
 
     def cancel(self):
         process = self.process
@@ -2067,7 +2088,12 @@ class Window(QMainWindow):
         if self.job_matches_source and self.job_state is not None and (
             self.cancel_requested or exit_status == QProcess.ExitStatus.CrashExit or not self.budget_final_received
         ):
-            ceiling = self._refresh_budget(self.job_state)
+            budget = self._refresh_budget(self.job_state)
+            ceiling = budget[1] if budget is not None else None
+            if budget is not None and "request_budget" in self.job_events and not self.budget_final_received:
+                # The worker stopped before its final count, so the summary shows what the cache holds now.
+                self.job_events["request_budget"] = {**self.job_events["request_budget"],
+                                                     "attempts": budget[0], "ceiling": budget[1]}
             mode, requested = self.total_budget_mode.currentIndex(), self.total_budget.value()
             # Without a "changed" event the new limit may never have been written. It counts as applied only
             # when the cache already holds it, or a stricter one when the limit could only be tightened.
@@ -2114,7 +2140,15 @@ class Window(QMainWindow):
             self.status.setText("Остановлено. Повторный запуск использует готовые пакеты из кеша."
                                 if self.job_action in OPERATIONS else "Остановлено.")
         else:
-            self.status.setText(self.worker_error or f"Переводчик завершился с кодом {code}. См. журнал.")
+            if self.worker_error:
+                self.status.setText(self.worker_error)
+            elif exit_status == QProcess.ExitStatus.CrashExit:
+                # On a crash the number is the signal that ended the worker, not an exit code.
+                self.status.setText(f"Переводчик аварийно завершился (сигнал {code}). См. журнал."
+                                    if os.name == "posix" and code > 0 else
+                                    "Переводчик аварийно завершился. См. журнал.")
+            else:
+                self.status.setText(f"Переводчик завершился с кодом {code}. См. журнал.")
         if self.job_matches_source:
             try:
                 self._finish_summary(success)
