@@ -31,7 +31,7 @@ try:
         QByteArray, QEvent, QLibraryInfo, QLocale, QProcess, QProcessEnvironment, QSettings, QTimer, QTranslator, Qt,
         QUrl,
     )
-    from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
+    from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextCursor
     from PySide6.QtWidgets import (
         QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
         QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
@@ -201,6 +201,7 @@ class Window(QMainWindow):
         self.glossary_paths = {}
         self.encodings = {}
         self.book_files = {}
+        self.log_progress = None
         self.output_selection = None
         self.worker_success = ""
         self.worker_error = ""
@@ -1717,6 +1718,17 @@ class Window(QMainWindow):
         except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
             self.log.appendPlainText(f"Не удалось разобрать событие переводчика ({type(exc).__name__}): {text}")
 
+    def _append_log(self, message: str, progress: bool = False) -> None:
+        # The journal keeps 1000 lines, so a run's counter keeps one line and leaves room for its warnings.
+        last = self.log.document().lastBlock()
+        if progress and self.log_progress is not None and last.text() == self.log_progress:
+            cursor = QTextCursor(last)
+            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(message)
+        else:
+            self.log.appendPlainText(message)
+        self.log_progress = message if progress else None
+
     def _handle_event(self, event: dict, text: str) -> None:
         kind = event["event"]
         message = event.get("message")
@@ -1726,7 +1738,7 @@ class Window(QMainWindow):
             if kind == "request_budget" and event.get("changed"):
                 self._clear_saved_limit(self.job_snapshot)
             if kind not in {"sample_glossary", "sample_pair", "proofreading_item", "chapters"}:
-                self.log.appendPlainText(message)
+                self._append_log(message, kind == "progress")
             return
         if kind == "sample_glossary":
             glossary = event.get("glossary")
@@ -1768,7 +1780,7 @@ class Window(QMainWindow):
         if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
                     "requests", "usage", "output", "notice", "proofreading", "kept_drafts"}:
             self.job_events.setdefault(kind, event)
-        self.log.appendPlainText(message)
+        self._append_log(message, kind == "progress")
         if kind == "progress":
             self.status.setText(message)
             current, total = event.get("current"), event.get("total")
