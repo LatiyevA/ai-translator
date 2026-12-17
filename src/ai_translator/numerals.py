@@ -64,9 +64,20 @@ def _integer(text: str, *, shorthand: bool = False) -> int:
     return result + group + (digit or 0)
 
 
+# Books in Traditional characters write the same numerals and markers: 兩點 is 两点, 夜裡十一點 is 夜里十一点.
+TRADITIONAL = str.maketrans({
+    "點": "点", "時": "时", "號": "号", "鐘": "钟", "兩": "两", "貳": "贰", "參": "叁", "陸": "陆", "萬": "万",
+    "億": "亿", "節": "节", "裡": "里", "個": "个", "頁": "页", "課": "课", "場": "场", "條": "条", "與": "与",
+})
+
+
+def _simplified(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).translate(TRADITIONAL)
+
+
 def _normalize(text: str) -> str:
     # NFKC already turns full-width ！？． into ASCII, … into three dots and a no-break space into a space.
-    return unicodedata.normalize("NFKC", text).strip().rstrip(TRAILING_PUNCTUATION).strip()
+    return _simplified(text).strip().rstrip(TRAILING_PUNCTUATION).strip()
 
 
 def _plain_number(target: str) -> int | None:
@@ -226,8 +237,9 @@ def _compare(source: str, target: str) -> bool | None:
             return True
     if match := FRACTION.fullmatch(source):
         found = re.fullmatch(r"([0-9]+) ?/ ?([0-9]+)", target)
-        if found and [int(found[1]), int(found[2])] == [_integer(match["numerator"]), _integer(match["denominator"])]:
-            return True
+        if found:
+            # 三分之二 is 2/3: written in digits, the numerator comes first and 3/2 is another value.
+            return [int(found[1]), int(found[2])] == [_integer(match["numerator"]), _integer(match["denominator"])]
         # Other renderings, such as "одна треть", are left to proofreading.
         return None
     return _date_time(source, target)
@@ -251,7 +263,7 @@ def equivalent_numeric(source: str, translation: str) -> bool:
 
 def numeric_source(text: str) -> bool:
     """The original holds only numerals and numeric markers, with no Han words that need translation."""
-    normalized = unicodedata.normalize("NFKC", text)
+    normalized = _simplified(text)
     han = [character for character in normalized if unicodedata.category(character) == "Lo"]
     return (any(character in DIGITS or character in UNITS or character.isdecimal() for character in normalized)
             and all(character in NUMERIC_HAN for character in han))
@@ -312,14 +324,35 @@ def _values(source: str) -> set[int] | None:
     return values or None
 
 
+# The stems of the Russian month names, in calendar order.
+MONTH_NAME = re.compile(r"(?<![а-яё])(январ|феврал|март|апрел|ма[йяе](?![а-яё])|июн|июл|август|сентябр|октябр|ноябр|декабр)",
+                        re.IGNORECASE)
+MONTH_STEMS = ("январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр")
+
+
+def _month_contradiction(source: str, target: str) -> bool:
+    """三月十五日 written as "15 апреля": the month named in words is another one than in the original."""
+    match = DATE_TIME.fullmatch(source)
+    if not source or match is None or not match["month"]:
+        return False
+    named = {MONTH_STEMS.index(word if word in MONTH_STEMS else "ма") + 1
+             for word in (found.lower() for found in MONTH_NAME.findall(target))}
+    return bool(named) and named != {_integer(match["month"])}
+
+
 def numeric_contradiction(source: str, translation: str) -> bool:
     """The digits in a worded translation state another value than the numeric original.
 
     A heading such as 第十二章 风起 must keep its number first. Numbers scaled by a word (10 тысяч) are not judged.
+    A date may name its month in words, and that month must be the original's.
     """
     source, target = _normalize(source), _normalize(translation)
     # The length check comes first: int() refuses a run of more than 4300 digits, which a looping answer can hold.
-    if len(source) > 120 or len(target) > 120 or SCALED_NUMBER.search(target):
+    if len(source) > 120 or len(target) > 120:
+        return False
+    if _month_contradiction(source, target):
+        return True
+    if SCALED_NUMBER.search(target):
         return False
     if not (stated := _stated(target)):
         return False
