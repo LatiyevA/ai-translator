@@ -60,7 +60,7 @@ TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
 CHAPTER_CATALOG_VERSION = 7
-FORMAT_CATALOG_VERSIONS = {".fb2": 10, ".zip": 10, ".epub": 10}
+FORMAT_CATALOG_VERSIONS = {".fb2": 11, ".zip": 11, ".epub": 11}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
 BLOCKS = frozenset("""
@@ -588,7 +588,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             if isinstance(content, Unit):
                 units.append(content)
             else:
-                units.extend(_svg_units(content))
+                units.extend(_svg_units(content, positions, position_offset + len(units)))
         deferred.clear()
 
     def visit(node: etree._Element) -> None:
@@ -596,22 +596,29 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             if _name(node) in BLOCKS:
                 flush()
             return
+        inline = xhtml and (_name(node) in XHTML_INLINE or node.tag == SVG + "svg")
+        # Text already gathered for the current block: a chapter target inside the line must not cut it.
+        mid_line = inline and any((getattr(slot, field) or "").strip() for slot, field in slots)
         if positions is not None and node in positions:
-            flush()
+            if not mid_line:
+                flush()
+            # Mid-line, the chapter starts with the block that holds the target.
             positions[node] = position_offset + len(units)
         if xhtml and node.tag == SVG + "svg":
-            if positions is not None and any(target in positions for target in node.iter()):
+            if not mid_line and positions is not None and any(target in positions for target in node.iter()):
                 flush()
                 units.extend(_svg_units(node, positions, position_offset + len(units)))
             else:
-                # Keep the surrounding XHTML paragraph intact.
+                # Keep the surrounding XHTML paragraph intact; the drawing's labels follow it.
                 deferred.append(node)
             return
         name = _name(node)
         if not name:
             return
-        if xhtml and name not in XHTML_OPAQUE:
-            attributes = ("alt", "title", "aria-label") if name in {"img", "area"} else ("title", "aria-label")
+        if xhtml and name not in XHTML_OPAQUE or not xhtml and name == "image":
+            # FB2 allows alt and title on <image> too.
+            attributes = (("alt", "title") if not xhtml else ("alt", "title", "aria-label") if name in {"img", "area"}
+                          else ("title", "aria-label"))
             for attribute in attributes:
                 value = node.get(attribute, "").strip()
                 if HAN.search(value):
