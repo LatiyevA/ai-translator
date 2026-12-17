@@ -384,7 +384,8 @@ def _xhtml_numeric_entities(data: bytes) -> bytes:
     return XHTML_NAMED_ENTITY.sub(numeric, text).encode("utf-8")
 
 
-def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str | None = None) -> etree._ElementTree:
+def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str | None = None,
+         html_entities: bool = False) -> etree._ElementTree:
     data = _decode_declared(data)
 
     def parse(content: bytes) -> etree._ElementTree:
@@ -401,8 +402,8 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
             tree = parse(data)
         except etree.XMLSyntaxError as exc:
             # <!DOCTYPE html> declares no entities, yet EPUB tools often write &nbsp; and the like,
-            # also in the NCX and the package document.
-            if not (xhtml or name is not None) or "not defined" not in str(exc):
+            # also in the NCX and the package document. FB2 converters copy them from HTML sources too.
+            if not (xhtml or name is not None or html_entities) or "not defined" not in str(exc):
                 raise
             try:
                 converted = _xhtml_numeric_entities(data)
@@ -493,10 +494,21 @@ def _chinese_language(value: str) -> bool:
     return value.strip().lower().replace("_", "-").split("-")[0] in CHINESE_LANGUAGES
 
 
-def _language(node: etree._Element) -> bool:
+# A whole book tagged "unknown" or "several languages" is Russian once translated.
+UNDETERMINED_LANGUAGES = {"", "und", "mul", "zxx"}
+
+
+def _undetermined_language(value: str) -> bool:
+    return value.strip().lower() in UNDETERMINED_LANGUAGES
+
+
+def _language(node: etree._Element, *, whole_book: bool = False) -> bool:
     changed = False
     for key in (XML_LANG, "lang"):
-        if _chinese_language(node.get(key, "")):
+        value = node.get(key)
+        if value is None:
+            continue
+        if _chinese_language(value) or whole_book and _undetermined_language(value):
             node.set(key, "ru")
             changed = True
     return changed
@@ -1096,7 +1108,7 @@ def _file_version(stream) -> tuple:
 
 def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
     """Read a zipped FB2, the usual form on Russian libraries; the result is zipped the same way."""
-    with path.open("rb") as stream, _checked_zip(stream) as archive:
+    with path.open("rb") as stream, _checked_zip(stream, "FB2.ZIP") as archive:
         version = _file_version(stream)
         books = [info for info in archive.infolist() if info.filename.lower().endswith(".fb2") and not info.is_dir()
                  # macOS adds resource forks such as __MACOSX/._book.fb2 to the archives it makes.
@@ -1106,8 +1118,10 @@ def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
         info = books[0]
         if info.flag_bits & 1:
             raise ValueError("Зашифрованные архивы FB2.ZIP не поддерживаются.")
-        if info.file_size > MAX_FB2_BYTES or sum(entry.file_size for entry in archive.infolist()) > MAX_EPUB_EXPANDED:
+        if info.file_size > MAX_FB2_BYTES:
             raise ValueError(f"Файл FB2 в архиве превышает предел {MAX_FB2_BYTES // (1024 * 1024)} МиБ.")
+        if sum(entry.file_size for entry in archive.infolist()) > MAX_EPUB_EXPANDED:
+            raise ValueError(f"Распакованный FB2.ZIP превышает {MAX_EPUB_EXPANDED // (1024 * 1024)} МиБ.")
         _verify_entries(archive, "архиве FB2.ZIP")
         book, serialize = _fb2_book(archive.read(info), with_chapters=with_chapters)
     inner_name = info.filename
@@ -1116,7 +1130,7 @@ def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
         with path.open("rb") as stream:
             if _file_version(stream) != version:
                 raise ValueError("Исходный FB2.ZIP изменился. Повторите команду с обновлённой книгой.")
-            with _checked_zip(stream) as source, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
+            with _checked_zip(stream, "FB2.ZIP") as source, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
                 for entry in map(_original_name, source.infolist()):
                     if entry.filename == inner_name:
                         target.writestr(entry, serialize())
@@ -1134,11 +1148,11 @@ def _fb2_zip(path: Path, *, with_chapters: bool) -> Book:
 def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[], bytes]]:
     try:
         try:
-            tree = _xml(original)
+            tree = _xml(original, html_entities=True)
         except etree.XMLSyntaxError as exc:
             if "Text node too long" not in str(exc):
                 raise
-            tree = _xml(original, large_fb2=True)
+            tree = _xml(original, large_fb2=True, html_entities=True)
             for node in tree.iter():
                 if ((len(node.text or "") >= 10_000_000 and _name(node) != "binary")
                         or len(node.tail or "") >= 10_000_000):
@@ -1236,7 +1250,7 @@ def _href(base: str, href: str) -> str:
     return unicodedata.normalize("NFC", name)
 
 
-def _check_epub_directory(stream) -> None:
+def _check_epub_directory(stream, kind: str = "EPUB") -> None:
     # Use zipfile's bounded end-record reader to share its ZIP64 and comment handling. These names are
     # private, so CI runs the EPUB tests on every supported Python release.
     internals: Any = zipfile
@@ -1244,10 +1258,10 @@ def _check_epub_directory(stream) -> None:
     if end is None:
         raise zipfile.BadZipFile("Файл не содержит каталога ZIP.")
     if end[internals._ECD_ENTRIES_TOTAL] > MAX_EPUB_ENTRIES:
-        raise ValueError("EPUB содержит больше 20 000 ресурсов.")
+        raise ValueError(f"{kind} содержит больше 20 000 ресурсов.")
     directory_size = end[internals._ECD_SIZE]
     if directory_size > MAX_EPUB_DIRECTORY:
-        raise ValueError("Каталог ZIP внутри EPUB превышает 16 МиБ.")
+        raise ValueError(f"Каталог ZIP внутри {kind} превышает 16 МиБ.")
     directory_end = end[internals._ECD_LOCATION]
     if end[internals._ECD_SIGNATURE] == internals.stringEndArchive64:
         # Older Python releases report the position of the standard EOCD even for ZIP64.
@@ -1269,13 +1283,13 @@ def _check_epub_directory(stream) -> None:
             raise zipfile.BadZipFile("Запись ZIP выходит за пределы каталога.")
         count += 1
         if count > MAX_EPUB_ENTRIES:
-            raise ValueError("EPUB содержит больше 20 000 ресурсов.")
+            raise ValueError(f"{kind} содержит больше 20 000 ресурсов.")
         stream.seek(extra, os.SEEK_CUR)
     stream.seek(0)
 
 
-def _checked_zip(stream) -> zipfile.ZipFile:
-    _check_epub_directory(stream)
+def _checked_zip(stream, kind: str = "EPUB") -> zipfile.ZipFile:
+    _check_epub_directory(stream, kind)
     archive = zipfile.ZipFile(stream)
     try:
         for info in archive.infolist():
@@ -1283,7 +1297,7 @@ def _checked_zip(stream) -> zipfile.ZipFile:
                 # Checked on opening, so the book is refused before translation rather than when it is written.
                 raise ValueError(f"Файл {info.filename} в архиве сжат неподдерживаемым методом "
                                  f"(код {info.compress_type}). Пересохраните книгу с обычным сжатием Deflate.")
-        _recover_utf8_names(archive)
+        _recover_utf8_names(archive, kind)
     except BaseException:
         archive.close()
         raise
@@ -1336,14 +1350,14 @@ def _manifest_spellings(archive: zipfile.ZipFile, items) -> frozenset[str]:
                      and posixpath.basename(spelling) in referenced)
 
 
-def _recover_utf8_names(archive: zipfile.ZipFile) -> None:
+def _recover_utf8_names(archive: zipfile.ZipFile, kind: str = "EPUB") -> None:
     # Many EPUB tools store UTF-8 or GBK names without the UTF-8 flag, which zipfile then decodes as CP437.
     # Reading such names properly keeps manifest links working and stops the writer from renaming them.
     # zipfile checks local headers against orig_filename, so only the public name changes.
     names = [unicodedata.normalize("NFC", _decoded_spelling(info)) for info in archive.infolist()]
     # Two entries that end up with one name make the archive ambiguous, whichever spelling they had.
     if len(set(names)) != len(names):
-        raise ValueError("В EPUB обнаружены повторяющиеся имена файлов.")
+        raise ValueError(f"В {kind} обнаружены повторяющиеся имена файлов.")
     for info, name in zip(archive.infolist(), names):
         if name != info.filename:
             del archive.NameToInfo[info.filename]
@@ -1786,7 +1800,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         package_name = unicodedata.normalize("NFC", rootfile.get("full-path"))
         package = documents[package_name] = parse_markup(package_name, referrer="META-INF/container.xml")
         rewritten.add(package_name)
-        _language(package.getroot())
+        _language(package.getroot(), whole_book=True)
         manifest = {}
         for item in package.findall("./{*}manifest/{*}item"):
             # Readers open the first of two items with one id; translating only the last would leave a chapter.
@@ -1817,9 +1831,15 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                     metadata_units.append(Unit(meta.get("content", "").strip(), partial(meta.set, "content")))
             sections.append(metadata_units)
             _drop_chinese_sort_keys(metadata)
-            for language in metadata.findall(DC + "language"):
-                if _chinese_language(language.text or ""):
+            # The Russian title and author would otherwise inherit a Chinese language from the wrapper.
+            _language(metadata, whole_book=True)
+            languages = metadata.findall(DC + "language")
+            for index, language in enumerate(languages):
+                if _chinese_language(language.text or "") or index == 0 and _undetermined_language(language.text or ""):
                     language.text = "ru"
+            if not languages:
+                # Readers pick hyphenation and a voice by this tag; the package requires one.
+                etree.SubElement(metadata, DC + "language").text = "ru"
         guide_units = [
             Unit(reference.get("title", "").strip(), partial(reference.set, "title"))
             for reference in package.findall("./{*}guide/{*}reference") if HAN.search(reference.get("title", ""))
@@ -1951,7 +1971,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             index = len(sections)
             # A page without Chinese text, such as a cover, still gets the Russian language of the book.
             if media_type == "application/x-dtbncx+xml":
-                if _language(root):
+                # The labels inherit a language from docTitle, navLabel and the rest of the table.
+                if any([_language(node, whole_book=node is root) for node in root.iter("{*}*")]):
                     rewritten.add(name)
                 sections.append(_xml_units(root.findall(".//{*}text")))
                 table_units.extend(sections[index])
@@ -1963,11 +1984,12 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                     raise ValueError(f"Раздел EPUB с типом SVG не содержит SVG: {name}")
                 sections.append(_svg_units(root, positions))
             else:
-                if _language(root) | _language_meta(root):
+                page_body = root.find("./{*}body")
+                if (_language(root, whole_book=True) | _language_meta(root)
+                        | (page_body is not None and _language(page_body, whole_book=True))):
                     rewritten.add(name)
                 navigation = [node for node in root.iter("{*}nav") if _epub_navigation(node)
                               and not any(_epub_navigation(parent) for parent in node.iterancestors())]
-                page_body = root.find("./{*}body")
                 marks = positions if positions is not None or page_body is None else {page_body: -1}
                 sections.append(_xml_units([*root.findall("./{*}head/{*}title"), *root.findall("./{*}body")],
                                            xhtml=True, positions=marks, excluded=set(navigation)))

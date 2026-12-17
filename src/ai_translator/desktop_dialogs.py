@@ -8,6 +8,7 @@ import re
 from bisect import bisect_right
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import NoReturn
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -487,19 +488,33 @@ class GlossaryDialog(EnterSafeDialog):
         assert item is not None, "_add_row заполняет все ячейки строки."
         return item
 
+    def _show_row(self, row: int) -> None:
+        # The row named in an error may be hidden by the search; show the whole table and point at it.
+        if self.search.text():
+            self.search.clear()
+        self.table.setCurrentCell(row, 0)
+        self.table.scrollToItem(self._cell(row, 0))
+
     def _content(self) -> str:
         data: dict[str, object] = {}
+        rows: dict[str, int] = {}
+
+        def fail(row: int, message: str) -> NoReturn:
+            self._show_row(row)
+            raise ValueError(message)
+
         for row in range(self.table.rowCount()):
             term, aliases, translation, forms = (self._cell(row, column).text().strip() for column in range(4))
             strict = self._cell(row, 4).checkState() == Qt.CheckState.Checked
             if not (term or aliases or translation or forms or strict):
                 continue
             if not term or not translation:
-                raise ValueError(f"Укажите оригинал и перевод в строке {row + 1}.")
+                fail(row, f"Укажите оригинал и перевод в строке {row + 1}.")
             if term in data:
-                raise ValueError(f"Термин {term!r} встречается несколько раз.")
+                fail(row, f"Термин {term!r} встречается несколько раз: в строках {rows[term] + 1} и {row + 1}.")
             if forms and not strict:
-                raise ValueError(f"Включите проверку форм в строке {row + 1}.")
+                fail(row, f"Включите проверку форм в строке {row + 1}.")
+            rows[term] = row
             if aliases or strict:
                 entry: dict[str, object] = {"ru": translation, "forms": self._parse_list(forms, "Допустимые формы", term)}
                 if variants := self._parse_list(aliases, "Варианты оригинала", term):
