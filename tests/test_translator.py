@@ -1242,7 +1242,7 @@ raise SystemExit(main(sys.argv[1:]))
         config.write_text('[translate]\nmodel = "custom/model:fast"\nreasoning = "custom_effort"\n',
                           encoding="utf-8")
         stdout, _ = self.invoke("inspect", self.source, "--config", config)
-        self.assertIn("translate=custom/model:fast/custom_effort", stdout)
+        self.assertIn("перевод · custom/model:fast, рассуждение custom_effort", stdout)
         self.assertFalse(default_state_path(self.source).exists())
         self.assertEqual(FakeCodex.calls, [])
 

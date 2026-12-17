@@ -83,7 +83,7 @@ class CliTextTests(TestCase):
     def test_argparse_errors_and_help_are_in_russian(self):
         for args, expected in (
             (("translate", self.book, "--parallel", "abc"), "параметр --parallel: недопустимое значение 'abc'"),
-            (("translate",), "не хватает обязательных аргументов: input"),
+            (("translate",), "не хватает обязательных аргументов: КНИГА"),
             (("translate", self.book, "--provider", "gpt"), "недопустимое значение 'gpt'"),
             (("inspect", self.book, "--max-calls", "3"), "неизвестные аргументы: --max-calls 3"),
         ):

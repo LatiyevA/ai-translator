@@ -93,7 +93,7 @@ class NoteTests(Base):
         book.write_text("七八个\n", encoding="utf-8")
         Backend.answers = {"translate": {"七八个": "семь-восемь"}, "edit": {"七八个": "7–8"}}
         events = self.run_command(book, "--edit", "--proofreading")
-        self.assertTrue([item for item in self.items(events) if NOTE in item and " · edit · " in item])
+        self.assertTrue([item for item in self.items(events) if NOTE in item and " · редактура · " in item])
 
     def test_a_note_on_a_repaired_version_names_the_review(self):
         book = self.folder / "book.txt"
@@ -102,4 +102,4 @@ class NoteTests(Base):
         Backend.repaired = "7–8"
         events = self.run_command(book, "--edit", "--repair-review", "--proofreading")
         self.assertEqual((self.folder / "out.txt").read_text(encoding="utf-8"), "7–8\n")
-        self.assertTrue([item for item in self.items(events) if NOTE in item and " · review · " in item])
+        self.assertTrue([item for item in self.items(events) if NOTE in item and " · сверка · " in item])

@@ -114,22 +114,22 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     doctor = commands.add_parser("doctor", help="Проверить вход у провайдера без перевода.")
-    doctor.add_argument("--provider", choices=DEFAULT_MODELS, default="codex")
+    doctor.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="Провайдер для проверки входа.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
-        ("translate", "Перевести TXT, EPUB или FB2."),
+        ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
         ("sample", "Перевести начало книги и сохранить двуязычный TXT для оценки."),
         ("glossary", "Подготовить редактируемый JSON-глоссарий."),
         ("inspect", "Показать число блоков и пакетов без обращения к модели."),
     ):
         sub = commands.add_parser(command, help=help_text)
         sub.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
-        sub.add_argument("input", type=Path, help="Исходный TXT, EPUB или FB2.")
-        sub.add_argument("--config", type=Path, help="Файл параметров TOML.")
-        sub.add_argument("--encoding", help="Явная кодировка входного TXT.")
-        sub.add_argument("--txt-map", type=Path, help="JSON-карта ручных границ TXT.")
-        sub.add_argument("--glossary", type=Path, help="Входной JSON с утверждёнными соответствиями.")
-        sub.add_argument("--state", type=Path, help="Путь к SQLite-кешу ответов.")
+        sub.add_argument("input", type=Path, metavar="КНИГА", help="Исходный TXT, EPUB, FB2 или FB2.ZIP.")
+        sub.add_argument("--config", type=Path, metavar="ФАЙЛ", help="Файл параметров TOML.")
+        sub.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
+        sub.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
+        sub.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Входной JSON с утверждёнными соответствиями.")
+        sub.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
             sub.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
             sub.add_argument("--edit", action="store_true", help="Включить литературную редактуру.")
@@ -156,9 +156,9 @@ def _parser() -> argparse.ArgumentParser:
                                   help="Выбрать главу по идентификатору из inspect или номеру. Можно повторить.")
             chapters.add_argument("--chapter-file", type=Path, metavar="JSON",
                                   help="Выбрать главы из JSON с полями version (1), chapters и revision.")
-            sub.add_argument("--chapter-revision", help=argparse.SUPPRESS)
-            sub.add_argument("--batches", type=_positive, help="Сколько пакетов взять для пробы по пакетам.")
-            sub.add_argument("--start-batch", type=_positive, help="Номер первого пакета пробы по пакетам.")
+            sub.add_argument("--chapter-revision", metavar="РЕВИЗИЯ", help=argparse.SUPPRESS)
+            sub.add_argument("--batches", type=_positive, metavar="ЧИСЛО", help="Сколько пакетов взять для пробы по пакетам.")
+            sub.add_argument("--start-batch", type=_positive, metavar="НОМЕР", help="Номер первого пакета пробы по пакетам.")
         if command == "inspect":
             sub.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
                              default="translate", help="Действие для расчёта запросов.")
@@ -168,18 +168,18 @@ def _parser() -> argparse.ArgumentParser:
             continue
         if command == "translate":
             sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
-        sub.add_argument("-o", "--output", type=Path, help="Путь к выходному файлу.")
-        sub.add_argument("--max-calls", type=int, help="Максимум новых запросов за запуск.")
+        sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
+        sub.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
         total = sub.add_mutually_exclusive_group()
-        total.add_argument("--max-total-calls", type=int, help="Сохранить общий лимит в SQLite. -1 снимает лимит.")
-        total.add_argument("--tighten-total-calls", type=int,
-                           help="Ограничить общий расход и сохранить более строгий потолок, если он уже есть.")
+        total.add_argument("--max-total-calls", type=int, metavar="ЧИСЛО", help="Сохранить общий лимит в SQLite. -1 снимает лимит.")
+        total.add_argument("--tighten-total-calls", type=int, metavar="ЧИСЛО",
+                           help="Ограничить общий расход и сохранить более строгий общий лимит, если он уже есть.")
         override = sub.add_mutually_exclusive_group()
         override.add_argument("--force", action="store_true", help="Разрешить замену всех выходных файлов.")
-        override.add_argument("--replace-existing", type=Path, action="append", default=[],
+        override.add_argument("--replace-existing", type=Path, action="append", default=[], metavar="ФАЙЛ",
                               help="Разрешить замену только указанного выходного файла.")
         if command in ("translate", "sample"):
-            sub.add_argument("--save-glossary", type=Path, help="Сохранить итоговый глоссарий в JSON.")
+            sub.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий в JSON.")
         if command == "sample":
             sub.add_argument("--sample-pairs", action="store_true",
                              help="Включить пары оригинала и перевода в поток --json-events.")
@@ -385,9 +385,12 @@ def _run(args: argparse.Namespace) -> None:
             return
         models = {stage: {"model": model.name, "reasoning": model.reasoning}
                   for stage, model in settings.models.items()}
-        choices = ", ".join(f"{stage}={model.name}/{model.reasoning or 'auto'}"
+        # The line is read by people, in the terminal and in the window's journal; the fields keep the keys.
+        choices = ", ".join(f"{STAGE_NAMES.get(stage, stage)} · {model.name}, "
+                            f"рассуждение {model.reasoning or 'по умолчанию'}"
                             for stage, model in settings.models.items())
-        report("settings", f"{settings.provider} · {choices}", provider=settings.provider, models=models)
+        report("settings", f"{_PROVIDER_NAMES.get(settings.provider, settings.provider)}: {choices}",
+               provider=settings.provider, models=models)
         cached_count = cached_hits = foreign_count = 0
         resolved_groups = None
 
@@ -611,7 +614,8 @@ def _run(args: argparse.Namespace) -> None:
             for row in _book_order(spool):
                 address = f"{row['section']}/{row['block']}/{row['part']}"
                 reason = " ".join(row["reason"].split())
-                report("proofreading_item", f"{address} · {row['stage']} · {reason} · {row['original_excerpt']}",
+                report("proofreading_item",
+                       f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {row['original_excerpt']}",
                        revision=revision, **row)
 
 

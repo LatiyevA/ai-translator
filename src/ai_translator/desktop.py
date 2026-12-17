@@ -472,7 +472,7 @@ class Window(QMainWindow):
         self.review_summary = ProofreadingView()
         self.results.addTab(self.review_summary, "Вычитка")
 
-        self.status = QLabel("Выберите книгу TXT, EPUB или FB2.")
+        self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
@@ -1392,7 +1392,7 @@ class Window(QMainWindow):
         elif self.source.text().strip():
             self.status.setText("Выберите действие для текущей книги.")
         else:
-            self.status.setText("Выберите книгу TXT, EPUB или FB2.")
+            self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
     def _update_form(self):
         operation = self.operation.currentData()
@@ -1487,7 +1487,7 @@ class Window(QMainWindow):
                 self.source.setFocus()
                 return
         event.ignore()
-        self.status.setText("Перетащите книгу TXT, EPUB или FB2.")
+        self.status.setText("Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else action
@@ -2248,7 +2248,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ai-translator-desktop", description="Десктопное приложение для литературного перевода книг.",
     )
-    parser.add_argument("book", nargs="?", metavar="книга", help="Открыть книгу TXT, EPUB или FB2.")
+    parser.add_argument("book", nargs="?", metavar="книга", help="Открыть книгу TXT, EPUB, FB2 или FB2.ZIP.")
     args = parser.parse_args(argv)
     if QApplication is None:
         print(QT_ERROR, file=sys.stderr)

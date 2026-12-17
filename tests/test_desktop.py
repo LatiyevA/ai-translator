@@ -1483,7 +1483,7 @@ except KeyboardInterrupt:
         self.assertEqual(load_config(source, None), load_config(exported, None))
         self.window.start("inspect")
         self._until(lambda: self.window.process is None)
-        self.assertIn("translate=opus/high", self.window.log.toPlainText())
+        self.assertIn("перевод · opus, рассуждение high", self.window.log.toPlainText())
 
     def test_toml_profile_round_trip_with_long_fandom_and_timeout(self):
         fandom = "夜🌙" * 12000
@@ -1562,7 +1562,7 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured
         stub.unlink()
         self.window.start("inspect")
         self._until(lambda: self.window.process is None)
-        self.assertIn("translate=gemini-3.8-flash/high", self.window.log.toPlainText())
+        self.assertIn("перевод · gemini-3.8-flash, рассуждение high", self.window.log.toPlainText())
         self.assertIn("Кеш покрывает весь выбранный запуск", self.window.log.toPlainText())
         output = self.directory / "antigravity-replay.txt"
         self.window.output.setText(str(output))
