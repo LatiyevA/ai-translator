@@ -87,8 +87,10 @@ class RetryFlagTests(TestCase):
         directory = Path(self.enterContext(TemporaryDirectory())).resolve()
         book = directory / "book.txt"
         book.write_text("哈利推开门。\n", encoding="utf-8")
-        stderr = io.StringIO()
-        with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
-            status = cli(["translate", "--retry-kept-drafts", str(book)])
-        self.assertNotEqual(status, 0)
-        self.assertIn("--retry-kept-drafts применяется вместе с --edit.", stderr.getvalue())
+        for command in (["translate"], ["inspect", "--list-chapters"]):
+            with self.subTest(command=command):
+                stderr = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                    status = cli([*command, "--retry-kept-drafts", str(book)])
+                self.assertNotEqual(status, 0)
+                self.assertIn("--retry-kept-drafts применяется вместе с --edit.", stderr.getvalue())
