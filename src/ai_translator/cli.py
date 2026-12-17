@@ -261,14 +261,14 @@ def _run(args: argparse.Namespace) -> None:
     if (expected_revision is not None and expected_revision != revision
             or revisions and revisions != {(revision or "")[:16]}):
         raise ValueError("Выбор главы устарел. Загрузите оглавление заново и выберите главу.")
+    parallel = getattr(args, "parallel", None)
+    if parallel is not None and not 1 <= parallel <= MAX_PARALLEL:
+        raise UsageError(f"--parallel должен быть от 1 до {MAX_PARALLEL}.")
     if list_chapters:
         chapters = read_chapters(args.input, args.encoding, args.txt_map)
     else:
         settings = load_config(args.config, getattr(args, "provider", None))
-        parallel = getattr(args, "parallel", None)
         if parallel is not None:
-            if not 1 <= parallel <= MAX_PARALLEL:
-                raise UsageError(f"--parallel должен быть от 1 до {MAX_PARALLEL}.")
             settings = replace(settings, parallel=parallel)
         # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
         book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1,

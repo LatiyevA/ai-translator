@@ -66,13 +66,17 @@ def toml_error(exc: tomllib.TOMLDecodeError) -> str:
     return f"ошибка синтаксиса TOML ({where})" if where else "ошибка синтаксиса TOML"
 
 
+_PSEUDO_CODECS = frozenset({"undefined", "unicode-escape", "raw-unicode-escape", "charmap", "idna", "punycode"})
+
+
 def text_codec(encoding: str) -> str:
     """The canonical name of a text encoding, or a Russian ValueError for an unknown or binary codec."""
     try:
         info = codecs.lookup(encoding)
     except (LookupError, ValueError):
         raise ValueError(f"Неизвестная кодировка: {encoding}. Например: utf-8, gb18030, big5.") from None
-    if not getattr(info, "_is_text_encoding", True):
+    # These pass as text codecs but turn a book's bytes into escapes or Latin-1 noise, or fail with an English error.
+    if not getattr(info, "_is_text_encoding", True) or info.name in _PSEUDO_CODECS:
         raise ValueError(f"{encoding} не является текстовой кодировкой. Например: utf-8, gb18030, big5.")
     return info.name
 
