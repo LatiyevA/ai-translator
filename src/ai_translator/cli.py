@@ -540,7 +540,7 @@ def _run(args: argparse.Namespace) -> None:
             stage_note = "Адреса этих пакетов есть в сводке вычитки." if proofreading is not None else (
                 "Укажите --proofreading, чтобы получить их адреса.")
             stage_note += " Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
-            report("kept_drafts", f"Редактура или сверка дважды не прошла проверку в пакетах: {requests.kept_drafts}. "
+            report("kept_drafts", f"Редактура или сверка не удалась в пакетах: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
         if not groups:
             # Nothing was translated, so no copy of the original is published under a translated name.

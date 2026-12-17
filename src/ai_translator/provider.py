@@ -659,9 +659,12 @@ class Antigravity:
             self._fail(diagnostic)
         return reply, authenticated
 
+    # Google services report an expired sign-in as HTTP 401 UNAUTHENTICATED.
+    _SIGNED_OUT = re.compile(r"\b401\b|unauthenticated|invalid authentication credentials|re-?authenticate")
+
     @classmethod
     def _fail(cls, diagnostic: str, reason: object = None) -> None:
-        if any(phrase in diagnostic for phrase in cls._AUTH_FAILURES):
+        if any(phrase in diagnostic for phrase in cls._AUTH_FAILURES) or cls._SIGNED_OUT.search(diagnostic):
             raise AuthenticationError("Войдите в личный аккаунт Google через agy.")
         if reason == "print_timeout":
             raise ProviderError("Истекло время ожидания ответа Antigravity.")
@@ -707,10 +710,11 @@ class Antigravity:
             reply, _ = self._run(directory, flags, prompt)
         if reply is None:
             raise ProviderError("Antigravity не вернул завершённый ответ в потоке JSONL.")
-        if "num_turns" in reply and (type(reply["num_turns"]) is not int or reply["num_turns"] != 1):
-            raise ProviderError("Antigravity вернул результат с неожиданным числом ходов.")
+        # The provider counts the tokens of an answer even when it is not used, so they are counted first.
         if isinstance(usage := reply.get("usage"), dict):
             self.usage.add({**usage, "cached_input_tokens": usage.get("cache_read_tokens")})
+        if "num_turns" in reply and (type(reply["num_turns"]) is not int or reply["num_turns"] != 1):
+            raise ProviderError("Antigravity вернул результат с неожиданным числом ходов.")
         structured = reply.get("structured_output")
         if not isinstance(structured, dict):
             raise InvalidStructuredOutput("Antigravity не вернул объект по схеме.")

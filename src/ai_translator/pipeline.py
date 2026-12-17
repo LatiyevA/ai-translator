@@ -25,7 +25,8 @@ from .formats import ANCHOR, HAN, Book, Chapter, Unit
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
-    CANCELLED, Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, TransientProviderError,
+    CANCELLED, Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, ProviderRefusal,
+    TransientProviderError,
     cancellable_sleep, check_cancelled,
 )
 from .publication import exclusive_lock
@@ -629,6 +630,17 @@ class Requests:
                 if self.on_retry is not None:
                     self.on_retry(stage, retries, delay, exc)
                 self.sleep(delay)
+            except ProviderRefusal as exc:
+                if not keep_rejection:
+                    raise
+                # A refused edit or review keeps the checked draft, as a twice rejected answer does,
+                # and later runs replay that outcome instead of sending the same request again.
+                message = f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc}"
+                with self.lock, self.db:
+                    self._forget_correction(key)
+                    self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
+                                    (key, message, seal("kept", key, message)))
+                raise RejectedAnswer(message) from exc
             except (InvalidAnswer, InvalidStructuredOutput) as exc:
                 if correction is not None:
                     message = f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc}"
@@ -1167,8 +1179,8 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
                 "blocks": _blocks(group),
                 "glossary": relevant,
             }, GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant))
-        except RejectedAnswer as exc:
-            raise RejectedAnswer(f"{exc} {_batch_location(book_groups or groups, first + index - 1)} {GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
+        except (RejectedAnswer, ProviderRefusal) as exc:
+            raise type(exc)(f"{exc} {_batch_location(book_groups or groups, first + index - 1)} {GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
         if proofreading is not None:
             proofreading.rejection(requests, group, "glossary")
         glossary.update(entries)
@@ -1297,8 +1309,8 @@ def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
 def _located_group(requests: Requests, groups: list[Group], position: int, *args, **options) -> "_GroupResult":
     try:
         return _translate_group(requests, groups, position, *args, **options)
-    except RejectedAnswer as exc:
-        raise RejectedAnswer(f"{exc} {_batch_location(groups, position)}") from exc
+    except (RejectedAnswer, ProviderRefusal) as exc:
+        raise type(exc)(f"{exc} {_batch_location(groups, position)}") from exc
 
 
 def _batch_location(groups: list[Group], position: int) -> str:
@@ -1495,8 +1507,7 @@ def translate(
             if record.kept_draft is not None:
                 stage, reason = record.kept_draft
                 proofreading.decision(group[0], stage, "draft_kept",
-                                      f"Пакет начинается здесь. Оставлен черновой перевод, потому что этап "
-                                      f"дважды не прошёл проверку: {reason}")
+                                      f"Пакет начинается здесь. Оставлен черновой перевод. {reason}")
             for stage, reason in record.rejections:
                 proofreading.decision(group[0], stage, "rejected_then_accepted",
                                       f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
