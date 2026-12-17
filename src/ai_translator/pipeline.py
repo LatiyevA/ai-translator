@@ -127,6 +127,11 @@ LONG_BLOCK = 40
 LONG_BLOCK_LETTERS = 1.1
 CYRILLIC = re.compile("[А-Яа-яЁё]")
 LATIN = re.compile("[A-Za-z]")
+LATIN_WORD = re.compile("[A-Za-z]+")
+# Japanese kana and Korean hangul: an answer in another language of the region.
+KANA_HANGUL = re.compile("[\u3040-\u30ff\u31f0-\u31ff\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")
+# Han characters quoted or in brackets may be shown on purpose, as a sign or a written character.
+QUOTED = re.compile(r"«[^»]*»|“[^”]*”|„[^“”]*[“”]|\"[^\"]*\"|\([^)]*\)|（[^）]*）")
 STRING = {"type": "string"}
 # Pauses before resending a request the provider rejected without processing (rate limit, outage).
 RETRY_DELAYS = (5.0, 20.0, 60.0)
@@ -1002,6 +1007,9 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
         if zh in known or not (zh and ru and HAN.search(zh) and not INVALID_TEXT.search(ru)
                 and any(zh in text for text in source)):
             continue
+        if not any(char.isalpha() for char in ru):
+            # "—" or "..." is no translation, and as an approved rendering it would let the term through untranslated.
+            continue
         if required.missing(zh, ru) is not None:
             continue
         letters = [char for char in ru if char.isalpha()]
@@ -1036,8 +1044,25 @@ class _RequiredTerms:
         self.pattern = re.compile("|".join(pieces)) if terms else None
         self.forms: dict[str, re.Pattern[str]] = {}
 
-    def occurrences(self, source: str) -> Counter[str]:
-        return Counter(match[0] for match in self.pattern.finditer(source)) if self.pattern else Counter()
+    def occurrences(self, source: str, *, words: dict[str, str] | None = None, translation: str = "") -> Counter[str]:
+        """Mentions of strict terms. With ``words``, the plain glossary of the batch, a one-character name such
+        as 王 inside a longer plain word such as 王子 is not a mention when the translation renders that word."""
+        if not self.pattern:
+            return Counter()
+        rendered = _normalize_form(translation)
+        longer = sorted((word for word in words or {} if len(word) > 1 and HAN.search(word)),
+                        key=lambda word: (-len(word), word))
+        counted: Counter[str] = Counter()
+        for match in self.pattern.finditer(source):
+            term, start = match[0], match.start()
+            if len(term) == 1 and words and any(
+                    _normalize_form(words[word]) and _normalize_form(words[word]) in rendered
+                    and any(source.startswith(word, start - offset) for offset in range(len(word))
+                            if word[offset] == term and start >= offset)
+                    for word in longer if term in word):
+                continue
+            counted[term] += 1
+        return counted
 
     def requirement(self, term: str) -> tuple:
         """What a mention asks for. 赫敏 and its alias 妙丽 ask for the same name, so a batch needs it once."""
@@ -1155,7 +1180,7 @@ def _translations(
         raw = piece.unit.visible_text(text).strip()
         src = piece.unit.visible_text(original).strip()
         approved = glossary or {}
-        for term, count in required.occurrences(src).items():
+        for term, count in required.occurrences(src, words=approved, translation=raw).items():
             if count > 1 and not required.present(term, raw):
                 raise InvalidAnswer(f"В блоке {identifier} пропущена форма {required.strict[term]['ru']!r} для {term!r}.")
             term_blocks.setdefault(names.setdefault(required.requirement(term), term), []).append(raw)
@@ -1177,6 +1202,14 @@ def _translations(
                 or retained >= 8 and retained * 2 >= len(han_source)
                 or any(fragment in han_source for fragment in LONG_HAN_RUN.findall(checked))):
             raise InvalidAnswer(f"Блок {identifier} остался на китайском.")
+        if KANA_HANGUL.search(raw) and not KANA_HANGUL.search(src):
+            raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
+        if han_source and HAN.search(QUOTED.sub("", checked)):
+            raise InvalidAnswer(f"В блоке {identifier} остались китайские иероглифы. Переведи их на русский.")
+        if (han_source and not russian_letters and len(latin_letters) - len(LATIN.findall(src)) >= 4
+                and len(LATIN_WORD.findall(checked)) - len(LATIN_WORD.findall(src)) >= 2):
+            # "He left." for 他走了: a short answer in English has no Russian letters at all.
+            raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
         verdict = numeric_verdict(src, raw) if han_source else None
         if verdict:
             result[identifier] = text.strip()

@@ -93,8 +93,9 @@ class Round10Tests(TestCase):
                 self.assertIs(numeric_verdict(source, translation), True)
         self.assertIs(numeric_verdict("五点五", "5:05"), True)
         self.assertIs(numeric_verdict("五点五", "5,6"), False)
-        # A fraction in words, or a different one, is still left to proofreading as before.
-        self.assertIsNone(numeric_verdict("三分之一", "1/4"))
+        # A different fraction in digits is a wrong value; one in words is left to proofreading.
+        self.assertIs(numeric_verdict("三分之一", "1/4"), False)
+        self.assertIsNone(numeric_verdict("三分之一", "одна треть"))
 
     def check(self, texts: list[str], answers: list[str], glossary: str) -> None:
         group = [Piece(formats.Unit(text, lambda value: None), text, True, True, 0, 0) for text in texts]
