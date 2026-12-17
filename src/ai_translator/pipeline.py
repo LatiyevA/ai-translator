@@ -234,6 +234,11 @@ def parse_glossary(content: str) -> Glossary:
                     entry["aliases"] = aliases
                 if not strict:
                     entry["strict"] = False
+        elif isinstance(value, dict) and (unknown := sorted(set(value) - {"ru", "forms", "aliases", "strict"})):
+            raise ValueError(f"Неизвестное поле {unknown[0]!r} у {key!r} в глоссарии. Допустимы поля ru, forms, "
+                             "aliases и strict.")
+        elif isinstance(value, dict):
+            raise ValueError(f"Для {key!r} укажите в поле ru непустую строку перевода.")
         else:
             raise ValueError(f"Для {key!r} укажите строку или объект с полем ru.")
         for spelling in (key, *aliases):

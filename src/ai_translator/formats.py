@@ -1752,7 +1752,13 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         package = documents[package_name] = parse_markup(package_name, referrer="META-INF/container.xml")
         rewritten.add(package_name)
         _language(package.getroot())
-        manifest = {item.get("id"): item for item in package.findall("./{*}manifest/{*}item")}
+        manifest = {}
+        for item in package.findall("./{*}manifest/{*}item"):
+            # Readers open the first of two items with one id; translating only the last would leave a chapter.
+            if item.get("id") in manifest:
+                raise ValueError(f"В manifest EPUB повторяется id {item.get('id')!r}. Исправьте файл пакета "
+                                 f"{package_name}: у каждого файла должен быть свой id.")
+            manifest[item.get("id")] = item
         # macOS packers store decomposed names. When the manifest spells them the same way, so do the output's.
         decomposed = _manifest_spellings(archive, manifest.values())
         spine_node = package.find("./{*}spine")
@@ -1788,8 +1794,12 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
 
         spine_resources = []
         linear_resources = set()
+        unreadable = []
         for ref in spine:
             identifier = ref.get("idref")
+            if identifier not in manifest:
+                raise ValueError(f"В порядке чтения EPUB указан раздел {identifier!r}, которого нет в manifest. "
+                                 f"Исправьте файл пакета {package_name}.")
             visited = set()
             while identifier in manifest and identifier not in visited:
                 visited.add(identifier)
@@ -1801,7 +1811,11 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                     break
                 identifier = item.get("fallback")
             else:
-                raise ValueError(f"Неподдерживаемый раздел в порядке чтения EPUB: {', '.join(sorted(visited)) or identifier}.")
+                # A cover picture or another file with no text is copied as it is; there is nothing to translate.
+                unreadable.append(ref.get("idref"))
+        if not spine_resources:
+            raise ValueError(f"Неподдерживаемый раздел в порядке чтения EPUB: {', '.join(unreadable)}. "
+                             "В книге нет разделов XHTML или SVG.")
 
         resources = {}
         for identifier in dict.fromkeys(spine_resources + list(manifest)):
