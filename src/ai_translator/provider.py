@@ -911,6 +911,28 @@ def _openai_key() -> str:
     return key
 
 
+def _openai_http_message(status: int, code: object, detail: str) -> str:
+    """A Russian account of an OpenAI API error that says what to do; the server's words follow as a detail."""
+    if status == 401:
+        lead = "OpenAI API отклонил ключ. Проверьте OPENAI_API_KEY."
+    elif code == "unsupported_country_region_territory":
+        lead = "OpenAI API не обслуживает запросы из этой страны или региона."
+    elif status == 403:
+        lead = "OpenAI API отказал в доступе. Проверьте права ключа и проекта."
+    elif code == "insufficient_quota":
+        lead = "Исчерпан баланс или лимит расходов OpenAI API. Пополните счёт или поднимите лимит в кабинете OpenAI."
+    elif status == 429:
+        lead = "OpenAI API ограничил частоту запросов. Подождите или уменьшите число одновременных потоков."
+    elif status == 404 or code == "model_not_found":
+        lead = "OpenAI API не нашёл модель или адрес. Проверьте имя модели в профиле."
+    elif status >= 500:
+        lead = "OpenAI API временно не справляется с запросами."
+    else:
+        lead = "OpenAI API отклонил запрос."
+    detail = " ".join(detail.split())[:300]
+    return f"{lead} (HTTP {status}{': ' + detail.rstrip('.') if detail else ''}.)"
+
+
 def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
     with _ResponseDeadline(timeout) as deadline:
         try:
@@ -927,8 +949,9 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
             except (ValueError, OSError, HTTPException, RecursionError):
                 detail = code = None
             detail = redact_proxy_credentials((detail if isinstance(detail, str) else "").replace(key, "[скрыто]"))
-            message = f"OpenAI API HTTP {exc.code}. {detail[:500]}".rstrip()
-            if exc.code in (401, 403):
+            message = _openai_http_message(exc.code, code, detail)
+            # A region the service does not serve is not a matter of the key.
+            if exc.code == 401 or exc.code == 403 and code != "unsupported_country_region_territory":
                 raise AuthenticationError(message) from exc
             # An exhausted account quota will not recover by waiting.
             if exc.code in _TRANSIENT_HTTP and code != "insufficient_quota":
@@ -1005,7 +1028,8 @@ class OpenAIAPI:
         if status != "completed":
             error = result.get("error")
             cause = error.get("message") if isinstance(error, dict) else None
-            detail = f": {redact_proxy_credentials(cause.replace(key, '[скрыто]'))[:500]}" if isinstance(cause, str) else ""
+            detail = (f": {redact_proxy_credentials(cause.replace(key, '[скрыто]'))[:500].rstrip().rstrip('.')}"
+                      if isinstance(cause, str) and cause.strip() else "")
             raise ProviderError(f"OpenAI API не завершил ответ{detail}.")
         output = result.get("output")
         text_output = []

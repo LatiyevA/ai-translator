@@ -48,6 +48,8 @@ class _Terminated(KeyboardInterrupt):
     """SIGTERM or SIGHUP, handled like Ctrl+C so the run stops cleanly and reports its totals."""
 
 
+_PROVIDER_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity"}
+
 def _emit(event: str, message: str, **fields) -> None:
     with _OUTPUT_LOCK:
         print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
@@ -197,11 +199,12 @@ def _run(args: argparse.Namespace) -> None:
     if args.command == "doctor":
         from .pipeline import provider_backend
         if provider_backend(args.provider, 20).check() is False:
-            raise ProviderError("Antigravity не подтвердил вход при проверке без запроса к модели.")
+            raise ProviderError("Antigravity не подтвердил вход при проверке без запроса к модели. "
+                                "Запустите agy и войдите в личный аккаунт Google.")
         message = ("Переменная OPENAI_API_KEY задана. Проверка не обращалась к API."
                    if args.provider == "openai-api" else
                    "Вход в Claude API подтверждён списком моделей без отправки текста."
-                   if args.provider == "anthropic-api" else f"Вход через {args.provider} подтверждён.")
+                   if args.provider == "anthropic-api" else f"Вход через {_PROVIDER_NAMES.get(args.provider, args.provider)} подтверждён.")
         report("authentication_ok", message)
         return
 

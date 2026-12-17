@@ -75,7 +75,7 @@ class DesktopWorkerEndingTests(TestCase):
         with closing(sqlite3.connect(state)) as db:
             self.assertEqual(read_request_budget(db), (2, None))
         summary = self.window.run_summary.toPlainText()
-        self.assertIn("Запросов в базе · 2 · потолок не задан.", summary, summary)
+        self.assertIn("Запросов в базе · 2 · общий лимит не задан.", summary, summary)
 
     def test_glossary_editor_reports_a_cache_folder_it_cannot_use(self):
         with patch("ai_translator.desktop.default_state_path", side_effect=ValueError("Для служебных файлов "
