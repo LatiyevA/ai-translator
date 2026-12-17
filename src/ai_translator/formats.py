@@ -205,43 +205,78 @@ def _drop_chinese_sort_keys(metadata: etree._Element) -> None:
             metadata.remove(child)
 
 
-def _mirror_table_labels(lines: list[Unit], labels: list[Unit]) -> None:
+def _mirror_key(unit: Unit) -> str | None:
+    """The visible original of a title, with a line break read as a space; None when it holds a link or a note."""
+    visible = ANCHOR.sub(lambda match: " " if match[0] in unit.line_breaks else
+                         "" if match[0] in unit.markup_markers else match[0], unit.source)
+    if ANCHOR.search(visible):
+        return None
+    return " ".join(visible.split()) or None
+
+
+def _mirrored(value: str, source: Unit, target: Unit) -> str | None:
+    """The translation of one title written for another with the same original, or None if it cannot carry it."""
+    if source.markup_markers == target.markup_markers and source.line_breaks == target.line_breaks:
+        return value
+    if target.markup_markers:
+        # Its own markup, such as a <span> in a contents entry, would be lost; it keeps its own translation.
+        return None
+    visible = ANCHOR.sub(lambda match: " " if match[0] in source.line_breaks else
+                         "" if match[0] in source.markup_markers else match[0], value)
+    return " ".join(visible.split())
+
+
+def _mirror_table_labels(lines: list[Unit], labels: list[Unit], *, skip: frozenset[str] = frozenset()) -> set[str]:
     """Give a table-of-contents entry the translation of the one line in the book with the same original.
 
     The tables are translated after the book in their own requests, so the model may word a title again
-    differently; the reader would then see one name in the contents and another above the chapter.
+    differently; the reader would then see one name in the contents and another above the chapter. Entries of
+    the two tables, NAV and NCX, that share an original with no heading in the book take the first written.
+    The originals are compared as the reader sees them, so a heading split by <br/> or styled with <span> still
+    finds its entry. Returns the originals it ties together.
     """
-    def key(unit: Unit) -> str | None:
-        return None if ANCHOR.search(unit.source) else " ".join(unit.source.split()) or None
+    counts = Counter(_mirror_key(unit) for unit in lines)
+    label_counts = Counter(_mirror_key(unit) for unit in labels)
+    translated: dict[str, tuple[str, Unit, bool]] = {}
+    written: dict[str, list[tuple[Unit, Callable[[str], None]]]] = {}
 
-    counts = Counter(key(unit) for unit in lines)
-    translated: dict[str, str] = {}
-    written: dict[str, list[Callable[[str], None]]] = {}
-
-    def heading(text: str, original: Callable[[str], None]) -> Callable[[str], None]:
+    def heading(text: str, unit: Unit, original: Callable[[str], None]) -> Callable[[str], None]:
         def replace(value: str) -> None:
             original(value)
-            translated[text] = value
-            for label in written.get(text, ()):
-                label(value)
+            translated[text] = (value, unit, True)
+            for label, write in written.get(text, ()):
+                if (mirrored := _mirrored(value, unit, label)) is not None:
+                    write(mirrored)
         return replace
 
-    def label(text: str, original: Callable[[str], None]) -> Callable[[str], None]:
+    def label(text: str, unit: Unit, original: Callable[[str], None]) -> Callable[[str], None]:
         def replace(value: str) -> None:
-            written.setdefault(text, []).append(original)
-            original(translated.get(text, value))
+            written.setdefault(text, []).append((unit, original))
+            if text in translated and (mirrored := _mirrored(*translated[text][:2], unit)) is not None:
+                original(mirrored)
+                return
+            original(value)
+            if text not in translated:
+                translated[text] = (value, unit, False)
+                for other, write in written.get(text, ())[:-1]:
+                    if (mirrored := _mirrored(value, unit, other)) is not None:
+                        write(mirrored)
         return replace
 
-    wanted = {key(unit) for unit in labels}
+    tied = set()
     for unit in lines:
-        text = key(unit)
+        text = _mirror_key(unit)
         # A line found twice, such as the same title above two chapters, may be translated differently in each.
-        if text is not None and text in wanted and counts[text] == 1:
-            unit.replace = heading(text, unit.replace)
+        if text is not None and text not in skip and label_counts[text] and counts[text] == 1:
+            unit.replace = heading(text, unit, unit.replace)
+            tied.add(text)
     for unit in labels:
-        text = key(unit)
-        if text is not None and counts[text] == 1:
-            unit.replace = label(text, unit.replace)
+        text = _mirror_key(unit)
+        if text is None or text in skip or counts[text] > 1 or not counts[text] and label_counts[text] < 2:
+            continue
+        unit.replace = label(text, unit, unit.replace)
+        tied.add(text)
+    return tied
 
 
 class _XHTMLResolver(etree.Resolver):
@@ -1899,6 +1934,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         navigation_sections = []
         table_units: list[Unit] = []
         book_lines: list[Unit] = []
+        title_labels: list[Unit] = []
         for name, (identifier, media_type, tree) in resources.items():
             if identifier in linear_resources and not navigation_document(identifier):
                 narrative_sections.add(len(sections))
@@ -1919,6 +1955,9 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                     rewritten.add(name)
                 sections.append(_xml_units(root.findall(".//{*}text")))
                 table_units.extend(sections[index])
+                if (doc_title := root.find("./{*}docTitle/{*}text")) is not None:
+                    shown = " ".join("".join(doc_title.itertext()).split())
+                    title_labels.extend(unit for unit in sections[index] if _mirror_key(unit) == shown)
             elif media_type == "image/svg+xml":
                 if _name(root) != "svg":
                     raise ValueError(f"Раздел EPUB с типом SVG не содержит SVG: {name}")
@@ -1946,7 +1985,12 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 chapter_regions.append((index, positions[body], len(sections[index])))
                 chapter_starts.update({(index, positions[node]): label for node, label in headings.items()})
         sections.extend(navigation_sections)
-        _mirror_table_labels(book_lines, table_units)
+        tied = _mirror_table_labels(book_lines, table_units)
+        if metadata is not None and title_labels:
+            # The title of the NCX is the book's title, so it reads as dc:title does.
+            titles = {" ".join("".join(title.itertext()).split()) for title in metadata.findall(DC + "title")}
+            _mirror_table_labels([unit for unit in metadata_units if _mirror_key(unit) in titles], title_labels,
+                                 skip=frozenset(tied))
 
     def _spelled(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
         if info.filename not in decomposed:
