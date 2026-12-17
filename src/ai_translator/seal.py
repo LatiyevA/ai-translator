@@ -73,5 +73,6 @@ def seal(kind: str, cache_key: str, text: str) -> str:
 
 
 def sealed(kind: str, cache_key: str, text: object, mark: object) -> bool:
-    return (isinstance(text, str) and isinstance(mark, str)
+    # A damaged or foreign cache can hold any text as a mark; such a row is asked again, like any other mismatch.
+    return (isinstance(text, str) and isinstance(mark, str) and mark.isascii()
             and hmac.compare_digest(seal(kind, cache_key, text), mark))

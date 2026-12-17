@@ -419,6 +419,9 @@ def _decode_envelope(text: str, provider: str) -> dict:
 
 
 _CODEX_SIGN_IN = "Требуется вход через ChatGPT. Выполните codex login."
+_CLAUDE_SIGNED_OUT = re.compile(
+    r"\b401\b|/login|failed to authenticate|authentication_error|oauth token|invalid api key|not logged in"
+)
 _CODEX_SIGNED_OUT = re.compile(r"\b401\b|unauthorized|sign in again|log in again|log out|refresh token")
 
 
@@ -810,6 +813,9 @@ class ClaudeCode:
         diagnostic = " ".join(detail for detail in details if isinstance(detail, str)).casefold()
         if any(phrase in diagnostic for phrase in ("quota", "rate limit", "usage limit", "too many requests")):
             return ProviderError("Достигнут лимит Claude Code.")
+        if _CLAUDE_SIGNED_OUT.search(diagnostic):
+            # claude auth status reads only the local login, so an expired token shows up at the first request.
+            return AuthenticationError("Войдите в Claude Code через аккаунт Claude командой claude auth login.")
         return ProviderError("Claude Code завершился с ошибкой. Проверьте вход, модель и лимиты подписки.")
 
 

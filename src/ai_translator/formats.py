@@ -1845,7 +1845,10 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                     shutil.copyfileobj(stream, destination)
             else:
                 with _checked_zip(stream) as source, zipfile.ZipFile(output, "w") as target:
-                    target.writestr("mimetype", b"application/epub+zip", compress_type=zipfile.ZIP_STORED)
+                    # The date of the original entry, so a rerun from the cache writes the same file.
+                    original = source.NameToInfo.get("mimetype")
+                    mimetype = zipfile.ZipInfo("mimetype", original.date_time if original else (1980, 1, 1, 0, 0, 0))
+                    target.writestr(mimetype, b"application/epub+zip", compress_type=zipfile.ZIP_STORED)
                     for info in map(_original_name, source.infolist()):
                         name = info.filename
                         if name == "mimetype":
