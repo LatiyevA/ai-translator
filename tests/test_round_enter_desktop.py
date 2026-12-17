@@ -107,3 +107,10 @@ class WindowTests(TestCase):
         picker.search.setText("Гл")
         self.press_enter(picker, picker.search)
         self.assertTrue(picker.isVisible())
+
+    def test_enter_on_a_focused_button_presses_that_button(self):
+        picker = ChapterPicker([{"number": 1, "title": "Глава", "units": 1}], set(), self.window)
+        self.addCleanup(picker.deleteLater)
+        self.press_enter(picker, picker.select_visible)
+        self.assertTrue(picker.isVisible())
+        self.assertEqual(picker.model.checked, {1})

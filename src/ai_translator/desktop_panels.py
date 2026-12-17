@@ -82,7 +82,10 @@ class EnterSafeDialog(QDialog):
     """
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not isinstance(self.focusWidget(), QAbstractButton):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # QDialog would press its default button even when a button without autoDefault has focus.
+            if isinstance(focused := self.focusWidget(), QAbstractButton) and focused.isEnabled():
+                focused.click()
             event.accept()
             return
         super().keyPressEvent(event)
