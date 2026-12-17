@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from threading import Event, Thread
 from time import monotonic
 from typing import Any
@@ -17,10 +18,14 @@ from .provider import (
 MAX_TOKENS = 64000
 # A declined request is re-run server-side on the fallback model Anthropic picks for the refusal category.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+BROKEN_OFF = "Соединение с Claude API оборвалось до конца ответа. Запустите перевод снова"
 SIGN_IN = "Войдите командой ant auth login или задайте ANTHROPIC_API_KEY для провайдера anthropic-api."
 # Optional request features that some models reject with HTTP 400. Such a rejection happens before the
 # request is processed, so the request is resent once without the feature, and the model is remembered.
 _EFFORT = "effort"
+# Wording of a 400 that lists the levels a model takes, as opposed to one saying it takes no effort at all.
+_EFFORT_VALUES = re.compile(r"input should be|invalid value|must be (?:one of|either)|expected one of"
+                            r"|(?:allowed|valid|permitted|supported) values")
 _FALLBACKS = "fallbacks"
 
 
@@ -243,11 +248,17 @@ class AnthropicAPI:
             raise self._failure(exc, opened=False) from exc
         raise exc
 
-    def _rejected_feature(self, exc: Exception, sent: set[str]) -> str | None:
+    def _rejected_feature(self, exc: Exception, sent: set[str], model: Model) -> str | None:
         """The optional feature a 400 response names, if the request sent it."""
         if not isinstance(exc, self.sdk.BadRequestError):
             return None
         detail = str(getattr(exc, "message", "") or exc).casefold()
+        if _EFFORT in sent and "effort" in detail and _EFFORT_VALUES.search(detail):
+            # The model takes an effort, only not this one. Dropping it would run every later stage at the
+            # model's default and cache the answers under a level they were not made with.
+            raise ProviderError(f"Claude API не принимает уровень reasoning «{model.reasoning}» для модели "
+                                f"{model.name}. Выберите другой уровень или оставьте поле пустым. {_detail(exc)}"
+                                .rstrip()) from exc
         for feature, words in ((_EFFORT, ("effort",)), (_FALLBACKS, ("fallback", FALLBACK_BETA))):
             if feature in sent and any(word in detail for word in words):
                 return feature
@@ -268,7 +279,7 @@ class AnthropicAPI:
             try:
                 message = self._stream(model, instructions, data, options, extra)
             except _Rejected as rejected:
-                feature = self._rejected_feature(rejected.error, features)
+                feature = self._rejected_feature(rejected.error, features, model)
                 if feature is None:
                     raise self._failure(rejected.error, opened=False) from rejected.error
                 # The model does not accept this parameter. The 400 came before any processing, so it is unbilled.
@@ -328,13 +339,22 @@ class AnthropicAPI:
                 raise _Rejected(exc) from exc
             if isinstance(exc, (TypeError, self.sdk.AnthropicError)):
                 raise self._failure(exc, opened=opened) from exc
+            if opened and isinstance(exc, Exception):
+                # The HTTP client reports a connection dropped in the middle of the body with its own errors.
+                raise ProviderError(f"{BROKEN_OFF} ({type(exc).__name__}).") from exc
             raise exc
         message = outcome["message"]
         # A message that completed is kept even if the watchdog fired just after, so the paid answer is cached.
-        if watchdog.reason is not None and getattr(message, "stop_reason", None) is None:
+        if getattr(message, "stop_reason", None) is None:
             if watchdog.reason == "cancelled":
                 raise ProviderCancelled
-            raise ProviderError(f"Claude API не ответил за {self.timeout} с.")
+            if watchdog.reason == "timeout":
+                raise ProviderError(f"Claude API не ответил за {self.timeout} с.")
+            # The stream ended without its closing events, so the text is only the start of an answer. It is
+            # neither cached nor sent back for a correction, since the request may already be billed.
+            if (usage := getattr(message, "usage", None)) is not None:
+                self.usage.add(_usage(usage))
+            raise ProviderError(f"{BROKEN_OFF}.")
         return message
 
     def _result(self, message: Any) -> dict:
