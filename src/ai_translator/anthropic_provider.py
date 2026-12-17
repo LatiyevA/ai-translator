@@ -10,7 +10,7 @@ from typing import Any
 from .config import Model
 from .provider import (
     CANCELLED, AuthenticationError, InvalidStructuredOutput, ProviderCancelled, ProviderError, ProviderRefusal,
-    TransientProviderError, Usage, _decode, check_cancelled, redact_proxy_credentials,
+    TransientProviderError, Usage, _decode, check_cancelled, redact_proxy_credentials, retry_after_seconds,
 )
 
 # Streaming keeps long translations clear of HTTP timeouts, so the output cap can be generous.
@@ -37,10 +37,9 @@ def _sdk():
 
 def _retry_after(headers: Any) -> float | None:
     try:
-        value = float(headers.get("retry-after", ""))
-    except (AttributeError, TypeError, ValueError):
+        return retry_after_seconds(headers.get("retry-after"))
+    except AttributeError:
         return None
-    return value if 0 <= value < float("inf") else None
 
 
 def _credentials() -> dict[str, str]:

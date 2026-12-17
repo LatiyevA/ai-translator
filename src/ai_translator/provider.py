@@ -10,6 +10,8 @@ import ssl
 import subprocess
 import tomllib
 from contextlib import closing
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from io import StringIO
 from pathlib import Path
@@ -84,12 +86,29 @@ class TransientProviderError(ProviderError):
 _TRANSIENT_HTTP = frozenset({429, 500, 502, 503})
 
 
+def retry_after_seconds(value: object) -> float | None:
+    """The wait a Retry-After header asks for: a number of seconds or an HTTP date (RFC 9110, section 10.2.3)."""
+    if not isinstance(value, str) or not (text := value.strip()):
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            moment = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if moment.tzinfo is None:
+            # An HTTP date is always in GMT, and the obsolete forms are read the same way.
+            moment = moment.replace(tzinfo=timezone.utc)
+        seconds = max(0.0, (moment - datetime.now(timezone.utc)).total_seconds())
+    return seconds if 0 <= seconds < float("inf") else None
+
+
 def _retry_after(headers) -> float | None:
     try:
-        value = float(headers.get("Retry-After", ""))
-    except (AttributeError, TypeError, ValueError):
+        return retry_after_seconds(headers.get("Retry-After"))
+    except AttributeError:
         return None
-    return value if 0 <= value < float("inf") else None
 
 
 class _NoRedirects(HTTPRedirectHandler):
