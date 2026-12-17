@@ -18,6 +18,7 @@ NOTE = "Число, дата или время не проверены авто�
 
 class Backend:
     answers: dict = {}
+    repaired: str | None = None
 
     def __init__(self, timeout):
         self.usage = Usage()
@@ -27,6 +28,9 @@ class Backend:
 
     def complete(self, model, instructions, data, schema):
         payload = json.loads(data)
+        if "choices" in schema["properties"] and Backend.repaired is not None:
+            return {"choices": [{"id": key, "version": "repaired", "text": Backend.repaired}
+                                for key in payload["changed"]]}
         if "choices" in schema["properties"]:
             return {"choices": [{"id": key, "version": "draft"} for key in payload["changed"]]}
         stage = "edit" if "draft" in payload else "translate"
@@ -36,6 +40,7 @@ class Backend:
 
 class Base(TestCase):
     def setUp(self):
+        Backend.repaired = None
         self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()
 
     def run_command(self, book: Path, *arguments):
@@ -89,3 +94,12 @@ class NoteTests(Base):
         Backend.answers = {"translate": {"七八个": "семь-восемь"}, "edit": {"七八个": "7–8"}}
         events = self.run_command(book, "--edit", "--proofreading")
         self.assertTrue([item for item in self.items(events) if NOTE in item and " · edit · " in item])
+
+    def test_a_note_on_a_repaired_version_names_the_review(self):
+        book = self.folder / "book.txt"
+        book.write_text("七八个\n", encoding="utf-8")
+        Backend.answers = {"translate": {"七八个": "семь-восемь"}, "edit": {"七八个": "семь или восемь"}}
+        Backend.repaired = "7–8"
+        events = self.run_command(book, "--edit", "--repair-review", "--proofreading")
+        self.assertEqual((self.folder / "out.txt").read_text(encoding="utf-8"), "7–8\n")
+        self.assertTrue([item for item in self.items(events) if NOTE in item and " · review · " in item])
