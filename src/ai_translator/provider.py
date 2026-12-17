@@ -483,6 +483,8 @@ class Codex:
                     credentials = tomllib.load(stream).get("cli_auth_credentials_store", "file")
             except tomllib.TOMLDecodeError as exc:
                 raise ProviderError(f"Не удалось прочитать настройки Codex {auth_config}: {toml_error(exc)}.") from None
+            except UnicodeDecodeError:
+                raise ProviderError(f"Настройки Codex {auth_config} должны быть в кодировке UTF-8.") from None
             except OSError as exc:
                 raise ProviderError(f"Не удалось прочитать настройки Codex {auth_config}: {exc.strerror or exc}.") from None
         if credentials not in ("file", "keyring", "auto"):

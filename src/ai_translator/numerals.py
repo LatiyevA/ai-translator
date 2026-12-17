@@ -318,8 +318,10 @@ def numeric_contradiction(source: str, translation: str) -> bool:
     A heading such as 第十二章 风起 must keep its number first. Numbers scaled by a word (10 тысяч) are not judged.
     """
     source, target = _normalize(source), _normalize(translation)
-    stated = _stated(target)
-    if not stated or len(source) > 120 or len(target) > 120 or SCALED_NUMBER.search(target):
+    # The length check comes first: int() refuses a run of more than 4300 digits, which a looping answer can hold.
+    if len(source) > 120 or len(target) > 120 or SCALED_NUMBER.search(target):
+        return False
+    if not (stated := _stated(target)):
         return False
     if (match := NUMBERED_HEADING.fullmatch(source)) and match["title"]:
         # The title may hold numbers of its own (第一卷 第三章, 风起（一）, 一九四五年) that come before or instead of
