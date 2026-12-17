@@ -391,8 +391,31 @@ def open_state_readonly(path: Path, *, timeout: float = 5):
     return closing(sqlite3.connect(uri, uri=True, timeout=timeout))
 
 
+# The columns every version of the cache has written. A table of the same name without them belongs to
+# another program, whose file must not be extended or read as a cache.
+_CACHE_COLUMNS = {
+    "responses": ("key", "body"), "corrections": ("key", "message"), "response_rejections": ("key", "reason"),
+    "response_seals": ("key", "mac"), "correction_seals": ("key", "mac"), "kept_drafts": ("key", "reason", "mac"),
+    "request_budget": ("id", "attempts", "ceiling"),
+}
+
+
+def check_cache_layout(db: sqlite3.Connection) -> None:
+    """Refuse a database that is not an ai-translator cache before anything is written to it."""
+    tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table, required in _CACHE_COLUMNS.items():
+        if table not in tables:
+            continue
+        columns = {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+        missing = [column for column in required if column not in columns]
+        if missing:
+            raise ValueError(f"Файл кеша не похож на кеш ai-translator: в таблице {table} нет столбцов "
+                             f"{', '.join(missing)}. Укажите другой файл кеша.")
+
+
 def cached_answers(db: sqlite3.Connection) -> tuple[int, int]:
     """Answers in a cache that this user can reuse, and those that will be asked again for lack of a mark."""
+    check_cache_layout(db)
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "responses" not in tables:
         return 0, 0
@@ -439,6 +462,7 @@ class Requests:
         self._connecting = threading.Lock()
         self._check_error: ProviderError | None = None
         self._local = threading.local()
+        check_cache_layout(connection)
         if inspect_cache:
             # A read-only cache from an older version has no marks, so none of its answers count as this user's.
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
