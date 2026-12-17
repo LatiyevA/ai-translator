@@ -70,6 +70,7 @@ WINDOW_WORDS = (
     ("параметром --encoding", "в поле «Кодировка TXT»"),
     ("--start-batch вне диапазона", "«Первый пакет пробы» вне диапазона"),
     ("Запустите команду снова", "Запустите снова"),
+    ("Уменьшите batch_chars в профиле", "Уменьшите «Символов в пакете»"),
 )
 BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-total-calls": "Общий лимит запросов"}
 
@@ -187,6 +188,8 @@ class Window(QMainWindow):
         self.job_selection = None
         self.job_versions = False
         self.job_started = None
+        self.last_progress = None
+        self.checked_provider = None
         self.progress_stages = {}
         self.inspect_files = None
         self.pending_glossary = {}
@@ -396,7 +399,7 @@ class Window(QMainWindow):
             model.setMinimumContentsLength(13)
             effort.setMinimumContentsLength(7)
             model.setAccessibleName(f"{stage} — модель")
-            effort.setAccessibleName(f"{stage} — reasoning")
+            effort.setAccessibleName(f"{stage} — уровень рассуждения")
             model.setToolTip("Выберите модель или введите идентификатор, доступный вашему аккаунту.")
             effort.setToolTip("Доступные уровни зависят от модели. «Авто» оставляет выбор провайдеру.")
             stage_grid.addWidget(QLabel(stage), row * 2 + 1, 0, 1, 2)
@@ -404,7 +407,7 @@ class Window(QMainWindow):
             stage_grid.addWidget(effort, row * 2 + 2, 1)
             self.models.append((model, effort))
         model_form.addRow(stage_grid)
-        self.reset_models = QPushButton("Модели и reasoning по умолчанию")
+        self.reset_models = QPushButton("Модели и уровни рассуждения по умолчанию")
         self.reset_models.clicked.connect(self._reset_models)
         model_form.addRow(self.reset_models)
         self.fandom = QLineEdit()
@@ -545,6 +548,9 @@ class Window(QMainWindow):
             signal_.connect(self._invalidate_plan)
         self.plan_timer = QTimer(self, interval=1000)
         self.plan_timer.timeout.connect(self._check_plan_files)
+        # A long request or a pause before a retry sends no progress; the elapsed time still moves on.
+        self.elapsed_timer = QTimer(self, interval=1000)
+        self.elapsed_timer.timeout.connect(self._refresh_progress_label)
         self.run.clicked.connect(lambda: self.start(self.operation.currentData()))
         self.inspect.clicked.connect(lambda: self.start("inspect"))
         self.stop.clicked.connect(self.cancel)
@@ -730,6 +736,10 @@ class Window(QMainWindow):
         if self.provider_key is not None:
             self._store_models()
         self.provider_key = self.provider.currentData()
+        if self.checked_provider is not None and self.checked_provider != self.provider_key and self.process is None:
+            # The confirmed sign-in was for the provider chosen before.
+            self.status.setText(f"Вход для «{PROVIDERS[self.provider_key]}» ещё не проверялся.")
+            self.checked_provider = None
         self.provider_hint.setText({
             "codex": "Подписка ChatGPT · для входа выполните codex login.",
             "claude-code": "Подписка Claude · для входа выполните claude auth login.",
@@ -1662,6 +1672,9 @@ class Window(QMainWindow):
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
         self.job_started = monotonic()
+        self.last_progress = None
+        self.checked_provider = None
+        self.elapsed_timer.start()
         self.progress_stages.clear()
         self.close_when_finished = False
         self.pending_output = None
@@ -1819,6 +1832,9 @@ class Window(QMainWindow):
             current, total = event.get("current"), event.get("total")
             if type(current) is int and type(total) is int and 0 < current <= total:
                 self._show_progress(current, total, message, event.get("stage"))
+        elif kind == "retry":
+            # The run waits before it asks again; without this the window would look stuck.
+            self.status.setText(window_words(message))
         elif kind in ("error", "cancelled", "budget", "authentication", "usage_error"):
             self.worker_error = window_words(message)
             if kind == "budget" and (field := BUDGET_FIELDS.get(str(event.get("option")))):
@@ -1864,14 +1880,23 @@ class Window(QMainWindow):
         self.progress_stages[key] = (current, now, paces)
         self.progress.setRange(0, total)
         self.progress.setValue(current - 1)
-        label = message.replace("%", "%%")
-        if self.job_started is not None:
-            label += f" · {duration_text(now - self.job_started)}"
-            if paces:
-                remaining = sum(paces) / len(paces) * (total - current + 1)
-                label += f" · осталось ≈ {duration_text(remaining)}"
-        self.progress.setFormat(label)
+        self.last_progress = (current, total, message, key)
+        self._refresh_progress_label()
         self.progress.setTextVisible(True)
+
+    def _refresh_progress_label(self) -> None:
+        if self.last_progress is None or self.job_started is None:
+            return
+        current, total, message, key = self.last_progress
+        now = monotonic()
+        label = message.replace("%", "%%")
+        label += f" · {duration_text(now - self.job_started)}"
+        _, step_at, paces = self.progress_stages.get(key, (current, now, []))
+        if paces:
+            # The estimate counts down from the last finished step.
+            remaining = max(0.0, sum(paces) / len(paces) * (total - current + 1) - (now - step_at))
+            label += f" · осталось ≈ {duration_text(remaining)}"
+        self.progress.setFormat(label)
 
     def _plan_file_versions(self):
         source = Path(self.source.text().strip())
@@ -1935,7 +1960,7 @@ class Window(QMainWindow):
             effective = None if mode == 2 else ceiling
         run_limit = self.budget.value()
         remaining = max(0, effective - attempts) if effective is not None else None
-        ceiling_text = f"{attempts} / {ceiling}" if ceiling is not None else f"{attempts} учтено, потолок не задан"
+        ceiling_text = f"{attempts} / {ceiling}" if ceiling is not None else f"{attempts} учтено, общий лимит не задан"
         run_text = str(run_limit) if run_limit >= 0 else "без лимита"
         rows = [
             title, "",
@@ -1954,7 +1979,7 @@ class Window(QMainWindow):
             enabled.append("сверка изменённых пакетов" if plan["conditional_review"] else "сверка всех пакетов")
         rows.insert(2, f"Этапы · {', '.join(enabled)}.")
         if mode:
-            pending_text = "снять потолок" if effective is None else f"потолок {effective}"
+            pending_text = "снять общий лимит" if effective is None else f"общий лимит {effective}"
             rows.append(f"Изменение при запуске · {pending_text}.")
         limits = [limit for limit in (remaining, run_limit) if limit is not None and limit >= 0]
         if limits:
@@ -1997,7 +2022,7 @@ class Window(QMainWindow):
             if "request_budget" in events:
                 budget = events["request_budget"]
                 ceiling = budget["ceiling"]
-                label = f" / {ceiling}" if ceiling is not None else " · потолок не задан"
+                label = f" / {ceiling}" if ceiling is not None else " · общий лимит не задан"
                 rows.append(f"Запросов в базе · {budget['attempts']}{label}.")
             if self.pending_output is not None and success:
                 rows.extend(("", f"Результат · {self.pending_output}"))
@@ -2134,7 +2159,12 @@ class Window(QMainWindow):
         self.progress.setRange(0, 1)
         self.progress.setTextVisible(False)
         self.job_started = None
-        self.progress.setValue(int(success and self.job_matches_source))
+        self.last_progress = None
+        self.elapsed_timer.stop()
+        # A sign-in check is not a book that was finished, so its bar stays empty.
+        self.progress.setValue(int(success and self.job_matches_source and self.job_action != "doctor"))
+        if success and self.job_action == "doctor":
+            self.checked_provider = self.provider_key
         if not self.job_matches_source:
             if self.status.text() == PREVIOUS_BOOK_RUNNING:
                 self.status.setText("Выберите действие для текущей книги.")

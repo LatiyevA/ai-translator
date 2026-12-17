@@ -584,8 +584,12 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
     def test_doctor_displays_successful_verification_in_the_status(self):
         self.window.check_login.click()
         self._until(lambda: self.window.process is None)
-        self.assertEqual(self.window.status.text(), "Вход через codex подтверждён.")
+        self.assertEqual(self.window.status.text(), "Вход через Codex подтверждён.")
         self.assertFalse(default_state_path(self.source).exists())
+        # A sign-in check is not a finished book, and its result belongs to the provider checked.
+        self.assertEqual(self.window.progress.value(), 0)
+        self.window.provider.setCurrentIndex(self.window.provider.findData("claude-code"))
+        self.assertEqual(self.window.status.text(), "Вход для «Claude Code» ещё не проверялся.")
 
     def test_incompatible_paths_are_reported_before_overwrite_confirmation(self):
         original = self.source.read_bytes()
