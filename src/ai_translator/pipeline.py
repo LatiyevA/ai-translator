@@ -996,8 +996,13 @@ def _missing_required_term(source: str, translation: str, strict: dict[str, Glos
     return _RequiredTerms(strict).missing(source, translation) if strict else None
 
 
+# Typography that a model may use for the same name: О’Нил for О'Нил, Жан‑Поль with a non-breaking hyphen.
+_FORM_SPELLINGS = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "`": "'", "´": "'",
+                                 "\u2010": "-", "\u2011": "-", "\u00ad": None})
+
+
 def _normalize_form(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", text).casefold().replace("ё", "е").split())
+    return " ".join(unicodedata.normalize("NFC", text).translate(_FORM_SPELLINGS).casefold().replace("ё", "е").split())
 
 
 def _translations(
@@ -1368,7 +1373,8 @@ def _translate_group(
         context["required_terms"] = strict
         instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
 
-    unchecked: dict[int, tuple[str, str]] = {}
+    # Each stage checks the whole text it would publish, so the notes of the last accepted stage describe the book.
+    published: tuple[str, list[tuple[int, str]]] = ("translate", [])
     stage_notes: list[tuple[int, str]] = []
 
     def validate(response: dict) -> list[str]:
@@ -1376,8 +1382,8 @@ def _translate_group(
         return _translations(response, group, context["glossary"], strict, stage_notes)
 
     def keep_notes(stage: str) -> None:
-        for key, reason in stage_notes:
-            unchecked.setdefault(key, (stage, reason))
+        nonlocal published
+        published = (stage, list(stage_notes))
         stage_notes.clear()
 
     draft_text = requests.run("translate", TRANSLATE_PROMPT + instructions, context, TRANSLATION_SCHEMA, validate)
@@ -1394,7 +1400,7 @@ def _translate_group(
         draft = [{"id": key, "text": text} for key, text in enumerate(draft_text, 1)]
         preceding_edit = edit_tails.get(section, "")
         # A batch whose editing fails twice keeps its checked draft, so the rest of the book is still finished.
-        saved = (dict(unchecked), list(rejections))
+        saved = (published, list(rejections))
         try:
             edited_text = requests.run("edit", EDIT_PROMPT + instructions, {
                 **context, "draft": draft, "preceding": preceding_edit,
@@ -1443,11 +1449,17 @@ def _translate_group(
                     note_rejection("review")
         if kept_draft is not None:
             stage_notes.clear()
-            unchecked.clear()
-            unchecked.update(saved[0])
+            published = saved[0]
             rejections[:] = saved[1]
             result, edited_text, choices, checked = draft_text, None, {}, set()
         _remember_context(edit_tails, group, result, requests.settings.preceding_chars)
+    stage, reasons = published
+    versions = {"draft": "translate", "edited": "edit"}
+    unchecked: dict[int, tuple[str, str]] = {}
+    for key, reason in reasons:
+        # After a review a block is the draft's or the edit's text, so the note names the stage that wrote it.
+        unchecked.setdefault(key, (versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage,
+                                   reason))
     notes = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
     return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, notes, kept_draft)
 
