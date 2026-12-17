@@ -574,7 +574,7 @@ class DesktopFixTests(TestCase):
     # DI-14, DI-15
     def test_frozen_build_runs_the_worker_through_the_app_itself(self):
         args = ["-m", "ai_translator.cli", "doctor", "--json-events"]
-        self.assertEqual(desktop.worker_command(args), (sys.executable, args))
+        self.assertEqual(desktop.worker_command(args), (sys.executable, ["-P", *args]))
         with patch.object(sys, "frozen", True, create=True):
             self.assertEqual(desktop.worker_command(args), (sys.executable, ["--worker", "doctor", "--json-events"]))
         import ai_translator.cli  # noqa: F401  (loaded so that patch can find it)

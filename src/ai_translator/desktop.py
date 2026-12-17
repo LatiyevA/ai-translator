@@ -1525,7 +1525,10 @@ class Window(QMainWindow):
                 if not path.is_absolute():
                     path = base / path
                 if str(path) != typed:
+                    # The same cache written out in full is not another cache, so its request limit choice stays.
+                    blocked = field.blockSignals(field is self.cache)
                     field.setText(str(path))
+                    field.blockSignals(blocked)
             if glossary := self.glossary.text().strip():
                 try:
                     self.user_terms.update(expand_glossary(load_glossary(Path(glossary))))
@@ -2144,7 +2147,9 @@ def worker_command(args: list[str]) -> tuple[str, list[str]]:
     """Program and arguments that run the CLI worker, also from a frozen build where sys.executable is the app."""
     if getattr(sys, "frozen", False) and args[:2] == ["-m", "ai_translator.cli"]:
         return sys.executable, [WORKER_FLAG, *args[2:]]
-    return sys.executable, args
+    # -m would put the app's working folder first on the import path, where a queue.py or json.py would shadow
+    # the standard library; -P leaves it out and keeps PYTHONPATH.
+    return sys.executable, ["-P", *args] if args[:1] == ["-m"] else args
 
 
 def main(argv: list[str] | None = None) -> int:
