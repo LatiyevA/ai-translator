@@ -139,6 +139,8 @@ def _wait_text(seconds: float) -> str:
     if minutes < 120:
         return f"{minutes} мин"
     return f"{math.ceil(minutes / 60)} ч"
+
+
 # The reason of a rejected answer quotes the book, so it travels in the data, never in the system instructions.
 CORRECTION_NOTE = "\nПредыдущий ответ отклонён. Причина указана в поле rejected. Исправь ответ."
 

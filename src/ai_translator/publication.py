@@ -381,7 +381,11 @@ def _recover(paths: list[Path]) -> None:
     committed, entries = _read_journal(journal, match[1])
     if set(paths) != {entry.path for entry in entries}:
         raise ValueError(f"Есть незавершённая публикация. Повторите исходную команду со всеми выходными файлами. {journal}")
-    if committed and any(_identity(entry.path) != entry.identity for entry in entries):
+    # A committed publication only has its sidecars left to clean up, and the user may have edited, replaced or
+    # moved an output since then. Only a journal that cannot be true is refused: a replaced output whose staged
+    # file is still in place, since the replacement moves that file onto the output.
+    if committed and any(entry.backup is not None and _identity(entry.path) != entry.identity
+                         and _artifact_identity(entry.staged) is not None for entry in entries):
         raise ValueError(f"Выходные файлы не соответствуют завершённой публикации. {journal}")
     rollback = []
     for entry in reversed(entries):
