@@ -681,7 +681,8 @@ class Window(QMainWindow):
     def _browse_start(self, field) -> str:
         """Start a file dialog at the current value, the suggested output, the book's folder or the last folder."""
         if text := field.text().strip():
-            return text
+            # A bare name means a file beside the book, as a run reads it, not one in the app's working folder.
+            return text if field is self.source else str(self._beside_book(text))
         placeholder = field.placeholderText()
         if placeholder and Path(placeholder).is_absolute():
             return placeholder
@@ -791,7 +792,8 @@ class Window(QMainWindow):
             protected = [path for path in protected if path.absolute() != edited]
         try:
             dialog = GlossaryDialog(self._beside_book(current) if current else None, self, protected=protected, context=context,
-                                    suggestions=self._collected_terms())
+                                    suggestions=self._collected_terms(),
+                                    suggested_path=self._beside_book("glossary.json"))
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось открыть глоссарий. {describe(exc)}")
             return
@@ -1139,7 +1141,7 @@ class Window(QMainWindow):
 
     def _export_profile(self):
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Сохранить настройки", "translation.toml", "TOML (*.toml)",
+            self, "Сохранить настройки", str(self._beside_book("translation.toml")), "TOML (*.toml)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not filename:
@@ -1954,6 +1956,9 @@ class Window(QMainWindow):
                 rows.append(f"Редактура или сверка не удалась в пакетах: "
                             f"{events['kept_drafts'].get('batches')}. Для них сохранён черновой перевод. "
                             f"Чтобы запросить их снова, отметьте «{self.retry_kept_drafts.text()}».")
+                if success:
+                    self.status.setText(f"{self.status.text()} Редактура не удалась в части пакетов, "
+                                        "подробности во вкладке «Итог».")
             rows.extend(events[kind]["message"] for kind in ("requests", "usage") if kind in events)
             if "request_budget" in events:
                 budget = events["request_budget"]
@@ -1962,8 +1967,9 @@ class Window(QMainWindow):
                 rows.append(f"Запросов в базе · {budget['attempts']}{label}.")
             if self.pending_output is not None and success:
                 rows.extend(("", f"Результат · {self.pending_output}"))
-                if self.pending_export is not None:
-                    rows.append(f"Глоссарий · {self.pending_export}")
+            if self.pending_export is not None and success:
+                # Also when the book had no Chinese text and only the glossary was written.
+                rows.extend(([] if self.pending_output is not None else [""]) + [f"Глоссарий · {self.pending_export}"])
             self.run_summary.setPlainText("\n".join(rows))
             if self.job_action == "translate" and success:
                 self.review_summary.set_report(events.get("proofreading"), self._take_pending_review())
