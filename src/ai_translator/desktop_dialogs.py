@@ -228,7 +228,7 @@ class SamplePreview(QWidget):
                     "repaired": "Сверка исправила текст для итоговой версии."}
         label = decision.get(pair.review_choice, "") if pair else ""
         if pair is not None and not label and pair.draft is not None and pair.edited is None:
-            label = "Редактура этого фрагмента не удалась, в файле черновик."
+            label = "Редактура или сверка этого фрагмента не удалась, в файле черновик."
         self.review_choice.setText(label)
         self.review_choice.setVisible(bool(label))
         self.position.setEnabled(bool(self.pairs))

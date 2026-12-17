@@ -16,7 +16,7 @@ from time import monotonic
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .errors import describe
-from .formats import chapter_revision, read_txt_document, txt_auto_title
+from .formats import StaleTxtMap, chapter_revision, read_txt_document, txt_auto_title
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -1187,6 +1187,9 @@ class Window(QMainWindow):
         source = Path(self.source.text().strip())
         encoding = self.encoding.text().strip() or None
         old_map = self._map_path()
+        # A map path typed for a map not made yet is where the new map is saved; there is nothing to read from it.
+        read_map = old_map if old_map is not None and (old_map.exists() or old_map.is_symlink()) else None
+        stale = None
 
         def save(anchors):
             filename, _ = QFileDialog.getSaveFileName(
@@ -1209,7 +1212,7 @@ class Window(QMainWindow):
             force = path.exists() or path.is_symlink()
             if force and not dialogs._confirm_replace(dialog, "Заменить карту?", str(path)):
                 return None
-            if revision != chapter_revision(source, encoding, old_map):
+            if revision != chapter_revision(source, encoding, read_map):
                 raise ValueError("Книга или карта изменилась. Откройте редактор заново.")
             content = document.map_content(anchors)
             write_outputs([(path, lambda target: target.write_text(content, encoding="utf-8"))], force)
@@ -1219,16 +1222,26 @@ class Window(QMainWindow):
             # Reading and decoding a large TXT takes a moment; show that the window is busy rather than frozen.
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                revision = chapter_revision(source, encoding, old_map)
+                revision = chapter_revision(source, encoding, read_map)
                 document = read_txt_document(source, encoding)
-                anchors = (document.load_map(old_map) if old_map is not None else
-                           {line: title for line, text in enumerate(document.lines, 1) if (title := txt_auto_title(text))})
+                anchors = None
+                if read_map is not None:
+                    try:
+                        anchors = document.load_map(read_map)
+                    except StaleTxtMap as exc:
+                        # The book changed after the map was made; the editor starts over from the headings.
+                        stale = exc
+                if anchors is None:
+                    anchors = {line: title for line, text in enumerate(document.lines, 1)
+                               if (title := txt_auto_title(text))}
                 dialog = TxtMapEditor(document, anchors, self, source=source, save=save)
             finally:
                 QApplication.restoreOverrideCursor()
         except (ValueError, OSError, LookupError) as exc:
             self.status.setText(f"Не удалось подготовить карту TXT. {describe(exc)}")
             return
+        if stale is not None:
+            self.status.setText(f"{describe(stale)} Границы найдены заново по заголовкам; сохраните новую карту.")
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted or dialog.saved_path is None:
                 return
@@ -1978,7 +1991,7 @@ class Window(QMainWindow):
                             f"{events['kept_drafts'].get('batches')}. Для них сохранён черновой перевод. "
                             f"Чтобы запросить их снова, отметьте «{self.retry_kept_drafts.text()}».")
                 if success:
-                    self.status.setText(f"{self.status.text()} Редактура не удалась в части пакетов, "
+                    self.status.setText(f"{self.status.text()} Редактура или сверка не удалась в части пакетов, "
                                         "подробности во вкладке «Итог».")
             rows.extend(events[kind]["message"] for kind in ("requests", "usage") if kind in events)
             if "request_budget" in events:

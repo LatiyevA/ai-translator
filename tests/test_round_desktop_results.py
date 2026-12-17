@@ -34,7 +34,7 @@ class DesktopResultTests(TestCase):
         preview = self.window.preview
         preview.set_pairs(None, [SamplePair("她来了。", "Она пришла.", draft="Она пришла.", edited=None)],
                           versions_enabled=True)
-        self.assertIn("Редактура этого фрагмента не удалась", preview.review_choice.text())
+        self.assertIn("Редактура или сверка этого фрагмента не удалась", preview.review_choice.text())
         self.assertFalse(preview.review_choice.isHidden())
         preview.set_pairs(None, [SamplePair("她来了。", "Она вошла.", draft="Она пришла.", edited="Она вошла.")],
                           versions_enabled=True)
@@ -85,5 +85,5 @@ class DesktopResultTests(TestCase):
         with patch("ai_translator.desktop.worker_command", _worker(code)):
             self.window.start("translate")
             self._until(lambda: self.window.process is None)
-        self.assertIn("Редактура не удалась в части пакетов", self.window.status.text())
+        self.assertIn("Редактура или сверка не удалась в части пакетов", self.window.status.text())
         self.assertIn("пакетах: 2", self.window.run_summary.toPlainText())
