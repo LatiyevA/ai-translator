@@ -551,8 +551,13 @@ def _run(args: argparse.Namespace) -> None:
             # Nothing was translated, so no copy of the original is published under a translated name.
             # A requested glossary is a separate JSON file and is still written.
             outputs = [glossary_output] if glossary_output is not None else []
-            message = ("Китайский текст для обработки не найден. Книга не записана, сохранён только глоссарий."
-                       if outputs else "Китайский текст для обработки не найден. Выходной файл не создан.")
+            if not outputs:
+                message = "Китайский текст для обработки не найден. Выходной файл не создан."
+            elif operation == "glossary":
+                # The glossary command never writes a book, so only the missing new terms are worth saying.
+                message = "Китайский текст для обработки не найден. Глоссарий сохранён без новых терминов."
+            else:
+                message = "Китайский текст для обработки не найден. Книга не записана, сохранён только глоссарий."
             report("notice", message, error_stream=True, outputs=[str(path) for path in outputs])
             if not outputs:
                 return

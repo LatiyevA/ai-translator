@@ -683,8 +683,11 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
     for encoding in ("gb18030", "cp950", "big5hkscs"):
         try:
             content = data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
+        except UnicodeDecodeError as error:
+            if not _cut_short(error, data):
+                continue
+            # A download cut short ends in half a character, as with UTF-8; only that character is lost.
+            content = data[:error.start].decode(encoding)
         share = _private_use_share(content)
         if encoding == "gb18030" and share <= MAX_PRIVATE_USE_SHARE:
             return encoding, content
