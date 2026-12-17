@@ -105,6 +105,14 @@ def _clock(parts: dict[str, str | None]) -> list[int]:
     return time
 
 
+def _years(text: str) -> list[int]:
+    """九八年 and 〇八年 are spoken short for 1998 and 2008, so the full year is a reading of them too."""
+    value = _integer(text)
+    if len(text) <= 2 and all(character in DIGITS for character in text):
+        return [value, 1900 + value, 2000 + value]
+    return [value]
+
+
 def _date_time(source: str, target: str) -> bool | None:
     match = DATE_TIME.fullmatch(source)
     if not match or not source:
@@ -125,7 +133,11 @@ def _date_time(source: str, target: str) -> bool | None:
     times: list[list[int]] = [time] if time else [[]]
     for date_format, separator in date_formats:
         ordering = re.findall(r"[a-z]+", date_format)
-        date = [_integer(parts[key]) for key in ordering]
+        dates: list[list[int]] = [[]]
+        for key in ordering:
+            readings = _years(parts[key]) if key == "year" else [_integer(parts[key])]
+            dates = [date + [reading] for date in dates for reading in readings]
+        date = dates[0]
         date_pattern = separator.join(r"[0-9]{1,4}" if key == "year" else r"[0-9]{1,2}" for key in ordering)
         for time in times:
             if len(time) == 3:
@@ -138,30 +150,35 @@ def _date_time(source: str, target: str) -> bool | None:
             if not pattern or not re.fullmatch(pattern, target):
                 continue
             numbers = _numbers(target)
-            if numbers == date + time or (len(time) == 2 and time[1] == 0 and numbers == date + time[:1]):
+            if any(numbers == reading + time or (len(time) == 2 and time[1] == 0 and numbers == reading + time[:1])
+                   for reading in dates):
                 return True
     return False
 
 
 ROUGH_DIGIT = "[" + "".join(character for character in DIGITS if character not in "零〇") + "]"
-ROUGH_AMOUNT = re.compile(rf"([十拾]?)({ROUGH_DIGIT})({ROUGH_DIGIT})([十拾百佰千仟万亿]?)")
+ROUGH_AMOUNT = re.compile(rf"(?:(?P<lead>{ROUGH_DIGIT})?(?P<base>[十拾百佰]))?(?P<first>{ROUGH_DIGIT})"
+                          rf"(?P<second>{ROUGH_DIGIT})(?P<unit>[十拾百佰千仟万亿]?)")
 
 
 def _estimate(source: str) -> tuple[int, int] | None:
     """一两 · 三四 · 三五: two neighbouring digits name a rough amount, "one or two", not the number 12.
 
-    A unit after them scales both ends (七八十 is 70–80, 两三百 is 200–300), and 十 before them adds ten
-    (十七八 is 17–18).
+    A unit after them scales both ends (七八十 is 70–80, 两三百 is 200–300), and a round number before them
+    is the base they count from (十七八 is 17–18, 二十七八 is 27–28, 一百七八 is 170–180).
     """
     match = ROUGH_AMOUNT.fullmatch(source)
-    if match is None or match[1] and match[4]:
+    if match is None or match["base"] and match["unit"]:
         return None
-    first, second = int(DIGITS[match[2]]), int(DIGITS[match[3]])
+    first, second = int(DIGITS[match["first"]]), int(DIGITS[match["second"]])
     if not (second == first + 1 or (first, second) == (3, 5)):
         return None
-    if match[1]:
-        return 10 + first, 10 + second
-    scale = UNITS.get(match[4], 1)
+    if match["base"]:
+        unit = UNITS[match["base"]]
+        base = (int(DIGITS[match["lead"]]) if match["lead"] else 1) * unit
+        step = unit // 10
+        return base + first * step, base + second * step
+    scale = UNITS.get(match["unit"], 1)
     return first * scale, second * scale
 
 
@@ -186,7 +203,7 @@ def _compare(source: str, target: str) -> bool | None:
         return _plain_number(target.rstrip(".")) == _integer(match["number"], shorthand=True)
     if match := MARKER.fullmatch(source):
         number = match["number"] or match["bracketed"] or match["plain"]
-        found = re.fullmatch(r"\(?([0-9]+)[.)]?", target)
+        found = re.fullmatch(r"\(?([0-9]+)[.):]?", target)
         return found is not None and int(found[1]) == _integer(number, shorthand=True)
     if match := PERCENT.fullmatch(source):
         found = re.fullmatch(r"([0-9]+)(?:[.,]([0-9]+))? ?%", target)
@@ -285,7 +302,9 @@ def _values(source: str) -> set[int] | None:
         values = set()
     if match := DATE_TIME.fullmatch(source):
         parts = match.groupdict()
-        values.update(_integer(parts[key]) for key in ("year", "month", "day") if parts[key])
+        values.update(_integer(parts[key]) for key in ("month", "day") if parts[key])
+        if parts["year"]:
+            values.update(_years(parts["year"]))
         if time := _clock(parts):
             # 下午三点 may be written 15:00 or "3 часа дня".
             values.update(time)
