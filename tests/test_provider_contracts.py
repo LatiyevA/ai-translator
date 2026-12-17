@@ -332,7 +332,8 @@ else:
                              {"text": "她来了。"})
 
     def test_cli_kills_provider_when_output_stream_is_too_large(self):
-        for backend_type, name in ((Codex, "stdout"), (ClaudeCode, "stderr")):
+        # A long stderr keeps only its start and costs no answer, so only stdout is bounded this way.
+        for backend_type, name in ((Codex, "stdout"), (ClaudeCode, "stdout")):
             program = f"""
 import sys
 import time

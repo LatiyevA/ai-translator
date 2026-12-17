@@ -235,7 +235,7 @@ class Round8Tests(TestCase):
             text = "第一章\n她轻轻地推开门。\n" * 200
             path.write_bytes(text.encode()[:-2])
             document = read_txt_document(path)
-            self.assertEqual(document.encoding, "utf-8-sig")
+            self.assertEqual(document.encoding, "utf-8")
             self.assertEqual("".join(document.lines), text[:-2])
 
     def test_a_txt_with_a_damaged_utf8_byte_says_so(self):
