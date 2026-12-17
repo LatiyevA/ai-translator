@@ -443,7 +443,8 @@ class GlossaryDialog(QDialog):
                              "весь вариант целиком, а кавычку внутри него удваивайте.") from None
         if len(rows) != 1:
             raise ValueError(f"Поле «{label}» должно занимать одну строку для термина {term!r}.")
-        return rows[0]
+        # A semicolon at the end, or two in a row, leaves an empty variant that only the separator made.
+        return [item for item in rows[0] if item.strip()]
 
     def _add_row(self, term="", translation="", forms="", strict=False, *, aliases=""):
         row = self.table.rowCount()
@@ -492,8 +493,8 @@ class GlossaryDialog(QDialog):
                 raise ValueError(f"Включите проверку форм в строке {row + 1}.")
             if aliases or strict:
                 entry: dict[str, object] = {"ru": translation, "forms": self._parse_list(forms, "Допустимые формы", term)}
-                if aliases:
-                    entry["aliases"] = self._parse_list(aliases, "Варианты оригинала", term)
+                if variants := self._parse_list(aliases, "Варианты оригинала", term):
+                    entry["aliases"] = variants
                 if not strict:
                     entry["strict"] = False
                 data[term] = entry

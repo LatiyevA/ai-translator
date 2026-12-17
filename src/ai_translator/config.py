@@ -53,13 +53,24 @@ class ModelSettingError(ValueError):
         self.field = field
 
 
-def load_config(path: Path | None, provider: str | None) -> Settings:
+def load_config(path: Path | None, provider: str | None, *, current: str | None = None) -> Settings:
+    """``current`` is the provider in use: a profile without a provider line runs with it, not with the default."""
     try:
-        return parse_config(path.read_text(encoding="utf-8-sig") if path else "", provider)
+        content = path.read_text(encoding="utf-8-sig") if path else ""
+        if provider is None and current is not None and not _names_provider(content):
+            provider = current
+        return parse_config(content, provider)
     except UnicodeDecodeError:
         raise ValueError(f"Профиль {path} должен быть в кодировке UTF-8.") from None
     except ProfileSyntaxError as exc:
         raise ProfileSyntaxError(f"Не удалось прочитать профиль {path}: {exc.detail}.") from None
+
+
+def _names_provider(content: str) -> bool:
+    try:
+        return "provider" in tomllib.loads(content.removeprefix("\ufeff"))
+    except tomllib.TOMLDecodeError:
+        return True  # parse_config reports the syntax error
 
 
 def _stage_model(stage: str, table: dict, default_model: str) -> Model:

@@ -247,6 +247,14 @@ def _run(args: argparse.Namespace) -> None:
     revisions = {revision for _, revision in references if revision is not None}
     if expected_revision is not None and revisions:
         raise UsageError("Укажите ревизию главы один раз.")
+    # Checked before the chapter list too, which returns early: an invalid combination fails everywhere.
+    review_edits = getattr(args, "review_edits", False)
+    repair_review = getattr(args, "repair_review", False)
+    if (review_edits or repair_review) and (operation == "glossary" or not args.edit):
+        flag = "--repair-review" if repair_review else "--review-edits"
+        raise UsageError(f"{flag} применяется к переводу или пробе вместе с --edit.")
+    if getattr(args, "retry_kept_drafts", False) and not args.edit:
+        raise UsageError("--retry-kept-drafts применяется вместе с --edit.")
     with_chapters = list_chapters or bool(numbers)
     needs_revision = with_chapters or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
@@ -276,11 +284,6 @@ def _run(args: argparse.Namespace) -> None:
                    or "Главы по заголовкам не найдены. Можно выбрать пробу по пакетам.")
         report("chapters", message, chapters=catalog, revision=revision)
         return
-    review_edits = getattr(args, "review_edits", False)
-    repair_review = getattr(args, "repair_review", False)
-    if (review_edits or repair_review) and (operation == "glossary" or not args.edit):
-        flag = "--repair-review" if repair_review else "--review-edits"
-        raise UsageError(f"{flag} применяется к переводу или пробе вместе с --edit.")
     chapter = None
     if numbers:
         if numbers[0] < 1 or numbers[-1] > len(book.chapters):
