@@ -281,13 +281,19 @@ _MAX_API_RESPONSE = 16 * 1024 * 1024
 _MAX_CLI_STDOUT = 16 * 1024 * 1024
 _MAX_CLI_STDERR = 2 * 1024 * 1024
 _MAX_CLI_AUTH = 256 * 1024
+# Seconds to wait for the output pipes once the provider itself has exited.
+_PIPE_GRACE = 2.0
 _UNDECODABLE_UTF8 = re.compile(r"[\udc80-\udcff]")
 
 
-def _read_cli_pipe(stream, name: str, limit: int, provider: str, completed: Queue) -> None:
-    data = bytearray()
+def _read_cli_pipe(stream, name: str, limit: int, provider: str, completed: Queue, data: bytearray) -> None:
+    """Read a pipe into ``data``. Past the limit stdout fails, while stderr keeps only its start: a talkative
+    CLI must not cost an answer that is already paid for."""
     try:
-        while chunk := stream.read(min(65536, limit + 1 - len(data))):
+        while chunk := stream.read(65536 if name == "stderr" else min(65536, limit + 1 - len(data))):
+            if name == "stderr":
+                data.extend(chunk[:max(0, limit - len(data))])
+                continue
             data.extend(chunk)
             if len(data) > limit:
                 raise ProviderError(f"{provider}: поток {name} превышает допустимый объём.")
@@ -346,6 +352,8 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
                                   cwd=cwd, env=env, bufsize=0, **options) as process:
                 completed: Queue[tuple[str, object]] = Queue()
                 captured: dict[str, Any] = {}
+                buffers = {"stdout": bytearray(), "stderr": bytearray()}
+                exited_at = None
                 group = process.pid if own_group else None
                 exited = False
                 provider_status = None
@@ -353,7 +361,8 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
                     for stream, name, limit in ((process.stdout, "stdout", _MAX_CLI_STDOUT),
                                                 (process.stderr, "stderr", _MAX_CLI_STDERR)):
                         Thread(target=_read_cli_pipe, daemon=True,
-                               args=(stream, name, _MAX_CLI_AUTH if auth else limit, provider, completed)).start()
+                               args=(stream, name, _MAX_CLI_AUTH if auth else limit, provider, completed,
+                                     buffers[name])).start()
                     while True:
                         if not exited and status_watch is not None and status_fd is not None and status_watch.poll(0):
                             provider_status = int(os.read(status_fd, 32))
@@ -364,6 +373,14 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
                             _stop_cli_group(group)
                             group = None
                         if exited and len(captured) == 2:
+                            break
+                        if exited and exited_at is None:
+                            exited_at = monotonic()
+                        if exited_at is not None and monotonic() - exited_at > _PIPE_GRACE:
+                            # A child that left the group can hold a pipe open after the provider has finished.
+                            # What the provider wrote before it exited is all there is to read.
+                            for pending in ("stdout", "stderr"):
+                                captured.setdefault(pending, bytes(buffers[pending]))
                             break
                         remaining = deadline - monotonic()
                         if remaining <= 0:
@@ -388,7 +405,14 @@ def _run_cli(args, *, provider: str, env: dict[str, str], timeout: int, input: s
                         _stop_cli_group(group)
                 launcher_status = process.wait()
                 status = launcher_status if provider_status is None else provider_status
-                return subprocess.CompletedProcess(args, status, captured["stdout"].decode("utf-8", errors),
+                try:
+                    stdout = captured["stdout"].decode("utf-8", errors)
+                except UnicodeDecodeError:
+                    if status == 0:
+                        raise
+                    # A failed run is explained by its stderr; damaged output must not hide that reason.
+                    stdout = captured["stdout"].decode("utf-8", "replace")
+                return subprocess.CompletedProcess(args, status, stdout,
                                                    captured["stderr"].decode("utf-8", stderr_errors or errors))
 
     if os.name == "nt":
@@ -490,9 +514,10 @@ class Codex:
     def __init__(self, timeout: int):
         self.timeout = timeout
         self.usage = Usage()
-        self.executable = shutil.which("codex")
-        if not self.executable:
+        executable = shutil.which("codex")
+        if not executable:
             raise ProviderError("Установите Codex CLI и выполните codex login.")
+        self.executable = os.path.abspath(executable)
         self.env = _cli_environment("CODEX_HOME")
         auth_config = Path(self.env.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
         credentials = "file"
@@ -772,6 +797,8 @@ class ClaudeCode:
         executable = shutil.which("claude")
         if not executable:
             raise ProviderError("Установите Claude Code и выполните claude auth login.")
+        # The CLI runs in a temporary folder, where a relative path from PATH would no longer lead to it.
+        executable = os.path.abspath(executable)
         self.command = [executable, "--safe-mode", "--setting-sources", ""]
         self.env = _cli_environment("CLAUDE_CONFIG_DIR")
 

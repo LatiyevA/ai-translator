@@ -773,14 +773,15 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
         elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
             encoding = "utf-16"
         else:
-            encoding = "utf-8-sig"
+            # Both decode the same; the name tells inspect and the TXT map whether the file has a mark.
+            encoding = "utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8"
         try:
             content = data.decode(encoding)
         except UnicodeDecodeError as utf8_error:
             if _cut_short(utf8_error, data):
                 # A download cut short ends in half a character; that character is lost either way.
                 content = data[:utf8_error.start].decode(encoding)
-            elif encoding != "utf-8-sig":
+            elif encoding not in ("utf-8-sig", "utf-8"):
                 raise ValueError(
                     f"TXT начинается с метки {encoding.upper()}, но дальше повреждён: недопустимые байты на позиции "
                     f"{utf8_error.start}. Исправьте или заново скачайте файл."

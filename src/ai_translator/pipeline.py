@@ -602,8 +602,18 @@ class Requests:
         self._local.last_rejection = value
 
     def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable[[Any], Any],
-            *, keep_rejection: bool = False) -> Any:
-        """Return the validated answer. With ``keep_rejection`` a final rejection is stored and raised again later."""
+            *, keep_rejection: bool = False, announce: Callable[[], None] | None = None) -> Any:
+        """Return the validated answer. With ``keep_rejection`` a final rejection is stored and raised again later.
+
+        ``announce`` reports the stage as started: once the answer comes from the cache, or once a request has
+        passed the limits, so a stage that a limit stopped never shows as started.
+        """
+        def started() -> None:
+            nonlocal announce
+            call, announce = announce, None
+            if call is not None:
+                call()
+
         self.last_rejection = None
         model = self.settings.models[stage]
         instructions = f"{GUIDANCE}\n\n{prompt}"
@@ -634,6 +644,7 @@ class Requests:
                         self.db.execute("DELETE FROM response_seals WHERE key = ?", (key,))
                 else:
                     self.hits += 1
+                    started()
                     if self.report_rejections:
                         record = self.db.execute(
                             "SELECT reason FROM response_rejections WHERE key = ?", (key,)
@@ -646,6 +657,7 @@ class Requests:
                 # A retry keeps the stored outcome until a new answer passes or is rejected again,
                 # so an interrupted retry still leaves later runs able to replay the draft.
                 if kept and sealed("kept", key, kept[0], kept[1]) and not self.retry_kept_drafts:
+                    started()
                     raise RejectedAnswer(kept[0])
             if self.inspect_cache:
                 raise CacheMiss(stage)
@@ -676,6 +688,7 @@ class Requests:
                     self.db.execute("UPDATE request_budget SET attempts = attempts + 1 WHERE id = 1")
                 self.calls += 1
                 self.total_calls += 1
+            started()
             try:
                 task, request = instructions, data
                 if correction is not None:
@@ -1241,7 +1254,6 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
     glossary = glossary.copy()
     known = expand_glossary(glossary)
     for index, group in enumerate(groups, 1):
-        progress("Глоссарий", index, len(groups))
         source = [piece.unit.visible_text(piece.text) for piece in group]
         relevant = _relevant(known, source)
         try:
@@ -1249,7 +1261,8 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
                 "fandom": requests.settings.fandom,
                 "blocks": _blocks(group),
                 "glossary": relevant,
-            }, GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant))
+            }, GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant),
+                announce=lambda: progress("Глоссарий", index, len(groups)))
         except (RejectedAnswer, ProviderRefusal) as exc:
             raise type(exc)(f"{exc} {_batch_location(book_groups or groups, first + index - 1)} {GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
         if proofreading is not None:
@@ -1429,7 +1442,6 @@ def _translate_group(
         if proofreading is not None and requests.last_rejection is not None:
             rejections.append((stage, requests.last_rejection))
 
-    report("Перевод")
     section = group[0].context_section
     following = []
     if position + 1 < len(groups) and requests.settings.following_chars:
@@ -1494,7 +1506,8 @@ def _translate_group(
         published = (stage, list(stage_notes))
         stage_notes.clear()
 
-    draft_text = requests.run("translate", TRANSLATE_PROMPT + instructions, context, TRANSLATION_SCHEMA, validate)
+    draft_text = requests.run("translate", TRANSLATE_PROMPT + instructions, context, TRANSLATION_SCHEMA, validate,
+                              announce=lambda: report("Перевод"))
     keep_notes("translate")
     note_rejection("translate")
     _remember_context(draft_tails, group, draft_text, requests.settings.preceding_chars)
@@ -1504,7 +1517,6 @@ def _translate_group(
     checked = set()
     kept_draft = None
     if edit:
-        report("Редактура")
         draft = [{"id": key, "text": text} for key, text in enumerate(draft_text, 1)]
         preceding_edit = edit_tails.get(section, "")
         # A batch whose editing fails twice keeps its checked draft, so the rest of the book is still finished.
@@ -1512,7 +1524,7 @@ def _translate_group(
         try:
             edited_text = requests.run("edit", EDIT_PROMPT + instructions, {
                 **context, "draft": draft, "preceding": preceding_edit,
-            }, TRANSLATION_SCHEMA, validate, keep_rejection=True)
+            }, TRANSLATION_SCHEMA, validate, keep_rejection=True, announce=lambda: report("Редактура"))
         except RejectedAnswer as exc:
             kept_draft = ("edit", str(exc))
         else:
@@ -1524,7 +1536,6 @@ def _translate_group(
             if repair_review or changed:
                 if proofreading is not None:
                     checked = set(range(1, len(group) + 1)) if repair_review else changed
-                report("Сверка")
                 review_context = {
                     **context, "draft": draft, "preceding": preceding_edit,
                     "edited": [{"id": key, "text": text} for key, text in enumerate(edited_text, 1)],
@@ -1536,7 +1547,7 @@ def _translate_group(
                         result, choices = requests.run(
                             "review", REPAIR_PROMPT + instructions, review_context, REPAIR_SCHEMA,
                             lambda response: _repair_choices(response, draft_text, edited, validate),
-                            keep_rejection=True,
+                            keep_rejection=True, announce=lambda: report("Сверка"),
                         )
                     else:
                         def mixed(response: dict) -> tuple[list[str], set[int]]:
@@ -1548,7 +1559,8 @@ def _translate_group(
                             ]}), restored
 
                         result, restored = requests.run("review", REVIEW_PROMPT + instructions, review_context,
-                                                        REVIEW_SCHEMA, mixed, keep_rejection=True)
+                                                        REVIEW_SCHEMA, mixed, keep_rejection=True,
+                                                        announce=lambda: report("Сверка"))
                         choices = {key: "draft" if key in restored else "edited" for key in changed}
                 except RejectedAnswer as exc:
                     kept_draft = ("review", str(exc))
