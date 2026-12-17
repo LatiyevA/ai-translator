@@ -1771,8 +1771,10 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if (heading := _epub_target_heading(target, label)) is not None
         }
         chapter_levels = {_name(heading) for heading in listed_headings}
-        listed_kinds = frozenset(match.group(2) for entries in targets.values() for label in entries.values()
-                                 if (match := _numbered_heading(label.strip())))
+        # A short label such as 山雨 can stand for the heading 第一节 山雨, so the headings count too.
+        listed_titles = [*(label for entries in targets.values() for label in entries.values()),
+                         *map(_element_title, listed_headings)]
+        listed_kinds = frozenset(match.group(2) for title in listed_titles if (match := _numbered_heading(title.strip())))
         # Tables of contents and landmarks are translated after the book: they are never part of a chapter,
         # and a sample then starts with the story rather than with a list of titles.
         navigation_sections = []

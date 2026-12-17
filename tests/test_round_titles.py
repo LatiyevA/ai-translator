@@ -58,6 +58,14 @@ class SectionTests(Base):
         relabel(book, ["第一章 远方", "第二章 远方"])
         self.assertEqual(self.chapters(book), ["第一章 远方", "第二章 远方"])
 
+    def test_a_section_listed_by_a_short_label_keeps_the_other_sections(self):
+        book = self.folder / "book.epub"
+        body = ("<h2>第一章 远方</h2><p>赫敏笑了。</p><h5>第一节 山雨</h5><p>哈利推开门。</p>"
+                "<h5>第二节 风起</h5><p>哈利推开门。</p>")
+        write_epub(book, [("c0.xhtml", xhtml(body)), ("c1.xhtml", xhtml("<h4>第三节 云涌</h4><p>赫敏笑了。</p>"))])
+        relabel(book, ["第一章 远方", "云涌"])
+        self.assertEqual(self.chapters(book), ["第一章 远方", "第一节 山雨", "第二节 风起", "云涌"])
+
     def test_chapters_missing_from_a_table_of_volumes_are_still_found(self):
         book = self.folder / "book.epub"
         volume = "".join(f"<h2>第{number}章 远方</h2><p>赫敏笑了。</p>{SECTIONS}" for number in "一二")
