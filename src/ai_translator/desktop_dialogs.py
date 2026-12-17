@@ -36,10 +36,9 @@ def changes_html(before: str, after: str) -> tuple[str, str]:
             left.append(removed)
             right.append(added)
             continue
-        if removed.strip():
-            left.append(f"<s>{removed}</s>")
-        if added.strip():
-            right.append(f"<b><u>{added}</u></b>")
+        # A change of spacing alone keeps its spacing, so words do not run together; only words are marked.
+        left.append(f"<s>{removed}</s>" if removed.strip() else removed)
+        right.append(f"<b><u>{added}</u></b>" if added.strip() else added)
     return "".join(left), "".join(right)
 
 
@@ -228,6 +227,8 @@ class SamplePreview(QWidget):
         decision = {"draft": "Сверка выбрала черновик.", "edited": "Сверка выбрала редактуру.",
                     "repaired": "Сверка исправила текст для итоговой версии."}
         label = decision.get(pair.review_choice, "") if pair else ""
+        if pair is not None and not label and pair.draft is not None and pair.edited is None:
+            label = "Редактура этого фрагмента не удалась, в файле черновик."
         self.review_choice.setText(label)
         self.review_choice.setVisible(bool(label))
         self.position.setEnabled(bool(self.pairs))
@@ -296,14 +297,21 @@ class SamplePreview(QWidget):
 
 class GlossaryDialog(EnterSafeDialog):
     def __init__(self, path: Path | None, parent, *, protected: list[Path] | None = None, context=None,
-                 suggestions: dict | None = None):
+                 suggestions: dict | None = None, suggested_path: Path | None = None):
         super().__init__(parent)
         self.setWindowTitle("Глоссарий")
         self.resize(970, 450)
         self.path = path
         self.protected = protected or []
         self.saved_path = None
-        data = load_glossary(path)
+        self.suggested_path = suggested_path
+        try:
+            data = load_glossary(path)
+        except FileNotFoundError:
+            # A name typed for a glossary that does not exist yet: start empty and offer to save it there.
+            if path is None or not path.parent.is_dir():
+                raise
+            data = {}
         if context:
             term, spelling, published, _ = context
             edit_term = next((key for key, entry in data.items() if
@@ -507,7 +515,7 @@ class GlossaryDialog(EnterSafeDialog):
         try:
             content = self._content()
             filename, _ = QFileDialog.getSaveFileName(
-                self, "Сохранить глоссарий", str(self.path or "glossary.json"), "JSON (*.json)",
+                self, "Сохранить глоссарий", str(self.path or self.suggested_path or "glossary.json"), "JSON (*.json)",
                 options=QFileDialog.Option.DontConfirmOverwrite,
             )
             if not filename:
