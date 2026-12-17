@@ -18,6 +18,7 @@ from .provider import (
 MAX_TOKENS = 64000
 # A declined request is re-run server-side on the fallback model Anthropic picks for the refusal category.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+_TRANSIENT_STATUSES = frozenset({500, 502, 503, 529})
 BROKEN_OFF = "Соединение с Claude API оборвалось до конца ответа. Запустите перевод снова"
 SIGN_IN = "Войдите командой ant auth login или задайте ANTHROPIC_API_KEY для провайдера anthropic-api."
 # Optional request features that some models reject with HTTP 400. Such a rejection happens before the
@@ -201,7 +202,8 @@ class AnthropicAPI:
             message = f"Claude API HTTP {exc.status_code}. {_detail(exc)}".rstrip()
             # Only a rejection before the stream opened means the request was not processed. A gateway timeout
             # (504) can come after the model has already worked on the request, so it is not resent.
-            if not opened and exc.status_code != 504:
+            # 501, 505 and the like never lift, so only an overload or a temporary server failure is resent.
+            if not opened and (isinstance(exc, sdk.RateLimitError) or exc.status_code in _TRANSIENT_STATUSES):
                 return TransientProviderError(message, _retry_after(exc.response.headers))
             return ProviderError(message)
         if isinstance(exc, sdk.APIStatusError):

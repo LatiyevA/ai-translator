@@ -32,14 +32,18 @@ def _pipe():
 
 def run_posix_supervised(command: list[str], execute):
     with _pipe() as (owner, _keep_open), _pipe() as (status, report):
-        launcher = [*_launcher("posix", Path(__file__).resolve()), str(owner), str(report), *command]
+        # The worker's own group goes along: a packaged app's launcher may fork the interpreter that runs the
+        # supervisor, so the supervisor is then in the new group without leading it.
+        launcher = [*_launcher("posix", Path(__file__).resolve()), str(owner), str(report), str(os.getpgid(0)),
+                    *command]
         return execute(launcher, {"process_group": 0, "pass_fds": (owner, report)}, status_fd=status)
 
 
 def main(argv: list[str]) -> None:
-    if os.getpgid(0) != os.getpid():
+    owner, report, worker_group = map(int, argv[:3])
+    group = os.getpgid(0)
+    if group == worker_group:
         raise RuntimeError("Expected a dedicated process group")
-    owner, report = map(int, argv[:2])
     try:
         # Both descriptors must be the pipes the worker passed, never a file or socket inherited by accident.
         if not all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (owner, report)):
@@ -50,7 +54,7 @@ def main(argv: list[str]) -> None:
         if owner_watch.poll(0):
             return
         try:
-            process = subprocess.Popen(argv[2:])
+            process = subprocess.Popen(argv[3:])
         except OSError:
             print("Не удалось запустить CLI провайдера.", file=sys.stderr)
             code: int | None = 127
@@ -62,7 +66,7 @@ def main(argv: list[str]) -> None:
         # Keep the group leader alive until the worker receives the code.
         owner_watch.poll()
     finally:
-        os.killpg(os.getpid(), signal.SIGKILL)
+        os.killpg(group, signal.SIGKILL)
 
 
 if __name__ == "__main__":
