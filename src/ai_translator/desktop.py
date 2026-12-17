@@ -1110,7 +1110,7 @@ class Window(QMainWindow):
         })
 
     def _load_profile(self, path: Path) -> None:
-        settings = load_config(path, None)
+        settings = load_config(path, None, current=self.provider.currentData())
         self._apply_profile(settings)
         self._store_preferences()
 

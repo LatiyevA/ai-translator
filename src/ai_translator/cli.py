@@ -281,6 +281,8 @@ def _run(args: argparse.Namespace) -> None:
     if (review_edits or repair_review) and (operation == "glossary" or not args.edit):
         flag = "--repair-review" if repair_review else "--review-edits"
         raise UsageError(f"{flag} применяется к переводу или пробе вместе с --edit.")
+    if getattr(args, "retry_kept_drafts", False) and not args.edit:
+        raise UsageError("--retry-kept-drafts применяется вместе с --edit.")
     chapter = None
     if numbers:
         if numbers[0] < 1 or numbers[-1] > len(book.chapters):
