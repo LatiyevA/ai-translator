@@ -200,6 +200,7 @@ class Window(QMainWindow):
         self.output_paths = {}
         self.glossary_paths = {}
         self.encodings = {}
+        self.book_files = {}
         self.output_selection = None
         self.worker_success = ""
         self.worker_error = ""
@@ -1365,15 +1366,18 @@ class Window(QMainWindow):
                 self.glossary.setText(glossary)
                 self.save_glossary.setText(export)
             # A TXT encoding belongs to one book: keep it for that book and restore it when the reader returns.
+            # The TXT map and the cache file belong to one book too: fixing a typo in the path keeps them.
             if previous_source:
                 self.encodings[previous_source] = self.encoding.text()
-            for field, value in ((self.txt_map, ""), (self.encoding, self.encodings.get(source, ""))):
+                self.book_files[previous_source] = (self.txt_map.text(), self.cache.text())
+            txt_map, cache = self.book_files.get(source, ("", ""))
+            for field, value in ((self.txt_map, txt_map), (self.encoding, self.encodings.get(source, ""))):
                 blocked = field.blockSignals(True)
                 field.setText(value)
                 field.blockSignals(blocked)
             self.chapter_search.clear()
             self._set_chapters(())
-            self.cache.clear()
+            self.cache.setText(cache)
         chapter = self.chapter.currentData() if operation == "sample" else None
         selection = (source, operation, chapter, self.chapter_revision if chapter is not None else None)
         result_selection = self._result_selection(selection)
