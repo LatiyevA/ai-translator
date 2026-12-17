@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import os
 import re
+from urllib.parse import urlsplit
 from threading import Event, Thread
 from time import monotonic
 from typing import Any
 
 from .config import Model
 from .provider import (
-    CANCELLED, AuthenticationError, InvalidStructuredOutput, ProviderCancelled, ProviderError, ProviderRefusal,
-    TransientProviderError, Usage, _decode, check_cancelled, redact_proxy_credentials, retry_after_seconds,
+    CANCELLED, PROXY_AUTH_MESSAGE, AuthenticationError, InvalidStructuredOutput, ProviderCancelled, ProviderError,
+    ProviderRefusal, TransientProviderError, Usage, _decode, check_cancelled, proxy_auth_required,
+    redact_proxy_credentials, retry_after_seconds,
 )
 
 # Streaming keeps long translations clear of HTTP timeouts, so the output cap can be generous.
@@ -81,6 +83,13 @@ def _stream_error(exc: Exception) -> str | None:
 
 
 def _detail(exc: Exception) -> str:
+    """The error message the API itself wrote. A body that is not the API's JSON, such as a proxy's HTML page,
+    gives no detail, so markup never reaches the user."""
+    body = getattr(exc, "body", None)
+    if hasattr(exc, "status_code"):
+        error = body.get("error") if isinstance(body, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        return redact_proxy_credentials(message)[:300] if isinstance(message, str) else ""
     return redact_proxy_credentials(str(getattr(exc, "message", "") or exc))[:300]
 
 
@@ -169,7 +178,10 @@ class AnthropicAPI:
         # The pipeline owns retries so every attempt is counted against the request budget, and a timed-out
         # request that may already be billed is never resent automatically.
         try:
-            self.client = self.sdk.Anthropic(timeout=float(timeout), max_retries=0, **_credentials())
+            # A redirect would replay the book text and the key to another host, so it is reported instead.
+            self.client = self.sdk.Anthropic(
+                timeout=float(timeout), max_retries=0,
+                http_client=self.sdk.DefaultHttpxClient(follow_redirects=False), **_credentials())
         except (TypeError, self.sdk.AnthropicError) as exc:
             # Missing or broken credentials of an ant auth profile or workload identity fail here.
             raise self._failure(exc, opened=False) from exc
@@ -206,11 +218,16 @@ class AnthropicAPI:
             if not opened and (isinstance(exc, sdk.RateLimitError) or exc.status_code in _TRANSIENT_STATUSES):
                 return TransientProviderError(message, _retry_after(exc.response.headers))
             return ProviderError(message)
+        if isinstance(exc, sdk.APIStatusError) and 300 <= exc.status_code < 400:
+            target = urlsplit(exc.response.headers.get("location", "")).hostname or "другой адрес"
+            return ProviderError(f"Claude API перенаправил запрос на {target}. Проверьте ANTHROPIC_BASE_URL.")
         if isinstance(exc, sdk.APIStatusError):
             return ProviderError(f"Claude API HTTP {exc.status_code}. {_detail(exc)}".rstrip())
         if isinstance(exc, sdk.APITimeoutError):
             return ProviderError(f"Claude API не ответил за {self.timeout} с.")
         if isinstance(exc, sdk.APIConnectionError):
+            if proxy_auth_required(exc):
+                return ProviderError(PROXY_AUTH_MESSAGE)
             return ProviderError("Claude API недоступен. Проверьте подключение к сети.")
         if isinstance(exc, sdk.AnthropicError):
             return ProviderError(f"Claude API вернул ошибку: {type(exc).__name__}. {_detail(exc)}".rstrip())
@@ -314,6 +331,11 @@ class AnthropicAPI:
                     **extra,
                 ) as stream:
                     outcome["opened"] = True
+                    kind = stream.response.headers.get("content-type", "")
+                    if kind.split(";")[0].strip().casefold() != "text/event-stream":
+                        # A proxy's or captive portal's page arrives with 200; it is not an answer to store.
+                        raise ProviderError(f"Claude API вернул не поток событий ({kind[:60] or 'без типа'}). "
+                                            "Проверьте ANTHROPIC_BASE_URL и прокси.")
                     watchdog.watch(stream)
                     outcome["message"] = stream.get_final_message()
             except BaseException as exc:  # noqa: BLE001 - handed to the calling thread
@@ -348,6 +370,8 @@ class AnthropicAPI:
                 raise _Rejected(exc) from exc
             if isinstance(exc, (TypeError, self.sdk.AnthropicError)):
                 raise self._failure(exc, opened=opened) from exc
+            if isinstance(exc, ProviderError):
+                raise exc
             if opened and isinstance(exc, Exception):
                 # The HTTP client reports a connection dropped in the middle of the body with its own errors.
                 raise ProviderError(f"{BROKEN_OFF} ({type(exc).__name__}).") from exc
