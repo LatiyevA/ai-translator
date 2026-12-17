@@ -392,6 +392,8 @@ def _cli_environment(config_var: str = "") -> dict[str, str]:
         "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
         "SYSTEMROOT", "WINDIR", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TMP", "TEMP",
         # npm installs codex and claude as .cmd shims, which need cmd.exe and the executable extensions to start node.
+        # Claude Code on Windows finds Git Bash through this when bash.exe is not on PATH.
+        "CLAUDE_CODE_GIT_BASH_PATH",
         "PATHEXT", "COMSPEC", "SYSTEMDRIVE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
     }
     return {key: value for key, value in os.environ.items() if key.upper() in runtime_vars}
@@ -540,6 +542,7 @@ class Codex:
             except subprocess.TimeoutExpired as exc:
                 raise ProviderError(f"Codex не ответил за {self.timeout} с.") from exc
             detail = ""
+            turn_failure = ""
             failed = False
             turn_started = turn_completed = False
             last_message = None
@@ -565,14 +568,15 @@ class Codex:
                     malformed_stream = True
                     continue
                 if kind == "error":
-                    # A failure that ends the run before any turn is reported only as a top-level event.
-                    if not detail and isinstance(event.get("message"), str):
+                    # A failure that ends the run before any turn is reported only as a top-level event. Earlier
+                    # ones may be reconnect notices, so the last one names the failure.
+                    if not turn_failure and isinstance(event.get("message"), str) and event["message"]:
                         detail = event["message"]
                 elif kind == "turn.failed":
                     failed = True
                     error = event.get("error")
-                    if isinstance(error, dict) and isinstance(error.get("message"), str):
-                        detail = error["message"]
+                    if isinstance(error, dict) and isinstance(error.get("message"), str) and error["message"]:
+                        detail = turn_failure = error["message"]
                 elif kind == "turn.started":
                     if turn_started:
                         malformed_stream = True

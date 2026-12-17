@@ -465,7 +465,8 @@ class ProviderHelperTests(TestCase):
             with open(Path(directory) / "regular", "w") as regular:
                 launcher = str(Path(SOURCE) / "ai_translator" / "posix_job.py")
                 command = [PYTHON, "-c", f"open({str(marker)!r}, 'w')"]
-                result = subprocess.run([PYTHON, "-I", launcher, str(regular.fileno()), str(regular.fileno()), *command],
+                result = subprocess.run([PYTHON, "-I", launcher, str(regular.fileno()), str(regular.fileno()),
+                                         str(os.getpgid(0)), *command],
                                         pass_fds=(regular.fileno(),), start_new_session=True, capture_output=True,
                                         timeout=30)
             self.assertNotEqual(result.returncode, 0)
