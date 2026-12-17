@@ -84,9 +84,15 @@ def _marker(path: Path, *, create: bool = False) -> Path:
     return _sidecar(path, "json", create=create)
 
 
+# Names the publisher writes next to the outputs: staged copies, backups, journals, temporary files and the
+# folder probe, whose random part tempfile makes of eight lowercase letters, digits or underscores.
+_RESERVED_NAME = re.compile(r"\.ai-translator-(?:(?:tmp|stage|original|transaction)-.*|cache|[a-z0-9_]{8})")
+
+
 def is_publication_sidecar(path: Path) -> bool:
     name = path.name.casefold()
-    return any(part.casefold() == PUBLICATION_DIRECTORY for part in path.parts) or name.startswith(".ai-translator-") or (
+    return any(part.casefold() == PUBLICATION_DIRECTORY for part in path.parts) or bool(
+        _RESERVED_NAME.fullmatch(name)) or (
         name.startswith(".") and name.endswith((".ai-translator-publish.json", ".ai-translator-publish.lock"))
     )
 

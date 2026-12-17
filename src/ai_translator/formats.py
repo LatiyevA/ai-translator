@@ -380,6 +380,18 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
         if name is None:
             raise
         raise ValueError(f"Не удалось разобрать файл {name} внутри EPUB: {xml_error(exc)}.") from exc
+    entities = {node.name for node in tree.iter() if isinstance(node, etree._Entity)}
+    if entities and (xhtml or name is not None) and entities <= name2codepoint.keys():
+        # With an external DOCTYPE, such as the standard NCX one, libxml2 keeps &nbsp; as a node instead of failing.
+        try:
+            converted = _xhtml_numeric_entities(data)
+        except UnicodeDecodeError:
+            converted = data
+        if converted != data:
+            try:
+                tree = parse(converted)
+            except etree.XMLSyntaxError as exc:
+                raise ValueError(f"Не удалось разобрать файл {name or 'XHTML'} внутри EPUB: {xml_error(exc)}.") from exc
     if any(isinstance(node, etree._Entity) for node in tree.iter()):
         raise ValueError("Встроенные XML-сущности в книге не поддерживаются.")
     return tree
@@ -724,12 +736,21 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
         encoding = text_codec(encoding)
         # GB2312 and GBK files often contain characters only GB18030 has, and GB18030 reads both.
         codec = "gb18030" if encoding in {"gb2312", "gbk"} else encoding
-        try:
-            content = data.decode(codec)
-        except UnicodeDecodeError as exc:
-            if not _cut_short(exc, data):
-                raise ValueError(decode_error(exc, encoding)) from None
-            content = data[:exc.start].decode(codec)
+        # Taiwanese files called Big5 often use the cp950 or HKSCS additions. Those are tried only when strict
+        # Big5 fails, so a file that reads as Big5 keeps its text.
+        fallbacks = ["cp950", "big5hkscs"] if codec == "big5" else []
+        while True:
+            try:
+                content = data.decode(codec)
+            except UnicodeDecodeError as exc:
+                if _cut_short(exc, data):
+                    content = data[:exc.start].decode(codec)
+                elif fallbacks:
+                    codec = fallbacks.pop(0)
+                    continue
+                else:
+                    raise ValueError(decode_error(exc, encoding)) from None
+            break
         if encoding in {"utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"}:
             content = content.removeprefix("\ufeff")
     else:
