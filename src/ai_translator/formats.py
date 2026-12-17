@@ -42,11 +42,12 @@ SVG_TEXT_POSITION = frozenset(("x", "y", "dx", "dy", "rotate"))
 TXT_NUMBER = "〇零一二三四五六七八九十百千万两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟0-9０-９"
 # Separators that may follow a chapter number: punctuation, brackets, dots and dashes used by Chinese typesetters.
 TXT_SEPARATOR = r"\s:：、.．·・•—–―－\-~～_＿|｜,，(（\[【《〈「『〔)）\]】》〉」』〕"
-TXT_HEADING = re.compile(rf"第([{TXT_NUMBER}]+)([章节節回卷部篇集])(?=$|[{TXT_SEPARATOR}])")
+# Some typesetters put spaces around the number: 第 1 章.
+TXT_HEADING = re.compile(rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?=$|[{TXT_SEPARATOR}])")
 # In a short line a numbered heading may run straight into its title: 第七章风起云涌. A particle or pronoun
 # after the number means a sentence that mentions a chapter instead: 第二章里他才明白.
 TXT_BARE_HEADING = re.compile(
-    rf"第([{TXT_NUMBER}]+)([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還在和与與跟时時后後前以之所把被将將会會要能已经經没沒不让讓给給我你他她它这這那])"
+    rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還在和与與跟时時后後前以之所把被将將会會要能已经經没沒不让讓给給我你他她它这這那])"
 )
 TXT_SPECIAL_HEADING = re.compile(
     rf"(?:序章|序言|序|前言|引言|楔子|引子|尾声|尾聲|后记|後記|后序|後序|终章|終章|完本感言|内容简介|內容簡介|作品简介|简介|簡介"
@@ -58,8 +59,8 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 6
-FORMAT_CATALOG_VERSIONS = {".fb2": 9, ".zip": 9, ".epub": 9}
+CHAPTER_CATALOG_VERSION = 7
+FORMAT_CATALOG_VERSIONS = {".fb2": 10, ".zip": 10, ".epub": 10}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
 BLOCKS = frozenset("""
@@ -865,8 +866,13 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                 encoding, content = _decode_legacy_chinese(data, utf8_error)
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
-    lines = [line.removeprefix("\ufeff") for line in content.splitlines(keepends=True)]
+    lines = [line.removeprefix("\ufeff") for line in TXT_LINE.findall(content)]
     return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
+
+
+# Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
+# that some files carry inside a paragraph.
+TXT_LINE = re.compile(r"[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+\Z")
 
 
 def _short_heading(core: str) -> bool:
@@ -973,8 +979,9 @@ def _txt_join(parts: list[str]) -> str:
     text = parts[0]
     for part in parts[1:]:
         # Latin words broken at the line end need a space back; Chinese text runs on without one.
+        # A number broken at the line end, 20 and 23, is one number: 2023.
         text += (" " if text[-1:].isascii() and text[-1:].isalnum() and part[:1].isascii() and part[:1].isalnum()
-                 else "") + part
+                 and not (text[-1:].isdigit() and part[:1].isdigit()) else "") + part
     return text
 
 
