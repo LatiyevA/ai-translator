@@ -59,7 +59,9 @@ TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
 CHAPTER_CATALOG_VERSION = 6
-FORMAT_CATALOG_VERSIONS = {".fb2": 8, ".zip": 8, ".epub": 8}
+FORMAT_CATALOG_VERSIONS = {".fb2": 9, ".zip": 9, ".epub": 9}
+CHAPTER_KINDS = frozenset("章回")
+SECTION_KINDS = frozenset("节節")
 BLOCKS = frozenset("""
     address article aside blockquote body caption dd div dl dt epigraph figcaption
     figure footer h1 h2 h3 h4 h5 h6 header li main nav ol p poem pre section
@@ -410,7 +412,26 @@ def _name(node: etree._Element) -> str:
 
 
 def _element_title(node: etree._Element | None) -> str:
-    return " ".join("".join(node.itertext()).split())[:180] if node is not None else ""
+    """A title on one line. A line break or a paragraph inside it becomes a space: 第一章 风起云涌, not 第一章风起云涌."""
+    if node is None:
+        return ""
+    parts: list[str] = []
+
+    def walk(element: etree._Element) -> None:
+        if isinstance(element.tag, str):
+            apart = element is not node and (_name(element) == "br" or _name(element) in BLOCKS)
+            if apart:
+                parts.append(" ")
+            parts.append(element.text or "")
+            for child in element:
+                walk(child)
+            if apart:
+                parts.append(" ")
+        if element is not node:
+            parts.append(element.tail or "")
+
+    walk(node)
+    return " ".join("".join(parts).split())[:180]
 
 
 def _epub_navigation(node: etree._Element) -> bool:
@@ -1379,7 +1400,8 @@ def _heading_key(title: str) -> str:
 
 def _epub_document_chapters(body: etree._Element, title: str, listed: dict[etree._Element, str],
                             *, toc_available: bool, listed_headings: set[etree._Element],
-                            chapter_levels: set[str]) -> dict[etree._Element, str]:
+                            chapter_levels: set[str],
+                            listed_kinds: frozenset[str] = frozenset()) -> dict[etree._Element, str]:
     if body.tag == SVG + "svg" or _name(body) == "svg":
         return listed if toc_available else {body: title}
     headings = _epub_headings(body)
@@ -1389,6 +1411,12 @@ def _epub_document_chapters(body: etree._Element, title: str, listed: dict[etree
             node: label for node, label in headings.items()
             if node not in listed_headings and (_name(node) in chapter_levels or TXT_HEADING.match(label))
         }
+        kinds = listed_kinds | {match.group(2) for label in inferred.values() if (match := TXT_HEADING.match(label))}
+        if kinds & CHAPTER_KINDS and not listed_kinds & SECTION_KINDS:
+            # 第一节 under a numbered chapter is a part of that chapter, unless the table lists sections too.
+            inferred = {node: label for node, label in inferred.items()
+                        if _name(node) in chapter_levels
+                        or not ((match := TXT_HEADING.match(label)) and match.group(2) in SECTION_KINDS)}
         return {**inferred, **listed}
     if headings:
         chapter_level = min(map(_name, headings))
@@ -1743,6 +1771,10 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if (heading := _epub_target_heading(target, label)) is not None
         }
         chapter_levels = {_name(heading) for heading in listed_headings}
+        # A short label such as 山雨 can stand for the heading 第一节 山雨, so the headings count too.
+        listed_titles = [*(label for entries in targets.values() for label in entries.values()),
+                         *map(_element_title, listed_headings)]
+        listed_kinds = frozenset(match.group(2) for title in listed_titles if (match := _numbered_heading(title.strip())))
         # Tables of contents and landmarks are translated after the book: they are never part of a chapter,
         # and a sample then starts with the story rather than with a list of titles.
         navigation_sections = []
@@ -1758,7 +1790,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if body is not None:
                 title = (_element_title(root.find("./{*}head/{*}title")) or posixpath.basename(name))
                 headings = _epub_document_chapters(body, title, targets.get(name, {}), toc_available=bool(targets),
-                                                    listed_headings=listed_headings, chapter_levels=chapter_levels)
+                                                    listed_headings=listed_headings, chapter_levels=chapter_levels,
+                                                    listed_kinds=listed_kinds)
                 positions = dict.fromkeys([body, *headings], -1)
             index = len(sections)
             # A page without Chinese text, such as a cover, still gets the Russian language of the book.
