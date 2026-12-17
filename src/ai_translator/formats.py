@@ -467,6 +467,17 @@ def _language(node: etree._Element) -> bool:
     return changed
 
 
+def _language_meta(root: etree._Element) -> bool:
+    """A page without lang takes its language from Content-Language, so a Chinese one there becomes Russian too."""
+    changed = False
+    for meta in root.iter("{*}meta"):
+        kind = (meta.get("http-equiv") or meta.get("name") or "").strip().casefold()
+        if kind in {"content-language", "language"} and _chinese_language(meta.get("content", "")):
+            meta.set("content", "ru")
+            changed = True
+    return changed
+
+
 def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                positions: dict[etree._Element, int] | None = None, position_offset: int = 0,
                ends: dict[etree._Element, int] | None = None,
@@ -1137,6 +1148,12 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
             chapters.append(Chapter(label, ((index, 0, first),)))
         chapters.extend(subchapters)
     if any(sections) and lang is not None:
+        if (_chinese_language(lang.text or "") and title is not None and title.find("{*}src-lang") is None):
+            # The language of the original goes right after lang, as the FB2 schema orders title-info.
+            source_lang = etree.Element(etree.QName(etree.QName(lang).namespace, "src-lang").text)
+            source_lang.text = (lang.text or "").strip()
+            source_lang.tail = lang.tail
+            lang.addnext(source_lang)
         lang.text = "ru"
     if any(sections) and title is not None and original_title is not None:
         title.addnext(original_title)
@@ -1483,16 +1500,49 @@ CHINESE_FONTS = frozenset(name.casefold() for name in (
 SANS_FONT_HINTS = ("黑", "hei", "yahei", "jhenghei", "pingfang", "sans", "gothic")
 
 
-def _neutral_font_family(match: re.Match) -> str:
-    names = [part.strip() for part in match[2].split(",")]
+def _neutral_families(families: str) -> str | None:
+    """The family list without Chinese system fonts, or None when it names none."""
+    names = [part.strip() for part in families.split(",")]
     removed = [name for name in names if name.strip("'\"").strip().casefold() in CHINESE_FONTS]
     if not removed:
-        return match[0]
+        return None
     kept = [name for name in names if name not in removed]
     if not kept:
         sans = any(hint in name.casefold() for name in removed for hint in SANS_FONT_HINTS)
         kept = ["sans-serif" if sans else "serif"]
-    return match[1] + ", ".join(kept)
+    return ", ".join(kept)
+
+
+def _neutral_font_family(match: re.Match) -> str:
+    families = _neutral_families(match[2])
+    return match[0] if families is None else match[1] + families
+
+
+# In the font shorthand the family list follows the size and an optional /line-height.
+CSS_FONT_SHORTHAND = re.compile(r"(?<![\w-])(font\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
+CSS_FONT_SIZE = re.compile(
+    r"(?:^|\s)(?:[\d.]+[a-z%]*|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)"
+    r"(?:\s*/\s*[^\s,]+)?\s+(?=\S)",
+    re.IGNORECASE,
+)
+
+
+def _neutral_font_shorthand(match: re.Match) -> str:
+    size = CSS_FONT_SIZE.search(match[2])
+    if size is None:
+        return match[0]
+    families = _neutral_families(match[2][size.end():])
+    return match[0] if families is None else match[1] + match[2][:size.end()] + families
+
+
+# A sheet that styles Chinese text by language would stop matching once the pages say lang="ru".
+CSS_LANG_PSEUDO = re.compile(r"(:lang\(\s*[\"']?)([A-Za-z_-]+)([\"']?\s*\))", re.IGNORECASE)
+CSS_LANG_ATTRIBUTE = re.compile(r"(\[\s*(?:\w*\|)?lang\s*[|~^*$]?=\s*[\"']?)([A-Za-z_-]+)([\"']?\s*(?:[is]\s*)?\])",
+                                re.IGNORECASE)
+
+
+def _russian_selector(match: re.Match) -> str:
+    return match[1] + "ru" + match[3] if _chinese_language(match[2]) else match[0]
 
 
 def _horizontal_css(css: str) -> str:
@@ -1501,8 +1551,10 @@ def _horizontal_css(css: str) -> str:
         lambda match: match[1] + ("lr-tb" if match[1].lower().startswith("-ms-") else "horizontal-tb"), css
     )
     # A @font-face rule names an embedded font; renaming it would detach the rules that use it.
+    css = CSS_LANG_ATTRIBUTE.sub(_russian_selector, CSS_LANG_PSEUDO.sub(_russian_selector, css))
     pieces = CSS_FONT_FACE.split(css)
-    return "".join(piece if index % 2 else CSS_FONT_FAMILY.sub(_neutral_font_family, piece)
+    return "".join(piece if index % 2 else CSS_FONT_SHORTHAND.sub(
+        _neutral_font_shorthand, CSS_FONT_FAMILY.sub(_neutral_font_family, piece))
                    for index, piece in enumerate(pieces))
 
 
@@ -1538,6 +1590,9 @@ def _horizontal_markup(root: etree._Element) -> bool:
         style = node.get("style")
         if style and (rewritten := _horizontal_css(style)) != style:
             node.set("style", rewritten)
+            changed = True
+        if _name(node) == "font" and (face := node.get("face")) and (families := _neutral_families(face)):
+            node.set("face", families)
             changed = True
         if _name(node) == "style" and node.text and (rewritten := _horizontal_css(node.text)) != node.text:
             # Keep a CDATA section where the source had one, so that "a > b" is not escaped.
@@ -1833,7 +1888,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                     raise ValueError(f"Раздел EPUB с типом SVG не содержит SVG: {name}")
                 sections.append(_svg_units(root, positions))
             else:
-                if _language(root):
+                if _language(root) | _language_meta(root):
                     rewritten.add(name)
                 navigation = [node for node in root.iter("{*}nav") if _epub_navigation(node)
                               and not any(_epub_navigation(parent) for parent in node.iterancestors())]
