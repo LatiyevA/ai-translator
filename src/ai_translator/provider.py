@@ -750,11 +750,19 @@ class ClaudeCode:
         self.command = [executable, "--safe-mode", "--setting-sources", ""]
         self.env = _cli_environment("CLAUDE_CONFIG_DIR")
 
-    def _run(self, args: list[str], timeout: int, prompt: str = "") -> subprocess.CompletedProcess:
+    def _run(self, args: list[str], timeout: int, prompt: str = "",
+             system_prompt: str | None = None) -> subprocess.CompletedProcess:
         with TemporaryDirectory(prefix="ai-translator-claude-") as directory:
+            cwd = Path(directory).resolve()
+            if system_prompt is not None:
+                # On Windows the npm shim claude.cmd runs through cmd.exe, which ends the command line at the first
+                # line break, so the many-line instructions and every flag after them would be lost.
+                instructions = cwd / "system-prompt.md"
+                instructions.write_text(system_prompt, encoding="utf-8")
+                args = [*args, "--system-prompt-file", str(instructions)]
             try:
                 return _run_cli(
-                    [*self.command, *args], provider="Claude Code", cwd=Path(directory).resolve(),
+                    [*self.command, *args], provider="Claude Code", cwd=cwd,
                     input=prompt, env=self.env, stderr_errors="replace",
                     timeout=timeout, auth=args == ["auth", "status"],
                 )
@@ -785,13 +793,13 @@ class ClaudeCode:
     def complete(self, model: Model, instructions: str, data: str, schema: dict) -> dict:
         args = [
             "--print", "--output-format", "json", "--json-schema", json.dumps(schema),
-            "--system-prompt", instructions, "--model", model.name, "--tools", "",
+            "--model", model.name, "--tools", "",
             "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
             "--disallowedTools", "mcp__*", "--no-session-persistence",
         ]
         if model.reasoning:
             args += ["--effort", model.reasoning]
-        result = self._run(args, self.timeout, data)
+        result = self._run(args, self.timeout, data, instructions)
         try:
             envelope = _decode_envelope(result.stdout, "Claude Code")
         except ProviderError:
