@@ -22,7 +22,7 @@ try:
     from ai_translator.desktop_panels import ChapterPicker, TxtMapEditor, encoding_label
     from ai_translator.formats import read_txt_document
     from ai_translator.pipeline import SamplePair
-    from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QTimer, Qt, QUrl
+    from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QMimeData, QPoint, QPointF, QTimer, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFontMetrics
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QDialogButtonBox, QDoubleSpinBox, QFileDialog, QMessageBox, QPushButton
@@ -84,6 +84,22 @@ class DesktopFixTests(TestCase):
             QTest.qWait(20)
         self.assertTrue(condition(), self.window.log.toPlainText() if self.window else "")
 
+    def _until_in_dialog(self, condition, timeout=20):
+        """Wait the way a modal question does, in a nested event loop of its own.
+
+        QTest.qWait also forces deferred deletes, which inside closeEvent can free the finished QProcess while
+        Qt still uses it; a real dialog's loop never does that.
+        """
+        loop = QEventLoop()
+        deadline = monotonic() + timeout
+        timer = QTimer()
+        timer.setInterval(20)
+        timer.timeout.connect(lambda: loop.quit() if condition() or monotonic() >= deadline else None)
+        timer.start()
+        loop.exec()
+        timer.stop()
+        self.assertTrue(condition(), self.window.log.toPlainText() if self.window else "")
+
     def _run_fake(self, code: str, action="doctor"):
         with patch("ai_translator.desktop.worker_command", _worker(code)):
             self.window.start(action)
@@ -105,7 +121,7 @@ class DesktopFixTests(TestCase):
             self.assertIsNotNone(window.process)
 
             def answer_after_worker_exits(*args, **kwargs):
-                self._until(lambda: window.process is None)
+                self._until_in_dialog(lambda: window.process is None)
                 return True
 
             with patch("ai_translator.desktop.confirm", side_effect=answer_after_worker_exits):

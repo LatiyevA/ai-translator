@@ -1005,6 +1005,7 @@ class _RequiredTerms:
 PARTICLES = frozenset("的地得啊呀呢吧嘛么哦哟啦咯")
 SPEECH_VERBS = frozenset("说說知问問笑喊叫答骂罵叹嘆想")
 SPELLING_MARKS = 0xE000
+_DOUBLED_VERB = re.compile(r"(\w)了\1")
 
 
 class _SameSource:
@@ -1040,6 +1041,8 @@ class _SameSource:
             longer, position = (first, start) if tag == "delete" else (second, begin)
             return changed == "道" and position > 0 and longer[position - 1] in SPEECH_VERBS
 
+        # 点了点头 and 点点头 both read "кивнул": 了 inside a doubled verb only marks the action as done.
+        first, second = (_DOUBLED_VERB.sub(r"\1\1", text) for text in (first, second))
         operations = difflib.SequenceMatcher(None, first, second, autojunk=False).get_opcodes()
         return all(ignorable(*operation) for operation in operations)
 
