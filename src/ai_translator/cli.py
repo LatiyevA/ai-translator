@@ -344,6 +344,7 @@ def _run(args: argparse.Namespace) -> None:
                                 f"книги, переводится одновременно с ней, потоков: {workers}." if workers > 1
                            else "Выбранные пакеты относятся к одной главе. Перевод идёт последовательно."
                            if breaks or len(book.chapters) > 1
+                           else "В книге одна глава. Перевод идёт последовательно." if book.chapters
                            else "Границы глав не найдены. Перевод идёт последовательно.")
                 report("parallel", message, error_stream=True, lanes=lanes, workers=workers)
             translate(requests, work_groups, lookup, args.edit, progress,
@@ -466,7 +467,13 @@ def _run(args: argparse.Namespace) -> None:
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
-    output = args.output or default_output(args.input, args.command, chapter=chapter_number)
+    default = default_output(args.input, args.command, chapter=chapter_number)
+    for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
+        # A folder is not a file name, so the format check below would only confuse.
+        if given is not None and given.is_dir():
+            name = default.name if option == "--output" else default_output(args.input, "glossary").name
+            raise UsageError(f"{option} ждёт путь к файлу, а {given} — папка. Например: {given / name}.")
+    output = args.output or default
     glossary_output = output if collect else getattr(args, "save_glossary", None)
     if preview and output.suffix.lower() != ".txt":
         raise UsageError("Выходной файл пробы должен иметь формат TXT.")
@@ -483,7 +490,8 @@ def _run(args: argparse.Namespace) -> None:
     replacements = {output_path(path) for path in args.replace_existing}
     if replacements - {output_path(path) for path in outputs}:
         raise UsageError("--replace-existing должен указывать один из выходных файлов.")
-    overwrite = True if args.force else replacements
+    # With no --replace-existing the hint for an existing file names --force alone.
+    overwrite = True if args.force else replacements or False
     recover_outputs(outputs)
     validate_job_paths(reads, state, outputs, overwrite)
     check_publication(outputs, overwrite)
