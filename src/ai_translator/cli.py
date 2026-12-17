@@ -26,7 +26,7 @@ from .formats import chapter_revision, chapter_selection, read_book, read_chapte
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, expand_glossary, extract, load_glossary, open_state,
+    STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -336,8 +336,11 @@ def _run(args: argparse.Namespace) -> None:
             if settings.parallel > 1 and not requests.inspect_cache and work_groups:
                 selected = range(offset, offset + limit) if preview else range(len(work_groups))
                 lanes = chapter_lane_count(book, work_groups, breaks, selected)
-                workers = min(settings.parallel, lanes)
+                # Text outside the chapters, such as the book title, runs in a lane of its own beside them.
+                workers = min(settings.parallel, lane_count(work_groups, breaks, selected))
                 message = (f"Глав для одновременного перевода: {lanes}, потоков: {workers}." if lanes > 1
+                           else "Выбранные пакеты относятся к одной главе. Текст вне глав, например название "
+                                f"книги, переводится одновременно с ней, потоков: {workers}." if workers > 1
                            else "Выбранные пакеты относятся к одной главе. Перевод идёт последовательно."
                            if breaks or len(book.chapters) > 1
                            else "Границы глав не найдены. Перевод идёт последовательно.")

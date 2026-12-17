@@ -85,7 +85,8 @@ class LaneMessageTests(Base):
         write_epub(book, chapters)
         events = self.run_command(book, "translate", "--parallel", "4", "-o", str(self.folder / "out.epub"))
         message = next(event for event in events if event["event"] == "parallel")["message"]
-        self.assertEqual(message, "Глав для одновременного перевода: 3, потоков: 3.")
+        # The title is not a chapter, but its lane runs beside them, so the threads count it.
+        self.assertEqual(message, "Глав для одновременного перевода: 3, потоков: 4.")
 
     def test_a_sample_that_asks_for_more_batches_than_the_book_has_still_runs(self):
         book = self.folder / "book.txt"

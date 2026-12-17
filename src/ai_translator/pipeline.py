@@ -1319,6 +1319,15 @@ def _chapter_owners(book: Book) -> dict[int, int]:
     return owner
 
 
+def _selected_lanes(groups: list[Group], breaks: frozenset[int], selected: range) -> list[list[int]]:
+    lanes: list[list[int]] = []
+    for position in range(selected.start, min(selected.stop, len(groups))):
+        if not lanes or position in breaks:
+            lanes.append([])
+        lanes[-1].append(position)
+    return lanes
+
+
 def chapter_lane_count(book: Book, groups: list[Group], breaks: frozenset[int], selected: range) -> int:
     """Lanes among the selected batches that hold chapter text.
 
@@ -1326,13 +1335,14 @@ def chapter_lane_count(book: Book, groups: list[Group], breaks: frozenset[int], 
     not a chapter, so the message about parallel chapters does not count it.
     """
     owner = _chapter_owners(book)
-    lanes: list[list[int]] = []
-    for position in range(selected.start, min(selected.stop, len(groups))):
-        if not lanes or position in breaks:
-            lanes.append([])
-        lanes[-1].append(position)
+    lanes = _selected_lanes(groups, breaks, selected)
     counted = sum(1 for lane in lanes if any(id(piece.unit) in owner for position in lane for piece in groups[position]))
     return counted or len(lanes) or 1
+
+
+def lane_count(groups: list[Group], breaks: frozenset[int], selected: range) -> int:
+    """Lanes that run at the same time for the selected batches, text outside the chapters included."""
+    return len(_selected_lanes(groups, breaks, selected)) or 1
 
 
 def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
