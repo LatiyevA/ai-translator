@@ -246,8 +246,15 @@ class AnthropicAPI:
             raise ProviderCancelled from exc
         if isinstance(exc, self.sdk.APITimeoutError):
             raise ProviderError(f"Claude API не ответил за {int(limit)} с.") from exc
+        if isinstance(exc, self.sdk.NotFoundError):
+            # The check asks for the model list and names no model, so a 404 means the address is wrong.
+            raise ProviderError("Claude API не нашёл адрес списка моделей. Проверьте ANTHROPIC_BASE_URL и прокси.") from exc
         if isinstance(exc, (TypeError, self.sdk.AnthropicError)):
             raise self._failure(exc, opened=False) from exc
+        if isinstance(exc, Exception):
+            # A page that is not the API, such as a proxy's sign-in page, can break the SDK's own parsing.
+            raise ProviderError("Claude API вернул неожиданный ответ на проверку входа. "
+                                "Проверьте ANTHROPIC_BASE_URL и прокси.") from exc
         raise exc
 
     def _rejected_feature(self, exc: Exception, sent: set[str], model: Model) -> str | None:
