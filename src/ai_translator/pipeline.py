@@ -360,7 +360,7 @@ def _sqlite_uri(path: Path) -> str:
     return uri
 
 
-def _finish_interrupted_write(path: Path) -> None:
+def finish_interrupted_write(path: Path) -> None:
     """Roll back a write that a stopped run left half done.
 
     A read-only connection cannot undo it and reports the cache as read-only, so the cache is opened for
@@ -380,7 +380,7 @@ def _finish_interrupted_write(path: Path) -> None:
 
 def open_state_readonly(path: Path, *, timeout: float = 5):
     path = path.resolve()
-    _finish_interrupted_write(path)
+    finish_interrupted_write(path)
     uri = _sqlite_uri(path) + "?mode=ro"
     if path_too_long(path.with_name(path.name + "-journal")):
         # An oversized legacy cache cannot have a rollback journal. Windows SQLite
@@ -506,7 +506,11 @@ class Requests:
 
     def _check_budget(self) -> None:
         if self.max_calls is not None and self.calls >= self.max_calls:
-            raise BudgetExceeded("Достигнут лимит запросов на один запуск. Запустите команду снова, "
+            if self.max_calls == 0:
+                # Running again would stop at the same place: only a limit above zero lets the run go on.
+                raise BudgetExceeded("Ответов из кеша для этого запуска не хватает, а лимит запросов на запуск "
+                                     "равен 0. Чтобы продолжить, разрешите новые запросы.", "--max-calls")
+            raise BudgetExceeded("Достигнут лимит запросов на один запуск. Запустите снова, "
                                  "чтобы продолжить с места остановки.", "--max-calls")
         if self.total_limit is not None and self.total_calls >= self.total_limit:
             raise BudgetExceeded(
