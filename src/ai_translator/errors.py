@@ -58,12 +58,25 @@ def json_error(exc: json.JSONDecodeError) -> str:
     return f"не является корректным JSON ({_position(exc.lineno, exc.colno)})"
 
 
+_TOML_MESSAGES = (
+    ("Cannot overwrite a value", "значение задано повторно"),
+    ("Cannot declare", "таблица объявлена повторно"),
+    ("Unterminated string", "строка не закрыта кавычками"),
+    ("Invalid value", "нет значения или оно записано неверно"),
+)
+
+
 def toml_error(exc: tomllib.TOMLDecodeError) -> str:
+    message = str(getattr(exc, "msg", None) or exc)
     line, column = getattr(exc, "lineno", None), getattr(exc, "colno", None)
     if line is None and (match := _TOML_POSITION.search(str(exc))):
         line, column = int(match[1]), int(match[2])
     where = _position(line, column)
-    return f"ошибка синтаксиса TOML ({where})" if where else "ошибка синтаксиса TOML"
+    if not where and "at end of document" in str(exc):
+        where = "в конце файла"
+    details = [where] if where else []
+    details += [russian for english, russian in _TOML_MESSAGES if message.startswith(english)][:1]
+    return f"ошибка синтаксиса TOML ({', '.join(details)})" if details else "ошибка синтаксиса TOML"
 
 
 _PSEUDO_CODECS = frozenset({"undefined", "unicode-escape", "raw-unicode-escape", "charmap", "idna", "punycode"})

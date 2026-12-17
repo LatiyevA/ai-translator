@@ -64,6 +64,15 @@ def load_config(path: Path | None, provider: str | None, *, current: str | None 
         raise ValueError(f"Профиль {path} должен быть в кодировке UTF-8.") from None
     except ProfileSyntaxError as exc:
         raise ProfileSyntaxError(f"Не удалось прочитать профиль {path}: {exc.detail}.") from None
+    except ValueError as exc:
+        if path is None:
+            raise
+        # The same words on the command line would read as an error in the command's own options.
+        text = str(exc)
+        if len(text) > 1 and text[0].isupper() and text[1].islower():
+            text = text[0].lower() + text[1:]
+        exc.args = (f"Профиль {path}: {text.rstrip('.')}.",)
+        raise
 
 
 def _names_provider(content: str) -> bool:

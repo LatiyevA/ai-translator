@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import sys
+import time
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
@@ -86,7 +87,10 @@ def _marker(path: Path, *, create: bool = False) -> Path:
 
 # Names the publisher writes next to the outputs: staged copies, backups, journals, temporary files and the
 # folder probe, whose random part tempfile makes of eight lowercase letters, digits or underscores.
-_RESERVED_NAME = re.compile(r"\.ai-translator-(?:(?:tmp|stage|original|transaction)-.*|cache|[a-z0-9_]{8})")
+_RESERVED_NAME = re.compile(r"\.ai-translator-(?:(?:tmp|stage|original|transaction)-.*|cache|[a-z0-9_]{8}(?:-probe)?)")
+# The folder probe's files are empty and live for a moment. One older than this was left by a killed run.
+_PROBE_NAME = re.compile(r"\.ai-translator-[a-z0-9_]{8}(?:-probe)?")
+_STALE_PROBE_SECONDS = 3600
 
 
 def is_publication_sidecar(path: Path) -> bool:
@@ -125,6 +129,10 @@ def validate_job_paths(reads: list[Path], state: Path | None, outputs: list[Path
             raise ValueError(f"Нужен путь к файлу в существующей папке: {path}")
         replace = output_path(path) in force if isinstance(force, set) else force
         if not replace and (path.exists() or path.is_symlink()):
+            if isinstance(force, set):
+                # --force cannot be combined with --replace-existing, so the hint names the file to add instead.
+                raise ValueError(f"Файл уже существует: {path}. Чтобы заменить и его, добавьте "
+                                 f"--replace-existing {path} или укажите --force вместо --replace-existing.")
             raise ValueError(f"Файл уже существует: {path}. Для замены укажите --force.")
 
 
@@ -498,6 +506,7 @@ def check_publication(paths: list[Path], force: bool | set[Path]) -> None:
     # Every output folder is tried before the first request, so a folder that cannot be written to is found
     # now and not after the whole book has been translated.
     for directory in sorted({output_path(path).parent for path in paths}):
+        _remove_stale_probes(directory)
         try:
             with NamedTemporaryFile(dir=directory, prefix=".ai-translator-", delete=False) as stream:
                 source = Path(stream.name)
@@ -565,6 +574,18 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
             _recover(paths)
         else:
             journal.unlink(missing_ok=True)
+
+
+def _remove_stale_probes(directory: Path) -> None:
+    now = time.time()
+    with suppress(OSError):
+        for candidate in directory.glob(".ai-translator-*"):
+            if not _PROBE_NAME.fullmatch(candidate.name):
+                continue
+            with suppress(OSError):
+                info = candidate.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_size == 0 and now - info.st_mtime > _STALE_PROBE_SECONDS:
+                    candidate.unlink()
 
 
 def _temporary_prefix(path: Path) -> str:
