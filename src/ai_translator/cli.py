@@ -21,6 +21,7 @@ from dataclasses import replace
 
 from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
+from .cli_messages import russian_argparse
 from .console import configure_output
 from .formats import chapter_revision, chapter_selection, read_book, read_chapters
 from .paths import book_suffix, default_output
@@ -708,7 +709,8 @@ def main(argv: list[str] | None = None) -> int:
     configure_output()
     _Parser.json_events = _json_events_requested(arguments)
     try:
-        args = _parser().parse_args(arguments)
+        with russian_argparse():
+            args = _parser().parse_args(arguments)
     finally:
         _Parser.json_events = False
 

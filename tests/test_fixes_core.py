@@ -410,7 +410,7 @@ class CliTests(TestCase):
         event = json.loads(stdout)
         self.assertEqual(event["event"], "usage_error")
         self.assertIn("--chapter", event["message"])
-        self.assertIn("usage:", stderr)
+        self.assertIn("использование:", stderr)
         status, stdout, _ = self.invoke("inspect", "--chapter", "abc", str(source))
         self.assertEqual((status, stdout), (2, ""))
 
