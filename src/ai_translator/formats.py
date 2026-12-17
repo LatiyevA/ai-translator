@@ -1065,6 +1065,10 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
             # FB2 keeps the description of the original book next to that of the translation.
             original_title = copy.deepcopy(title)
             original_title.tag = etree.QName(etree.QName(title).namespace, "src-title-info").text
+            # An id names one element of the book, so the copy leaves them to the translated description.
+            for element in original_title.iter():
+                for name in ("id", XML_ID):
+                    element.attrib.pop(name, None)
         sections.append(_fb2_title_units(title))
         lang = title.find("{*}lang")
     _language(root)
