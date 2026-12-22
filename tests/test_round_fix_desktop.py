@@ -1,0 +1,98 @@
+"""Round 145: the window and MCP clients ask for one paragraph again."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import json
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from unittest import TestCase, skipIf
+from unittest.mock import patch
+
+import test_fixes_desktop as base
+from test_fixes_desktop import QApplication, _worker
+
+from ai_translator.mcp_server import ServerError, Translator
+
+
+@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
+class FixInTheWindowTests(TestCase):
+    setUpClass = base.DesktopFixTests.__dict__["setUpClass"]
+    setUp = base.DesktopFixTests.setUp
+    _open_window = base.DesktopFixTests._open_window
+    _close_window = base.DesktopFixTests._close_window
+    _until = base.DesktopFixTests._until
+
+    def arguments(self):
+        output = self.directory / "book.ru.txt"
+        return self.window._arguments("fix", self.directory / "settings.toml", self.source, output, [str(output)])
+
+    def choose(self):
+        window = self.window
+        window.operation.setCurrentIndex(window.operation.findData("fix"))
+        window.fix_phrase.setText(" -- не оглянувшись ")
+        window.fix_remark.setText("Это женщина.")
+
+    def test_the_fields_belong_to_the_action(self):
+        window = self.window
+        self.assertFalse(window.form.isRowVisible(window.fix_phrase))
+        self.choose()
+        self.assertTrue(all(window.form.isRowVisible(control)
+                            for control in (window.fix_phrase, window.fix_remark, window.fix_undo)))
+        self.assertEqual(window.output.placeholderText(), str(self.source.with_suffix(".ru.txt")))
+        self.assertFalse(window.save_glossary.isEnabled() or window.proofreading.isEnabled())
+
+    def test_the_paragraph_is_asked_for_with_the_settings_of_the_translation(self):
+        window = self.window
+        self.choose()
+        window.edit.setChecked(True)
+        window.budget.setValue(2)
+        window.total_budget_mode.setCurrentIndex(1)
+        args = self.arguments()
+        self.assertEqual(args[2], "translate")
+        for wanted in ("--fix=-- не оглянувшись", "--remark=Это женщина.", "--edit", "--max-calls",
+                       f"--replace-existing={self.directory / 'book.ru.txt'}"):
+            self.assertIn(wanted, args)
+        self.assertNotIn("--max-total-calls", args)
+        window.fix_undo.setChecked(True)
+        self.assertFalse(window.fix_remark.isEnabled())
+        args = self.arguments()
+        self.assertIn("--unfix=-- не оглянувшись", args)
+        self.assertFalse([value for value in args if value.startswith(("--remark", "--fix"))])
+
+    def test_without_a_phrase_nothing_starts(self):
+        self.choose()
+        self.window.fix_phrase.setText("  ")
+        with patch("ai_translator.desktop.worker_command") as command:
+            self.window.start("fix")
+        command.assert_not_called()
+        self.assertIn("Укажите фразу", self.window.status.text())
+
+    def test_the_summary_shows_both_texts_and_the_last_run_is_kept(self):
+        self.choose()
+        window = self.window
+        before = window.preferences.value("lastRun")
+        message = "Было: Он ушёл.\nСтало: Она ушла."
+        events = [{"event": "fix", "message": message, "before": "Он ушёл.", "after": "Она ушла."},
+                  {"event": "output", "path": str(self.directory / "book.ru.txt"), "role": "result", "message": "x"}]
+        # On macOS Qt decomposes «й» in a process argument, so the text travels as ASCII escapes.
+        code = "".join(f"print({json.dumps(event)!r}, flush=True)\n" for event in events)
+        with patch("ai_translator.desktop.worker_command", _worker(code)):
+            window.start("fix")
+            self._until(lambda: window.process is None)
+        self.assertIn(message, window.run_summary.toPlainText())
+        self.assertTrue(window.open_result.isEnabled())
+        self.assertEqual(window.preferences.value("lastRun"), before)
+
+
+class FixThroughMcpTests(TestCase):
+    def test_the_parameters_reach_the_command_line(self):
+        with TemporaryDirectory() as folder:
+            book = Path(folder) / "книга.txt"
+            book.write_text("他走了。", encoding="utf-8")
+            translator = Translator()
+            with patch.object(Translator, "_launch", lambda self, action, source, provider, arguments: arguments):
+                arguments = translator.start_job("translate", str(book), "codex", overwrite=True, fix="- Да", remark="Мягче")
+                self.assertIn("--fix=- Да", arguments)
+                self.assertIn("--remark=Мягче", arguments)
+                self.assertIn("--unfix=Он", translator.start_job("translate", str(book), "codex", unfix="Он"))
+                with self.assertRaises(ServerError):
+                    translator.start_job("sample", str(book), "codex", fix="Он")
