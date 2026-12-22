@@ -420,8 +420,11 @@ class ProofreadingView(QWidget):
         for widget in (self.summary, self.rows):
             layout.addWidget(widget)
         self.save = QPushButton("Сохранить сводку…")
+        self.fix = QPushButton("Исправить абзац…")
+        self.fix.setToolTip("Перевести заново абзац из строки, где стоит курсор")
         bottom = QHBoxLayout()
         bottom.addWidget(self.page, 1)
+        bottom.addWidget(self.fix)
         bottom.addWidget(self.save)
         layout.addLayout(bottom)
         self.page.valueChanged.connect(self._render)
@@ -449,8 +452,13 @@ class ProofreadingView(QWidget):
         self.page.setSuffix(f" из {pages}")
         self.page.setEnabled(pages > 1)
         self.save.setEnabled(bool(rows and rows.count))
+        self.fix.setEnabled(bool(rows and rows.count))
         self.page.setValue(1)
         self._render(1)
+
+    def excerpt(self) -> str:
+        """The start of the original paragraph that the line with the cursor is about."""
+        return self.rows.textCursor().block().text().rpartition(" · ")[2].strip()
 
     def _render(self, page):
         self.rows.setPlainText(self.items.page(page) if self.items is not None else "")

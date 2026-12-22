@@ -1,0 +1,333 @@
+"""An EPUB or an FB2 made from a translated TXT, with the title, the author and the table of contents."""
+
+import hashlib
+import re
+import zipfile
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from lxml import etree
+
+# A paragraph of the original beside its translation. None stands for an empty line, a pair of empty strings
+# for a line that belongs to the paragraph above.
+Line = tuple[str, str] | None
+
+EPUB_NS, XHTML_NS = "http://www.idpf.org/2007/opf", "http://www.w3.org/1999/xhtml"
+DC_NS, NCX_NS = "http://purl.org/dc/elements/1.1/", "http://www.daisy.org/z3986/2005/ncx/"
+OPS_NS, FB2_NS = "http://www.idpf.org/2007/ops", "http://www.gribuser.ru/xml/fictionbook/2.0"
+# Readers open a book faster when a chapter without headings is split into several files.
+PARAGRAPHS_PER_FILE = 1500
+# So many headings in a row with nothing between them are the contents printed at the start of the TXT.
+CONTENTS_LIST = 3
+LONGEST_LABEL = 80
+LONGEST_HEADING = 160
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+_NAMED = re.compile(r"(?:书名|書名|小说名|作品)?\s*[:：]?\s*《([^《》]{1,60})》\s*(?:\S{0,6})?")
+_AUTHOR = re.compile(r"(?:.*[\s》])?(?:作者|文)\s*[:：/／]\s*\S.{0,40}")
+_AUTHOR_NAME = re.compile(r"(?:^|.*[\s»”\".,;])(?:автор|авторство|текст)\s*[:：—–-]\s*(\S.*)", re.IGNORECASE)
+_QUOTED = re.compile("«(.+)»|“(.+)”|\"(.+)\"")
+_STYLE = """body { margin: 0 5%; }
+h1, h2 { text-align: center; margin: 2em 0 1em; line-height: 1.3; page-break-after: avoid; break-after: avoid; }
+p { margin: 0; text-indent: 1.5em; line-height: 1.4; }
+p.break { margin-top: 1.2em; }
+"""
+
+
+@dataclass
+class Section:
+    title: str = ""
+    # 0 for the text before the first heading, 1 for a volume, 2 for a chapter.
+    level: int = 0
+    # An empty string stands for a break between scenes.
+    paragraphs: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Novel:
+    title: str
+    author: str
+    sections: list[Section]
+    moment: datetime
+
+    @property
+    def identifier(self) -> str:
+        text = "\n".join([self.title, self.author, *(line for section in self.sections
+                                                     for line in (section.title, *section.paragraphs))])
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        return f"{digest[:8]}-{digest[8:12]}-5{digest[13:16]}-8{digest[17:20]}-{digest[20:32]}"
+
+
+def _clean(text: str) -> str:
+    return " ".join(_CONTROL.sub(" ", text).split())
+
+
+def _shortened(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def _credits(lines: Iterable[Line]) -> tuple[str, str]:
+    """The Russian title and author from the lines before the first chapter: 《雪夜》 and 作者：林某."""
+    title = author = ""
+    for line in lines:
+        if line is None:
+            continue
+        source, text = line[0].strip(), _clean(line[1])
+        named = _NAMED.match(source)
+        credit = _AUTHOR_NAME.match(text) if _AUTHOR.fullmatch(source) else None
+        if credit is not None and not author:
+            author = credit[1].strip(" .»")
+        if named is not None and not title and (credit is not None or named.end() == len(source)):
+            head = text[:credit.start(1)] if credit is not None else text
+            if quoted := _QUOTED.search(head):
+                title = next(filter(None, quoted.groups())).strip()
+    return title, author
+
+
+def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, moment: datetime) -> Novel:
+    """Arrange the translated lines; ``headings`` maps a line to its level and the title the user gave it, if any."""
+    filled: list[int] = []
+    # The paragraphs with an empty line above them.
+    apart: set[int] = set()
+    empty = False
+    for index, line in enumerate(lines):
+        if line is None:
+            empty = True
+        elif line[1].strip():
+            if empty and filled:
+                apart.add(index)
+            filled.append(index)
+            empty = False
+    follows = dict(zip(filled, filled[1:]))
+    headings = {index: headings[index] for index in filled if index in headings}
+    run: list[int] = []
+    for index in filled:
+        if index in headings:
+            run.append(index)
+        if index not in headings or follows.get(index) is None:
+            run = []
+        elif follows[index] not in headings:
+            # The last heading of the run has a text of its own.
+            if len(run) > CONTENTS_LIST:
+                again = any(place > index and lines[place][0].strip() == lines[index][0].strip()  # type: ignore[index]
+                            for place in headings)
+                for place in run if again else run[:-1]:
+                    del headings[place]
+            run = []
+    # In a file that separates all paragraphs by an empty line such a line says nothing about the scenes.
+    scenes = len(apart) * 3 < len(filled)
+    sections = [Section()]
+    previous: int | None = None
+    for index in filled:
+        source, text = lines[index]  # type: ignore[misc]
+        text = _clean(text)
+        if not text:
+            continue
+        if index in headings:
+            level, title = headings[index]
+            repeated = previous is not None and previous in headings and lines[previous][0].strip() == source.strip()  # type: ignore[index]
+            if repeated:
+                previous = index
+                continue
+            if not title and len(text) > LONGEST_HEADING:
+                # A border of the user's own at an ordinary paragraph.
+                title = _shortened(text, LONGEST_HEADING)
+            sections.append(Section(title or text, level))
+            if title and title != text:
+                sections[-1].paragraphs.append(text)
+        else:
+            paragraphs = sections[-1].paragraphs
+            if scenes and paragraphs and index in apart:
+                paragraphs.append("")
+            paragraphs.append(text)
+        previous = index
+    first = min(headings, default=len(lines))
+    title, author = _credits(lines[:min(first, 40)])
+    sections = [section for section in sections if section.title or section.paragraphs]
+    return Novel(title or _clean(name) or "Книга", author, sections, moment)
+
+
+def _tree(tag: str, namespace: str, prefixes: dict | None = None, **attributes: str) -> etree._Element:
+    return etree.Element(f"{{{namespace}}}{tag}", attributes, nsmap={None: namespace, **(prefixes or {})})
+
+
+def _add(parent: etree._Element, tag: str, text: str | None = None, **attributes: str) -> etree._Element:
+    node = etree.SubElement(parent, tag if tag[0] == "{" else f"{{{etree.QName(parent).namespace}}}{tag}", attributes)
+    node.text = text
+    return node
+
+
+def _bytes(root: etree._Element, doctype: str | None = None) -> bytes:
+    return etree.tostring(root, xml_declaration=True, encoding="utf-8", doctype=doctype)
+
+
+def _label(section: Section) -> str:
+    return _shortened(section.title, LONGEST_LABEL)
+
+
+def _page(book: Novel, title: str) -> tuple[etree._Element, etree._Element]:
+    html = _tree("html", XHTML_NS, {"epub": OPS_NS}, lang="ru")
+    html.set("{http://www.w3.org/XML/1998/namespace}lang", "ru")
+    head = _add(html, "head")
+    _add(head, "title", title or book.title)
+    _add(head, "link", rel="stylesheet", type="text/css", href="style.css")
+    return html, _add(html, "body")
+
+
+def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
+    """The name, the section and the content of every page; only the first page of a section carries its heading."""
+    number = 0
+    cover = _page(book, book.title)
+    _add(cover[1], "h1", book.title)
+    if book.author:
+        _add(cover[1], "p", book.author, style="text-align: center; text-indent: 0")
+    yield "title.xhtml", Section(book.title), _bytes(cover[0], "<!DOCTYPE html>")
+    for section in book.sections:
+        for start in range(0, max(1, len(section.paragraphs)), PARAGRAPHS_PER_FILE):
+            number += 1
+            html, body = _page(book, section.title)
+            if start == 0 and section.title:
+                _add(body, "h1" if section.level == 1 else "h2", section.title)
+            separated = False
+            for text in section.paragraphs[start:start + PARAGRAPHS_PER_FILE]:
+                if text:
+                    _add(body, "p", text, **({"class": "break"} if separated else {}))
+                separated = not text
+            if len(body) == 0:
+                continue
+            yield f"part{number:05}.xhtml", section if start == 0 else Section(), _bytes(html, "<!DOCTYPE html>")
+
+
+def write_epub(book: Novel, output: Path) -> None:
+    pages = list(_pages(book))
+    entries = [(name, section) for name, section, _ in pages[1:] if section.title] or [(pages[0][0], pages[0][1])]
+    nested = any(section.level == 1 for _, section in entries)
+    nav, body = _page(book, "Содержание")
+    contents = _add(body, "nav", id="toc")
+    contents.set(f"{{{OPS_NS}}}type", "toc")
+    _add(contents, "h1", "Содержание")
+    ncx = _tree("ncx", NCX_NS, version="2005-1")
+    head = _add(ncx, "head")
+    for name, value in (("dtb:uid", f"urn:uuid:{book.identifier}"), ("dtb:depth", "2" if nested else "1"),
+                        ("dtb:totalPageCount", "0"), ("dtb:maxPageNumber", "0")):
+        _add(head, "meta", name=name, content=value)
+    _add(_add(ncx, "docTitle"), "text", book.title)
+    tops = _add(contents, "ol"), _add(ncx, "navMap")
+    parents = tops
+    for order, (name, section) in enumerate(entries, 1):
+        items, points = tops if section.level != 2 else parents
+        if etree.QName(items).localname == "li":
+            lists = items.find("{*}ol")
+            items = lists if lists is not None else _add(items, "ol")
+        item = _add(items, "li")
+        _add(item, "a", _label(section), href=name)
+        point = _add(points, "navPoint", id=f"point{order}", playOrder=str(order))
+        _add(_add(point, "navLabel"), "text", _label(section))
+        _add(point, "content", src=name)
+        if section.level == 1:
+            parents = item, point
+
+    package = _tree("package", EPUB_NS, version="3.0")
+    package.set("unique-identifier", "book-id")
+    metadata = etree.SubElement(package, f"{{{EPUB_NS}}}metadata", nsmap={"dc": DC_NS})
+    _add(metadata, f"{{{DC_NS}}}identifier", f"urn:uuid:{book.identifier}", id="book-id")
+    _add(metadata, f"{{{DC_NS}}}title", book.title)
+    if book.author:
+        _add(metadata, f"{{{DC_NS}}}creator", book.author)
+    _add(metadata, f"{{{DC_NS}}}language", "ru")
+    _add(metadata, "meta", book.moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), property="dcterms:modified")
+    manifest = _add(package, "manifest")
+    _add(manifest, "item", id="nav", href="nav.xhtml", properties="nav", **{"media-type": "application/xhtml+xml"})
+    _add(manifest, "item", id="ncx", href="toc.ncx", **{"media-type": "application/x-dtbncx+xml"})
+    _add(manifest, "item", id="style", href="style.css", **{"media-type": "text/css"})
+    spine = _add(package, "spine", toc="ncx")
+    for name, _, _ in pages:
+        identifier = name.partition(".")[0]
+        _add(manifest, "item", id=identifier, href=name, **{"media-type": "application/xhtml+xml"})
+        _add(spine, "itemref", idref=identifier)
+
+    container = _tree("container", "urn:oasis:names:tc:opendocument:xmlns:container", version="1.0")
+    _add(_add(container, "rootfiles"), "rootfile",
+         **{"full-path": "OEBPS/content.opf", "media-type": "application/oebps-package+xml"})
+    files = [("META-INF/container.xml", _bytes(container)), ("OEBPS/content.opf", _bytes(package)),
+             ("OEBPS/nav.xhtml", _bytes(nav, "<!DOCTYPE html>")), ("OEBPS/toc.ncx", _bytes(ncx)),
+             ("OEBPS/style.css", _STYLE.encode("utf-8")), *((f"OEBPS/{name}", content) for name, _, content in pages)]
+    with zipfile.ZipFile(output, "w") as archive:
+        # The first entry names the format and must not be compressed.
+        archive.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip", zipfile.ZIP_STORED)
+        for name, content in files:
+            archive.writestr(zipfile.ZipInfo(name), content, zipfile.ZIP_DEFLATED)
+
+
+def _fb2(book: Novel) -> bytes:
+    root = _tree("FictionBook", FB2_NS)
+    description = _add(root, "description")
+    information = _add(description, "title-info")
+    _add(information, "genre", "unrecognised")
+    author = _add(information, "author")
+    _add(author, "nickname", book.author or "Автор неизвестен")
+    _add(information, "book-title", book.title)
+    _add(information, "lang", "ru")
+    _add(information, "src-lang", "zh")
+    document = _add(description, "document-info")
+    _add(_add(document, "author"), "nickname", "AI Translator")
+    _add(document, "program-used", "AI Translator")
+    day = book.moment.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    _add(document, "date", day, value=day)
+    _add(document, "id", book.identifier)
+    _add(document, "version", "1.0")
+    body = _add(root, "body")
+    heading = _add(body, "title")
+    _add(heading, "p", book.title)
+    if book.author:
+        _add(heading, "p", book.author)
+
+    def section(parent: etree._Element, title: str, paragraphs: list[str]) -> etree._Element:
+        node = _add(parent, "section")
+        if title:
+            _add(_add(node, "title"), "p", title)
+        for text in paragraphs:
+            _add(node, "p" if text else "empty-line", text or None)
+        return node
+
+    volume: etree._Element | None = None
+    sections = book.sections or [Section()]
+    for index, part in enumerate(sections):
+        if part.level == 1:
+            holds = index + 1 < len(sections) and sections[index + 1].level == 2
+            # A section holds either text or other sections, so the text of a volume goes to a section of its own.
+            volume = section(body, part.title, [] if holds else part.paragraphs)
+            if holds and part.paragraphs:
+                section(volume, "", part.paragraphs)
+            if not holds:
+                if not part.paragraphs:
+                    _add(volume, "empty-line")
+                volume = None
+            continue
+        node = section(body if volume is None else volume, part.title, part.paragraphs)
+        if not part.paragraphs:
+            _add(node, "empty-line")
+    return _bytes(root)
+
+
+def write_fb2(book: Novel, output: Path) -> None:
+    output.write_bytes(_fb2(book))
+
+
+def write_fb2_zip(book: Novel, output: Path, name: str) -> None:
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr(zipfile.ZipInfo(name), _fb2(book), zipfile.ZIP_DEFLATED)
+
+
+def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], None]:
+    """What writes the book for ``target``. The file itself is first prepared under a temporary name."""
+    lowered = target.name.lower()
+    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub") if lowered.endswith(ending))
+    stem = target.name[:-len(suffix)]
+    name = stem[:-3] if stem.lower().endswith(".ru") and len(stem) > 3 else stem
+    if suffix == ".epub":
+        return lambda output: write_epub(arrange(name), output)
+    if suffix == ".fb2":
+        return lambda output: write_fb2(arrange(name), output)
+    return lambda output: write_fb2_zip(arrange(name), output, stem + ".fb2")

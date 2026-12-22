@@ -2,6 +2,7 @@
 
 import html
 import re
+import unicodedata
 
 from .formats import ANCHOR, HAN
 
@@ -20,6 +21,41 @@ _TAG = re.compile(r"</?(?:p|b|i|u|em|strong|span|div|h[1-6])>", re.IGNORECASE)
 _STRONG = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", re.DOTALL)
 _EMPHASIS = re.compile(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])")
 _HEADING = re.compile(r"#{1,6} +(?=\S)")
+
+
+# Latin letters printed exactly like Russian ones. A model may put one inside a Russian word: the C in «Cтарик».
+_LOOKALIKES = str.maketrans("ABCEHKMOPTXYaceopxy", "АВСЕНКМОРТХУасеорху")
+_MIXED_WORD = re.compile(r"(?=[А-Яа-яЁё]*[A-Za-z])(?=[A-Za-z]*[А-Яа-яЁё])[A-Za-zА-Яа-яЁё]+")
+_SEPARATE_LETTER = re.compile(r"(?<![\w-])[ABCKOYacoy](?= [а-яё])")
+_LATIN = re.compile("[A-Za-z]")
+
+
+def russian_words(text: str) -> str:
+    """The words that mix Russian letters with Latin ones of the same look, written in Russian letters alone.
+
+    The reader sees no difference, but a search, a hyphenation or a comparison with the glossary does.
+    A word with any other Latin letter, such as «VIPы», stays.
+    """
+    if _LATIN.search(text) is None:
+        return text
+
+    def russian(match: re.Match[str]) -> str:
+        word = match[0].translate(_LOOKALIKES)
+        return match[0] if _LATIN.search(word) else word
+
+    return _MIXED_WORD.sub(russian, text)
+
+
+def russian_letters(text: str, source: str) -> str:
+    """russian_words, and the one-letter words too, «c другом», if the original has no Latin letters of its own."""
+    if _LATIN.search(text) is None or not _CYRILLIC.search(text):
+        return text
+    text = russian_words(text)
+    if _LATIN.search(unicodedata.normalize("NFKC", source)):
+        return text
+    return _SEPARATE_LETTER.sub(
+        lambda match: match[0].translate(_LOOKALIKES) if not _LATIN.search(text[:match.start()].rstrip()[-1:]) else match[0],
+        text)
 
 
 def without_formatting(text: str, source: str) -> str:
@@ -153,3 +189,52 @@ def russian_punctuation(text: str) -> str:
             parts.append(" ")
     parts.append(text[end:])
     return "".join(parts)
+
+
+# Words that a text without «ё» writes with «е» and that are then no other word: «все» and «небо» are not here.
+_YO_WORDS = """
+ещё её неё моё твоё своё твоём своём чьё чьём ничьё причём почём нипочём вперёд насчёт вдвоём втроём живьём днём путём
+огнём дождём конём трёх четырёх четырём шёл пошёл пришёл ушёл вошёл нашёл подошёл зашёл дошёл прошёл перешёл сошёл отошёл
+обошёл произошёл привёл увёл повёл идёт пойдёт придёт уйдёт найдёт подойдёт войдёт зайдёт дойдёт пройдёт произойдёт
+идёшь пойдёшь придёшь уйдёшь найдёшь идём пойдём придём уйдём найдём идёте пойдёте придёте найдёте живёт живёшь живём
+живёте даёт даёшь даём даёте ждёт ждёшь ждём ждёте несёт несёшь ведёт ведёшь зовёт зовёшь поёт поёшь бьёт бьёшь пьёт
+пьёшь пьём льёт убьёт убьёшь убьём умрёт умрёшь умрём возьмёт возьмёшь возьмём возьмёте поймёт поймёшь поймём поймёте
+начнёт начнёшь начнём вернёт вернёшь вернём остаётся остаёшься удаётся сдаётся придётся найдётся начнётся вернётся
+вернёшься вернёмся смеётся смеёшься бьётся
+ребёнок самолёт полёт счёт отчёт расчёт актёр партнёр лёд объём приём подъём ёлка огонёк паренёк кошелёк зверёк
+серьёзно надёжно
+"""
+_YO_STEMS = "чёрн жёлт зелён тёмн тёпл тяжёл твёрд весёл мёртв серьёзн надёжн четвёрт"
+_ENDINGS = "ый ая ое ые ого ой ому ую ым ом ых ыми"
+_YO = {word.replace("ё", "е"): word for word in (
+    *_YO_WORDS.split(), *(stem + ending for stem in _YO_STEMS.split() for ending in _ENDINGS.split())) if "ё" in word}
+_YO_FORMS = frozenset(_YO.values())
+_RUSSIAN_WORD = re.compile("[А-Яа-яЁё]+")
+# So many words with «ё», and this many times more than without it, show how the book is written.
+_YO_ENOUGH, _YO_MORE = 10, 2
+
+
+def uniform_yo(texts: list[str], kept: list[str]) -> list[str]:
+    """Write «ещё» in the batches that have «еще» when most of the book uses «ё».
+
+    Only words that cannot be mistaken for others are changed, and none of the words in ``kept``.
+    """
+    own = {word.casefold() for text in kept for word in _RUSSIAN_WORD.findall(text)}
+    with_yo = without = 0
+    for text in texts:
+        for word in _RUSSIAN_WORD.findall(text):
+            word = word.casefold()
+            with_yo += word in _YO_FORMS
+            without += word in _YO
+    if not without or with_yo < _YO_ENOUGH or with_yo < without * _YO_MORE:
+        return texts
+
+    def written(match: re.Match[str]) -> str:
+        word = match[0]
+        lowered = word.casefold()
+        found = _YO.get(lowered)
+        if found is None or lowered in own:
+            return word
+        return "".join(("Ё" if old.isupper() else "ё") if new == "ё" else old for old, new in zip(word, found))
+
+    return [_RUSSIAN_WORD.sub(written, text) for text in texts]

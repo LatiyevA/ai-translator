@@ -52,7 +52,7 @@ MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. �
 _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelled")
 # Events whose latest copy is enough to tell the client where a job stands.
 _LATEST_EVENTS = ("progress", "usage", "request_budget", "request_budget_update", "requests", "parallel", "settings",
-                  "plan", "inspection", "cache_replay", "kept_drafts", "left_untranslated", "proofreading", "sample_range",
+                  "plan", "inspection", "cache_replay", "kept_drafts", "fix", "fixes", "left_untranslated", "proofreading", "sample_range",
                   "limit_wait")
 
 
@@ -145,7 +145,7 @@ _PARAMETERS = {
     "--proofreading": "proofreading=true", "--provider": "provider", "--repair-review": "review=repair",
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
     "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
-    "--fresh-context": "fresh_context=true",
+    "--fresh-context": "fresh_context=true", "--fix": "fix", "--unfix": "unfix", "--remark": "remark",
     "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
     "--wait-for-limit": "wait_for_limit=true",
 }
@@ -459,9 +459,12 @@ class Translator:
                   max_calls: int | None = None, overwrite: bool = False, retry_kept_drafts: bool = False,
                   proofreading: bool = False, max_total_calls: int | None = None,
                   wait_for_limit: bool = False, leave_failed: bool = False, character_notes: bool = False,
-                  fresh_context: bool = False) -> dict[str, Any]:
+                  fresh_context: bool = False, fix: str | None = None, unfix: str | None = None,
+                  remark: str | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
+        if action != "translate" and (fix, unfix, remark) != (None, None, None):
+            raise ServerError("Абзац исправляется в готовом переводе книги: задайте action=translate.")
         self._check_limit(provider, max_calls)
         _check_parallel(parallel)
         if max_total_calls is not None and (type(max_total_calls) is not int or max_total_calls < -1):
@@ -501,6 +504,9 @@ class Translator:
             if action == "glossary":
                 raise ServerError("Для сбора глоссария путь результата задаёт output.")
             arguments += ["--save-glossary", str(_absolute(save_glossary, "сохранение глоссария"))]
+        # Joined to its flag, a phrase that starts with a dash is still a value.
+        arguments += [f"{flag}={value}" for flag, value in (("--fix", fix), ("--unfix", unfix), ("--remark", remark))
+                      if value is not None]
         _optional_path(arguments, "-o", output, "выходной файл")
         if max_calls is not None:
             arguments += ["--max-calls", str(max_calls)]
@@ -657,7 +663,7 @@ class Translator:
                 status["error"] = job.error
             if job.notices:
                 status["notices"] = job.notices[-10:]
-            for kind in ("kept_drafts", "left_untranslated", "proofreading", "plan", "limit_wait"):
+            for kind in ("fix", "fixes", "kept_drafts", "left_untranslated", "proofreading", "plan", "limit_wait"):
                 if kind in job.latest and (kind != "limit_wait" or job.state == "running"):
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":
@@ -941,7 +947,8 @@ def build_server(translator: Translator | None = None):
                   max_calls: Annotated[int | None, Field(
                       description="Максимум новых запросов за запуск. Обязателен для openai-api и anthropic-api.")] = None,
                   output: Annotated[str | None, Field(description="Абсолютный путь результата. По умолчанию рядом с "
-                                                                  "книгой: книга.ru.epub, книга.sample.ru.txt.")] = None,
+                                                                  "книгой: книга.ru.epub, книга.sample.ru.txt. "
+                                                                  "Перевод TXT можно сохранить в .epub, .fb2 или .fb2.zip.")] = None,
                   edit: bool = False, review: Review = "off", parallel: int | None = None, chapters: Chapters = None,
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: OptionalFile = None, save_glossary: OptionalFile = None, config: OptionalFile = None,
@@ -955,6 +962,11 @@ def build_server(translator: Translator | None = None):
                       "по решению пользователя."))] = None,
                   wait_for_limit: WaitForLimit = False, leave_failed: LeaveFailed = False,
                   character_notes: CharacterNotes = False, fresh_context: FreshContext = False,
+                  fix: Annotated[str | None, Field(description=(
+                      "Фраза из одного абзаца готового перевода: заново переводится только этот абзац. Остальные "
+                      "параметры те же, что при переводе; для замены книги нужен overwrite=true."))] = None,
+                  unfix: Annotated[str | None, Field(description="Фраза из абзаца, которому вернуть прежний перевод.")] = None,
+                  remark: Annotated[str | None, Field(description="Замечание к абзацу из fix: что исправить.")] = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -964,7 +976,7 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context))
+                                               character_notes, fresh_context, fix, unfix, remark))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,

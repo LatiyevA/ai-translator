@@ -1,0 +1,187 @@
+"""Round 144: one paragraph of a finished book is translated again at the reader's word."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import io
+import json
+import sqlite3
+from contextlib import closing, redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from ai_translator import pipeline
+from ai_translator.cli import main as cli
+from ai_translator.fixes import FIX_PROMPT
+from ai_translator.provider import Usage
+
+TEXTS = {"第一章 雪": "Глава 1. Снег", "他走了。": "Он ушёл.", "天亮了，雪还在下。": "Рассвело, а снег всё шёл.",
+         "她笑了，说：“走吧。”": "— Идём, — засмеялась она.", "他走了，头也不回。": "Он ушёл, не оглянувшись."}
+SOURCE = "\n\n".join(["第一章 雪", "他走了。", "天亮了，雪还在下。", "她笑了，说：“走吧。”", "他走了，头也不回。", "他走了。"]) + "\n"
+
+
+class Backend:
+    def __init__(self):
+        self.usage = Usage()
+        self.fixes = []
+        self.requests = 0
+        self.answer = "Она ушла, даже не обернувшись."
+
+    def check(self):
+        pass
+
+    def complete(self, model, instructions, data, schema):
+        payload = json.loads(data)
+        self.requests += 1
+        if FIX_PROMPT in instructions:
+            self.fixes.append(payload)
+            return {"translations": [{"id": 1, "text": self.answer}]}
+        return {"translations": [{"id": block["id"], "text": TEXTS[block["text"]]} for block in payload["blocks"]]}
+
+
+class FixTests(TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.book = self.folder / "книга.txt"
+        self.book.write_text(SOURCE, encoding="utf-8")
+        self.backend = Backend()
+
+    def run_cli(self, *arguments, command="translate"):
+        output = io.StringIO()
+        with patch.object(pipeline, "provider_backend", lambda name, timeout: self.backend), \
+                redirect_stdout(output), redirect_stderr(output):
+            code = cli([command, str(self.book), "--no-auto-glossary", *arguments]) or 0
+        return code, output.getvalue()
+
+    def translated(self):
+        return [line for line in (self.folder / "книга.ru.txt").read_text(encoding="utf-8").splitlines() if line]
+
+    def test_a_fix_changes_one_paragraph_and_stays(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        before, paid = self.translated(), self.backend.requests
+        code, output = self.run_cli("--fix", "ушел, не  оглянувшись", "--remark", "Это женщина.", "--force")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Было: Он ушёл, не оглянувшись.\nСтало: Она ушла, даже не обернувшись.", output)
+        expected = [*before[:4], "Она ушла, даже не обернувшись.", before[5]]
+        self.assertEqual(self.translated(), expected)
+        self.assertEqual(self.backend.requests, paid + 1)
+        payload, = self.backend.fixes
+        self.assertEqual((payload["remark"], payload["draft"]), ("Это женщина.", "Он ушёл, не оглянувшись."))
+        self.assertTrue(payload["before"].endswith("— Идём, — засмеялась она."))
+        self.assertEqual((payload["after"], len(payload["blocks"])), ("Он ушёл.", 1))
+        # Later runs, the finished part and another format use the new text without a request.
+        for arguments in (["--force"], ["--partial", "--force", "-o", str(self.folder / "книга.ru.txt")]):
+            code, output = self.run_cli(*arguments)
+            self.assertEqual((code, self.translated(), self.backend.requests), (0, expected, paid + 1), output)
+        self.assertIn("исправленных по вашей просьбе: 1", self.run_cli("--force")[1])
+
+    def test_a_fix_can_be_repeated_changed_and_taken_back(self):
+        self.run_cli()
+        self.run_cli("--fix", "не оглянувшись", "--force")
+        paid = self.backend.requests
+        code, output = self.run_cli("--fix", "не оглянувшись", "--force")
+        self.assertEqual((code, self.backend.requests), (0, paid), output)
+        self.assertIn("уже исправлен", output)
+        self.backend.answer = "Она ушла не прощаясь."
+        self.assertEqual(self.run_cli("--fix", "даже не обернувшись", "--force")[0], 0)
+        self.assertIn("Она ушла не прощаясь.", self.translated())
+        self.assertEqual(self.backend.fixes[-1]["draft"], "Она ушла, даже не обернувшись.")
+        self.assertEqual(self.run_cli("--unfix", "ушла не прощаясь", "--force")[0], 0)
+        self.assertIn("Он ушёл, не оглянувшись.", self.translated())
+        # The reader took the first version back, so the same request is sent again.
+        paid, self.backend.answer = self.backend.requests, "Ушла она молча и не оглянулась."
+        self.assertEqual(self.run_cli("--fix", "не оглянувшись", "--force")[0], 0)
+        self.assertEqual((self.backend.requests, self.translated()[4]), (paid + 1, "Ушла она молча и не оглянулась."))
+        self.assertEqual(self.run_cli("--unfix", "Ушла она молча", "--force")[0], 0)
+        code, output = self.run_cli("--unfix", "не оглянувшись", "--force")
+        self.assertEqual(code, 1)
+        self.assertIn("не исправлялся", output)
+
+    def test_an_unclear_phrase_changes_nothing(self):
+        self.run_cli()
+        before, paid = self.translated(), self.backend.requests
+        for phrase, message in (("ушёл", "в нескольких абзацах"), ("Он ушёл.", "По фразе их не различить"),
+                                ("дракон", "не найдена"), ("—", "Укажите фразу")):
+            with self.subTest(phrase=phrase):
+                code, output = self.run_cli("--fix", phrase, "--force")
+                self.assertEqual(code, 1)
+                self.assertIn(message, output)
+        self.assertEqual((self.translated(), self.backend.requests), (before, paid))
+
+    def test_the_original_names_a_paragraph_too(self):
+        self.run_cli()
+        for phrase in ("他走了，头也…", "头也不回。"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(self.run_cli("--fix", phrase, "--force")[0], 0)
+                self.assertEqual(self.translated()[4], "Она ушла, даже не обернувшись.")
+        self.assertEqual(self.run_cli("--unfix", "头也不回", "--force")[0], 0)
+        self.assertEqual(self.translated()[4], "Он ушёл, не оглянувшись.")
+        self.assertEqual(self.run_cli("--fix", "他走了", "--force")[0], 1)
+
+    def test_a_whole_paragraph_is_chosen_over_one_that_contains_it(self):
+        TEXTS["天亮了，雪还在下。"], kept = "Рассвело. Он ушёл, не оглянувшись. И снег шёл.", TEXTS["天亮了，雪还在下。"]
+        self.addCleanup(TEXTS.__setitem__, "天亮了，雪还在下。", kept)
+        self.run_cli()
+        self.assertEqual(self.run_cli("--fix", "Он ушёл, не оглянувшись.", "--force")[0], 0)
+        self.assertEqual(self.translated()[4], "Она ушла, даже не обернувшись.")
+
+    def test_a_title_changes_wherever_an_epub_repeats_it(self):
+        from datetime import datetime, timezone
+        from zipfile import ZipFile
+
+        from ai_translator.ebook import novel, write_epub
+        book = novel([("第一章 雪", "第一章 雪"), ("她笑了，说：“走吧。”", "她笑了，说：“走吧。”")], {0: (2, "")}, "天亮了，雪还在下。",
+                     datetime.now(timezone.utc))
+        self.book = self.folder / "книга.epub"
+        write_epub(book, self.book)
+        self.assertEqual(self.run_cli()[0], 0)
+        self.backend.answer = "Глава первая. Метель"
+        code, output = self.run_cli("--fix", "Глава 1. Снег", "--force")
+        self.assertEqual((code, len(self.backend.fixes)), (0, 1), output)
+        self.assertEqual(self.backend.fixes[0]["after"], "— Идём, — засмеялась она.")
+
+        def titles():
+            with ZipFile(self.folder / "книга.ru.epub") as archive:
+                return [archive.read(name).decode().count("Метель") for name in
+                        ("OEBPS/nav.xhtml", "OEBPS/toc.ncx", "OEBPS/part00001.xhtml")]
+        self.assertEqual(titles(), [1, 1, 2])
+        code, output = self.run_cli("--force")
+        self.assertEqual(titles(), [1, 1, 2])
+        self.assertIn("по вашей просьбе: 1.", output)
+        self.assertEqual(self.run_cli("--unfix", "Метель", "--force")[0], 0)
+        self.assertEqual(titles(), [0, 0, 0])
+
+    def test_an_unfinished_book_and_wrong_options_are_refused(self):
+        code, output = self.run_cli("--fix", "ушёл")
+        self.assertEqual((code, self.backend.requests), (0, 0))
+        self.assertIn("нет готовых пакетов", output)
+        for arguments in (["--remark", "x"], ["--partial", "--fix", "x"], ["--fix", "x", "--proofreading"]):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.run_cli(*arguments)[0], 2)
+
+    def test_the_limit_on_requests_holds_and_a_rejected_answer_changes_nothing(self):
+        self.run_cli()
+        before = self.translated()
+        self.assertEqual(self.run_cli("--fix", "не оглянувшись", "--max-calls", "0", "--force")[0], 3)
+        self.backend.answer = "他走了"
+        self.assertEqual(self.run_cli("--fix", "не оглянувшись", "--force")[0], 1)
+        self.assertEqual(self.translated(), before)
+
+    def test_a_fix_from_another_computer_is_not_used(self):
+        self.run_cli()
+        self.run_cli("--fix", "не оглянувшись", "--force")
+        with closing(sqlite3.connect(pipeline.default_state_path(self.book))) as db, db:
+            db.execute("UPDATE fixes SET body = 'Чужой текст.'")
+        self.assertEqual(self.run_cli("--force")[0], 0)
+        self.assertIn("Он ушёл, не оглянувшись.", self.translated())
+
+    def test_a_sample_shows_the_fix_and_new_chapters_keep_it(self):
+        self.run_cli()
+        self.run_cli("--fix", "не оглянувшись", "--force")
+        self.assertEqual(self.run_cli("--batches", "1", command="sample")[0], 0)
+        self.assertIn("Она ушла", (self.folder / "книга.sample.ru.txt").read_text(encoding="utf-8"))
+        TEXTS["第二章 山"] = "Глава 2. Гора"
+        self.addCleanup(TEXTS.pop, "第二章 山")
+        self.book.write_text(SOURCE + "\n第二章 山\n\n天亮了，雪还在下。\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("--force")[0], 0)
+        self.assertEqual(self.translated()[4], "Она ушла, даже не обернувшись.")

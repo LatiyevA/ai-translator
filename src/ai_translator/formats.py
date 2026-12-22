@@ -16,6 +16,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import partial
 from html.entities import name2codepoint
 from io import BytesIO
@@ -26,8 +27,11 @@ from urllib.parse import unquote, urlsplit
 
 from lxml import etree
 
+from .ebook import Line, Novel, novel
+from .ebook import writer as ebook_writer
 from .errors import decode_error, json_error, text_codec, xml_error
 from .numerals import _integer
+from .paths import book_suffix
 
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
 ANCHOR = re.compile(r"⟦A[0-9]{1,18}⟧")
@@ -57,6 +61,9 @@ TXT_SPECIAL_HEADING = re.compile(
     rf"(?=$|[{TXT_SEPARATOR}])"
 )
 TXT_LATIN_HEADING = re.compile(r"(?:chapter|глава)\s+(?:[0-9]+|[ivxlcdm]+)\b", re.IGNORECASE)
+# A volume, 第一卷 风起, but not a chapter named with its volume, 第一卷 第三章.
+TXT_VOLUME = re.compile(rf"(?:第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[卷部集篇]|卷[{TXT_NUMBER}]+|[上中下]卷)"
+                        rf"(?!.*第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[章节節回])")
 TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
@@ -150,6 +157,14 @@ class Book:
     chapters: tuple[Chapter, ...] = ()
     # The detected or requested encoding of a TXT source, for inspection.
     encoding: str | None = None
+    # The translated TXT arranged as a book with a title and chapters, for an output in another format.
+    arrange: Callable[[str], Novel] | None = None
+
+    def writer(self, output: Path, source: Path) -> Callable[[Path], None]:
+        """What writes the translation into a file with the extension of ``output``."""
+        if self.arrange is None or book_suffix(output) == book_suffix(source):
+            return self.write
+        return ebook_writer(output, self.arrange)
 
 
 def chapter_revision(path: Path, encoding: str | None, txt_map: Path | None = None) -> str:
@@ -1140,6 +1155,26 @@ def _txt_titles(lines: list[str], segments: dict[int, int], anchors: dict[int, s
         yield pending
 
 
+def _txt_headings(lines: list[str], segments: dict[int, int], anchors: dict[int, str] | None) -> dict[int, tuple[int, str]]:
+    """The heading lines with their levels, 1 for a volume and 2 for a chapter, and the titles given by the user's map."""
+    found = {}
+    inside = 0
+    for index, line in enumerate(lines):
+        if index in segments:
+            inside = segments[index]
+        elif index < inside:
+            continue
+        if anchors is None:
+            if txt_auto_title(line) is not None:
+                found[index] = (1 if TXT_VOLUME.match(line.strip()) else 2, "")
+        elif (title := anchors.get(index + 1)) is not None:
+            place = next((later for later in range(index, len(lines)) if lines[later].strip()), None)
+            if place is not None:
+                own = txt_auto_title(lines[place]) is not None or HAN.search(title) is not None
+                found[place] = (1 if TXT_VOLUME.match(lines[place].strip()) else 2, "" if own else title)
+    return found
+
+
 def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None) -> tuple[Chapter, ...]:
     if path.suffix.lower() != ".txt":
         return read_book(path, encoding, with_chapters=True, txt_map=txt_map).chapters
@@ -1153,6 +1188,8 @@ def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None)
 def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path | None) -> Book:
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
     lines = document.lines
+    originals = list(lines)
+    moment = datetime.fromtimestamp(max(0, path.stat().st_mtime), timezone.utc)
     anchors = document.load_map(txt_map) if txt_map is not None else None
     segments = _txt_segments(lines, anchors)
     units: list[Unit] = []
@@ -1173,11 +1210,19 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     def write(output: Path) -> None:
         output.write_bytes("".join(lines).encode("utf-8"))
 
+    def arrange(name: str) -> Novel:
+        pairs: list[Line] = [(source, line) if line.strip() else None for source, line in zip(originals, lines)]
+        for start, stop in segments.items():
+            # The lines that a hard-wrapped paragraph took in are no empty lines of the book.
+            pairs[start:stop] = [(_txt_join([line.strip() for line in originals[start:stop]]), "".join(lines[start:stop])),
+                                 *[("", "")] * (stop - start - 1)]
+        return novel(pairs, _txt_headings(originals, segments, anchors), name, moment)
+
     chapters: tuple[Chapter, ...] = ()
     if with_chapters:
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
         chapters = _txt_catalog(len(units), starts, anchors is not None)
-    return Book([units], write, chapters=chapters, encoding=document.encoding)
+    return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange)
 
 
 def _fb2_note_targets(root: etree._Element) -> set[str]:
