@@ -4,6 +4,7 @@ import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
 import json
 import sqlite3
+import unicodedata
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -128,6 +129,15 @@ class FixTests(TestCase):
         self.assertEqual(self.run_cli("--fix", "и не обернулся", "--fix-text", " ", "--force")[0], 1)
         self.assertEqual(self.run_cli("--fix", "x", "--fix-text", "y", "--remark", "z")[0], 2)
         self.assertEqual(self.translated()[4], "Он ушёл и не обернулся.")
+
+    def test_decomposed_letters_are_joined(self):
+        self.run_cli()
+        apart = unicodedata.normalize("NFD", "Он ушёл, мой герой.")
+        self.assertEqual(self.run_cli("--fix", "не оглянувшись", "--fix-text", apart, "--force")[0], 0)
+        self.assertEqual(self.translated()[4], "Он ушёл, мой герой.")
+        remark = unicodedata.normalize("NFD", "Чужой")
+        self.assertEqual(self.run_cli("--fix", unicodedata.normalize("NFD", "мой герой"), "--remark", remark, "--force")[0], 0)
+        self.assertEqual(self.backend.fixes[-1]["remark"], "Чужой")
 
     def test_a_list_of_paragraphs(self):
         self.run_cli()

@@ -3,6 +3,7 @@
 import hashlib
 import re
 import sqlite3
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -155,7 +156,7 @@ class Fixes:
             "glossary": {term: entry["ru"] if isinstance(entry, dict) else entry for term, entry in relevant.items()},
             "before": self._around(units[:place][::-1], settings.preceding_chars, _title(unit), last=True),
             "after": self._around(units[place + 1:], settings.following_chars, _title(unit), last=False),
-            "draft": self.paragraphs[id(unit)].text, "remark": " ".join(remark.split()),
+            "draft": self.paragraphs[id(unit)].text, "remark": _typed(remark),
         }
         instructions = FIX_PROMPT
         if explained := {term: notes[term] for term in relevant if term in notes}:
@@ -170,7 +171,7 @@ class Fixes:
 
     def written(self, unit: Unit, text: str) -> str:
         """The reader's own text of the paragraph with the markup of the book put back into it."""
-        text = " ".join(text.split())
+        text = _typed(text)
         if not text or INVALID_TEXT.search(text) or ANCHOR.search(text):
             raise ValueError("Свой текст абзаца пуст или содержит недопустимые символы.")
         marked = _with_markers(self.paragraphs[id(unit)].text, text)
@@ -259,6 +260,11 @@ def _title(unit: Unit) -> str | None:
     """The original of a title, by which its copies are found; None for a paragraph of the text."""
     source = _mirror_key(unit)
     return None if source is None or len(source) > 60 or source.endswith(_SENTENCE_END) else source
+
+
+def _typed(text: str) -> str:
+    """One line of what the reader typed. On macOS the window passes «й» as two characters, и and a breve."""
+    return " ".join(unicodedata.normalize("NFC", text).split())
 
 
 def _searched(text: str) -> str:
