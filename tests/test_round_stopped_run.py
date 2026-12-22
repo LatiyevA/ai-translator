@@ -46,4 +46,10 @@ class StoppedRunTests(TestCase):
             event = json.loads(run("translate", "--max-calls", "0", "--json-events")[1].splitlines()[-1])
             self.assertEqual((event["event"], event["finished"]), ("budget", 2))
             self.assertEqual(run("translate", "--partial")[0], 0)
-            self.assertNotIn("Готовых пакетов: 3. Готовую", run("translate")[1])
+            book.write_text("\n".join(f"第{number}章 山\n" + "他走了很远的路，她在家里等他回来。" * 20 for number in "一二三"),
+                            encoding="utf-8")
+            code, output = run("translate", "--parallel", "2", "--max-calls", "2")
+            self.assertEqual(code, 3)
+            self.assertIn("Готовых пакетов: 2.", output)
+            book.write_text("第一天。", encoding="utf-8")
+            self.assertNotIn("Готовых пакетов", run("translate", "--force")[1])

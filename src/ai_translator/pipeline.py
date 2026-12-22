@@ -2425,7 +2425,12 @@ def _translate_groups(
                 source_context=position == lane[0], **options,
             )
 
-    _in_parallel(requests, [partial(run_lane, lane) for lane in lanes], workers)
+    try:
+        _in_parallel(requests, [partial(run_lane, lane) for lane in lanes], workers)
+    except BaseException:
+        # Nothing goes into the book now, but the cache holds these batches for --partial.
+        requests.finished = len(results)
+        raise
     for position in positions:
         publish(position, results[position])
 
