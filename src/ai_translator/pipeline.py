@@ -1172,6 +1172,7 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
     if not isinstance(response, dict) or not isinstance(response.get("entries"), list):
         raise InvalidAnswer("В ответе отсутствует список entries.")
     result: dict[str, str] = {}
+    untranslated: str | None = None
     required = _RequiredTerms({term: entry for term, entry in known.items() if isinstance(entry, dict)})
     for entry in response["entries"]:
         if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("zh", "ru")):
@@ -1191,12 +1192,15 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
             continue
         letters = [char for char in ru if char.isalpha()]
         if letters and all(HAN.fullmatch(char) for char in letters):
-            raise InvalidAnswer(f"Запись {zh!r} осталась без русского соответствия.")
+            untranslated = untranslated or zh
+            continue
         if HAN.search(ru) or len(ru) > max(80, 8 * len(zh)):
             # A half-translated or rambling form would leak into every block, so it is left out of the glossary.
             continue
         if _normalize_form(result.setdefault(zh, ru)) != _normalize_form(ru):
             raise InvalidAnswer(f"Для {zh!r} указаны разные переводы. Выбери один по контексту.")
+    if untranslated is not None and not result:
+        raise InvalidAnswer(f"Запись {untranslated!r} осталась без русского соответствия.")
     return result
 
 
