@@ -11,16 +11,17 @@ from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
-from ai_translator.provider import InvalidStructuredOutput, ProviderRefusal, Usage
+from ai_translator.provider import AnswerTooLong, InvalidStructuredOutput, ProviderRefusal, Usage
 
 LINES = {"他走进了房间。": "Он вошёл в комнату.", "外面下着大雨。": "Снаружи лил дождь.",
          "她没有说话。": "Она промолчала.", "灯忽然灭了。": "Вдруг погас свет.", "门开了。": "Дверь открылась."}
 
 
 class Backend:
-    def __init__(self, timeout, *, most=99, broken="", refused="", edits=True):
+    def __init__(self, timeout, *, most=99, broken="", refused="", edits=True, cut=InvalidStructuredOutput):
         self.usage = Usage()
         self.most, self.broken, self.refused, self.edits = most, broken, refused, edits
+        self.cut = cut
         self.asked: list[tuple[str, int]] = []
         self.payloads: list[dict] = []
 
@@ -38,9 +39,9 @@ class Backend:
         if self.refused in texts:
             raise ProviderRefusal("Провайдер отказался.")
         if len(blocks) > self.most and "draft" not in payload:
-            raise InvalidStructuredOutput("Ответ обрезан.")
+            raise self.cut("Ответ обрезан.")
         if "draft" in payload and not self.edits:
-            raise InvalidStructuredOutput("Ответ обрезан.")
+            raise self.cut("Ответ обрезан.")
         return {"translations": [{"id": block["id"], "text": block["text"] if block["text"] == self.broken
                                   else LINES[block["text"]]} for block in blocks]}
 
@@ -126,3 +127,22 @@ class SplitBatchTests(TestCase):
             status, text = self.run_cli(Backend(0), "--proofreading")
         self.assertEqual(status, 0, text)
         self.assertIn("не проходит общую проверку: Блоки 1 и 2 получили одинаковый перевод", text)
+
+    def test_an_answer_cut_at_the_length_limit_is_not_paid_for_twice(self):
+        backend = Backend(0, most=2, cut=AnswerTooLong)
+        self.assertEqual(self.run_cli(backend)[0], 0)
+        self.assertEqual(backend.asked, [("translate", size) for size in (5, 3, 2, 1, 2)])
+        self.assertEqual(self.run_cli(repeat := Backend(0, most=2, cut=AnswerTooLong), "--force")[0], 0)
+        self.assertEqual(repeat.asked, [])
+
+    def test_an_edit_that_is_too_long_keeps_the_draft(self):
+        backend = Backend(0, edits=False, cut=AnswerTooLong)
+        status, text = self.run_cli(backend, "--edit")
+        self.assertEqual((status, backend.asked), (0, [("translate", 5), ("edit", 5)]), text)
+        self.assertIn("сохранён черновой перевод", text)
+
+    def test_one_paragraph_that_is_too_long_names_the_setting_and_the_place(self):
+        status, text = self.run_cli(Backend(0, most=0, cut=AnswerTooLong))
+        self.assertEqual(status, 1)
+        self.assertIn("Абзац: «他走进了房间。».", text)
+        self.assertIn("Пакет 1 из 1", text)

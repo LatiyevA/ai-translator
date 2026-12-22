@@ -49,6 +49,10 @@ class ProviderRefusal(ProviderError):
     pass
 
 
+class AnswerTooLong(ProviderError):
+    """The answer was cut at the model's length limit, so the same request would only be cut and billed again."""
+
+
 class ProviderCancelled(KeyboardInterrupt):
     """The run is being cancelled, so the request was stopped and its provider process killed."""
 
@@ -913,6 +917,8 @@ class ClaudeCode:
         if isinstance(errors, list):
             details.extend(errors)
         diagnostic = " ".join(detail for detail in details if isinstance(detail, str)).casefold()
+        if "output token maximum" in diagnostic or "prompt is too long" in diagnostic:
+            return AnswerTooLong("Ответ Claude Code обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
         if any(phrase in diagnostic for phrase in ("quota", "rate limit", "usage limit", "too many requests")):
             return ProviderError("Достигнут лимит Claude Code.")
         if _CLAUDE_SIGNED_OUT.search(diagnostic):
@@ -1044,7 +1050,7 @@ class OpenAIAPI:
             details = result.get("incomplete_details")
             reason = details.get("reason") if isinstance(details, dict) else None
             if reason == "max_output_tokens":
-                raise ProviderError("Ответ OpenAI API обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
+                raise AnswerTooLong("Ответ OpenAI API обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
             if reason == "content_filter":
                 raise ProviderRefusal("OpenAI API прервал ответ фильтром содержимого.")
             raise ProviderError("OpenAI API вернул неполный ответ.")

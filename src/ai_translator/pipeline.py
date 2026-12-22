@@ -27,7 +27,7 @@ from .formats import ANCHOR, HAN, Book, Chapter, Unit
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
-    CANCELLED, Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, ProviderRefusal,
+    CANCELLED, AnswerTooLong, Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, ProviderRefusal,
     TransientProviderError,
     cancellable_sleep, check_cancelled,
 )
@@ -746,6 +746,16 @@ class Requests:
                 if retries >= len(self.retry_delays):
                     raise
                 retries = self._pause(stage, retries, exc)
+            except AnswerTooLong as exc:
+                if not keep_rejection:
+                    raise
+                # Asking for a correction would pay for the same cut answer again.
+                message = f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc}"
+                with self.lock, self.db:
+                    self._forget_correction(key)
+                    self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
+                                    (key, message, seal("kept", key, message)))
+                raise RejectedAnswer(message) from exc
             except ProviderRefusal as exc:
                 if not (keep_rejection and editorial):
                     raise
@@ -1425,7 +1435,7 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
             }, GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant),
                 keep_rejection=failed + 1 < SKIPPED_IN_A_ROW,
                 announce=lambda: progress("Глоссарий", index, len(groups)))
-        except RejectedAnswer as exc:
+        except (RejectedAnswer, AnswerTooLong) as exc:
             failed += 1
             location = _batch_location(book_groups or groups, first + index - 1)
             if failed >= SKIPPED_IN_A_ROW:
@@ -1717,7 +1727,7 @@ def _translate_group(
         try:
             texts = requests.run("translate", TRANSLATE_PROMPT + added, payload, TRANSLATION_SCHEMA, check,
                                  keep_rejection=len(part) > 1, announce=announce)
-        except RejectedAnswer as exc:
+        except (RejectedAnswer, AnswerTooLong) as exc:
             if len(part) == 1:
                 # The caller names the batch by its opening; here the paragraph that failed is known exactly.
                 raise RejectedAnswer(f"{exc} Абзац: «{_excerpt(part[0])}»." if len(group) > 1 else str(exc)) from exc
