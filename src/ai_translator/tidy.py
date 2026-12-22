@@ -244,3 +244,37 @@ def uniform_yo(texts: list[str], kept: list[str]) -> list[str]:
         return "".join(("Ё" if old.isupper() else "ё") if new == "ё" else old for old, new in zip(word, found))
 
     return [_RUSSIAN_WORD.sub(written, text) for text in texts]
+
+
+# “走吧。” is speech, “英雄” is a word in quotation marks.
+_SPOKEN = re.compile("[“「\"][^”」\"]*[。！？…，、～—.!?,~][”」\"]")
+# «Идём». · «Идём!» — позвал он. The words before the dash have no quotation of their own.
+_QUOTED_LINE = re.compile(r"«([^«»\n⟦⟧]*(?:[^«»\n⟦⟧\s.,]|\.\.))»([.,]?)(?:( — )([а-яё][^«»\n⟦⟧]*))?")
+_THOUGHT = re.compile(r"дума|мысл|про себя|в уме|написа|прочита|гласи", re.IGNORECASE)
+# So many lines of dialogue with a dash, and this many times more than in quotation marks, show how the book has them.
+_DIALOGUE_ENOUGH, _DIALOGUE_MORE = 10, 3
+
+
+def uniform_dialogue(texts: list[str], sources: list[str]) -> list[str]:
+    """«Идём», — позвал он in a book whose dialogue has dashes becomes — Идём, — позвал он.
+
+    Only a paragraph that is one line of speech in the original too is changed. Thoughts keep their quotation marks.
+    """
+    spoken = [index for index, source in enumerate(sources) if _SPOKEN.match(source.strip())]
+    dashes = sum(1 for index in spoken if texts[index].startswith("— "))
+    quoted = [index for index in spoken if texts[index].startswith("«")]
+    if not quoted or dashes < _DIALOGUE_ENOUGH or dashes < len(quoted) * _DIALOGUE_MORE:
+        return texts
+    changed = list(texts)
+    for index in quoted:
+        match = _QUOTED_LINE.fullmatch(texts[index])
+        # «Идём, — сказал он. — Быстрее» has the author inside and stays as it is.
+        if match is None or re.search("[,.!?…] — ", match[1]) or match[4] and _THOUGHT.search(match[4]):
+            continue
+        words, mark, joint, author = match.groups()
+        ended = words[-1] in ".!?…"
+        if author is None:
+            changed[index] = f"— {words}{'' if ended else '.'}"
+        elif ended or mark == ",":
+            changed[index] = f"— {words}{'' if ended else ','}{joint}{author}"
+    return changed
