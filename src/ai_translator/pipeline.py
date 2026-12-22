@@ -534,6 +534,8 @@ class Requests:
         self.kept_drafts = 0
         self.max_calls = max_calls
         self.inspect_cache = inspect_cache
+        # Set to count, by stage, the batches that the cache cannot answer instead of stopping at the first one.
+        self.survey: Counter[str] | None = None
         self.report_rejections = report_rejections
         # A stored decision to keep a draft is reused unless the user asks to try editing again.
         self.retry_kept_drafts = retry_kept_drafts
@@ -1772,15 +1774,28 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
                 glossary[term] = entry
         known.update({term: ru for term, ru in expand_glossary(terms.entries).items() if term not in known})
 
+    def unknown(survey: Counter[str]) -> _Terms:
+        survey["glossary"] += 1
+        return _Terms({})
+
     if workers <= 1:
         for index in range(len(groups)):
-            accept(index, ask(index, known, keep_rejection=failed + 1 < SKIPPED_IN_A_ROW))
+            try:
+                terms = ask(index, known, keep_rejection=failed + 1 < SKIPPED_IN_A_ROW)
+            except CacheMiss:
+                if requests.survey is None:
+                    raise
+                terms = unknown(requests.survey)
+            accept(index, terms)
         return glossary
 
     for start in range(0, len(groups), GLOSSARY_ROUND):
         indexes = range(start, min(start + GLOSSARY_ROUND, len(groups)))
         found = _cached_round(ask, indexes, known)
-        if missing := [index for index in indexes if index not in found]:
+        missing = [index for index in indexes if index not in found]
+        if missing and requests.survey is not None:
+            found.update({index: unknown(requests.survey) for index in missing})
+        elif missing:
             if requests.inspect_cache:
                 raise CacheMiss("glossary")
 
@@ -2366,10 +2381,18 @@ def _translate_groups(
                 for position in lane:
                     def report(stage: str, step: int = position - start + 1) -> None:
                         progress(stage, step, total)
-                    publish(position, _located_group(
-                        requests, groups, position, glossary, edit, report, tails,
-                        source_context=position == lane[0], **options,
-                    ))
+                    try:
+                        record = _located_group(requests, groups, position, glossary, edit, report, tails,
+                                                source_context=position == lane[0], **options)
+                    except CacheMiss as miss:
+                        if requests.survey is None:
+                            raise
+                        requests.survey[miss.stage] += 1
+                        # What precedes the next batch is unknown now; its stored answer is found without it.
+                        for tail in tails[miss.stage != "translate":]:
+                            tail.clear()
+                        continue
+                    publish(position, record)
             except CacheMiss as miss:
                 if not requests.inspect_cache or len(lanes) == 1:
                     raise

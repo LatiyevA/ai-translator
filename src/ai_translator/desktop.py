@@ -2031,7 +2031,7 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "language", "repeated", "site_lines", "sample_range", "plan", "cache_replay", "request_budget",
+        if kind in {"inspection", "language", "repeated", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
                     "requests", "usage", "output", "notice", "partial", "fix", "fixes", "proofreading", "kept_drafts",
                     "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
@@ -2184,7 +2184,8 @@ class Window(QMainWindow):
         run_text = str(run_limit) if run_limit >= 0 else "без лимита"
         rows = [
             title, "",
-            plan["message"], events["cache_replay"]["message"], "",
+            plan["message"], events["cache_replay"]["message"],
+            *([events["new_requests"]["message"]] if "new_requests" in events else []), "",
             f"В базе · {ceiling_text}.",
             f"Лимит новых запросов на запуск · {run_text}.",
         ]
