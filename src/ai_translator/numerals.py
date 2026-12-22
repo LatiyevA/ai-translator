@@ -151,10 +151,19 @@ def _date_time(source: str, target: str) -> bool | None:
         ("day",): (("day", r"\."),),
         (): (("", r"\."),),
     }
+    if parts["hour"] and _estimate(parts["hour"]):
+        # 下午三四点 is "at three or four": the rough hour is left to proofreading.
+        return None
     fields = tuple(key for key in ("year", "month", "day") if parts[key])
+    if fields == ("day",) and not parts["hour"] and (number := re.fullmatch(r"(?:№|No\.?) ?([0-9]+)", target)):
+        # 一号 may be a number as well as a day: «№ 1».
+        return int(number[1]) == _integer(parts["day"])
     date_formats = date_patterns.get(fields, ())
     time = _clock(parts)
     times: list[list[int]] = [time] if time else [[]]
+    if time and time[0] == 0:
+        # Midnight may be written 24:00 as well as 0:00.
+        times.append([24, *time[1:]])
     for date_format, separator in date_formats:
         ordering = re.findall(r"[a-z]+", date_format)
         dates: list[list[int]] = [[]]
@@ -167,7 +176,8 @@ def _date_time(source: str, target: str) -> bool | None:
             if len(time) == 3:
                 time_pattern = r"[0-9]{1,2}:[0-9]{2}:[0-9]{2}"
             elif time:
-                time_pattern = r"[0-9]{1,2}(?::[0-9]{2})?" if time[1] == 0 else r"[0-9]{1,2}:[0-9]{2}"
+                # 10.15 is a Russian way to write 10:15 too.
+                time_pattern = r"[0-9]{1,2}(?:[:.][0-9]{2})?" if time[1] == 0 else r"[0-9]{1,2}[:.][0-9]{2}"
             else:
                 time_pattern = ""
             pattern = date_pattern + (r"(?:,? +|T)" if date and time else "") + time_pattern
@@ -339,6 +349,11 @@ def _values(source: str) -> set[int] | None:
         values = set()
     if match := DATE_TIME.fullmatch(source):
         parts = match.groupdict()
+        if parts["hour"] and (rough := _estimate(parts["hour"])):
+            # 下午三四点: either hour, on either clock.
+            hours = set(range(rough[0], rough[1] + 1))
+            values.update(hours | {hour + 12 for hour in hours if hour < 12})
+            return values
         values.update(_integer(parts[key]) for key in ("month", "day") if parts[key])
         if parts["year"]:
             values.update(_years(parts["year"]))

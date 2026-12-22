@@ -47,3 +47,14 @@ class SameTranslationTests(TestCase):
         same = ["叮！恭喜宿主完成任务。", "叮！恭喜宿主完成任务。"]
         text = "Дзинь! Поздравляем, задание выполнено."
         self.assertEqual(_translations(answer(text, text), [piece(source) for source in same]), [text, text])
+
+
+class NumberFormTests(TestCase):
+    def test_number_signs_midnight_dotted_times_and_rough_hours(self):
+        for source, text in (("一号", "№ 1"), ("三号！", "№ 3!"), ("晚上十二点", "24:00"), ("晚上十二点", "0:00"),
+                             ("十点一刻", "10.15"), ("十点一刻", "10:15"), ("下午三四点", "В 3–4 часа дня")):
+            with self.subTest(source=source, text=text):
+                self.assertEqual(_translations(answer(text), [piece(source)]), [text])
+        for source, text in (("一号", "№ 2"), ("十点一刻", "10.30"), ("晚上十二点", "12:00")):
+            with self.subTest(source=source, text=text), self.assertRaisesRegex(InvalidAnswer, "Число"):
+                _translations(answer(text), [piece(source)])
