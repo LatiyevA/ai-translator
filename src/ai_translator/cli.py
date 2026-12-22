@@ -112,7 +112,7 @@ def _parser() -> argparse.ArgumentParser:
     # A fixed name keeps usage and --version readable when the CLI runs as python -m ai_translator.
     parser = _Parser(prog="ai-translator", description="Литературный перевод книг с китайского на русский.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="КОМАНДА")
     doctor = commands.add_parser("doctor", help="Проверить вход у провайдера без перевода.")
     doctor.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="Провайдер для проверки входа.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
@@ -643,10 +643,14 @@ def _book_order(spool: IO[str]) -> Iterator[dict]:
         yield json.loads(spool.readline())
 
 
+_SYMLINK_LOOP = "Symlink loop from "
+
+
 def _json_events_requested(argv: list[str]) -> bool:
     # argparse also accepts an unambiguous abbreviation such as --json.
     options = argv[:argv.index("--")] if "--" in argv else argv
-    return any(len(option) > 2 and "--json-events".startswith(option) for option in options)
+    return any(len(name) > 2 and "--json-events".startswith(name)
+               for name in (option.split("=", 1)[0] for option in options))
 
 
 def _discard_output() -> None:
@@ -787,6 +791,11 @@ def main(argv: list[str] | None = None) -> int:
         failure("error", f"Ошибка: {exc}")
         return 1
     except Exception as exc:
+        if isinstance(exc, RuntimeError) and str(exc).startswith(_SYMLINK_LOOP):
+            # Path.resolve() before Python 3.13 reports a symlink loop this way rather than as OSError(ELOOP).
+            loop = str(exc).removeprefix(_SYMLINK_LOOP).strip("'")
+            failure("error", f"Ошибка: циклическая символическая ссылка: {loop}")
+            return 1
         # The last line of defence: a program reading --json-events still gets an event, not just a traceback.
         try:
             traceback.print_exc()

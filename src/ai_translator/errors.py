@@ -130,6 +130,7 @@ _OS_ERRORS = {
     "EACCES": "нет доступа к файлу или папке",
     "EPERM": "нет доступа к файлу или папке",
     "EISDIR": "ожидался файл, а указана папка",
+    "ELOOP": "циклическая символическая ссылка",
 }
 # Windows reports a file held open by another program as a permission error with its own code.
 _WINDOWS_ERRORS = {32: "файл открыт в другой программе", 33: "файл открыт в другой программе",
