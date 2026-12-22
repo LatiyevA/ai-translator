@@ -24,6 +24,7 @@ from typing import Any, NotRequired, TypedDict
 from .config import Settings
 from .errors import describe, json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
+from .headings import parse_heading, uniform_headings
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
@@ -2116,9 +2117,22 @@ def _translate_group(
     return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, unverified, kept_draft, left)
 
 
-def translate(
+def translate(requests: Requests, groups: list[Group], glossary: Glossary, edit: bool, progress: Progress,
+              **options: Any) -> None:
+    """Translate the groups and write the result into the book; the options are those of ``_translate_groups``."""
+    headings: list[tuple[Unit, str]] = []
+    try:
+        _translate_groups(requests, groups, glossary, edit, progress, headings=headings, **options)
+    finally:
+        # Also after a stop: --partial saves what is ready. The headings wait for the end, when all of them are known.
+        parsed = [parse_heading(unit.visible_text(unit.source), text) for unit, text in headings]
+        for (unit, text), uniform in zip(headings, uniform_headings(parsed)):
+            unit.replace(uniform or text)
+
+
+def _translate_groups(
     requests: Requests, groups: list[Group], glossary: Glossary, edit: bool, progress: Progress,
-    *, sample: list[SamplePair] | None = None, sample_versions: bool = False,
+    *, headings: list[tuple[Unit, str]], sample: list[SamplePair] | None = None, sample_versions: bool = False,
     limit: int | None = None, start: int = 0,
     review_edits: bool = False, repair_review: bool = False, proofreading: Proofreading | None = None,
     breaks: frozenset[int] = frozenset(), workers: int = 1,
@@ -2200,8 +2214,12 @@ def translate(
             if piece.last:
                 joined = _join_parts(unit_parts)
                 # A quotation may open in one part of a long paragraph and close in the next.
-                piece.unit.replace(_tidy(joined, piece.unit.visible_text(piece.unit.source), spellings)
-                                   if len(unit_parts) > 1 else joined)
+                if len(unit_parts) > 1:
+                    joined = _tidy(joined, piece.unit.visible_text(piece.unit.source), spellings)
+                if parse_heading(source, joined) is not None:
+                    headings.append((piece.unit, joined))
+                else:
+                    piece.unit.replace(joined)
                 unit_parts.clear()
 
     if workers <= 1 or len(lanes) <= 1:
