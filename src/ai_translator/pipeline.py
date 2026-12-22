@@ -220,10 +220,13 @@ def parse_glossary(content: str) -> Glossary:
         raise ValueError("Глоссарий должен быть объектом JSON со строками «китайский → русский».")
     result: Glossary = {}
     owners: dict[str, str] = {}
-    for key, value in data.items():
-        if not _valid_term(key):
-            raise ValueError(f"Пустой или некорректный ключ глоссария: {key!r}.")
-        key = key.strip()
+    for raw_key, value in data.items():
+        if not _valid_term(raw_key):
+            raise ValueError(f"Пустой или некорректный ключ глоссария: {raw_key!r}.")
+        key = raw_key.strip()
+        translation = value.get("ru") if isinstance(value, dict) else value
+        if isinstance(translation, str) and INVALID_TEXT.search(translation):
+            raise ValueError(f"Перевод {key!r} в глоссарии содержит недопустимый управляющий символ.")
         aliases = []
         if _valid_term(value):
             entry = value.strip()
@@ -250,8 +253,13 @@ def parse_glossary(content: str) -> Glossary:
             raise ValueError(f"Для {key!r} укажите в поле ru непустую строку перевода.")
         else:
             raise ValueError(f"Для {key!r} укажите строку или объект с полем ru.")
-        for spelling in (key, *aliases):
+        for index, spelling in enumerate((key, *aliases)):
             if spelling in owners:
+                if index == 0 and owners[spelling] == key:
+                    # Two keys that differ only by spaces at their ends.
+                    raise ValueError(f"Термин {key!r} повторяется в глоссарии (ключи совпадают без пробелов по краям).")
+                if owners[spelling] == key:
+                    raise ValueError(f"Синоним {spelling!r} у {key!r} повторяет сам термин или другой синоним.")
                 raise ValueError(f"Написание {spelling!r} повторяется у {owners[spelling]!r} и {key!r}.")
             owners[spelling] = key
         result[key] = entry
@@ -263,6 +271,8 @@ def _valid_term(value: object) -> bool:
 
 
 def _glossary_list(term: str, field: str, value: object) -> list[str]:
+    if isinstance(value, list) and any(isinstance(item, str) and INVALID_TEXT.search(item) for item in value):
+        raise ValueError(f"Для {term!r} поле {field} содержит недопустимый управляющий символ.")
     if not isinstance(value, list) or not all(_valid_term(item) for item in value):
         raise ValueError(f"Для {term!r} поле {field} должно быть списком непустых строк.")
     return [item.strip() for item in value]

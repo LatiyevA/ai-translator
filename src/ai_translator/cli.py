@@ -27,7 +27,7 @@ from .formats import chapter_revision, chapter_selection, read_book, read_chapte
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
+    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -574,6 +574,8 @@ def _run(args: argparse.Namespace) -> None:
             elif operation == "glossary":
                 # The glossary command never writes a book, so only the missing new terms are worth saying.
                 message = "Китайский текст для обработки не найден. Глоссарий сохранён без новых терминов."
+            elif operation == "sample":
+                message = "Китайский текст для обработки не найден. Проба не записана, сохранён только глоссарий."
             else:
                 message = "Китайский текст для обработки не найден. Книга не записана, сохранён только глоссарий."
             report("notice", message, error_stream=True, outputs=[str(path) for path in outputs])
@@ -590,7 +592,9 @@ def _run(args: argparse.Namespace) -> None:
         elif not collect:
             writers.append((output, book.write))
         if glossary_output is not None:
-            glossary_json = json.dumps(glossary, ensure_ascii=False, indent=2) + "\n"
+            # A term collected from a TXT line with a control character inside would make the file unreadable.
+            glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},
+                                       ensure_ascii=False, indent=2) + "\n"
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
         write_outputs(writers, overwrite)
         if sample_pairs:
