@@ -61,3 +61,38 @@ class PublishInterruptTests(TestCase):
         with self.assertRaises(KeyboardInterrupt):
             write_outputs([(book, interrupted)], False)
         self.assertEqual(list(self.folder.iterdir()), [])
+
+
+class PlaceholderTests(TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+
+    def test_a_name_claimed_by_a_killed_run_does_not_block_the_rerun(self):
+        book = self.folder / "book.ru.txt"
+        book.write_bytes(publication._placeholder(book))
+        publication.recover_outputs([book])
+        publication.validate_job_paths([], None, [book], False)
+        write_outputs([(book, lambda path: path.write_text("книга", encoding="utf-8"))], False)
+        self.assertEqual(book.read_text(encoding="utf-8"), "книга")
+
+    def test_a_real_file_is_still_protected(self):
+        book = self.folder / "book.ru.txt"
+        book.write_bytes(publication._placeholder(self.folder / "other.txt"))
+        publication.recover_outputs([book])
+        with self.assertRaisesRegex(ValueError, "уже существует"):
+            publication.validate_job_paths([], None, [book], False)
+
+    def test_a_claimed_name_holds_the_placeholder_until_the_content_moves_in(self):
+        source, book = self.folder / "staged", self.folder / "book.ru.txt"
+        source.write_text("книга", encoding="utf-8")
+        seen = {}
+        real_replace = publication.os.replace
+
+        def replace(first, second):
+            seen["claimed"] = Path(second).read_bytes()
+            real_replace(first, second)
+
+        with patch.object(publication.os, "replace", replace):
+            publication._reserve_and_replace(source, book)
+        self.assertEqual(seen["claimed"], publication._placeholder(book))
+        self.assertEqual(book.read_text(encoding="utf-8"), "книга")
