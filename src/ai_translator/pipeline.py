@@ -1204,11 +1204,14 @@ def _translations(
                     raise InvalidAnswer(f"Пропущен текст {description} в блоке {identifier}.")
         raw = piece.unit.visible_text(text).strip()
         src = piece.unit.visible_text(original).strip()
+        # Markup markers vanish from the visible text with no space, so Гарри⟦A1⟧Поттер would read ГарриПоттер.
+        spaced = " ".join(piece.unit.visible_text(ANCHOR.sub(
+            lambda match: match[0] + " " if match[0] in piece.unit.markup_markers else match[0], text)).split())
         approved = glossary or {}
         for term, count in required.occurrences(src, words=approved, translation=raw).items():
-            if count > 1 and not required.present(term, raw):
+            if count > 1 and not required.present(term, raw) and not required.present(term, spaced):
                 raise InvalidAnswer(f"В блоке {identifier} пропущена форма {required.strict[term]['ru']!r} для {term!r}.")
-            term_blocks.setdefault(names.setdefault(required.requirement(term), term), []).append(raw)
+            term_blocks.setdefault(names.setdefault(required.requirement(term), term), []).extend((raw, spaced))
         if src in approved and raw == approved[src]:
             result[identifier] = text.strip()
             continue
@@ -1231,8 +1234,10 @@ def _translations(
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
         if han_source and HAN.search(QUOTED.sub("", checked)):
             raise InvalidAnswer(f"В блоке {identifier} остались китайские иероглифы. Переведи их на русский.")
-        if (han_source and not russian_letters and len(latin_letters) - len(LATIN.findall(src)) >= 4
-                and len(LATIN_WORD.findall(checked)) - len(LATIN_WORD.findall(src)) >= 2):
+        # Full-width ＧＡＭＥ ＯＶＥＲ in the original is Latin text too.
+        latin_source = unicodedata.normalize("NFKC", src)
+        if (han_source and not russian_letters and len(latin_letters) - len(LATIN.findall(latin_source)) >= 4
+                and len(LATIN_WORD.findall(checked)) - len(LATIN_WORD.findall(latin_source)) >= 2):
             # "He left." for 他走了: a short answer in English has no Russian letters at all.
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
         verdict = numeric_verdict(src, raw) if han_source else None
@@ -1253,8 +1258,10 @@ def _translations(
             raise InvalidAnswer(f"Число, дата или время в блоке {identifier} не соответствуют оригиналу.")
         if han_source and not any(char.isalpha() for char in raw):
             raise InvalidAnswer(f"В блоке {identifier} нужны переведённые слова.")
-        # Latin text already in the original, such as an English quote, may stay as it is.
-        added_latin = len(latin_letters) - len(LATIN.findall(src))
+        # Latin text already in the original, such as an English quote, may stay as it is, and so may names and
+        # titles kept in Latin letters in a Russian sentence: Microsoft Office, The New York Times.
+        added_latin = (sum(len(word) for word in LATIN_WORD.findall(checked) if not word[0].isupper())
+                       - len(LATIN.findall(latin_source)))
         # A long run of one exclamation, such as 啊啊啊啊啊啊啊啊啊啊啊啊, may become a short "А-а-а!".
         if (len(han_source) >= 12 and len(set(han_source)) >= 4 and len(russian_letters) < 4
                 or len(han_source) >= 5 and added_latin >= 12
