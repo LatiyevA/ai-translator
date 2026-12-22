@@ -1,0 +1,73 @@
+"""Messages redirected to a full disk: no traceback, and a saved book is not reported as a failure."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import io
+import os
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from ai_translator import cli, pipeline
+from ai_translator.provider import Usage
+
+SOURCE = str(Path(__file__).resolve().parents[1] / "src")
+
+
+class FullStream(io.StringIO):
+    def write(self, text):
+        raise OSError(28, "No space left on device")
+
+
+@skipUnless(os.path.exists("/dev/full"), "needs /dev/full")
+class FullDiskTests(TestCase):
+    def test_an_error_message_to_a_full_disk_ends_without_a_traceback(self):
+        with TemporaryDirectory() as directory, open("/dev/full", "w") as full:
+            source = Path(directory) / "book.txt"
+            source.write_text("雨。\n" * 50, encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-m", "ai_translator.cli", "inspect", str(source / "missing"), "--json-events"],
+                stdout=full, stderr=subprocess.PIPE, env={**os.environ, "PYTHONPATH": SOURCE}, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(b"Traceback", result.stderr)
+
+
+class Backend:
+    def __init__(self, timeout):
+        self.usage = Usage()
+
+    def check(self):
+        pass
+
+    def complete(self, model, instructions, data, schema):
+        import json
+        return {"translations": [{"id": block["id"], "text": "Он ушёл."} for block in json.loads(data)["blocks"]]}
+
+
+class SavedBookTests(TestCase):
+    def test_a_full_stdout_after_saving_does_not_fail_the_run(self):
+        printed = {"saved": False}
+        original = cli.write_outputs if hasattr(cli, "write_outputs") else None
+        self.assertIsNotNone(original)
+
+        def write_outputs(writers, overwrite):
+            original(writers, overwrite)
+            printed["saved"] = True
+            sys.stdout = FullStream()
+
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "book.txt"
+            source.write_text("他走了。\n", encoding="utf-8")
+            output = Path(directory) / "book.ru.txt"
+            stdout = sys.stdout
+            try:
+                with patch.object(cli, "write_outputs", write_outputs), \
+                        patch.object(pipeline, "provider_backend", lambda name, timeout: Backend(timeout)):
+                    code = cli.main(["translate", str(source), "-o", str(output), "--no-auto-glossary"])
+            finally:
+                sys.stdout = stdout
+            self.assertTrue(printed["saved"])
+            self.assertEqual(code, 0)
+            self.assertTrue(output.exists())

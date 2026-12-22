@@ -189,12 +189,25 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(args: argparse.Namespace) -> None:
+    printing = {"saved": False, "silent": False}
+
     def report(event: str, message: str, *, error_stream: bool = False, **fields) -> None:
+        if printing["silent"]:
+            return
         with _OUTPUT_LOCK:
-            if args.json_events:
-                print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
-            else:
-                print(message, file=sys.stderr if error_stream else sys.stdout, flush=True)
+            try:
+                if args.json_events:
+                    print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
+                else:
+                    print(message, file=sys.stderr if error_stream else sys.stdout, flush=True)
+            except BrokenPipeError:
+                raise
+            except OSError:
+                # Once the book is saved, a full disk under the redirected messages does not undo the run.
+                if not printing["saved"]:
+                    raise
+                printing["silent"] = True
+                _silence_streams()
 
     if args.command == "doctor":
         from .pipeline import provider_backend
@@ -597,6 +610,7 @@ def _run(args: argparse.Namespace) -> None:
                                        ensure_ascii=False, indent=2) + "\n"
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
         write_outputs(writers, overwrite)
+        printing["saved"] = True
         if sample_pairs:
             if glossary:
                 report("sample_glossary", "", glossary=glossary)
@@ -655,6 +669,17 @@ def _json_events_requested(argv: list[str]) -> bool:
     options = argv[:argv.index("--")] if "--" in argv else argv
     return any(len(name) > 2 and "--json-events".startswith(name)
                for name in (option.split("=", 1)[0] for option in options))
+
+
+def _silence_streams() -> None:
+    """Replace a standard stream that can no longer be written, such as a file on a full disk, so that the
+    flush at exit does not fail again and change the exit code."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))  # noqa: SIM115
 
 
 def _discard_output() -> None:
@@ -750,6 +775,9 @@ def main(argv: list[str] | None = None) -> int:
         except (BrokenPipeError, ValueError):
             # The reader is gone, for example after | head or a crashed window.
             _discard_output()
+        except OSError:
+            # Messages redirected to a full disk: the exit code still tells what happened.
+            _silence_streams()
 
     previous_handlers = _install_termination_handlers()
     try:
