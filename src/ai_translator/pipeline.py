@@ -1080,7 +1080,7 @@ class _RequiredTerms:
         for match in self.pattern.finditer(source):
             term, start = match[0], match.start()
             if len(term) == 1 and words and any(
-                    _normalize_form(words[word]) and _normalize_form(words[word]) in rendered
+                    _normalize_form(words[word]) and _renders(_normalize_form(words[word]), rendered)
                     and any(source.startswith(word, start - offset) for offset in range(len(word))
                             if word[offset] == term and start >= offset)
                     for word in longer if term in word):
@@ -1149,6 +1149,17 @@ class _SameSource:
         first, second = (_DOUBLED_VERB.sub(r"\1\1", text) for text in (first, second))
         operations = difflib.SequenceMatcher(None, first, second, autojunk=False).get_opcodes()
         return all(ignorable(*operation) for operation in operations)
+
+
+def _renders(rendering: str, translation: str) -> bool:
+    """The translation uses the word's rendering, in any case: королева, королеву and королеве alike."""
+    if rendering in translation:
+        return True
+    stems = []
+    for word in rendering.split():
+        cut = 2 if len(word) > 5 else 1 if len(word) > 3 else 0
+        stems.append(re.escape(word[:len(word) - cut]) + r"\w{0,4}")
+    return re.search(r"(?<!\w)" + r"\s+".join(stems) + r"(?!\w)", translation) is not None
 
 
 def _missing_required_term(source: str, translation: str, strict: dict[str, GlossaryEntry]) -> str | None:
@@ -1222,13 +1233,15 @@ def _translations(
         for term, rendering in approved.items():
             if term in src and (HAN.search(rendering) or LATIN.search(rendering)):
                 checked = checked.replace(rendering, "", src.count(term))
-        han_result = HAN.findall(checked)
+        # A written character quoted in a wordplay, «日» плюс «月» даёт «明», is not text left untranslated.
+        unquoted = QUOTED.sub(lambda match: "" if len(HAN.findall(match[0])) <= 2 else match[0], checked)
+        han_result = HAN.findall(unquoted)
         russian_letters = CYRILLIC.findall(checked)
         latin_letters = LATIN.findall(checked)
         retained = sum((Counter(han_source) & Counter(han_result)).values()) if han_result else 0
         if (han_source and han_source == "".join(han_result) and not russian_letters
                 or retained >= 8 and retained * 2 >= len(han_source)
-                or any(fragment in han_source for fragment in LONG_HAN_RUN.findall(checked))):
+                or any(fragment in han_source for fragment in LONG_HAN_RUN.findall(unquoted))):
             raise InvalidAnswer(f"Блок {identifier} остался на китайском.")
         if KANA_HANGUL.search(raw) and not KANA_HANGUL.search(src):
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")

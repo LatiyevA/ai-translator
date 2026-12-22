@@ -39,3 +39,21 @@ class LatinAnswerTests(TestCase):
         self.assertEqual(_translations(answer("Гарри⟦A1⟧Поттер"), group, strict=strict), ["Гарри⟦A1⟧Поттер"])
         with self.assertRaisesRegex(InvalidAnswer, "пропущена форма"):
             _translations(answer("Гарри⟦A1⟧Уизли"), group, strict=strict)
+
+
+class QuotedAndDeclinedTests(TestCase):
+    def test_quoted_written_characters_in_a_wordplay_are_accepted(self):
+        source = "“日”加“月”就是“明”，“木”加“木”就是“林”，“人”加“木”就是“休”。"
+        text = "«日» плюс «月» даёт «明», «木» и «木» — «林», а «人» и «木» — «休»."
+        self.assertEqual(_translations(answer(text), [piece(source)]), [text])
+
+    def test_a_declined_rendering_of_a_longer_word_excuses_a_one_character_name(self):
+        glossary = {"王": "Ван", "王后": "королева"}
+        strict = {"王": {"ru": "Ван", "forms": []}}
+        group = [piece("王后走进了大厅。"), piece("他向王后鞠躬。")]
+        texts = ["Королева вошла в зал.", "Он поклонился королеве."]
+        self.assertEqual(_translations(answer(*texts), group, glossary=glossary, strict=strict), texts)
+        with self.assertRaisesRegex(InvalidAnswer, "пропущена форма"):
+            _translations(answer("Царь вошёл в зал.", "Он поклонился ему."), [piece("王走进了大厅。"),
+                                                                         piece("他向王鞠躬。")],
+                          glossary=glossary, strict=strict)
