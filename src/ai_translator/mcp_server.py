@@ -12,6 +12,7 @@ gives the server. A run with a provider billed per request needs an explicit req
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -134,10 +135,30 @@ def parse_events(text: str) -> list[dict[str, Any]]:
     return events
 
 
+# The command line names its flags in messages; an MCP client has parameters of its own.
+_PARAMETERS = {
+    "--batches": "batches", "--chapter": "chapters", "--config": "config", "--edit": "edit=true",
+    "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
+    "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-total-calls": "max_total_calls",
+    "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
+    "--proofreading": "proofreading=true", "--provider": "provider", "--repair-review": "review=repair",
+    "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
+    "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
+}
+# A flag inside a path or a longer flag is left as it is.
+_FLAG = re.compile(r"(?<![\w/\\.-])(?:" + "|".join(sorted(map(re.escape, _PARAMETERS), key=len, reverse=True)) + r")(?![\w/\\-])")
+
+
+def client_words(message: str) -> str:
+    """A message of the command line with the names of the tools' parameters in place of its flags."""
+    return _FLAG.sub(lambda match: _PARAMETERS[match.group()], message)
+
+
 def failure_message(code: int | None, events: list[dict[str, Any]], stderr: str = "") -> str:
     for event in reversed(events):
         if event["event"] in _FAILURE_EVENTS and isinstance(event.get("message"), str):
-            return event["message"]
+            option = _PARAMETERS.get(str(event.get("option")))
+            return client_words(event["message"]) + (f" Параметр: {option}." if option else "")
     lines = [line for line in stderr.splitlines() if line.strip()]
     if lines:
         return lines[-1].strip()
@@ -260,7 +281,9 @@ class Job:
             message = event.get("message")
             # A proofreading row comes back whole in its own list, so it does not push out the job's messages.
             if isinstance(message, str) and message and kind not in ("sample_pair", "proofreading_item"):
-                self.messages.append({"index": self.next_index, "event": kind, "message": message})
+                # The other messages can quote the book or name a file, which stay as they are.
+                shown = client_words(message) if kind in (*_FAILURE_EVENTS, "kept_drafts") else message
+                self.messages.append({"index": self.next_index, "event": kind, "message": shown})
                 self.next_index += 1
             if kind in _LATEST_EVENTS:
                 self.latest[kind] = _fields(event)

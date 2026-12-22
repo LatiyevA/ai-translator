@@ -14,7 +14,7 @@ from unittest import TestCase, skipIf
 from unittest.mock import patch
 
 from ai_translator.config import DEFAULT_MODELS
-from ai_translator.mcp_server import PROVIDERS, ServerError, Translator, failure_message, parse_events
+from ai_translator.mcp_server import PROVIDERS, ServerError, Translator, client_words, failure_message, parse_events
 from ai_translator.seal import KEY_FILE_ENV
 
 try:
@@ -137,6 +137,38 @@ class QuickTools(TestCase):
         self.assertEqual(failure_message(3, events, "traceback"), "Лимит.")
         self.assertEqual(failure_message(1, [], "first\nlast line\n"), "last line")
         self.assertIn("кодом 9", failure_message(9, [], ""))
+
+
+    def test_messages_name_the_parameters_of_the_tools(self):
+        book = Path(self.folder.name, "book.epub")
+        book.write_bytes(b"PK")
+        with self.assertRaisesRegex(ServerError, "Ошибка команды: encoding применяется только к TXT"):
+            self.translator.list_chapters(str(book), encoding="gb18030")
+        self.assertEqual(client_words("Для замены укажите --force."), "Для замены укажите overwrite=true.")
+        self.assertEqual(client_words("параметром --encoding, например --encoding=big5hkscs."),
+                         "параметром encoding, например encoding=big5hkscs.")
+        self.assertEqual(client_words("--start-batch и --batches"), "start_batch и batches")
+        for path in ("/книги/--force/x.txt", r"C:\--state\x.txt", "uv sync --locked --extra anthropic", "--stateful"):
+            self.assertEqual(client_words(path), path)
+        budget = [{"event": "budget", "message": "Исчерпан общий лимит.", "option": "--max-total-calls"}]
+        self.assertEqual(failure_message(3, budget), "Исчерпан общий лимит. Параметр: max_total_calls.")
+
+    def test_every_flag_in_a_message_has_a_parameter(self):
+        """A new hint in the command line needs a word for MCP clients too."""
+        import re
+
+        from ai_translator import mcp_server
+
+        # Kept out: the packaging commands, and flags of tools that MCP clients never call that way.
+        known = {"--extra", "--locked", "--replace-existing", "--json-events", "--sample-pairs", "--sample-versions",
+                 "--sample-boundaries", "--chapter-revision", "--chapter-file", "--tighten-total-calls", "--for"}
+        folder = Path(mcp_server.__file__).parent
+        for name in ("pipeline", "publication", "formats", "cli", "anthropic_provider", "errors", "config"):
+            for line in (folder / f"{name}.py").read_text(encoding="utf-8").splitlines():
+                if re.search("[а-яё]", line) and "help=" not in line:
+                    for flag in re.findall(r"--[a-z][a-z-]+", line):
+                        with self.subTest(f"{name}: {flag}"):
+                            self.assertTrue(flag in mcp_server._PARAMETERS or flag in known, line)
 
 
 class GlossaryFiles(TestCase):
