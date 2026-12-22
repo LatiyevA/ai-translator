@@ -2326,6 +2326,36 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
     return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts))
 
 
+# A shorter repeat is a refrain or a recalled scene; a longer one is a chapter that a downloaded file holds twice.
+REPEATED_CHARACTERS = 500
+
+
+def repeated_passages(book: Book) -> list[tuple[str, int]]:
+    """Opening and number of Chinese characters of every passage that repeats an earlier one word for word."""
+    texts = [unit.visible_text(unit.source).strip() for section in book.sections for unit in section]
+    amounts = [len(HAN.findall(text)) for text in texts]
+    places: dict[str, int] = {}
+    found = []
+    position = 0
+    while position < len(texts):
+        earlier = places.get(texts[position])
+        length = 0
+        if earlier is not None:
+            while (earlier + length < position and position + length < len(texts)
+                   and texts[earlier + length] == texts[position + length]):
+                length += 1
+        repeated = sum(amounts[position:position + length])
+        if repeated >= REPEATED_CHARACTERS:
+            found.append((" ".join(texts[position].split())[:40], repeated))
+            position += length
+            continue
+        if amounts[position] >= 8:
+            # A short line, such as a sound or a one-word answer, occurs everywhere and marks no passage.
+            places.setdefault(texts[position], position)
+        position += 1
+    return found
+
+
 # What to do with a book in another format; the names are those of the files readers actually have.
 _EBOOKS = {".mobi", ".azw", ".azw3", ".pdf", ".doc", ".docx", ".rtf", ".odt", ".djvu", ".lit", ".chm", ".umd"}
 _PLAIN_TEXT = {".md", ".text", ".log", ".srt", ".html", ".htm", ".xhtml", ""}

@@ -25,7 +25,7 @@ from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
-from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters
+from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -413,6 +413,13 @@ def _run(args: argparse.Namespace) -> None:
         # The amount of text says more about the cost than the number of requests does.
         characters = sum(len(HAN.findall(piece.text)) for group in (groups[offset:offset + limit] if preview else groups)
                          for piece in group)
+        if not preview and (passages := repeated_passages(book)):
+            amounts = sum(amount for _, amount in passages)
+            opening = passages[0][0]
+            report("repeated", f"Повторяется дословно: фрагментов {len(passages)}, иероглифов {amounts}. Первый повтор "
+                   f"начинается «{opening}». Если это лишняя копия главы, удалите её, чтобы не переводить дважды.",
+                   error_stream=True, passages=len(passages), characters=amounts,
+                   openings=[text for text, _ in passages[:LEFT_SHOWN]])
         kana = sum(len(KANA_HANGUL.findall(piece.text)) for group in groups[:20] for piece in group)
         if kana * 3 > sum(len(HAN.findall(piece.text)) for group in groups[:20] for piece in group):
             report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "

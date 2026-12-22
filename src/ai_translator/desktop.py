@@ -1905,7 +1905,7 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "language", "sample_range", "plan", "cache_replay", "request_budget",
+        if kind in {"inspection", "language", "repeated", "sample_range", "plan", "cache_replay", "request_budget",
                     "requests", "usage", "output", "notice", "partial", "proofreading", "kept_drafts",
                     "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
@@ -2083,8 +2083,9 @@ class Window(QMainWindow):
                 rows.append("Кеш покрывает только часть запуска. Для продолжения нужны новые запросы.")
         if "sample_range" in events:
             rows.extend(("", events["sample_range"]["message"]))
-        if "language" in events:
-            rows.insert(1, events["language"]["message"])
+        for kind in ("repeated", "language"):
+            if kind in events:
+                rows.insert(1, events[kind]["message"])
         self.plan_text = "\n".join(rows)
         self.plan_inputs = self.inspect_files
         self.plan_summary.setPlainText(self.plan_text)
