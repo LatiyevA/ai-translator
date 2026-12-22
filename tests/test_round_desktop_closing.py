@@ -53,3 +53,27 @@ class DesktopClosingTests(TestCase):
             self.window.abandon_worker()
             self._until(lambda: self.window.process is None)
         self.assertIsNotNone(process)
+
+
+@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
+class GlossaryContextTests(TestCase):
+    setUpClass = base.DesktopFixTests.__dict__["setUpClass"]
+    setUp = base.DesktopFixTests.setUp
+    _open_window = base.DesktopFixTests._open_window
+    _close_window = base.DesktopFixTests._close_window
+    _until = base.DesktopFixTests._until
+
+    def test_a_term_opened_by_another_spelling_edits_the_existing_entry(self):
+        import json
+
+        from ai_translator.desktop_dialogs import GlossaryDialog
+        from ai_translator.pipeline import SamplePair
+
+        path = self.directory / "g.json"
+        path.write_text(json.dumps({"王林": {"ru": "Ван Линь", "aliases": ["林"]}}, ensure_ascii=False), encoding="utf-8")
+        published = {"ru": "Ван Линь", "forms": [], "aliases": ["小林"]}
+        dialog = GlossaryDialog(path, self.window, context=("林", "小林", published,
+                                                            SamplePair("小林推开门。", "Ван Линь открыл дверь.")))
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual([dialog._cell(row, 0).text() for row in range(dialog.table.rowCount())], ["王林"])
+        dialog._content()
