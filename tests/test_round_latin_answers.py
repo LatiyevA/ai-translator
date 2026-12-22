@@ -95,3 +95,14 @@ class ShortLineTests(TestCase):
             with self.subTest(text=text), self.assertRaises(InvalidAnswer):
                 _translations(answer(text), [piece(source)])
         self.assertEqual(_translations(answer("«Пошли.»"), [piece("“走吧。”")]), ["«Пошли.»"])
+
+    def test_a_name_kept_in_latin_letters_may_stand_alone(self):
+        for source, text in (("《加州旅馆》", "«Hotel California»"), ("《纽约时报》", "«The New York Times»"),
+                             ("微软办公软件", "Microsoft Office")):
+            with self.subTest(text=text):
+                self.assertEqual(_translations(answer(text), [piece(source)]), [text])
+        for source, text in (("他走了。", "He left."), ("我不知道你在说什么。", "I Do Not Know What You Say")):
+            with self.subTest(text=text), self.assertRaises(InvalidAnswer):
+                _translations(answer(text), [piece(source)])
+        with self.assertRaises(InvalidAnswer):
+            _translations(answer("«I do not know»"), [piece("他说：“我不知道。”")])

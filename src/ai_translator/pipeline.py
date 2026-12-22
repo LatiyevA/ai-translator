@@ -1176,6 +1176,18 @@ def _renders(rendering: str, translation: str) -> bool:
     return re.search(r"(?<!\w)" + r"\s+".join(stems) + r"(?!\w)", translation) is not None
 
 
+LATIN_NAME_LINKS = frozenset(("a", "an", "and", "at", "de", "for", "in", "la", "of", "on", "the", "to"))
+
+
+def _latin_name(text: str) -> bool:
+    """Whether the Latin text is only a short name or title, every word capitalised: «Hotel California»."""
+    words = LATIN_WORD.findall(text)
+    if not words or re.search(r"[a-z][.!?]", text):
+        return False
+    return len(words) <= 4 and words[0][0].isupper() and all(
+        word[0].isupper() or word.casefold() in LATIN_NAME_LINKS for word in words)
+
+
 def _explained(match: re.Match[str]) -> str:
     """Drop a span that may keep written characters: a gloss in brackets, a quoted character or a mixed title.
 
@@ -1277,7 +1289,10 @@ def _translations(
             raise InvalidAnswer(f"В блоке {identifier} остались китайские иероглифы. Переведи их на русский.")
         # Full-width ＧＡＭＥ ＯＶＥＲ in the original is Latin text too.
         latin_source = unicodedata.normalize("NFKC", src)
-        if (han_source and not russian_letters and len(latin_letters) - len(LATIN.findall(latin_source)) >= 4
+        # A sign, a song or a newspaper may be a name kept in Latin letters alone: «Hotel California».
+        latin_name = not russian_letters and len(han_source) <= 12 and _latin_name(checked)
+        if (han_source and not russian_letters and not latin_name
+                and len(latin_letters) - len(LATIN.findall(latin_source)) >= 4
                 and len(LATIN_WORD.findall(checked)) - len(LATIN_WORD.findall(latin_source)) >= 2):
             # "He left." for 他走了: a short answer in English has no Russian letters at all.
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
@@ -1308,7 +1323,7 @@ def _translations(
                 or len(han_source) >= 5 and added_latin >= 12
                 and len(russian_letters) < added_latin
                 # Kept Latin text alone does not translate the Chinese around it.
-                or len(han_source) >= 5 and latin_letters and not russian_letters):
+                or len(han_source) >= 5 and latin_letters and not russian_letters and not latin_name):
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
         letters = sum(char.isalpha() for char in raw)
         # A full Russian rendering takes about three letters per Chinese character. Under one letter per
