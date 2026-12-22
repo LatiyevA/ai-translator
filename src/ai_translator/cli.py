@@ -29,12 +29,12 @@ from .formats import HAN, chapter_revision, chapter_selection, read_book, read_c
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .fixes import Fixes
+from .fixes import Fixes, Wish, read_wishes
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
-from .provider import AuthenticationError, ProviderError, UsageLimit
+from .provider import AuthenticationError, ProviderError, ProviderRefusal, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
 
@@ -53,6 +53,7 @@ class _Terminated(KeyboardInterrupt):
 
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
+SITE_LINES_SHOWN = 3
 
 _PROVIDER_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity"}
 
@@ -120,7 +121,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="КОМАНДА")
     doctor = commands.add_parser("doctor", help="Проверить вход у провайдера без перевода.")
-    doctor.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="Провайдер для проверки входа (по умолчанию codex).")
+    doctor.add_argument("--provider", choices=(*DEFAULT_MODELS, "all"), default="codex",
+                        help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
         ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
@@ -137,6 +139,8 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Входной JSON с утверждёнными соответствиями.")
         sub.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
+        sub.add_argument("--skip-site-lines", action="store_true",
+                         help="Убрать из TXT строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
         sub.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
             sub.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
@@ -188,11 +192,16 @@ def _parser() -> argparse.ArgumentParser:
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
                                   "Новый текст запоминается для следующих запусков.")
+            fix.add_argument("--fix-file", type=Path, metavar="ФАЙЛ",
+                             help="Исправить несколько абзацев: в каждой строке «фраза => замечание» или «фраза := свой текст».")
             fix.add_argument("--unfix", metavar="ФРАЗА", help="Вернуть абзацу с этой фразой прежний перевод.")
             sub.add_argument("--remark", metavar="ТЕКСТ", help="Что исправить в абзаце. Требуется --fix.")
+            sub.add_argument("--fix-text", metavar="ТЕКСТ",
+                             help="Свой текст абзаца вместо нового перевода, без запроса к модели. Требуется --fix.")
         sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
         sub.add_argument("--wait-for-limit", action="store_true",
-                         help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время.")
+                         help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время. "
+                              "Сбой сети или сервиса такой запуск тоже пережидает дольше, до двух часов.")
         sub.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
         total = sub.add_mutually_exclusive_group()
         total.add_argument("--max-total-calls", type=int, metavar="ЧИСЛО", help="Сохранить общий лимит в SQLite. -1 снимает лимит.")
@@ -210,6 +219,19 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--sample-versions", action="store_true",
                              help="Добавить в пары черновик, редактуру и выбор сверки. Требуются --sample-pairs и --edit.")
     return parser
+
+
+def _check_sign_in(provider: str) -> str:
+    """What the check of a sign-in confirmed; a failed one raises the advice of the provider."""
+    from .pipeline import provider_backend
+    if provider_backend(provider, 20).check() is False:
+        raise ProviderError("Antigravity не подтвердил вход при проверке без запроса к модели. "
+                            "Запустите agy и войдите в личный аккаунт Google.")
+    if provider == "openai-api":
+        return "Переменная OPENAI_API_KEY задана. Проверка не обращалась к API."
+    if provider == "anthropic-api":
+        return "Вход в Claude API подтверждён списком моделей без отправки текста."
+    return f"Вход через {_PROVIDER_NAMES.get(provider, provider)} подтверждён."
 
 
 def _run(args: argparse.Namespace) -> None:
@@ -234,15 +256,20 @@ def _run(args: argparse.Namespace) -> None:
                 _silence_streams()
 
     if args.command == "doctor":
-        from .pipeline import provider_backend
-        if provider_backend(args.provider, 20).check() is False:
-            raise ProviderError("Antigravity не подтвердил вход при проверке без запроса к модели. "
-                                "Запустите agy и войдите в личный аккаунт Google.")
-        message = ("Переменная OPENAI_API_KEY задана. Проверка не обращалась к API."
-                   if args.provider == "openai-api" else
-                   "Вход в Claude API подтверждён списком моделей без отправки текста."
-                   if args.provider == "anthropic-api" else f"Вход через {_PROVIDER_NAMES.get(args.provider, args.provider)} подтверждён.")
-        report("authentication_ok", message)
+        if args.provider != "all":
+            report("authentication_ok", _check_sign_in(args.provider), provider=args.provider)
+            return
+        ready = 0
+        for provider in DEFAULT_MODELS:
+            try:
+                message = _check_sign_in(provider)
+            except (ProviderError, ValueError) as exc:
+                report("provider_status", f"Не готов · {provider}. {exc}", provider=provider, ready=False)
+            else:
+                ready += 1
+                report("provider_status", f"Готов · {provider}. {message}", provider=provider, ready=True)
+        if not ready:
+            raise ProviderError("Ни один провайдер пока не готов. Выполните один из советов выше.")
         return
 
     if args.input.suffix.lower() != ".txt":
@@ -300,9 +327,18 @@ def _run(args: argparse.Namespace) -> None:
     remark = getattr(args, "remark", None)
     if remark is not None and fix is None:
         raise UsageError("--remark применяется вместе с --fix.")
+    fix_text = getattr(args, "fix_text", None)
+    if fix_text is not None and (fix is None or remark is not None):
+        raise UsageError("--fix-text применяется вместе с --fix и без --remark.")
     partial = getattr(args, "partial", False)
-    if partial and (fix is not None or unfix is not None):
-        raise UsageError("--partial нельзя сочетать с --fix и --unfix.")
+    for option, value in (("--fix", fix), ("--unfix", unfix)):
+        if value is not None and not any(map(str.isalnum, value)):
+            raise UsageError(f"{option} ждёт фразу из абзаца.")
+    fix_file = getattr(args, "fix_file", None)
+    if partial and (fix, unfix, fix_file) != (None, None, None):
+        raise UsageError("--partial нельзя сочетать с --fix, --fix-file и --unfix.")
+    wishes = (read_wishes(fix_file) if fix_file is not None else [Wish(fix, remark or "", fix_text)] if fix is not None
+              else [Wish(unfix, undo=True)] if unfix is not None else [])
     with_chapters = list_chapters or bool(numbers)
     needs_revision = with_chapters or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
@@ -320,9 +356,11 @@ def _run(args: argparse.Namespace) -> None:
             settings = replace(settings, parallel=parallel)
         if getattr(args, "character_notes", False):
             settings = replace(settings, character_notes=True)
+        if getattr(args, "skip_site_lines", False):
+            settings = replace(settings, skip_site_lines=True)
         # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
         book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1 or proofreading_enabled,
-                         txt_map=args.txt_map)
+                         txt_map=args.txt_map, skip_site_lines=settings.skip_site_lines)
     if revision is not None and revision != chapter_revision(args.input, args.encoding, args.txt_map):
         raise ValueError("Книга или карта TXT изменилась при чтении. Повторите выбор главы.")
     if list_chapters:
@@ -435,6 +473,12 @@ def _run(args: argparse.Namespace) -> None:
                    f"начинается «{opening}». Если это лишняя копия главы, удалите её, чтобы не переводить дважды.",
                    error_stream=True, passages=len(passages), characters=amounts,
                    openings=[text for text, _ in passages[:LEFT_SHOWN]])
+        if not preview and book.site_lines and not settings.skip_site_lines:
+            examples = list(dict.fromkeys(book.site_lines))[:SITE_LINES_SHOWN]
+            quoted = ", ".join(f"«{text[:40]}»" for text in examples)
+            report("site_lines", f"Строк, похожих на вставки сайта: {len(book.site_lines)}. Например: {quoted}. Чтобы не "
+                   "переводить их и убрать из книги, добавьте --skip-site-lines.", error_stream=True,
+                   lines=len(book.site_lines), examples=examples)
         kana = sum(len(KANA_HANGUL.findall(piece.text)) for group in groups[:20] for piece in group)
         if kana * 3 > sum(len(HAN.findall(piece.text)) for group in groups[:20] for piece in group):
             report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
@@ -549,10 +593,10 @@ def _run(args: argparse.Namespace) -> None:
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
-    fixing = fix is not None or unfix is not None
+    fixing = bool(wishes)
     if (partial or fixing) and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
                                 or args.tighten_total_calls is not None):
-        raise UsageError(f"{'--partial' if partial else '--fix' if fix is not None else '--unfix'} берёт готовый перевод из "
+        raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix'} берёт готовый перевод из "
                          "кеша: уберите --proofreading, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number)
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
@@ -571,7 +615,7 @@ def _run(args: argparse.Namespace) -> None:
     if glossary_output is not None and glossary_output.suffix.lower() != ".json":
         raise UsageError("Выходной глоссарий должен иметь расширение .json.")
 
-    reads = [path for path in (args.input, args.config, args.glossary, args.txt_map, chapter_file) if path is not None]
+    reads = [path for path in (args.input, args.config, args.glossary, args.txt_map, chapter_file, fix_file) if path is not None]
     outputs = [output]
     if not collect and glossary_output is not None:
         outputs.append(glossary_output)
@@ -591,7 +635,7 @@ def _run(args: argparse.Namespace) -> None:
 
     assert state is not None, "Без кеша работает только проверка границ."
     def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:
-        report("retry", f"{error} Повтор этапа «{STAGE_NAMES.get(stage, stage)}» через {delay:g} с "
+        report("retry", f"{error} Повтор этапа «{STAGE_NAMES.get(stage, stage)}» через {_pause_text(delay)} "
                f"(попытка {attempt}).",
                error_stream=True, stage=stage, attempt=attempt, delay=delay)
 
@@ -600,11 +644,11 @@ def _run(args: argparse.Namespace) -> None:
         report("limit_wait", f"{error} Жду до {until:%d.%m %H:%M} и продолжу. Готовые ответы сохранены в кеше.",
                error_stream=True, stage=stage, until=until.astimezone().isoformat(timespec="seconds"))
 
-    def fix_paragraph(state_path: Path, fixes: Fixes, terms) -> None:
+    def fix_paragraph(state_path: Path, fixes: Fixes, terms, wish: Wish) -> None:
         """Ask for the paragraph again, or return it to the model's own translation, and remember the outcome."""
-        unit, replaced = fixes.find(fix or unfix or "")
+        unit, replaced = fixes.find(wish.phrase)
         before = fixes.text(unit)
-        if fix is None:
+        if wish.undo:
             if fixes.own(unit) == fixes.paragraphs[id(unit)].text:
                 raise ValueError("Этот абзац не исправлялся, возвращать нечего.")
         elif replaced:
@@ -612,22 +656,46 @@ def _run(args: argparse.Namespace) -> None:
             report("fix", f"Этот абзац уже исправлен: «{before}» Чтобы изменить его снова, укажите фразу из нового текста.",
                    error_stream=True, original=unit.visible_text(unit.source), before=before, after=before)
             return
+        text = fixes.written(unit, wish.text) if wish.text is not None else None
         with open_state(state_path) as db:
-            requests = Requests(db, settings, args.max_calls, on_retry=retry, on_limit=wait if args.wait_for_limit else None)
-            text = None
-            if fix is not None:
-                stage = "edit" if args.edit else "translate"
-                progress("Исправление", 1, 1)
+            if text is None and not wish.undo:
+                progress("Исправление", wishes.index(wish) + 1, len(wishes))
+                # The limit of the run counts the requests for all its paragraphs.
+                left = None if args.max_calls is None else max(0, args.max_calls - fix_requests["calls"])
+                requests = Requests(db, settings, left, on_retry=retry, on_limit=wait if args.wait_for_limit else None)
                 try:
-                    text = fixes.ask(requests, stage, unit, remark or "", expand_glossary(terms), glossary_notes(terms), spellings)
+                    text = fixes.ask(requests, "edit" if args.edit else "translate", unit, wish.remark,
+                                     expand_glossary(terms), glossary_notes(terms), spellings)
                 finally:
-                    report("requests", f"Запросов к модели: {requests.calls}. Ответов из кеша: {requests.hits}.",
-                           error_stream=True, calls=requests.calls, cache_hits=requests.hits)
+                    fix_requests["calls"] += requests.calls
             fixes.save(db, unit, text)
-        after = unit.visible_text(fixes.own(unit) if text is None else text)
-        note = " Модель оставила абзац без изменений: уточните замечание." if after == before else ""
+        after = fixes.text(unit)
+        note = " Модель оставила абзац без изменений: уточните замечание." if after == before and wish.text is None else ""
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
                original=unit.visible_text(unit.source), before=before, after=after)
+
+    fix_requests = {"calls": 0}
+
+    def fix_paragraphs(state_path: Path, fixes: Fixes, terms) -> None:
+        failed = 0
+        try:
+            for wish in wishes:
+                try:
+                    fix_paragraph(state_path, fixes, terms, wish)
+                except (ValueError, RejectedAnswer, ProviderRefusal) as exc:
+                    # One wrong phrase in a list does not hold up the others; a spent limit does.
+                    if len(wishes) == 1 or isinstance(exc, ProviderError) and not isinstance(exc, (RejectedAnswer, ProviderRefusal)):
+                        raise
+                    failed += 1
+                    report("fix_failed", f"Не исправлено «{wish.phrase[:60]}»: {exc}", error_stream=True, phrase=wish.phrase)
+        finally:
+            calls = fix_requests["calls"]
+            report("requests", f"Запросов к модели: {calls}. Ответов из кеша: 0.", error_stream=True, calls=calls, cache_hits=0)
+        if failed == len(wishes):
+            raise ValueError("Ни один абзац из списка не исправлен, книга осталась прежней.")
+        if len(wishes) > 1:
+            report("fixes", f"Исправлено абзацев: {len(wishes) - failed} из {len(wishes)}.", error_stream=True,
+                   paragraphs=len(wishes) - failed)
 
     if partial or fixing:
         # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
@@ -647,6 +715,9 @@ def _run(args: argparse.Namespace) -> None:
                                   leave_failed=args.leave_failed)
                 with suppress(CacheMiss):
                     terms, _, fixes = process_book(reader, lambda *_: None, count_batches, track=fixing)
+        if fixing and (reader is None or not reader.finished):
+            raise ValueError("В кеше нет перевода этой книги с такими параметрами запуска, исправлять нечего. Сначала "
+                             "переведите книгу или повторите параметры, с которыми она переводилась.")
         if reader is None or not reader.finished:
             report("notice", "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан.",
                    error_stream=True, outputs=[])
@@ -655,7 +726,7 @@ def _run(args: argparse.Namespace) -> None:
             if fixes is None:
                 raise ValueError(f"Перевод книги с этими параметрами не закончен: готово пакетов {reader.finished} из "
                                  f"{batch_count}. Сначала завершите его, затем исправляйте абзацы.")
-            fix_paragraph(writable, fixes, terms)
+            fix_paragraphs(writable, fixes, terms)
         write_outputs([(output, book.writer(output, args.input))], overwrite)
         printing["saved"] = True
         if partial:
@@ -1017,6 +1088,10 @@ def main(argv: list[str] | None = None) -> int:
         for number, handler in previous_handlers.items():
             signal.signal(number, handler)  # type: ignore[arg-type]
     return 0
+
+
+def _pause_text(delay: float) -> str:
+    return f"{delay:g} с" if delay < 120 else f"{delay / 60:.0f} мин"
 
 
 def _cache_error(exc: sqlite3.Error, path: Path | None) -> str:

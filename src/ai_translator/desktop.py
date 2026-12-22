@@ -73,6 +73,7 @@ WINDOW_WORDS = (
     ("Запустите команду снова", "Запустите снова"),
     ("Уменьшите batch_chars в профиле", "Уменьшите «Символов в пакете»"),
     ("параметром --state", "в поле «Файл кеша»"),
+    ("добавьте --skip-site-lines", "отметьте «Убрать из TXT вставки сайта»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
 BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-total-calls": "Общий лимит запросов"}
@@ -148,6 +149,8 @@ def config_text(provider: str, values: dict) -> str:
             rows.append(f"{key} = {json.dumps(values[key])}")
     if values.get("character_notes"):
         rows.append("character_notes = true")
+    if values.get("skip_site_lines"):
+        rows.append("skip_site_lines = true")
     for stage, (model, effort) in zip(STAGES, values["models"]):
         rows.extend(("", f"[{stage}]", f"model = {json.dumps(model, ensure_ascii=False)}",
                      f"reasoning = {json.dumps(effort, ensure_ascii=False)}"))
@@ -302,8 +305,15 @@ class Window(QMainWindow):
         self.fix_remark.setAccessibleName("Замечание")
         self.fix_remark.setPlaceholderText("Что исправить, необязательно")
         form.addRow("Замечание", self.fix_remark)
+        self.fix_text = QPlainTextEdit()
+        self.fix_text.setAccessibleName("Свой текст")
+        self.fix_text.setPlaceholderText("Готовый текст абзаца, если модель не нужна")
+        self.fix_text.setTabChangesFocus(True)
+        self.fix_text.setFixedHeight(72)
+        form.addRow("Свой текст", self.fix_text)
         self.fix_undo = QCheckBox("Вернуть абзацу прежний перевод")
-        self.fix_undo.toggled.connect(lambda checked: self.fix_remark.setDisabled(checked))
+        self.fix_undo.toggled.connect(self._update_fix)
+        self.fix_text.textChanged.connect(self._update_fix)
         form.addRow(self.fix_undo)
         self.glossary = self._path_field(form, "Готовый глоссарий", "JSON (*.json)")
         self.edit_glossary = QPushButton("Редактировать глоссарий…")
@@ -326,6 +336,10 @@ class Window(QMainWindow):
         self.character_notes.setToolTip("Сбор терминов запишет, кто герой: пол, возраст, манера речи. Перевод учтёт это при "
                                         "выборе рода и тона. Термины будут запрошены заново.")
         form.addRow(self.character_notes)
+        self.skip_site_lines = QCheckBox("Убрать из TXT вставки сайта")
+        self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
+                                        "в книгу. Отмечайте до начала перевода.")
+        form.addRow(self.skip_site_lines)
         self.edit = QCheckBox("Включить литературную редактуру")
         form.addRow(self.edit)
         self.review_edits = QCheckBox("Сверять редактуру с оригиналом")
@@ -386,7 +400,8 @@ class Window(QMainWindow):
         self.budget.setSpecialValueText("Без лимита")
         self.budget.setToolTip("0 позволяет использовать только кеш. Лимит учитывает исправления.")
         self.wait_for_limit = QCheckBox("Ждать сброса лимита подписки и продолжать")
-        self.wait_for_limit.setToolTip("Codex, Claude Code и Antigravity сообщают, когда сбросится лимит. Отметьте, чтобы "
+        self.wait_for_limit.setToolTip("Codex, Claude Code и Antigravity сообщают, когда сбросится лимит. Сбой сети такой запуск тоже "
+                                       "пережидает дольше, до двух часов. Отметьте, чтобы "
                                        "перевод дождался этого времени сам, например ночью. Не закрывайте окно.")
         form.addRow(self.wait_for_limit)
         self.cache = self._path_field(form, "Файл кеша", "База SQLite (*.sqlite3 *.sqlite *.db);;Все файлы (*)",
@@ -559,6 +574,7 @@ class Window(QMainWindow):
         self.repair_review.setChecked(self.preferences.value("repairReview", False, type=bool))
         self.auto_glossary.setChecked(self.preferences.value("autoGlossary", True, type=bool))
         self.character_notes.setChecked(self.preferences.value("characterNotes", False, type=bool))
+        self.skip_site_lines.setChecked(self.preferences.value("skipSiteLines", False, type=bool))
         self.wait_for_limit.setChecked(self.preferences.value("waitForLimit", False, type=bool))
         self.fandom.setText(self._stored_text("fandom"))
         self._set_style(self._stored_text("style"))
@@ -589,7 +605,7 @@ class Window(QMainWindow):
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
             self.context_before.valueChanged, self.context_after.valueChanged,
             self.glossary.textChanged,
-            self.auto_glossary.toggled, self.character_notes.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
+            self.auto_glossary.toggled, self.character_notes.toggled, self.skip_site_lines.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.retry_kept_drafts.toggled, self.leave_failed.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
             *(editor.currentTextChanged for models in self.models for editor in models),
@@ -924,6 +940,7 @@ class Window(QMainWindow):
             ("edit", self.edit.isChecked()), ("reviewEdits", self.review_edits.isChecked()),
             ("repairReview", self.repair_review.isChecked()),
             ("autoGlossary", self.auto_glossary.isChecked()),
+            ("skipSiteLines", self.skip_site_lines.isChecked()),
             ("characterNotes", self.character_notes.isChecked()), ("waitForLimit", self.wait_for_limit.isChecked()),
             ("fandom", self.fandom.text()), ("style", self._style_text()),
             ("budget", self.budget.value()), ("batchSize", self.batch_size.value()),
@@ -1197,6 +1214,7 @@ class Window(QMainWindow):
             "batch_chars": self.batch_size.value(), "timeout": timeout, "parallel": self.parallel.value(),
             "preceding_chars": self.context_chars[0], "following_chars": self.context_chars[1],
             "character_notes": self.character_notes.isChecked(),
+            "skip_site_lines": self.skip_site_lines.isChecked(),
         })
 
     def _load_profile(self, path: Path) -> None:
@@ -1214,6 +1232,7 @@ class Window(QMainWindow):
         self.timeout.setValue(min(settings.timeout, MAX_TIMEOUT))
         self.context_chars = (settings.preceding_chars, settings.following_chars)
         self.character_notes.setChecked(settings.character_notes)
+        self.skip_site_lines.setChecked(settings.skip_site_lines)
 
     def _choose_profile(self):
         filename, _ = QFileDialog.getOpenFileName(self, "Загрузить настройки", "", "TOML (*.toml)")
@@ -1486,6 +1505,11 @@ class Window(QMainWindow):
         else:
             self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
+    def _update_fix(self) -> None:
+        undo = self.fix_undo.isChecked()
+        self.fix_text.setDisabled(undo)
+        self.fix_remark.setDisabled(undo or bool(self.fix_text.toPlainText().strip()))
+
     def _fix_reviewed(self) -> None:
         """Prepare the fix of a paragraph from the proofreading report; the user adds a remark and starts it."""
         excerpt = self.review_summary.excerpt()
@@ -1495,6 +1519,7 @@ class Window(QMainWindow):
         self.fix_undo.setChecked(False)
         self.fix_phrase.setText(excerpt)
         self.fix_remark.clear()
+        self.fix_text.clear()
         self.options.setCurrentIndex(0)
         self.fix_remark.setFocus()
         self.status.setText("Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
@@ -1572,12 +1597,13 @@ class Window(QMainWindow):
             self.output.setText(self.output_paths.get(selection, ""))
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
-        for control in (self.fix_phrase, self.fix_remark, self.fix_undo):
+        for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo):
             self.form.setRowVisible(control, operation == "fix")
         self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
         self.encoding.setEnabled(is_txt)
+        self.form.setRowVisible(self.skip_site_lines, is_txt)
         self.txt_map.setEnabled(is_txt)
         self.txt_map_editor.setEnabled(is_txt and self.process is None)
         self.proofreading.setEnabled(operation == "translate")
@@ -1665,7 +1691,11 @@ class Window(QMainWindow):
         elif action == "fix":
             phrase = self.fix_phrase.text().strip()
             args.append(f"--unfix={phrase}" if self.fix_undo.isChecked() else f"--fix={phrase}")
-            if (remark := self.fix_remark.text().strip()) and not self.fix_undo.isChecked():
+            if self.fix_undo.isChecked():
+                pass
+            elif text := self.fix_text.toPlainText().strip():
+                args.append(f"--fix-text={text}")
+            elif remark := self.fix_remark.text().strip():
                 args.append(f"--remark={remark}")
             if self.wait_for_limit.isChecked():
                 args.append("--wait-for-limit")
@@ -1993,7 +2023,7 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "language", "repeated", "sample_range", "plan", "cache_replay", "request_budget",
+        if kind in {"inspection", "language", "repeated", "site_lines", "sample_range", "plan", "cache_replay", "request_budget",
                     "requests", "usage", "output", "notice", "partial", "fix", "fixes", "proofreading", "kept_drafts",
                     "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
@@ -2171,9 +2201,9 @@ class Window(QMainWindow):
                 rows.append("Кеш покрывает только часть запуска. Для продолжения нужны новые запросы.")
         if "sample_range" in events:
             rows.extend(("", events["sample_range"]["message"]))
-        for kind in ("repeated", "language"):
+        for kind in ("site_lines", "repeated", "language"):
             if kind in events:
-                rows.insert(1, events[kind]["message"])
+                rows.insert(1, window_words(events[kind]["message"]))
         self.plan_text = "\n".join(rows)
         self.plan_inputs = self.inspect_files
         self.plan_summary.setPlainText(self.plan_text)
@@ -2193,8 +2223,8 @@ class Window(QMainWindow):
         elif self.job_action in OPERATIONS:
             rows = [OPERATIONS[self.job_action]]
             if "notice" in events and success:
-                self.status.setText({"partial": "Готовой части пока нет.", "fix": "Готового перевода пока нет."}.get(
-                    self.job_action, "Китайский текст не найден."))
+                self.status.setText("Готовой части пока нет." if self.job_action == "partial"
+                                    else "Китайский текст не найден.")
             rows.append(self.status.text())
             if self.job_action in CACHED_ACTIONS:
                 rows.extend(events[kind]["message"] for kind in ("partial", "fix", "notice") if kind in events)

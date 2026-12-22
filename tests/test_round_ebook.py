@@ -93,6 +93,8 @@ class EbookTests(TestCase):
         tops = nav.findall(f".//{XHTML}nav/{XHTML}ol/{XHTML}li")
         self.assertEqual([len(top.findall(f"{XHTML}ol/{XHTML}li")) for top in tops], [2, 1])
         self.assertIn("Она &lt;улыбнулась&gt;.", text)
+        # The title page has the title and the author, so they are not repeated before the first volume.
+        self.assertNotIn("Линь Моу", text)
         self.assertIn('<p class="break">***</p>', text)
         book = read_book(target, with_chapters=True)
         self.assertEqual(sum(map(len, book.sections)), 0)
@@ -166,9 +168,15 @@ class EbookTests(TestCase):
             ([("书名：《雪夜》", "Название: «Снежная ночь»"), ("文/林某", "Текст: Линь Моу")], ("Снежная ночь", "Линь Моу")),
             ([("他读了《雪夜》这本书。", "Он читал «Снежную ночь».")], ("", "")),
             ([("雪夜", "Снежная ночь"), None], ("", "")),
+            ([("雪夜", "Снежная ночь"), None, ("作者：林某", "Автор: Линь Моу")], ("Снежная ночь", "Линь Моу")),
+            ([("更多小说请访问：www.x.com", "Больше книг: www.x.com"), ("作者:林某", "Автор: Линь Моу")], ("", "Линь Моу")),
+            ([("书名：雪夜", "Название: Снежная ночь"), ("作者：林某 著", "Автор: Линь Моу")], ("Снежная ночь", "Линь Моу")),
+            ([("【书名】：雪夜", "[Название]: Снежная ночь"), ("【作者】：林某", "[Автор]: Линь Моу")],
+             ("Снежная ночь", "Линь Моу")),
+            ([("《雪夜》（校对版全本）", "«Снежная ночь» (выверенная полная версия)")], ("Снежная ночь", "")),
         ):
             with self.subTest(lines=lines):
-                self.assertEqual(_credits(lines), expected)
+                self.assertEqual(_credits(lines)[:2], expected)
 
     def test_the_same_translation_gives_the_same_file(self):
         first, second = self.folder / "1.epub", self.folder / "2.epub"

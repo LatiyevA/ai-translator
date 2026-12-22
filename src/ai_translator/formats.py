@@ -159,6 +159,8 @@ class Book:
     encoding: str | None = None
     # The translated TXT arranged as a book with a title and chapters, for an output in another format.
     arrange: Callable[[str], Novel] | None = None
+    # The lines of a TXT that seem to come from a download site and not from the author.
+    site_lines: tuple[str, ...] = ()
 
     def writer(self, output: Path, source: Path) -> Callable[[Path], None]:
         """What writes the translation into a file with the extension of ``output``."""
@@ -1048,6 +1050,27 @@ def _txt_catalog(count: int, starts: dict[tuple[int, int], str], manual: bool) -
     return _chapter_catalog([(0, 0, count)], starts)
 
 
+# Lines that download sites and serial platforms add around a story. Each pattern has to cover the whole line, and
+# the line must be short, so a sentence of the story that mentions a site stays.
+_SITE_ADDRESS = r"(?:https?://|www[.．。])\S+|[A-Za-z0-9-]+[.．。](?:com|net|org|cc|info|xyz|la|tw|cn|me)\b"
+TXT_SITE_LINE = re.compile("|".join((
+    r"[（(【\[]?\s*本章(?:完|完结|完結)\s*[)）】\]]?",
+    r"[（(【\[]?\s*(?:本章)?未完待[续續]\S{0,10}?\s*[)）】\]]?",
+    r"[（(【\[]?\s*本章未完，?(?:请|請)?点击下一[页頁]\S{0,12}?\s*[)）】\]]?",
+    rf"(?:{_SITE_ADDRESS})",
+    rf"(?=.*(?:{_SITE_ADDRESS}))(?=.*(?:小[说說]|[阅閱][读讀]|下[载載]|首[发發]|更新|最新|域名|网址|網址|书友|書友|[访訪][问問]|收藏)).*",
+    r"(?:天才)?一秒[钟鐘]?[记記]住.*", r"[请請][记記]住本(?:站|书|書).*", r"手机(?:用户|用戶|版|阅读|閱讀).{0,12}(?:访问|訪問|浏览|瀏覽|阅读|閱讀).*",
+    r"[（(【\[]?\s*(?:PS|ps|Ps)?[:：.。\s]*(?:求|跪求|继续求|繼續求)(?:月票|推荐票?|推薦票?|收藏|订阅|訂閱|打赏|打賞)[^。]{0,24}[。！!~～)）】\]]*",
+)))
+TXT_SITE_LINE_LENGTH = 80
+
+
+def site_line(line: str) -> bool:
+    """本章完, 求月票！ or the address of a download site: a line that is no part of the story."""
+    text = line.strip()
+    return 0 < len(text) <= TXT_SITE_LINE_LENGTH and TXT_SITE_LINE.fullmatch(text) is not None
+
+
 TXT_PARAGRAPH_END = "。！？!?…”」』\"'）)》】～~：:"
 TXT_INDENT = ("　", "  ", "\t")
 
@@ -1185,10 +1208,15 @@ def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None)
     return _txt_catalog(len(segments), starts, anchors is not None)
 
 
-def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path | None) -> Book:
+def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path | None,
+         skip_site_lines: bool = False) -> Book:
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
     lines = document.lines
     originals = list(lines)
+    site_lines = [index for index, line in enumerate(lines) if site_line(line)]
+    if skip_site_lines:
+        for index in site_lines:
+            lines[index] = ""
     moment = datetime.fromtimestamp(max(0, path.stat().st_mtime), timezone.utc)
     anchors = document.load_map(txt_map) if txt_map is not None else None
     segments = _txt_segments(lines, anchors)
@@ -1211,7 +1239,8 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         output.write_bytes("".join(lines).encode("utf-8"))
 
     def arrange(name: str) -> Novel:
-        pairs: list[Line] = [(source, line) if line.strip() else None for source, line in zip(originals, lines)]
+        pairs: list[Line] = [(source, line) if line.strip() else ("", "") if source.strip() else None
+                             for source, line in zip(originals, lines)]
         for start, stop in segments.items():
             # The lines that a hard-wrapped paragraph took in are no empty lines of the book.
             pairs[start:stop] = [(_txt_join([line.strip() for line in originals[start:stop]]), "".join(lines[start:stop])),
@@ -1222,7 +1251,8 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     if with_chapters:
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
         chapters = _txt_catalog(len(units), starts, anchors is not None)
-    return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange)
+    return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange,
+                site_lines=tuple(originals[index].strip() for index in site_lines))
 
 
 def _fb2_note_targets(root: etree._Element) -> set[str]:
@@ -2419,13 +2449,13 @@ def unsupported_format(path: Path) -> str:
 
 
 def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = False,
-              txt_map: Path | None = None) -> Book:
+              txt_map: Path | None = None, skip_site_lines: bool = False) -> Book:
     suffix = ".fb2.zip" if path.name.lower().endswith(".fb2.zip") else path.suffix.lower()
     if suffix in (".txt", ".fb2", ".epub", ".fb2.zip") and not path.is_file():
         raise ValueError(f"Нужен обычный файл книги: {path}" if path.exists() or path.is_symlink()
                          else f"Файл книги не найден: {path}")
     if suffix == ".txt":
-        return _txt(path, encoding, with_chapters=with_chapters, txt_map=txt_map)
+        return _txt(path, encoding, with_chapters=with_chapters, txt_map=txt_map, skip_site_lines=skip_site_lines)
     if txt_map is not None:
         raise ValueError("--txt-map применяется только к TXT.")
     if encoding:

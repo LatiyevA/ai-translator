@@ -1,0 +1,62 @@
+"""Round 155: the proofreading report points at speech and questions that the translation has lost."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from ai_translator import pipeline
+from ai_translator.cli import main as cli
+from ai_translator.formats import Unit
+from ai_translator.pipeline import Piece, _doubts, _translations
+from ai_translator.provider import Usage
+
+
+class DoubtTests(TestCase):
+    def test_lost_speech_and_questions(self):
+        for source, translation, count in (
+            ("“走吧。”", "Идём.", 1), ("他说：“走吧。”", "Он позвал её с собой.", 1), ("“你去吗？”", "Ты пойдёшь.", 2),
+            ("你去吗？", "Ты, наверное, пойдёшь.", 1),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(len(list(_doubts(source, translation))), count)
+
+    def test_a_faithful_translation_is_not_mentioned(self):
+        for source, translation in (
+            ("“走吧。”", "— Идём."), ("“走吧。”", "«Идём»."), ("“走吧。”", "- Идём."), ("他说：“你去吗？”", "— Ты пойдёшь? — спросил он."),
+            ("你去吗？", "Пойдёшь?!"), ("他读过《雪夜》。", "Он читал «Снежную ночь»."), ("所谓“英雄”，不过如此。", "Таковы они, так называемые герои."),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(list(_doubts(source, translation)), [])
+
+    def test_the_note_is_made_only_for_the_report(self):
+        unit = Unit("“走吧。”", lambda text: None)
+        response = {"translations": [{"id": 1, "text": "Идём."}]}
+        for wanted in (True, False):
+            notes = []
+            _translations(response, [Piece(unit, unit.source, True, True, 0, 0)], notes=notes, check_numbers=wanted)
+            self.assertEqual(len(notes), wanted)
+
+    def test_the_report_has_every_reason(self):
+        class Backend:
+            usage = Usage()
+
+            def check(self):
+                pass
+
+            def complete(self, model, instructions, data, schema):
+                return {"translations": [{"id": block["id"], "text": "Ты, наверное, пойдёшь."}
+                                         for block in json.loads(data)["blocks"]]}
+
+        output = io.StringIO()
+        with TemporaryDirectory() as folder, patch.object(pipeline, "provider_backend", lambda *_: Backend()), \
+                redirect_stdout(output), redirect_stderr(io.StringIO()):
+            book = Path(folder) / "book.txt"
+            book.write_text("“你去吗？”\n", encoding="utf-8")
+            self.assertEqual(cli(["translate", "--no-auto-glossary", "--proofreading", "--json-events", str(book)]) or 0, 0)
+        reasons = [row["reason"] for row in map(json.loads, output.getvalue().splitlines()) if row["event"] == "proofreading_item"]
+        self.assertEqual([reason.split()[0] for reason in reasons], ["В", "Оригинал"])

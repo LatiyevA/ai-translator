@@ -9,7 +9,7 @@ from unittest.mock import patch
 from ai_translator.cli import _parser
 from ai_translator.mcp_server import ACTIONS, Translator
 
-REQUEST_OPTIONS = {"leave_failed": True, "character_notes": True, "fresh_context": True}
+REQUEST_OPTIONS = {"leave_failed": True, "character_notes": True, "fresh_context": True, "skip_site_lines": True}
 
 
 class McpOptionTests(TestCase):
@@ -31,7 +31,7 @@ class McpOptionTests(TestCase):
                 self.assertEqual(run.command, action)
                 self.assertEqual(estimate.operation, action)
                 for parsed in (estimate, run):
-                    self.assertTrue(parsed.character_notes)
+                    self.assertTrue(parsed.character_notes and parsed.skip_site_lines)
                     if action != "glossary":
                         self.assertTrue(parsed.leave_failed and parsed.fresh_context)
 

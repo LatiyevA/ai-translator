@@ -153,6 +153,9 @@ STRING = {"type": "string"}
 # Pauses before resending a request the provider rejected without processing (rate limit, outage).
 RETRY_DELAYS = (5.0, 20.0, 60.0)
 MAX_RETRY_AFTER = 120.0
+# An unattended run, which waits for limits too, outlasts a longer outage: 5, 15 and then 30 minutes, about two hours.
+PATIENT_DELAYS = (*RETRY_DELAYS, 300.0, 900.0, 1800.0, 1800.0, 1800.0)
+PATIENT_RETRY_AFTER = 3600.0
 # A limit resets a little later than announced, and a wait is never shorter than this either.
 LIMIT_MARGIN = 60.0
 # Waits in a row without one accepted answer in between: the limit does not really reset.
@@ -508,7 +511,7 @@ class Requests:
         *, max_total_calls: int | None = None, tighten_total_calls: int | None = None, inspect_cache: bool = False,
         report_rejections: bool = False, retry_kept_drafts: bool = False,
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
-        retry_delays: tuple[float, ...] = RETRY_DELAYS, sleep: Callable[[float], None] | None = None,
+        retry_delays: tuple[float, ...] | None = None, sleep: Callable[[float], None] | None = None,
         on_limit: Callable[[str, float, ProviderError], None] | None = None, fresh_context: bool = False,
         leave_failed: bool = False,
     ):
@@ -517,7 +520,8 @@ class Requests:
         # Set when the run is to wait for a spent subscription limit to reset; called with the end of the wait.
         self.on_limit = on_limit
         self._limit_end = 0.0
-        self.retry_delays = retry_delays
+        self.retry_delays = retry_delays or (RETRY_DELAYS if on_limit is None else PATIENT_DELAYS)
+        self.max_retry_after = MAX_RETRY_AFTER if on_limit is None else PATIENT_RETRY_AFTER
         # The default pause ends at once when the run is cancelled.
         self.sleep = sleep or cancellable_sleep
         self.settings = settings
@@ -644,7 +648,7 @@ class Requests:
         """Waits before a retry and returns the new retry count."""
         delay = self.retry_delays[retries]
         if exc.retry_after is not None:
-            if exc.retry_after > MAX_RETRY_AFTER:
+            if exc.retry_after > self.max_retry_after:
                 # Retrying sooner than the provider asked would only be refused again and use up the retries,
                 # so the run stops and says how long the provider wants it to wait.
                 raise ProviderError(f"{exc} Провайдер просит повторить запрос не раньше чем через "
@@ -1447,6 +1451,19 @@ def _normalize_form(text: str) -> str:
 TRANSLATOR_NOTE = re.compile(r"(?<!\w)прим(?:\.|ечани[ея])\s*(?:пер(?:\.|ев)|ред(?:\.|ак))", re.IGNORECASE)
 
 
+# Speech in the original, “走吧。” or 「走吧。」, and the marks that show it in Russian.
+_SPEECH = re.compile(r"^[“「『\"]|[：:]\s*[“「『]")
+_SPEECH_MARKS = re.compile("[«„“”\"—–]|(?:^|\n)\\s*-")
+
+
+def _doubts(source: str, translation: str) -> Iterator[str]:
+    """What a reader should compare with the original: speech or a question that seems to be gone."""
+    if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation):
+        yield "В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит."
+    if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation:
+        yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
+
+
 def _tidy(text: str, source: str, spellings: list[str]) -> str:
     """The text as it goes into the book. Requests keep the model's own text, so no stored answer loses its key."""
     text = text.strip()
@@ -1592,6 +1609,8 @@ def _translations(
             raise InvalidAnswer(f"Блок {identifier} слишком короткий. Проверь, что переведена вся сцена.")
         if check_numbers and (doubt := number_doubt(src, raw)):
             unchecked.append((identifier, doubt))
+        if check_numbers and han_source:
+            unchecked.extend((identifier, reason) for reason in _doubts(src, raw))
         if check_numbers and "注" not in src and TRANSLATOR_NOTE.search(raw):
             unchecked.append((identifier, "Модель добавила примечание, которого нет в оригинале. Решите, нужно ли оно."))
         if len(han_source) >= 8 and letters >= 20:
@@ -2212,12 +2231,13 @@ def _translate_group(
         _remember_context(edit_tails, group, result, requests.settings.preceding_chars)
     stage, reasons = published
     versions = {"draft": "translate", "edited": "edit"}
-    unchecked: dict[int, tuple[str, str]] = {}
+    unverified: list[tuple[int, str, str]] = []
     for key, reason in reasons:
         # After a review a block is the draft's or the edit's text, so the note names the stage that wrote it.
-        unchecked.setdefault(key, (versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage,
-                                   reason))
-    unverified = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
+        row = (key, versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage, reason)
+        if row not in unverified:
+            unverified.append(row)
+    unverified.sort(key=lambda row: row[0])
     return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, unverified, kept_draft, left)
 
 

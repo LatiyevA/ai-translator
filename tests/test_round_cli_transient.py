@@ -63,6 +63,26 @@ class CliTransientTests(TestCase):
                 with self.subTest(words=words, provider=provider.__name__):
                     self.assertIsInstance(self.failure(provider, result), kind)
 
+    def test_an_unattended_run_outlasts_a_longer_outage(self):
+        class Down:
+            sent = 0
+
+            def check(self):
+                pass
+
+            def complete(self, *_):
+                self.sent += 1
+                raise TransientProviderError("Нет связи.", 1500.0 if self.sent == 1 else None)
+
+        for on_limit, sent, pauses in ((None, 1, []), (lambda *_: None, 9, [1500, 20, 60, 300, 900, 1800, 1800, 1800])):
+            with self.subTest(waits=on_limit is not None), closing(sqlite3.connect(":memory:")) as db:
+                backend, slept = Down(), []
+                with patch.object(pipeline, "provider_backend", lambda *_: backend):
+                    requests = pipeline.Requests(db, parse_config('provider = "codex"'), sleep=slept.append, on_limit=on_limit)
+                    with self.assertRaises(ProviderError):
+                        requests.run("translate", "task", {"text": "字"}, SCHEMA, lambda answer: answer)
+                self.assertEqual((backend.sent, slept), (sent, pauses))
+
     def test_the_run_goes_on_after_the_network_returns(self):
         answer = {"type": "result", "subtype": "success", "is_error": False, "structured_output": {"a": 1}}
         results = [codex_output([{"type": "result", "is_error": True, "result": NETWORK[0]}], 1),

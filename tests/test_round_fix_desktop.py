@@ -52,6 +52,11 @@ class FixInTheWindowTests(TestCase):
                        f"--replace-existing={self.directory / 'book.ru.txt'}"):
             self.assertIn(wanted, args)
         self.assertNotIn("--max-total-calls", args)
+        window.fix_text.setPlainText("Она ушла.")
+        self.assertFalse(window.fix_remark.isEnabled())
+        args = self.arguments()
+        self.assertIn("--fix-text=Она ушла.", args)
+        self.assertFalse([value for value in args if value.startswith("--remark")])
         window.fix_undo.setChecked(True)
         self.assertFalse(window.fix_remark.isEnabled())
         args = self.arguments()
@@ -108,5 +113,9 @@ class FixThroughMcpTests(TestCase):
                 self.assertIn("--fix=- Да", arguments)
                 self.assertIn("--remark=Мягче", arguments)
                 self.assertIn("--unfix=Он", translator.start_job("translate", str(book), "codex", unfix="Он"))
+                listed = Path(folder) / "list.txt"
+                listed.write_text("Он", encoding="utf-8")
+                arguments = translator.start_job("translate", str(book), "codex", fix_file=str(listed))
+                self.assertEqual(arguments[arguments.index("--fix-file") + 1], str(listed))
                 with self.assertRaises(ServerError):
                     translator.start_job("sample", str(book), "codex", fix="Он")
