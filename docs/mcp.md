@@ -53,7 +53,7 @@ Claude Desktop и другие клиенты с файлом настроек:
 | `read_glossary` | Читает и проверяет JSON-глоссарий. |
 | `update_glossary` | Добавляет, заменяет или удаляет записи. Файл сохраняется, только если весь глоссарий корректен. |
 
-Параметры повторяют флаги CLI: `edit`, `review` (`off`, `changes`, `repair`), `parallel`, `chapters`, `batches`, `start_batch`, `glossary`, `config`, `state`, `encoding`, `txt_map`, `output`, `save_glossary`, `max_calls`, `max_total_calls`, `wait_for_limit`, `leave_failed`, `proofreading`, `retry_kept_drafts`. Флаг `overwrite` соответствует `--force`. Пути указываются абсолютными, потому что рабочая папка сервера зависит от клиента.
+Параметры повторяют флаги CLI: `edit`, `review` (`off`, `changes`, `repair`), `parallel`, `chapters`, `batches`, `start_batch`, `glossary`, `config`, `state`, `encoding`, `txt_map`, `output`, `save_glossary`, `max_calls`, `max_total_calls`, `wait_for_limit`, `leave_failed`, `character_notes`, `fresh_context`, `proofreading`, `retry_kept_drafts`. Флаг `overwrite` соответствует `--force`. Пути указываются абсолютными, потому что рабочая папка сервера зависит от клиента.
 
 ## Долгие и платные запуски
 
