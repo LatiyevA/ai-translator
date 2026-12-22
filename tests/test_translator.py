@@ -1757,7 +1757,7 @@ raise SystemExit(main(sys.argv[1:]))
         for content in ('{"赫敏":{"ru":"Гермиона","aliases":["妙丽"]},"妙丽":"Другое имя"}',
                         '{"赫敏":{"ru":"Гермиона","aliases":[" 妙丽","妙丽"]}}',
                         '{"赫敏":{"ru":"Гермиона","aliases":["赫敏"]}}'):
-            with self.subTest(content=content), self.assertRaisesRegex(ValueError, "Написание.*повторяется"):
+            with self.subTest(content=content), self.assertRaisesRegex(ValueError, "повторя"):
                 parse_glossary(content)
 
     def test_xhtml_named_entities_round_trip_without_external_loading(self):

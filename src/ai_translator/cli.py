@@ -27,7 +27,7 @@ from .formats import chapter_revision, chapter_selection, read_book, read_chapte
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
+    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -112,7 +112,7 @@ def _parser() -> argparse.ArgumentParser:
     # A fixed name keeps usage and --version readable when the CLI runs as python -m ai_translator.
     parser = _Parser(prog="ai-translator", description="Литературный перевод книг с китайского на русский.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="КОМАНДА")
     doctor = commands.add_parser("doctor", help="Проверить вход у провайдера без перевода.")
     doctor.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="Провайдер для проверки входа.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
@@ -563,7 +563,7 @@ def _run(args: argparse.Namespace) -> None:
             stage_note = ("Адреса этих пакетов есть в сводке вычитки. " if proofreading is not None else
                           "Укажите --proofreading, чтобы получить их адреса. " if args.command == "translate" else "")
             stage_note += "Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
-            report("kept_drafts", f"Редактура или сверка не удалась в пакетах: {requests.kept_drafts}. "
+            report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
         if not groups:
             # Nothing was translated, so no copy of the original is published under a translated name.
@@ -574,6 +574,8 @@ def _run(args: argparse.Namespace) -> None:
             elif operation == "glossary":
                 # The glossary command never writes a book, so only the missing new terms are worth saying.
                 message = "Китайский текст для обработки не найден. Глоссарий сохранён без новых терминов."
+            elif operation == "sample":
+                message = "Китайский текст для обработки не найден. Проба не записана, сохранён только глоссарий."
             else:
                 message = "Китайский текст для обработки не найден. Книга не записана, сохранён только глоссарий."
             report("notice", message, error_stream=True, outputs=[str(path) for path in outputs])
@@ -590,7 +592,9 @@ def _run(args: argparse.Namespace) -> None:
         elif not collect:
             writers.append((output, book.write))
         if glossary_output is not None:
-            glossary_json = json.dumps(glossary, ensure_ascii=False, indent=2) + "\n"
+            # A term collected from a TXT line with a control character inside would make the file unreadable.
+            glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},
+                                       ensure_ascii=False, indent=2) + "\n"
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
         write_outputs(writers, overwrite)
         if sample_pairs:
@@ -643,10 +647,14 @@ def _book_order(spool: IO[str]) -> Iterator[dict]:
         yield json.loads(spool.readline())
 
 
+_SYMLINK_LOOP = "Symlink loop from "
+
+
 def _json_events_requested(argv: list[str]) -> bool:
     # argparse also accepts an unambiguous abbreviation such as --json.
     options = argv[:argv.index("--")] if "--" in argv else argv
-    return any(len(option) > 2 and "--json-events".startswith(option) for option in options)
+    return any(len(name) > 2 and "--json-events".startswith(name)
+               for name in (option.split("=", 1)[0] for option in options))
 
 
 def _discard_output() -> None:
@@ -787,6 +795,11 @@ def main(argv: list[str] | None = None) -> int:
         failure("error", f"Ошибка: {exc}")
         return 1
     except Exception as exc:
+        if isinstance(exc, RuntimeError) and str(exc).startswith(_SYMLINK_LOOP):
+            # Path.resolve() before Python 3.13 reports a symlink loop this way rather than as OSError(ELOOP).
+            loop = str(exc).removeprefix(_SYMLINK_LOOP).strip("'")
+            failure("error", f"Ошибка: циклическая символическая ссылка: {loop}")
+            return 1
         # The last line of defence: a program reading --json-events still gets an event, not just a traceback.
         try:
             traceback.print_exc()

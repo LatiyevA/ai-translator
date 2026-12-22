@@ -3,6 +3,7 @@ import contextlib
 import copy
 import hashlib
 import json
+import lzma
 import os
 import posixpath
 import re
@@ -217,8 +218,10 @@ def _mirror_key(unit: Unit) -> str | None:
 
 def _mirrored(value: str, source: Unit, target: Unit) -> str | None:
     """The translation of one title written for another with the same original, or None if it cannot carry it."""
-    if source.markup_markers == target.markup_markers and source.line_breaks == target.line_breaks:
+    if source.source == target.source:
         return value
+    # The same markers in another place, such as 第一章 <em>风云</em> against <span>第一章</span> 风云, would put
+    # the entry's styling around other words.
     if target.markup_markers:
         # Its own markup, such as a <span> in a contents entry, would be lost; it keeps its own translation.
         return None
@@ -293,6 +296,7 @@ HTML_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?([A-Za-z0-9._
 CDATA_STYLE = re.compile(rb"(<(?:[\w.-]+:)?style\b[^>]*>)<!\[CDATA\[(\s*)/\*\*/(.*?)/\*\*/(\s*)\]\]>(</(?:[\w.-]+:)?style>)",
                          re.DOTALL)
 XHTML_NAMED_ENTITY = re.compile(r"<!\[CDATA\[.*?\]\]>|<!--.*?-->|&([A-Za-z][A-Za-z0-9]*);", re.DOTALL)
+XHTML_NAMED_ENTITY_BYTES = re.compile(XHTML_NAMED_ENTITY.pattern.encode("ascii"), re.DOTALL)
 # Chinese files often declare a legacy charset but use characters of its superset; libxml2 then rejects the file.
 LEGACY_XML_ENCODINGS = {
     **dict.fromkeys(("gb2312", "gbk", "cp936", "x-gbk", "gb-2312-80", "euc-cn", "csgb2312", "gb18030", "windows-936"),
@@ -371,18 +375,26 @@ def _undeclared_gb(data: bytes) -> bytes:
     return data
 
 
+def _entity_reference(name: str | None) -> str | None:
+    if name is None or name in ("amp", "lt", "gt", "quot", "apos") or name not in name2codepoint:
+        # CDATA sections and comments hold literal text, such as "&copy;" in a script.
+        return None
+    return f"&#{name2codepoint[name]};"
+
+
 def _xhtml_numeric_entities(data: bytes) -> bytes:
     """Turn HTML named entities into character references for documents without an XHTML DTD."""
-    text = data.decode("utf-8")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16")
+        return XHTML_NAMED_ENTITY.sub(lambda match: _entity_reference(match[1]) or match[0], text).encode("utf-16")
 
-    def numeric(match: re.Match) -> str:
-        name = match[1]
-        if name is None or name in ("amp", "lt", "gt", "quot", "apos") or name not in name2codepoint:
-            # CDATA sections and comments hold literal text, such as "&copy;" in a script.
-            return match[0]
-        return f"&#{name2codepoint[name]};"
+    # Entity names and references are ASCII, and "&" is never part of a multibyte character in an
+    # ASCII-compatible encoding, so a Latin-1, windows-1251 or Shift_JIS page is converted without decoding it.
+    def numeric(match: re.Match) -> bytes:
+        reference = _entity_reference(match[1].decode("ascii") if match[1] is not None else None)
+        return reference.encode("ascii") if reference is not None else match[0]
 
-    return XHTML_NAMED_ENTITY.sub(numeric, text).encode("utf-8")
+    return XHTML_NAMED_ENTITY_BYTES.sub(numeric, data)
 
 
 def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str | None = None,
@@ -418,7 +430,7 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
             raise
         raise ValueError(f"Не удалось разобрать файл {name} внутри EPUB: {xml_error(exc)}.") from exc
     entities = {node.name for node in tree.iter() if isinstance(node, etree._Entity)}
-    if entities and (xhtml or name is not None) and entities <= name2codepoint.keys():
+    if entities and (xhtml or name is not None or html_entities) and entities <= name2codepoint.keys():
         # With an external DOCTYPE, such as the standard NCX one, libxml2 keeps &nbsp; as a node instead of failing.
         try:
             converted = _xhtml_numeric_entities(data)
@@ -450,10 +462,24 @@ def _serialize(tree: etree._ElementTree, *, xhtml: bool = False) -> bytes:
                 node.text = ""
     data = etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
     if xhtml:
+        # lxml writes ">" as "&gt;", which a reader that parses the page as HTML keeps literally in CSS and scripts,
+        # so "div > p" would stop matching. A bare ">" is valid XML text except after "]]".
+        data = STYLE_OR_SCRIPT.sub(_unescaped_greater, data)
         # A rewritten style sheet loses the /*<![CDATA[*/ … /*]]>*/ comments that hide the markers from HTML readers.
         # Moving the comment marks outside the section keeps the same XML text and restores them.
         data = CDATA_STYLE.sub(rb"\1\2/*<![CDATA[*/\3/*]]>*/\4\5", data)
     return data
+
+
+STYLE_OR_SCRIPT = re.compile(rb"(<(?:[\w.-]+:)?(style|script)\b[^>]*>)(.*?)(</(?:[\w.-]+:)?\2>)", re.DOTALL)
+CDATA_SECTION = re.compile(rb"(<!\[CDATA\[.*?\]\]>)", re.DOTALL)
+
+
+def _unescaped_greater(match: re.Match) -> bytes:
+    pieces = CDATA_SECTION.split(match[3])
+    body = b"".join(piece if index % 2 else re.sub(rb"(?<!\]\])&gt;", b">", piece)
+                    for index, piece in enumerate(pieces))
+    return match[1] + body + match[4]
 
 
 def _name(node: etree._Element) -> str:
@@ -491,8 +517,10 @@ CHINESE_LANGUAGES = frozenset(("zh", "cmn", "zho", "chi", "cn", "yue", "hak", "n
 
 
 def _chinese_language(value: str) -> bool:
-    # Accept the common misspellings "cn" and "zh_TW" as well as BCP 47 tags.
-    return value.strip().lower().replace("_", "-").split("-")[0] in CHINESE_LANGUAGES
+    # Accept the common misspellings "cn" and "zh_TW" as well as BCP 47 tags. Pinyin (zh-Latn-pinyin) is Chinese
+    # written in Latin letters, which stay as they are in the translation.
+    parts = value.strip().lower().replace("_", "-").split("-")
+    return parts[0] in CHINESE_LANGUAGES and "latn" not in parts[1:]
 
 
 # A whole book tagged "unknown" or "several languages" is Russian once translated.
@@ -1240,6 +1268,11 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
             source_lang.tail = lang.tail
             lang.addnext(source_lang)
         lang.text = "ru"
+    elif any(sections) and title is not None:
+        # The FB2 schema requires lang, and readers hyphenate by it; the book now has Chinese text translated.
+        _insert_fb2_lang(title, "ru", source="zh")
+        if original_title is not None:
+            _insert_fb2_lang(original_title, "zh")
     if any(sections) and title is not None and original_title is not None:
         title.addnext(original_title)
 
@@ -1250,6 +1283,25 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
         output.write_bytes(serialize())
 
     return Book(sections, write, chapters=tuple(chapters) if with_chapters else ()), serialize
+
+
+# Elements of title-info that come before lang in the FB2 schema.
+FB2_BEFORE_LANG = ("genre", "author", "book-title", "annotation", "keywords", "date", "coverpage")
+
+
+def _insert_fb2_lang(title: etree._Element, value: str, *, source: str | None = None) -> None:
+    namespace = etree.QName(title).namespace
+    added = [etree.Element(etree.QName(namespace, "lang").text)]
+    if source is not None:
+        added.append(etree.Element(etree.QName(namespace, "src-lang").text))
+        added[1].text = source
+    added[0].text = value
+    before = [child for child in title if _name(child) in FB2_BEFORE_LANG]
+    index = title.index(before[-1]) + 1 if before else 0
+    tail = before[-1].tail if before else title.text
+    for offset, element in enumerate(added):
+        element.tail = tail
+        title.insert(index + offset, element)
 
 
 def _href(base: str, href: str) -> str:
@@ -1327,7 +1379,8 @@ def _verify_entries(archive: zipfile.ZipFile, kind: str) -> None:
             with archive.open(info) as entry:
                 while entry.read(1024 * 1024):
                     pass
-        except (zipfile.BadZipFile, zlib.error, EOFError) as error:
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, lzma.LZMAError) as error:
+            # BZIP2 reports damaged data as OSError and LZMA with its own error.
             raise ValueError(f"Файл {info.filename} в {kind} повреждён и не читается ({error}). "
                              "Скачайте книгу заново.") from error
 
@@ -1343,9 +1396,27 @@ def _legacy_name(name: str) -> str:
     # Chinese packers store names in GBK. Accept that reading only when it gives Chinese characters,
     # so an ordinary CP437 name such as café stays as it is.
     with contextlib.suppress(UnicodeDecodeError):
-        if HAN.search(decoded := raw.decode("gb18030")) and not _private_use_share(decoded):
+        if HAN.search(decoded := raw.decode("gb18030")) and not _private_use_share(decoded) and (
+                _gb2312(raw) or not _cyrillic_cp866(raw)):
             return decoded
     return name
+
+
+def _gb2312(raw: bytes) -> bool:
+    try:
+        raw.decode("gb2312")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _cyrillic_cp866(raw: bytes) -> bool:
+    """Whether every non-ASCII byte is a Cyrillic letter in cp866, the code page of Russian zip tools.
+
+    GB18030 accepts many pairs of such bytes, so "Мама" would otherwise read as two Han characters.
+    """
+    letters = [character for character in raw.decode("cp866") if not character.isascii()]
+    return bool(letters) and all("\u0400" <= character <= "\u04ff" for character in letters)
 
 
 def _decoded_spelling(info: zipfile.ZipInfo) -> str:
@@ -1606,7 +1677,8 @@ def _neutral_font_family(match: re.Match) -> str:
 # In the font shorthand the family list follows the size and an optional /line-height.
 CSS_FONT_SHORTHAND = re.compile(r"(?<![\w-])(font\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
 CSS_FONT_SIZE = re.compile(
-    r"(?:^|\s)(?:[\d.]+[a-z%]*|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)"
+    # A bare number is a font weight (400, 700); a size has a unit or is zero.
+    r"(?:^|\s)(?:[\d.]+(?:[a-z]+|%)|0|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)"
     r"(?:\s*/\s*[^\s,]+)?\s+(?=\S)",
     re.IGNORECASE,
 )
@@ -1667,6 +1739,9 @@ def _horizontal_stylesheet(data: bytes) -> bytes:
     return data
 
 
+SVG_VERTICAL_MODES = frozenset(("tb-rl", "tb-lr", "tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"))
+
+
 def _horizontal_markup(root: etree._Element) -> bool:
     changed = False
     for node in root.iter():
@@ -1678,6 +1753,13 @@ def _horizontal_markup(root: etree._Element) -> bool:
             changed = True
         if _name(node) == "font" and (face := node.get("face")) and (families := _neutral_families(face)):
             node.set("face", families)
+            changed = True
+        # SVG sets the same properties as presentation attributes: <text writing-mode="tb-rl" font-family="SimSun">.
+        if (mode := node.get("writing-mode")) and mode.strip().lower() in SVG_VERTICAL_MODES:
+            node.set("writing-mode", "lr-tb")
+            changed = True
+        if (family := node.get("font-family")) and (families := _neutral_families(family)):
+            node.set("font-family", families)
             changed = True
         if _name(node) == "style" and node.text and (rewritten := _horizontal_css(node.text)) != node.text:
             # Keep a CDATA section where the source had one, so that "a > b" is not escaped.
@@ -1918,8 +2000,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if xhtml:
                 xhtml_documents.add(name)
                 _strip_ruby_annotations(tree.getroot())
-                if _horizontal_markup(tree.getroot()):
-                    rewritten.add(name)
+            if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot()):
+                rewritten.add(name)
             resources[name] = (identifier, media_type, tree)
 
         def navigation_document(identifier: str) -> bool:

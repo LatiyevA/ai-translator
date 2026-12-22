@@ -21,7 +21,11 @@ from threading import BoundedSemaphore, Event, Lock, Thread
 from time import monotonic
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.parse import urlsplit
+from urllib.request import (
+    HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener, getproxies, proxy_bypass,
+)
+from urllib.request import _parse_proxy  # type: ignore[attr-defined]  # what ProxyHandler itself uses
 
 from .config import Model
 from .errors import toml_error
@@ -271,6 +275,21 @@ class _DeadlineHandler(HTTPHandler, HTTPSHandler):
 
     def https_open(self, request):
         return self.do_open(self.deadline.connection_factory(HTTPSConnection), request, context=self._context)
+
+
+BAD_PROXY = "Адрес прокси в переменной HTTPS_PROXY записан неверно. Исправьте его или уберите переменную."
+
+
+def _check_proxy(url: str) -> None:
+    """Refuse a malformed proxy address before any request is counted against the budget."""
+    parts = urlsplit(url)
+    proxy = getproxies().get(parts.scheme)
+    if not proxy or proxy_bypass(parts.hostname or ""):
+        return
+    try:
+        _parse_proxy(proxy)
+    except ValueError as exc:
+        raise ProviderError(BAD_PROXY) from exc
 
 
 def _api_open(request: Request, timeout: int, *, deadline: _ResponseDeadline):
@@ -974,6 +993,9 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
             if proxy_auth_required(exc):
                 raise ProviderError(PROXY_AUTH_MESSAGE) from exc
             raise ProviderError("OpenAI API недоступен. Проверьте подключение к сети или прокси.") from exc
+        except ValueError as exc:
+            # urllib refuses a malformed proxy address with an English message that repeats its password.
+            raise ProviderError(BAD_PROXY) from exc
         if deadline.cancelled:
             raise ProviderCancelled
         if deadline.expired():
@@ -995,6 +1017,7 @@ class OpenAIAPI:
 
     def check(self) -> None:
         _openai_key()
+        _check_proxy("https://api.openai.com/v1/responses")
 
     def complete(self, model: Model, instructions: str, data: str, schema: dict) -> dict:
         body = {

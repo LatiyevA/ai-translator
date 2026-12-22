@@ -117,6 +117,7 @@ REPAIR_PROMPT = """Сверь русский черновик draft и отре�
 glossary и style. Сохрани порядок служебных меток и непустые подписи ссылок."""
 
 INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+KEPT_TXT_CONTROLS = frozenset("\x0b\x0c")
 # Closing quotes and brackets stay with the sentence they end, ASCII " and 》 included.
 BREAK = re.compile(r'[。！？；!?…]+[」』）”’】》〉"]*|\s+')
 # A sentence that ends right at the limit may still be closed by a few quotes just past it.
@@ -219,10 +220,13 @@ def parse_glossary(content: str) -> Glossary:
         raise ValueError("Глоссарий должен быть объектом JSON со строками «китайский → русский».")
     result: Glossary = {}
     owners: dict[str, str] = {}
-    for key, value in data.items():
-        if not _valid_term(key):
-            raise ValueError(f"Пустой или некорректный ключ глоссария: {key!r}.")
-        key = key.strip()
+    for raw_key, value in data.items():
+        if not _valid_term(raw_key):
+            raise ValueError(f"Пустой или некорректный ключ глоссария: {raw_key!r}.")
+        key = raw_key.strip()
+        translation = value.get("ru") if isinstance(value, dict) else value
+        if isinstance(translation, str) and INVALID_TEXT.search(translation):
+            raise ValueError(f"Перевод {key!r} в глоссарии содержит недопустимый управляющий символ.")
         aliases = []
         if _valid_term(value):
             entry = value.strip()
@@ -249,8 +253,13 @@ def parse_glossary(content: str) -> Glossary:
             raise ValueError(f"Для {key!r} укажите в поле ru непустую строку перевода.")
         else:
             raise ValueError(f"Для {key!r} укажите строку или объект с полем ru.")
-        for spelling in (key, *aliases):
+        for index, spelling in enumerate((key, *aliases)):
             if spelling in owners:
+                if index == 0 and owners[spelling] == key:
+                    # Two keys that differ only by spaces at their ends.
+                    raise ValueError(f"Термин {key!r} повторяется в глоссарии (ключи совпадают без пробелов по краям).")
+                if owners[spelling] == key:
+                    raise ValueError(f"Синоним {spelling!r} у {key!r} повторяет сам термин или другой синоним.")
                 raise ValueError(f"Написание {spelling!r} повторяется у {owners[spelling]!r} и {key!r}.")
             owners[spelling] = key
         result[key] = entry
@@ -262,6 +271,8 @@ def _valid_term(value: object) -> bool:
 
 
 def _glossary_list(term: str, field: str, value: object) -> list[str]:
+    if isinstance(value, list) and any(isinstance(item, str) and INVALID_TEXT.search(item) for item in value):
+        raise ValueError(f"Для {term!r} поле {field} содержит недопустимый управляющий символ.")
     if not isinstance(value, list) or not all(_valid_term(item) for item in value):
         raise ValueError(f"Для {term!r} поле {field} должно быть списком непустых строк.")
     return [item.strip() for item in value]
@@ -1165,7 +1176,8 @@ def _translations(
             raise InvalidAnswer("Верни все исходные id, каждый по одному разу.")
         piece = group[identifier - 1]
         original = piece.text
-        if not isinstance(text, str) or INVALID_TEXT.search(text):
+        # A TXT line may hold a form feed or vertical tab of its own; an answer that keeps it in place is faithful.
+        if not isinstance(text, str) or set(INVALID_TEXT.findall(text)) - (set(original) & KEPT_TXT_CONTROLS):
             raise InvalidAnswer(f"В блоке {identifier} нужен корректный текст.")
         if ANCHOR.findall(original) != ANCHOR.findall(text):
             raise InvalidAnswer(f"Нарушены метки разметки в блоке {identifier}.")
