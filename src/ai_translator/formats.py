@@ -3,6 +3,7 @@ import contextlib
 import copy
 import hashlib
 import json
+import lzma
 import os
 import posixpath
 import re
@@ -1336,7 +1337,8 @@ def _verify_entries(archive: zipfile.ZipFile, kind: str) -> None:
             with archive.open(info) as entry:
                 while entry.read(1024 * 1024):
                     pass
-        except (zipfile.BadZipFile, zlib.error, EOFError) as error:
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, lzma.LZMAError) as error:
+            # BZIP2 reports damaged data as OSError and LZMA with its own error.
             raise ValueError(f"Файл {info.filename} в {kind} повреждён и не читается ({error}). "
                              "Скачайте книгу заново.") from error
 
@@ -1352,9 +1354,27 @@ def _legacy_name(name: str) -> str:
     # Chinese packers store names in GBK. Accept that reading only when it gives Chinese characters,
     # so an ordinary CP437 name such as café stays as it is.
     with contextlib.suppress(UnicodeDecodeError):
-        if HAN.search(decoded := raw.decode("gb18030")) and not _private_use_share(decoded):
+        if HAN.search(decoded := raw.decode("gb18030")) and not _private_use_share(decoded) and (
+                _gb2312(raw) or not _cyrillic_cp866(raw)):
             return decoded
     return name
+
+
+def _gb2312(raw: bytes) -> bool:
+    try:
+        raw.decode("gb2312")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _cyrillic_cp866(raw: bytes) -> bool:
+    """Whether every non-ASCII byte is a Cyrillic letter in cp866, the code page of Russian zip tools.
+
+    GB18030 accepts many pairs of such bytes, so "Мама" would otherwise read as two Han characters.
+    """
+    letters = [character for character in raw.decode("cp866") if not character.isascii()]
+    return bool(letters) and all("\u0400" <= character <= "\u04ff" for character in letters)
 
 
 def _decoded_spelling(info: zipfile.ZipInfo) -> str:

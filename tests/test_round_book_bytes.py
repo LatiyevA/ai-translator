@@ -51,3 +51,35 @@ class EntityEncodingTests(Folder):
         utf16 = '<?xml version="1.0" encoding="utf-16"?><p>a&nbsp;b</p>'.encode("utf-16")
         self.assertEqual(_xhtml_numeric_entities(utf16).decode("utf-16"),
                          '<?xml version="1.0" encoding="utf-16"?><p>a&#160;b</p>')
+
+
+class ZipEntryTests(Folder):
+    def test_a_cyrillic_cp866_name_is_not_read_as_gbk(self):
+        from ai_translator.formats import _legacy_name
+
+        for name in ("Мама.fb2", "Лето.fb2", "Отец.fb2", "Книга.fb2"):
+            with self.subTest(name=name):
+                stored = name.encode("cp866").decode("cp437")
+                self.assertEqual(_legacy_name(stored), stored)
+        for name in ("第一章.xhtml", "封面图片.jpg", "龘龍.png"):
+            with self.subTest(name=name):
+                self.assertEqual(_legacy_name(name.encode("gbk").decode("cp437")), name)
+
+    def test_a_damaged_lzma_or_bzip2_entry_is_named(self):
+        import zipfile
+
+        for method in (zipfile.ZIP_LZMA, zipfile.ZIP_BZIP2):
+            with self.subTest(method=method):
+                path = self.directory / f"book{method}.epub"
+                books.write_epub(path, [("c0.xhtml", books.xhtml("<p>你好。</p>"))])
+                with zipfile.ZipFile(path, "a") as archive:
+                    archive.writestr("OEBPS/image.bin", bytes(range(256)) * 200, compress_type=method)
+                data = bytearray(path.read_bytes())
+                with zipfile.ZipFile(path) as archive:
+                    info = archive.getinfo("OEBPS/image.bin")
+                start = info.header_offset + 30 + len(info.filename) + len(info.extra)
+                for index in range(start + 10, start + 40):
+                    data[index] ^= 0x5A
+                path.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "Файл OEBPS/image.bin в EPUB повреждён"):
+                    read_book(path)
