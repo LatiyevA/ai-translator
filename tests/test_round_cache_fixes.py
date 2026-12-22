@@ -54,3 +54,23 @@ class InlineTargetTests(Folder):
                 chapters = read_book(path, with_chapters=True)
                 self.assertEqual(books.sources(chapters), plain)
                 self.assertGreaterEqual(len(chapters.chapters), 2)
+
+
+class LongParagraphTests(TestCase):
+    def test_a_paragraph_without_sentence_ends_is_cut_at_a_comma_and_keeps_numbers_whole(self):
+        from ai_translator.pipeline import _split
+
+        clause = "那一年里走过了很多地方，"
+        text = clause * 199 + "他共计12345人在那一年里走过了很多地方，" * 30
+        parts = list(_split(text, 2400))
+        self.assertEqual("".join(parts), text)
+        self.assertTrue(all(part.endswith("，") for part in parts[:-1]))
+        self.assertTrue(all("12345" in part or "123" not in part for part in parts))
+
+    def test_a_number_at_a_bare_cut_stays_whole(self):
+        from ai_translator.pipeline import _split
+
+        text = "门" * 2397 + "12345" + "门" * 100
+        parts = list(_split(text, 2400))
+        self.assertEqual("".join(parts), text)
+        self.assertTrue(any(part.startswith("12345") for part in parts) or any(part.endswith("12345") for part in parts))
