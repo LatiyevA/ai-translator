@@ -1,0 +1,202 @@
+"""Point out a number in a sentence that the translation seems to have changed: 三十五元 against «53 юаня».
+
+The check never refuses an answer. Prose may round, convert or drop a number for good reasons, so a mismatch is only a
+note for proofreading, and it is made only when a number of the original is missing from the translation while the
+translation states another one.
+"""
+
+import re
+
+from .numerals import DIGITS, NUMBER, UNITS, _integer, _simplified
+
+_ENDING = r"(?:[а-яё]*)"
+_ORDINAL_ENDING = r"(?:ый|ая|ое|ого|ой|ую|ым|ом|ому|ые|ых|ыми?)"
+# Every form of a Russian numeral, from its stem. Longer words come first where one is the start of another.
+_WORDS: tuple[tuple[str, int], ...] = (
+    (r"одиннадцат" + _ENDING, 11), (r"двенадцат" + _ENDING, 12), (r"тринадцат" + _ENDING, 13),
+    (r"четырнадцат" + _ENDING, 14), (r"пятнадцат" + _ENDING, 15), (r"шестнадцат" + _ENDING, 16),
+    (r"семнадцат" + _ENDING, 17), (r"восемнадцат" + _ENDING, 18), (r"девятнадцат" + _ENDING, 19),
+    (r"двадцат" + _ENDING, 20), (r"тридцат" + _ENDING, 30), (r"сорок(?:а|ов" + _ENDING + ")?", 40),
+    (r"(?:пятьдесят|пятидесят)" + _ENDING, 50), (r"(?:шестьдесят|шестидесят)" + _ENDING, 60),
+    (r"(?:семьдесят|семидесят)" + _ENDING, 70), (r"(?:восемьдесят|восьмидесят)" + _ENDING, 80),
+    (r"девяност" + _ENDING, 90),
+    (r"двести|двухсот" + _ENDING + "|двумстам|двумястами", 200), (r"триста|тр[её]хсот" + _ENDING + "|тр[её]мстам", 300),
+    (r"четыреста|четыр[её]хсот" + _ENDING, 400), (r"пятьсот|пятисот" + _ENDING, 500),
+    (r"шестьсот|шестисот" + _ENDING, 600), (r"семьсот|семисот" + _ENDING, 700),
+    (r"восемьсот|восьмисот" + _ENDING, 800), (r"девятьсот|девятисот" + _ENDING, 900),
+    (r"сто|ста|сот" + _ORDINAL_ENDING, 100),
+    (r"один|одна|одно|одного|одному|одним|одном|одной|одну|перв" + _ORDINAL_ENDING, 1),
+    (r"два|две|двух|двум|двумя|двое|двоих|втор" + _ORDINAL_ENDING, 2),
+    (r"три|тр[её]х|тр[её]м|тремя|трое|троих|третий|треть(?:его|ему|им|ем|я|ей|ю|е|и|их)", 3),
+    (r"четыре|четыр[её]х|четыр[её]м|четырьмя|четв[её]рт" + _ORDINAL_ENDING, 4),
+    (r"пять|пяти|пятью|пят" + _ORDINAL_ENDING, 5), (r"шесть|шести|шестью|шест" + _ORDINAL_ENDING, 6),
+    (r"семь|семи|семью|седьм" + _ORDINAL_ENDING, 7), (r"восемь|восьми|восемью|восьмью|восьм" + _ORDINAL_ENDING, 8),
+    (r"девять|девяти|девятью|девят" + _ORDINAL_ENDING, 9), (r"десять|десяти|десятью|десят" + _ORDINAL_ENDING, 10),
+)
+_HALVES = {"полтора": 1.5, "полторы": 1.5, "полутора": 1.5}
+_SCALES = ((r"тысяч" + _ENDING + r"|тыс", 1000), (r"миллион" + _ENDING + r"|млн", 10 ** 6),
+           (r"миллиард" + _ENDING + r"|млрд", 10 ** 9))
+# двадцатипятилетний: a tens stem and a unit stem inside one word.
+_TENS_INSIDE = (("двадцати", 20), ("тридцати", 30), ("сорока", 40), ("пятидесяти", 50), ("шестидесяти", 60),
+                ("семидесяти", 70), ("восьмидесяти", 80), ("девяносто", 90))
+_UNITS_INSIDE = (("одно", 1), ("двух", 2), ("трёх", 3), ("трех", 3), ("четырёх", 4), ("четырех", 4), ("пяти", 5),
+                 ("шести", 6), ("семи", 7), ("восьми", 8), ("девяти", 9))
+_WORD_VALUES = [(re.compile(pattern), value) for pattern, value in _WORDS]
+_SCALE_VALUES = [(re.compile(pattern), value) for pattern, value in _SCALES]
+_TOKEN = re.compile(r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+(?![0-9])|[0-9]+(?:[.,][0-9]+)?|[А-Яа-яЁё]+")
+
+# After these the original gives a rough amount, or a unit that a translation converts: 三斤 may be «полтора кило».
+_LOOSE = re.compile(rf"(?:[几幾数數多余餘来來近约約半]|(?<![早晚])上)(?:{NUMBER})|(?:{NUMBER})(?:[几幾多余餘来來]|个?[半]"
+                    r"|(?<![十百千万亿])[两兩]|[斤里尺寸丈亩畝钱錢更成折倍刻周旬代世辰]|个?(?:星期|礼拜|禮拜|时辰|時辰|多|来))")
+# Round numbers that prose uses on its own account: «сто раз», «тысяча чертей», «двадцать четыре часа» for 一天一夜.
+_FREE_WORDS = frozenset((10, 12, 20, 24, 30, 40, 60, 100, 1000))
+_COUNTED = re.compile(r"\s+(?:час(?:а|ов)?|утра|вечера|ночи|дня)(?![а-яё])", re.IGNORECASE)
+_DECIMAL_SOURCE = re.compile(rf"([0-9]+)\.([0-9]+)([{''.join(UNITS)}]*)")
+_AFTER_UNIT = re.compile(rf"({NUMBER})[米块塊元度]([{''.join(DIGITS)}0-9]{{1,2}})(?![{''.join(UNITS)}])")
+# 九十分钟 is «полтора часа» and 一天 «двадцать четыре часа».
+_CONVERTED = {"分钟": 1 / 60, "分鐘": 1 / 60, "秒": 1 / 60, "小时": 60, "个小时": 60, "个钟头": 60, "天": 24, "个月": 1 / 12,
+              "年": 12}
+_MINUTES = re.compile(rf"[点时:]钟?(?:差|过)?(?:半|{NUMBER})")
+_REPUBLIC = re.compile(rf"民[国國]({NUMBER})年")
+
+
+def _inside(word: str) -> int | None:
+    for stem, tens in _TENS_INSIDE:
+        if word.startswith(stem):
+            for unit, value in _UNITS_INSIDE:
+                if word.startswith(unit, len(stem)):
+                    return tens + value
+    return None
+
+
+def _word(word: str) -> int | None:
+    if (value := _inside(word)) is not None:
+        return value
+    return next((value for pattern, value in _WORD_VALUES if pattern.fullmatch(word)), None)
+
+
+def russian_numbers(text: str) -> list[tuple[float, bool]]:
+    """The numbers of a Russian text, each with whether it states a count for certain: it is written in digits,
+    or it is a small number of hours or days."""
+    found: list[tuple[float, bool]] = []
+    total = group = 0.0
+    last = 0.0
+    digits = open_number = False
+
+    def close() -> None:
+        nonlocal total, group, last, digits, open_number
+        if open_number:
+            value = total + group
+            found.append((value, digits or value < 10 and _COUNTED.match(text, stop) is not None))
+        total = group = last = 0.0
+        digits = open_number = False
+
+    end = stop = 0
+    for token in _TOKEN.finditer(text):
+        gap, end = text[end:token.start()], token.end()
+        # A number written in several words has only spaces inside it.
+        if gap.strip(" \u00a0\u202f"):
+            close()
+        word = token[0].casefold()
+        if word[0].isdecimal():
+            close()
+            value = float(re.sub(r"[ \u00a0\u202f]", "", word).replace(",", ".")) if len(word) <= 15 else 0.0
+            group, last, digits, open_number, stop = value, value, True, True, end
+            continue
+        scale = next((value for pattern, value in _SCALE_VALUES if pattern.fullmatch(word)), None)
+        if scale is not None:
+            if open_number:
+                total, group, last = total + (group or 1) * scale, 0.0, float(scale)
+            else:
+                total, group, last, open_number = float(scale), 0.0, float(scale), True
+            stop = end
+            continue
+        if word in _HALVES:
+            close()
+            group, last, open_number, stop = _HALVES[word], 1.0, True, end
+            continue
+        number = _word(word)
+        if number is None:
+            close()
+            continue
+        # 20 is followed by 5 and 100 by 20; «два, пять» and «пять десять» are two numbers.
+        rank = 1 if number < 10 else 10 if number < 20 else 20 if number < 100 else 100
+        fits = open_number and not digits and (group == 0 or last >= 100 > number or last >= 20 and last < 100 and rank == 1)
+        if not fits:
+            close()
+        group, last, open_number, stop = group + number, float(number), True, end
+    close()
+    return found
+
+
+def _readings(numeral: str) -> set[float]:
+    """Everything the numeral and its parts may stand for: 七七四十九 holds 49, and 一万五 is 15 000 as well."""
+    values: set[float] = set()
+    for start in range(len(numeral)):
+        for stop in range(start + 1, len(numeral) + 1):
+            # 一百二 is only ever 120: 102 would be written 一百零二.
+            values.add(_integer(numeral[start:stop], shorthand=True))
+    return values
+
+
+def _whole(match: re.Match[str]) -> str:
+    """3.5万 as 35000; a decimal without a unit stays as it is."""
+    if not match[3]:
+        return match[0]
+    value = round(float(f"{match[1]}.{match[2]}") * _integer("1" + match[3]), 6)
+    return str(int(value)) if value == int(value) else match[0]
+
+
+def changed_number(source: str, translation: str) -> tuple[str, str] | None:
+    """The numeral of the original that is missing and the number written instead, or None when all looks right."""
+    source = _DECIMAL_SOURCE.sub(_whole, _simplified(source))
+    if len(source) > 4000 or len(translation) > 12000 or _LOOSE.search(source):
+        return None
+    originals: list[tuple[str, set[float]]] = []
+    for match in re.finditer(NUMBER, source):
+        numeral = match[0]
+        if len(numeral) > 12:
+            return None
+        values = _readings(numeral)
+        following = source[match.end():match.end() + 1]
+        if following in ("点", "时", ":"):
+            # 下午三点半 is 15:30, «половина четвёртого» and «три часа» alike; minutes may count down to the next hour.
+            shifts = (1, 12, 13) if _MINUTES.match(source, match.end()) else (12,)
+            values |= {value + shift for value in values for shift in shifts if value <= 24}
+        elif source[match.start() - 1:match.start()] in ("点", "时", ":") and match.start():
+            values |= {60 - value for value in values if value < 60}
+        elif following == "年" and len(numeral) <= 2:
+            values |= {value + century for value in values for century in (1900, 2000)}
+        for unit, factor in _CONVERTED.items():
+            if source.startswith(unit, match.end()):
+                values |= {round(value * factor, 6) for value in values}
+        originals.append((numeral, values))
+    for match in _REPUBLIC.finditer(source):
+        originals.append((match[1], {_integer(match[1]) + 1911, _integer(match[1])}))
+    for match in _AFTER_UNIT.finditer(source):
+        # 一米八 is «метр восемьдесят» or 180 см, and 三块五 is 3,50.
+        whole, rest = _integer(match[1]), _integer(match[2])
+        rest = rest * 10 if len(match[2]) == 1 else rest
+        originals.append((match[0], {rest, whole * 100 + rest}))
+    if not originals:
+        return None
+    stated = russian_numbers(translation)
+    values_written = {value for value, _ in stated}
+    known: set[float] = set().union(*(values for _, values in originals))
+    known |= {hour % 12 for hour in known if 12 < hour <= 24}
+    missing = next((numeral for numeral, values in originals if not values & values_written), None)
+    if missing is None:
+        return None
+    for value, in_digits in stated:
+        # «Один», «два» and the like come with any noun, so a small number counts only when it certainly states a count.
+        if value not in known and (in_digits or value >= 10 and value not in _FREE_WORDS) and not _decimal_of(value, known):
+            return missing, f"{value:g}" if value < 1e6 else f"{value:.0f}"
+    return None
+
+
+def _decimal_of(value: float, known: set[float]) -> bool:
+    """3,5 for 三点五 or 三块五: both parts of the decimal are in the original."""
+    if value == int(value):
+        return False
+    whole, _, fraction = f"{value:.6f}".rstrip("0").partition(".")
+    return int(whole) in known and int(fraction) in known

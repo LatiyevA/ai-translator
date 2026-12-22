@@ -33,6 +33,7 @@ from .provider import (
 )
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
+from .sentence_numbers import changed_number
 from . import seal as seal_key
 from .seal import seal, sealed
 
@@ -1275,8 +1276,13 @@ def _normalize_form(text: str) -> str:
 def _translations(
     response: dict, group: list[Piece], glossary: dict[str, str] | None = None,
     strict: dict[str, GlossaryEntry] | None = None, notes: list[tuple[int, str]] | None = None,
+    check_numbers: bool = False,
 ) -> list[str]:
-    """Validate a batch translation. Accepted answers that could not be fully checked are added to ``notes``."""
+    """Validate a batch translation. Accepted answers that could not be fully checked are added to ``notes``.
+
+    ``check_numbers`` also notes a number in a sentence that the translation seems to have changed. Prose may round
+    or convert it for good reasons, so such an answer is accepted.
+    """
     items = response.get("translations") if isinstance(response, dict) else None
     if not isinstance(items, list) or len(items) != len(group):
         raise InvalidAnswer("Число переводов должно совпадать с числом исходных блоков.")
@@ -1392,6 +1398,9 @@ def _translations(
                 or len(han_source) >= LONG_BLOCK and len(set(han_source)) >= 20
                 and letters < len(han_source) * LONG_BLOCK_LETTERS):
             raise InvalidAnswer(f"Блок {identifier} слишком короткий. Проверь, что переведена вся сцена.")
+        if check_numbers and (changed := changed_number(src, raw)):
+            unchecked.append((identifier, f"Число «{changed[0]}» из оригинала не найдено в переводе, зато есть "
+                                          f"{changed[1]}. Сверьте с оригиналом."))
         if len(han_source) >= 8 and letters >= 20:
             prose[identifier] = (sources.canonical(src), " ".join(raw.casefold().split()))
         result[identifier] = text.strip()
@@ -1727,7 +1736,7 @@ def _translate_group(
 
     def validate(response: dict) -> list[str]:
         stage_notes.clear()
-        return _translations(response, group, context["glossary"], strict, stage_notes)
+        return _translations(response, group, context["glossary"], strict, stage_notes, proofreading is not None)
 
     def keep_notes(stage: str) -> None:
         nonlocal published
@@ -1754,7 +1763,7 @@ def _translate_group(
 
         def check(response: dict) -> list[str]:
             notes.clear()
-            return _translations(response, part, payload["glossary"], required, notes)
+            return _translations(response, part, payload["glossary"], required, notes, proofreading is not None)
 
         try:
             texts = requests.run("translate", TRANSLATE_PROMPT + added, payload, TRANSLATION_SCHEMA, check,
