@@ -405,6 +405,33 @@ class Translator:
         result["messages"] = [event["message"] for event in events if isinstance(event.get("message"), str)]
         return result
 
+    def save_partial(self, book: str, provider: str, output: str | None = None, edit: bool = False,
+                     review: str = "off", parallel: int | None = None, auto_glossary: bool = True,
+                     glossary: str | None = None, config: str | None = None, state: str | None = None,
+                     encoding: str | None = None, txt_map: str | None = None, overwrite: bool = False) -> dict[str, Any]:
+        """The finished part of a book, written from the cache; a running job on the book does not get in the way."""
+        _check_parallel(parallel)
+        arguments = ["translate", "--json-events", "--partial"]
+        _common(arguments, provider=provider, config=config, glossary=glossary, state=state, encoding=encoding,
+                txt_map=txt_map)
+        if edit:
+            arguments.append("--edit")
+        arguments += _review_arguments(review, edit)
+        if not auto_glossary:
+            arguments.append("--no-auto-glossary")
+        if parallel is not None:
+            arguments += ["--parallel", str(parallel)]
+        _optional_path(arguments, "-o", output, "выходной файл")
+        if overwrite:
+            arguments.append("--force")
+        code, events, stderr = self._quick([*arguments, "--", str(existing_file(book, "книга"))])
+        if code != 0:
+            raise ServerError(failure_message(code, events, stderr))
+        found = {event["event"]: event for event in events}
+        if "output" not in found:
+            raise ServerError(found["notice"]["message"] if "notice" in found else "Готовая часть книги не сохранена.")
+        return {"path": found["output"]["path"], **_fields(found["partial"])}
+
     # Background jobs ----------------------------------------------------------------------------------------
 
     def start_job(self, action: str, book: str, provider: str, output: str | None = None, edit: bool = False,
@@ -855,6 +882,19 @@ def build_server(translator: Translator | None = None):
 
     WaitForLimit = Annotated[bool, Field(description=(
         "Дождаться сброса лимита подписки и продолжить, а не останавливаться. Время ожидания видно в limit_wait статуса."))]
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
+    def save_partial(book: Book, provider: Provider, output: OptionalFile = None, edit: bool = False,
+                     review: Review = "off", parallel: int | None = None, auto_glossary: bool = True,
+                     glossary: OptionalFile = None, config: OptionalFile = None, state: OptionalFile = None,
+                     encoding: str | None = None, txt_map: OptionalFile = None,
+                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False,
+                     ) -> dict[str, Any]:
+        """Сохранить уже переведённую часть книги из кеша, не обращаясь к модели; остальное останется на китайском.
+
+        Работает и во время идущего перевода. Параметры задавайте те же, что у start_job."""
+        return guarded(lambda: tools.save_partial(book, provider, output, edit, review, parallel, auto_glossary, glossary,
+                                                  config, state, encoding, txt_map, overwrite))
+
     PassageText = Annotated[str, Field(description=f"Китайский текст, до {TEXT_LIMIT} знаков.")]
 
     @server.tool(annotations=read_only)

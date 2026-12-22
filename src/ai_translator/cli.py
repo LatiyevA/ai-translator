@@ -10,7 +10,7 @@ import threading
 import traceback
 import zipfile
 import zlib
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -169,6 +169,9 @@ def _parser() -> argparse.ArgumentParser:
             continue
         if command == "translate":
             sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
+            sub.add_argument("--partial", action="store_true",
+                             help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
+                                  "Остальной текст останется на китайском.")
         sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
         sub.add_argument("--wait-for-limit", action="store_true",
                          help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время.")
@@ -495,7 +498,11 @@ def _run(args: argparse.Namespace) -> None:
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
-    default = default_output(args.input, args.command, chapter=chapter_number)
+    partial = getattr(args, "partial", False)
+    if partial and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
+                    or args.tighten_total_calls is not None):
+        raise UsageError("--partial только читает кеш: уберите --proofreading, --save-glossary и общий лимит запросов.")
+    default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number)
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
         # A folder is not a file name, so the format check below would only confuse.
         if given is not None and given.is_dir():
@@ -529,6 +536,33 @@ def _run(args: argparse.Namespace) -> None:
                stage=stage, current=current, total=total)
 
     assert state is not None, "Без кеша работает только проверка границ."
+    if partial:
+        # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
+        state = state_for_reading(state)
+        batch_count, reader = len(groups), None
+
+        def count_batches(amount: int) -> None:
+            nonlocal batch_count
+            batch_count = amount
+
+        if state.is_file():
+            with open_state_readonly(state) as source, closing(sqlite3.connect(":memory:")) as db:
+                source.backup(db)
+                source.close()
+                reader = Requests(db, settings, inspect_cache=True)
+                with suppress(CacheMiss):
+                    process_book(reader, lambda *_: None, count_batches)
+        if reader is None or not reader.finished:
+            report("notice", "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан.",
+                   error_stream=True, outputs=[])
+            return
+        write_outputs([(output, book.write)], overwrite)
+        printing["saved"] = True
+        rest = "" if reader.finished == batch_count else " Остальной текст оставлен на китайском."
+        report("partial", f"Готовых пакетов: {reader.finished} из {batch_count}.{rest}", error_stream=True,
+               finished=reader.finished, batches=batch_count)
+        report("output", str(output), path=str(output.resolve()), role="result")
+        return
     update_limit = args.max_total_calls is not None or args.tighten_total_calls is not None
     if not groups and glossary_output is None and not update_limit:
         # Nothing would be asked or written, so no cache file is left next to the book.

@@ -484,6 +484,8 @@ class Requests:
         self.backend: Any = None
         self.calls = 0
         self.hits = 0
+        # Batches whose translation has gone through every stage and is in the book.
+        self.finished = 0
         # Batches whose editing or review was rejected twice, so the draft translation was kept.
         self.kept_drafts = 0
         self.max_calls = max_calls
@@ -1893,6 +1895,7 @@ def translate(
 
     def publish(position: int, record: _GroupResult) -> None:
         group = groups[position]
+        requests.finished += 1
         if record.kept_draft is not None:
             requests.kept_drafts += 1
         if proofreading is not None:

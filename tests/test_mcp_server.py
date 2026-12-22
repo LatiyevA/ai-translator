@@ -161,7 +161,8 @@ class QuickTools(TestCase):
 
         # Kept out: the packaging commands, and flags of tools that MCP clients never call that way.
         known = {"--extra", "--locked", "--replace-existing", "--json-events", "--sample-pairs", "--sample-versions",
-                 "--sample-boundaries", "--chapter-revision", "--chapter-file", "--tighten-total-calls", "--for"}
+                 "--sample-boundaries", "--chapter-revision", "--chapter-file", "--tighten-total-calls", "--for",
+                 "--partial"}
         folder = Path(mcp_server.__file__).parent
         for name in ("pipeline", "publication", "formats", "cli", "anthropic_provider", "errors", "config"):
             for line in (folder / f"{name}.py").read_text(encoding="utf-8").splitlines():
@@ -385,6 +386,17 @@ class Passages(TestCase):
         self.assertEqual(finished["text"], "За окном шёл дождь.")
         self.assertEqual(list(self.passages.iterdir()), [])
 
+    def test_the_finished_part_of_a_book_is_saved(self):
+        book = Path(self.folder.name, "book.txt")
+        book.write_text("".join("雨" * 2300 + "。\n" for _ in range(3)), encoding="utf-8")
+        with self.assertRaisesRegex(ServerError, "нет готовых пакетов"):
+            self.translator.save_partial(str(book), "openai-api", auto_glossary=False)
+        with patch("ai_translator.mcp_server.QUICK_TIMEOUT", 60):
+            job = self.translator.start_job("translate", str(book), "openai-api", auto_glossary=False, max_calls=1)
+            wait(self.translator, job["job_id"])
+            saved = self.translator.save_partial(str(book), "openai-api", auto_glossary=False)
+        self.assertEqual({**saved, "path": Path(saved["path"]).name}, {"path": "book.part.ru.txt", "finished": 1, "batches": 3})
+
     def test_line_ends_of_a_passage_are_kept(self):
         started = self.translator.translate_text("窗外下着雨。\r\n窗外下着雨。\r\n", "codex")
         self.assertEqual(wait(self.translator, started["job_id"])["text"], "За окном шёл дождь.\r\nЗа окном шёл дождь.\r\n")
@@ -432,7 +444,7 @@ class Wiring(TestCase):
                     return tools, chapters, relative, paid
 
         tools, chapters, relative, paid = asyncio.run(scenario())
-        self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "estimate_text", "start_job",
+        self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "estimate_text", "save_partial", "start_job",
                                       "translate_text", "job_status", "list_jobs", "cancel_job", "read_glossary", "update_glossary"})
         self.assertEqual(tools["start_job"].input_schema["properties"]["provider"]["enum"], list(PROVIDERS))
         self.assertTrue(tools["estimate"].annotations.read_only_hint)
