@@ -5,7 +5,7 @@ from unittest import TestCase
 
 from ai_translator.formats import Unit
 from ai_translator.pipeline import Piece, _translations
-from ai_translator.tidy import russian_punctuation, without_formatting
+from ai_translator.tidy import russian_punctuation, russian_quotes, without_formatting
 
 CASES = (
     ("Он ушёл。", "Он ушёл."),
@@ -62,6 +62,35 @@ class FormattingTests(TestCase):
 
     def test_the_repairs_never_break_a_block(self):
         self.assertEqual(translate("他走了。", "Да &#x27e6;A1⟧ нет"), ["Да &#x27e6;A1⟧ нет"])
+
+
+QUOTED = (
+    ("“Пойдём”, — сказал он.", "«Пойдём», — сказал он."),
+    ('"Пойдём", — сказал он.', "«Пойдём», — сказал он."),
+    ('«Он сказал "да" и ушёл»', "«Он сказал „да“ и ушёл»"),
+    ("“Он читал “Сон” вслух”", "«Он читал „Сон“ вслух»"),
+    ('"Он читал "Сон" вслух"', "«Он читал „Сон“ вслух»"),
+    ('"Он сказал: «да»"', "«Он сказал: „да“»"),
+    ('⟦A1⟧"Да"⟦A2⟧ — “нет”', "⟦A1⟧«Да»⟦A2⟧ — «нет»"),
+)
+
+
+class QuotationTests(TestCase):
+    def test_every_batch_quotes_alike(self):
+        for text, expected in QUOTED:
+            with self.subTest(text=text):
+                self.assertEqual(russian_quotes(text), expected)
+                self.assertEqual(russian_quotes(expected), expected)
+
+    def test_unpaired_marks_and_foreign_quotations_stay(self):
+        for text in ("“Hello, how are you?”", "“Да, — начал он", '5" экран', '«Да" и "нет»', "«Он читал «Сон» вслух»",
+                     "он „сон“", "«да»", "‘да’"):
+            with self.subTest(text=text):
+                self.assertEqual(russian_quotes(text), text)
+
+    def test_a_glossary_form_keeps_its_own_marks(self):
+        self.assertEqual(translate("他进了龙门客栈。", 'Он вошёл в "Дракон".', {"龙门客栈": '"Дракон"'}), ['Он вошёл в "Дракон".'])
+        self.assertEqual(translate("他进了客栈。", 'Он вошёл в "Дракон".', {"客栈": "постоялый двор"}), ["Он вошёл в «Дракон»."])
 
 
 class TranslatorNoteTests(TestCase):

@@ -40,6 +40,45 @@ def without_formatting(text: str, source: str) -> str:
     return text
 
 
+_QUOTES = re.compile('[«»„“”"]')
+_CLOSING_MARKS = {"«": "»", "„": "“”", "“": "”", '"': '"'}
+
+
+def russian_quotes(text: str) -> str:
+    """“Да” and "да" become «да», and „да“ inside another quotation, so every batch of a book quotes alike.
+
+    A block whose quotation marks do not pair up stays as it is, as does a quotation with no Russian letters.
+    """
+    marks = list(_QUOTES.finditer(text))
+    if not any(match[0] in '“”"' for match in marks):
+        return text
+    # Places of the open quotations, and the finished pairs with the number of quotations around each.
+    waiting: list[int] = []
+    pairs: list[tuple[int, int, int]] = []
+    for match in marks:
+        mark, place = match[0], match.start()
+        opens = mark in "«„" or mark == "“" and not (waiting and text[waiting[-1]] == "„")
+        if mark == '"':
+            found = _BEFORE.search(text, max(0, place - 200), place)
+            opens = found is None or found[1].isspace() or found[1] in "(«„“\"—–-["
+        if opens:
+            waiting.append(place)
+        elif waiting and mark in _CLOSING_MARKS[text[waiting[-1]]]:
+            start = waiting.pop()
+            pairs.append((start, place, len(waiting)))
+        else:
+            return text
+    if waiting:
+        return text
+    converted = [(start, stop) for start, stop, _ in pairs if text[start] in '“"' and _CYRILLIC.search(text, start, stop)]
+    changed: dict[int, str] = {}
+    for start, stop, depth in pairs:
+        inside = any(first < start and stop < last for first, last in converted)
+        if (start, stop) in converted or inside and text[start] == "«":
+            changed[start], changed[stop] = ("„", "“") if depth else ("«", "»")
+    return "".join(changed.get(place, character) for place, character in enumerate(text)) if changed else text
+
+
 def _word(character: str) -> bool:
     return character.isalnum()
 
