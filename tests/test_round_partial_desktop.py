@@ -1,6 +1,7 @@
 """The window saves the finished part of a book from the cache."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import json
 from unittest import TestCase, skipIf
 from unittest.mock import patch
 
@@ -20,8 +21,9 @@ class PartialBookTests(TestCase):
         self.window.operation.setCurrentIndex(self.window.operation.findData("partial"))
 
     def _run(self, events, action="partial"):
-        code = "".join(f"print(json.dumps({event!r}, ensure_ascii=False), flush=True)\n" for event in events)
-        with patch("ai_translator.desktop.worker_command", _worker(code.replace("'", '"'))) as command:
+        # On macOS Qt decomposes «й» in a process argument, so the text travels as ASCII escapes.
+        code = "".join(f"print({json.dumps(event)!r}, flush=True)\n" for event in events)
+        with patch("ai_translator.desktop.worker_command", _worker(code)) as command:
             self.window.start(action)
             self._until(lambda: self.window.process is None)
         return command
