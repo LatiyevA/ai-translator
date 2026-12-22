@@ -712,7 +712,7 @@ class Translator:
                         remove: list[str] | None = None) -> dict[str, Any]:
         from .errors import os_error
         from .pipeline import parse_glossary
-        from .publication import _locked
+        from .publication import _locked, output_path
 
         file = _absolute(path, "глоссарий")
         if not set_entries and not remove:
@@ -725,7 +725,7 @@ class Translator:
             target.parent.mkdir(parents=True, exist_ok=True)
             # Calls of this server wait for each other; the translator's own lock file also keeps out a running job,
             # so no edit is lost.
-            with _GLOSSARY_LOCKS.setdefault(str(target.resolve()), threading.Lock()), _locked([target]):
+            with _GLOSSARY_LOCKS.setdefault(str(output_path(target)), threading.Lock()), _locked([target]):
                 return Translator._change_glossary(target, file, set_entries or {}, remove or [], parse_glossary)
         except OSError as exc:
             raise ServerError(f"Глоссарий не сохранён: {os_error(exc)}") from None
@@ -735,6 +735,8 @@ class Translator:
     @staticmethod
     def _change_glossary(target: Path, shown: Path, set_entries: dict[str, Any], remove: list[str],
                          parse_glossary: Callable[[str], Any]) -> dict[str, Any]:
+        from .publication import replace_file
+
         def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             result: dict[str, Any] = {}
             for key, value in pairs:
@@ -771,7 +773,7 @@ class Translator:
                 stream.write(content)
             # mkstemp makes the file private; the glossary keeps the permissions it had.
             os.chmod(temporary, mode)
-            os.replace(temporary, target)
+            replace_file(Path(temporary), target)
         except BaseException:
             Path(temporary).unlink(missing_ok=True)
             raise
