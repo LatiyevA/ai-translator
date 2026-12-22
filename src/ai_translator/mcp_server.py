@@ -149,7 +149,7 @@ def _check_parallel(parallel: int | None) -> None:
         raise ServerError(f"parallel должен быть от 1 до {MAX_PARALLEL}.")
 
 
-def _chapter_arguments(chapters: list[str] | None) -> list[str]:
+def _chapter_arguments(chapters: list[int | str] | None) -> list[str]:
     arguments: list[str] = []
     for chapter in chapters or []:
         text = str(chapter).strip()
@@ -276,7 +276,7 @@ class Translator:
         raise ServerError("ai-translator не вернул список глав.")
 
     def estimate(self, book: str, action: str = "translate", provider: str | None = None, edit: bool = False,
-                 review: str = "off", parallel: int | None = None, chapters: list[str] | None = None,
+                 review: str = "off", parallel: int | None = None, chapters: list[int | str] | None = None,
                  batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                  glossary: str | None = None, config: str | None = None, state: str | None = None,
                  encoding: str | None = None, txt_map: str | None = None) -> dict[str, Any]:
@@ -312,7 +312,7 @@ class Translator:
     # Background jobs ----------------------------------------------------------------------------------------
 
     def start_job(self, action: str, book: str, provider: str, output: str | None = None, edit: bool = False,
-                  review: str = "off", parallel: int | None = None, chapters: list[str] | None = None,
+                  review: str = "off", parallel: int | None = None, chapters: list[int | str] | None = None,
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: str | None = None, save_glossary: str | None = None, config: str | None = None,
                   state: str | None = None, encoding: str | None = None, txt_map: str | None = None,
@@ -703,10 +703,10 @@ def build_server(translator: Translator | None = None):
     Review = Literal["off", "changes", "repair"]
     Book = Annotated[str, Field(description="Абсолютный путь к книге TXT, EPUB, FB2 или FB2.ZIP.")]
     OptionalFile = Annotated[str | None, Field(description="Абсолютный путь, необязательно.")]
-    Chapters = Annotated[list[str] | None, Field(
+    Chapters = Annotated[list[int | str] | None, Field(
         description="Главы для пробы: номера или идентификаторы N@ревизия из list_chapters.")]
 
-    @server.tool(annotations=read_only)
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def check_provider(provider: Provider) -> dict[str, Any]:
         """Проверить вход у провайдера без перевода (ai-translator doctor)."""
         return guarded(lambda: tools.check_provider(provider))
@@ -729,7 +729,7 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.estimate(book, action, provider, edit, review, parallel, chapters, batches,
                                               start_batch, auto_glossary, glossary, config, state, encoding, txt_map))
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True))
     def start_job(action: Action, book: Book, provider: Provider,
                   max_calls: Annotated[int | None, Field(
                       description="Максимум новых запросов за запуск. Обязателен для openai-api и anthropic-api.")] = None,
@@ -779,7 +779,7 @@ def build_server(translator: Translator | None = None):
         """Прочитать и проверить JSON-глоссарий."""
         return guarded(lambda: tools.read_glossary(path))
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def update_glossary(path: Annotated[str, Field(description="Абсолютный путь к JSON-глоссарию; создаётся, если его нет.")],
                         set: Annotated[dict[str, Any] | None, Field(description=(
                             "Записи для добавления или замены: «китайский» → «русский» или объект с полями ru, forms, "

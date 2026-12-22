@@ -297,3 +297,10 @@ class Wiring(TestCase):
 
     def test_provider_list_matches_the_config(self):
         self.assertEqual(PROVIDERS, tuple(DEFAULT_MODELS))
+
+
+class SmallFixes(TestCase):
+    def test_chapter_numbers_may_be_integers(self):
+        from ai_translator.mcp_server import _chapter_arguments
+
+        self.assertEqual(_chapter_arguments([2, "3@abc"]), ["--chapter", "2", "--chapter", "3@abc"])
