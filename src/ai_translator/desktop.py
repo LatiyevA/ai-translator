@@ -2116,6 +2116,17 @@ class Window(QMainWindow):
         timer.timeout.connect(lambda: interrupt(signal.SIGKILL if os.name == "posix" else signal.SIGTERM))
         timer.start(3500)
 
+    def abandon_worker(self) -> None:
+        """End a worker that is still running when the app quits, with its provider processes."""
+        process = self.process
+        if process is None or process.state() == QProcess.ProcessState.NotRunning:
+            return
+        if self.worker_group is not None:
+            self._signal_process_group(self.worker_group, signal.SIGKILL)
+        else:
+            process.kill()
+        process.waitForFinished(2000)
+
     def _remember_worker_group(self) -> None:
         self.worker_group = self.process.processId() or None
         if self.worker_group is not None and self.cancel_requested:
@@ -2226,6 +2237,13 @@ class Window(QMainWindow):
             self.status.setText(f"Откройте файл вручную · {self.last_output}")
 
     def closeEvent(self, event):
+        if self.process is not None and self.cancel_requested:
+            # The work is already stopping: the window closes once it has stopped, with nothing more to ask.
+            event.ignore()
+            self.close_when_finished = True
+            if self.job_matches_source:
+                self.status.setText("Остановка… Окно закроется, когда работа остановится.")
+            return
         if self.process is not None:
             # A pending «yes» from an earlier question must not close the window while this one is still open.
             self.close_when_finished = False
@@ -2278,8 +2296,26 @@ def main(argv: list[str] | None = None) -> int:
     app.setDesktopFileName("ai-translator-desktop")
     install_qt_translations(app)
     # Ctrl+C in the terminal that started the app closes it instead of being swallowed by the Qt event loop.
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
     window = Window()
+
+    def interrupt(signum, frame):
+        # Ctrl+C in the terminal that started the app stops the worker the way the Stop button does, then closes;
+        # the worker runs in its own session, so the terminal's signal never reaches it. A second Ctrl+C ends it.
+        if window.process is None:
+            app.quit()
+        elif window.cancel_requested:
+            window.abandon_worker()
+            app.quit()
+        else:
+            window.close_when_finished = True
+            window.cancel()
+
+    signal.signal(signal.SIGINT, interrupt)
+    # Python runs signal handlers only between bytecodes; a short timer lets it in while Qt waits for events.
+    heartbeat = QTimer()
+    heartbeat.timeout.connect(lambda: None)
+    heartbeat.start(200)
+    app.aboutToQuit.connect(window.abandon_worker)
     if args.book is not None:
         window.source.setText(args.book)
     window.show()
