@@ -2223,8 +2223,8 @@ class Window(QMainWindow):
         elif self.job_action in OPERATIONS:
             rows = [OPERATIONS[self.job_action]]
             if "notice" in events and success:
-                self.status.setText({"partial": "Готовой части пока нет.", "fix": "Готового перевода пока нет."}.get(
-                    self.job_action, "Китайский текст не найден."))
+                self.status.setText("Готовой части пока нет." if self.job_action == "partial"
+                                    else "Китайский текст не найден.")
             rows.append(self.status.text())
             if self.job_action in CACHED_ACTIONS:
                 rows.extend(events[kind]["message"] for kind in ("partial", "fix", "notice") if kind in events)

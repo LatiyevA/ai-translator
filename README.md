@@ -33,7 +33,7 @@ ai-translator-desktop "книга.epub"
 
 ```bash
 uv sync --locked   # Добавьте --extra desktop --extra anthropic, если нужны окно и Claude API.
-uv run ai-translator doctor --provider codex   # Для входа используйте codex login.
+uv run ai-translator doctor --provider codex   # Для входа используйте codex login. С --provider all проверяются все.
 uv run ai-translator inspect "книга.epub" --for sample --edit
 uv run ai-translator sample "книга.epub" --edit
 # Сравните пары в книге.sample.ru.txt, затем переведите книгу целиком.

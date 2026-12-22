@@ -121,7 +121,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="КОМАНДА")
     doctor = commands.add_parser("doctor", help="Проверить вход у провайдера без перевода.")
-    doctor.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="Провайдер для проверки входа (по умолчанию codex).")
+    doctor.add_argument("--provider", choices=(*DEFAULT_MODELS, "all"), default="codex",
+                        help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
         ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
@@ -220,6 +221,19 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_sign_in(provider: str) -> str:
+    """What the check of a sign-in confirmed; a failed one raises the advice of the provider."""
+    from .pipeline import provider_backend
+    if provider_backend(provider, 20).check() is False:
+        raise ProviderError("Antigravity не подтвердил вход при проверке без запроса к модели. "
+                            "Запустите agy и войдите в личный аккаунт Google.")
+    if provider == "openai-api":
+        return "Переменная OPENAI_API_KEY задана. Проверка не обращалась к API."
+    if provider == "anthropic-api":
+        return "Вход в Claude API подтверждён списком моделей без отправки текста."
+    return f"Вход через {_PROVIDER_NAMES.get(provider, provider)} подтверждён."
+
+
 def _run(args: argparse.Namespace) -> None:
     printing = {"saved": False, "silent": False}
 
@@ -242,15 +256,20 @@ def _run(args: argparse.Namespace) -> None:
                 _silence_streams()
 
     if args.command == "doctor":
-        from .pipeline import provider_backend
-        if provider_backend(args.provider, 20).check() is False:
-            raise ProviderError("Antigravity не подтвердил вход при проверке без запроса к модели. "
-                                "Запустите agy и войдите в личный аккаунт Google.")
-        message = ("Переменная OPENAI_API_KEY задана. Проверка не обращалась к API."
-                   if args.provider == "openai-api" else
-                   "Вход в Claude API подтверждён списком моделей без отправки текста."
-                   if args.provider == "anthropic-api" else f"Вход через {_PROVIDER_NAMES.get(args.provider, args.provider)} подтверждён.")
-        report("authentication_ok", message)
+        if args.provider != "all":
+            report("authentication_ok", _check_sign_in(args.provider), provider=args.provider)
+            return
+        ready = 0
+        for provider in DEFAULT_MODELS:
+            try:
+                message = _check_sign_in(provider)
+            except (ProviderError, ValueError) as exc:
+                report("provider_status", f"Не готов · {provider}. {exc}", provider=provider, ready=False)
+            else:
+                ready += 1
+                report("provider_status", f"Готов · {provider}. {message}", provider=provider, ready=True)
+        if not ready:
+            raise ProviderError("Ни один провайдер пока не готов. Выполните один из советов выше.")
         return
 
     if args.input.suffix.lower() != ".txt":
