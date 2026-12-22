@@ -189,3 +189,52 @@ def russian_punctuation(text: str) -> str:
             parts.append(" ")
     parts.append(text[end:])
     return "".join(parts)
+
+
+# Words that a text without «ё» writes with «е» and that are then no other word: «все» and «небо» are not here.
+_YO_WORDS = """
+ещё её неё моё твоё своё твоём своём чьё чьём ничьё причём почём нипочём вперёд насчёт вдвоём втроём живьём днём путём
+огнём дождём конём трёх четырёх четырём шёл пошёл пришёл ушёл вошёл нашёл подошёл зашёл дошёл прошёл перешёл сошёл отошёл
+обошёл произошёл привёл увёл повёл идёт пойдёт придёт уйдёт найдёт подойдёт войдёт зайдёт дойдёт пройдёт произойдёт
+идёшь пойдёшь придёшь уйдёшь найдёшь идём пойдём придём уйдём найдём идёте пойдёте придёте найдёте живёт живёшь живём
+живёте даёт даёшь даём даёте ждёт ждёшь ждём ждёте несёт несёшь ведёт ведёшь зовёт зовёшь поёт поёшь бьёт бьёшь пьёт
+пьёшь пьём льёт убьёт убьёшь убьём умрёт умрёшь умрём возьмёт возьмёшь возьмём возьмёте поймёт поймёшь поймём поймёте
+начнёт начнёшь начнём вернёт вернёшь вернём остаётся остаёшься удаётся сдаётся придётся найдётся начнётся вернётся
+вернёшься вернёмся смеётся смеёшься бьётся
+ребёнок самолёт полёт счёт отчёт расчёт актёр партнёр лёд объём приём подъём ёлка огонёк паренёк кошелёк зверёк
+серьёзно надёжно
+"""
+_YO_STEMS = "чёрн жёлт зелён тёмн тёпл тяжёл твёрд весёл мёртв серьёзн надёжн четвёрт"
+_ENDINGS = "ый ая ое ые ого ой ому ую ым ом ых ыми"
+_YO = {word.replace("ё", "е"): word for word in (
+    *_YO_WORDS.split(), *(stem + ending for stem in _YO_STEMS.split() for ending in _ENDINGS.split())) if "ё" in word}
+_YO_FORMS = frozenset(_YO.values())
+_RUSSIAN_WORD = re.compile("[А-Яа-яЁё]+")
+# So many words with «ё», and this many times more than without it, show how the book is written.
+_YO_ENOUGH, _YO_MORE = 10, 2
+
+
+def uniform_yo(texts: list[str], kept: list[str]) -> list[str]:
+    """Write «ещё» in the batches that have «еще» when most of the book uses «ё».
+
+    Only words that cannot be mistaken for others are changed, and none of the words in ``kept``.
+    """
+    own = {word.casefold() for text in kept for word in _RUSSIAN_WORD.findall(text)}
+    with_yo = without = 0
+    for text in texts:
+        for word in _RUSSIAN_WORD.findall(text):
+            word = word.casefold()
+            with_yo += word in _YO_FORMS
+            without += word in _YO
+    if not without or with_yo < _YO_ENOUGH or with_yo < without * _YO_MORE:
+        return texts
+
+    def written(match: re.Match[str]) -> str:
+        word = match[0]
+        lowered = word.casefold()
+        found = _YO.get(lowered)
+        if found is None or lowered in own:
+            return word
+        return "".join(("Ё" if old.isupper() else "ё") if new == "ё" else old for old, new in zip(word, found))
+
+    return [_RUSSIAN_WORD.sub(written, text) for text in texts]
