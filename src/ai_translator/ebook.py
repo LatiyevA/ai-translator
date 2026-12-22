@@ -39,7 +39,12 @@ _STYLE = """body { margin: 0 5%; }
 h1, h2 { text-align: center; margin: 2em 0 1em; line-height: 1.3; page-break-after: avoid; break-after: avoid; }
 p { margin: 0; text-indent: 1.5em; line-height: 1.4; }
 p.break { margin-top: 1.2em; }
+p.original { opacity: 0.65; margin-bottom: 0.4em; }
 """
+
+
+class Original(str):
+    """A paragraph in Chinese under its translation, in a bilingual book."""
 
 
 @dataclass
@@ -85,7 +90,7 @@ def _credits(lines: Iterable[Line]) -> tuple[str, str, set[int]]:
     for index, line in enumerate(lines):
         if line is None:
             continue
-        source, text = line[0].strip(), _clean(line[1])
+        source, text = line[0].strip(), _clean(line[1].strip().partition("\n")[0])
         if not source or not text:
             continue
         named = _NAMED.match(source)
@@ -149,6 +154,7 @@ def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, mo
     previous: int | None = None
     for index in filled:
         source, text = lines[index]  # type: ignore[misc]
+        text, _, original = text.strip().partition("\n")
         text = _clean(text)
         if not text or index in credits:
             continue
@@ -169,6 +175,8 @@ def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, mo
             if scenes and paragraphs and index in apart:
                 paragraphs.append("")
             paragraphs.append(text)
+            if original := _clean(original):
+                paragraphs.append(Original(original))
         previous = index
     sections = [section for section in sections if section.title or section.paragraphs]
     return Novel(title or _clean(name) or "Книга", author, sections, moment)
@@ -217,7 +225,9 @@ def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
                 _add(body, "h1" if section.level == 1 else "h2", section.title)
             separated = False
             for text in section.paragraphs[start:start + PARAGRAPHS_PER_FILE]:
-                if text:
+                if isinstance(text, Original):
+                    _add(body, "p", text, lang="zh", **{"class": "original"})
+                elif text:
                     _add(body, "p", text, **({"class": "break"} if separated else {}))
                 separated = not text
             if len(body) == 0:
@@ -314,7 +324,9 @@ def _fb2(book: Novel) -> bytes:
         if title:
             _add(_add(node, "title"), "p", title)
         for text in paragraphs:
-            _add(node, "p" if text else "empty-line", text or None)
+            line = _add(node, "p" if text else "empty-line", text or None)
+            if isinstance(text, Original):
+                line.set("{http://www.w3.org/XML/1998/namespace}lang", "zh")
         return node
 
     volume: etree._Element | None = None
@@ -351,7 +363,7 @@ def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], No
     lowered = target.name.lower()
     suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub") if lowered.endswith(ending))
     stem = target.name[:-len(suffix)]
-    name = stem[:-3] if stem.lower().endswith(".ru") and len(stem) > 3 else stem
+    name = re.sub(r"(?<=.)\.(?:zh-)?ru$", "", stem, flags=re.IGNORECASE)
     if suffix == ".epub":
         return lambda output: write_epub(arrange(name), output)
     if suffix == ".fb2":

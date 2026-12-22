@@ -113,6 +113,8 @@ class Unit:
     line_breaks: frozenset[str] = frozenset()
     markup_markers: frozenset[str] = frozenset()
     positioned_labels: tuple[tuple[str | None, str | None], ...] = ()
+    # Puts the untranslated paragraph after this one, for a bilingual book; called before ``replace``.
+    show_original: Callable[[], None] | None = None
 
     def visible_text(self, text: str, *, show_line_breaks: bool = True) -> str:
         if not self.markup_markers:
@@ -665,7 +667,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                 if xhtml and field == "tail" and _name(node) == "br"
             )
             units.append(Unit(source.strip(), replace, tuple(link_labels), line_breaks, frozenset(anchors),
-                              tuple(positioned_labels)))
+                              tuple(positioned_labels), partial(_show_original, slots[0][0], xhtml)
+                              if slots[0][1] == "text" and _bilingual_paragraph(slots[0][0]) and not link_labels else None))
         slots.clear()
         for content in deferred:
             if isinstance(content, Unit):
@@ -741,6 +744,33 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
         visit(root)
         flush()
     return units
+
+
+def _bilingual_paragraph(node: etree._Element) -> bool:
+    """A paragraph of the text with nothing but space after it; a line of an FB2 title is a heading."""
+    parent = node.getparent()
+    return _name(node) == "p" and not (node.tail or "").strip() and parent is not None and _name(parent) != "title"
+
+
+def _show_original(paragraph: etree._Element, xhtml: bool) -> None:
+    """Put a copy of the Chinese paragraph after it: words alone, since a link or a picture is there already."""
+    original = copy.deepcopy(paragraph)
+    original.tail = None
+    for element in list(original.iter()):
+        if element is not original and _name(element) in _PICTURES:
+            _remove_keeping_tail(element)
+        for name in ("id", XML_ID, EPUB_TYPE):
+            element.attrib.pop(name, None)
+    etree.strip_tags(original, "{*}a")
+    original.set(XML_LANG, "zh")
+    if xhtml:
+        original.set("lang", "zh")
+        original.set("style", f"{original.get('style', '').rstrip('; ')}; opacity: 0.65".lstrip("; "))
+    # What followed the paragraph in the file now follows its original.
+    paragraph.addnext(original)
+
+
+_PICTURES = frozenset(("img", "svg", "image", "picture", "audio", "video", "object", "br"))
 
 
 def _svg_units(root: etree._Element, positions: dict[etree._Element, int] | None = None,
@@ -1221,6 +1251,8 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     anchors = document.load_map(txt_map) if txt_map is not None else None
     segments = _txt_segments(lines, anchors)
     units: list[Unit] = []
+    # The originals to show below their paragraphs in a bilingual book, by the first line of each.
+    beside: dict[int, str] = {}
     for start, stop in segments.items():
         first, last = lines[start], lines[stop - 1]
         indent = first[:len(first) - len(first.lstrip())]
@@ -1233,17 +1265,29 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
             text = " ".join(part.strip() for part in re.split(r"\r\n|[\r\n]", text) if part.strip())
             lines[start:stop] = [indent + text + ending, *[""] * (stop - start - 1)]
 
-        units.append(Unit(_txt_join([line.strip() for line in lines[start:stop]]), replace))
+        source = _txt_join([line.strip() for line in lines[start:stop]])
+        units.append(Unit(source, replace, show_original=None if txt_auto_title(first) else partial(
+            beside.__setitem__, start, source)))
 
     def write(output: Path) -> None:
-        output.write_bytes("".join(lines).encode("utf-8"))
+        written = lines
+        if beside:
+            written = []
+            for index, line in enumerate(lines):
+                text = line.rstrip("\r\n")
+                written.append(line)
+                if index in beside:
+                    ending = line[len(text):]
+                    written.append(("" if ending else "\n") + text[:len(text) - len(text.lstrip())] + beside[index] + ending)
+        output.write_bytes("".join(written).encode("utf-8"))
 
     def arrange(name: str) -> Novel:
         pairs: list[Line] = [(source, line) if line.strip() else ("", "") if source.strip() else None
                              for source, line in zip(originals, lines)]
         for start, stop in segments.items():
             # The lines that a hard-wrapped paragraph took in are no empty lines of the book.
-            pairs[start:stop] = [(_txt_join([line.strip() for line in originals[start:stop]]), "".join(lines[start:stop])),
+            pairs[start:stop] = [(_txt_join([line.strip() for line in originals[start:stop]]), 
+                                  "".join(lines[start:stop]) + (f"\n{beside[start]}" if start in beside else "")),
                                  *[("", "")] * (stop - start - 1)]
         return novel(pairs, _txt_headings(originals, segments, anchors), name, moment)
 

@@ -188,6 +188,8 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
+            sub.add_argument("--bilingual", action="store_true",
+                             help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             fix = sub.add_mutually_exclusive_group()
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
@@ -448,7 +450,8 @@ def _run(args: argparse.Namespace) -> None:
                       notes=glossary_notes(terms), own_terms=spellings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
-                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply)
+                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply,
+                      bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
                 proofreading.unused_terms(lookup)
         return terms, sample, fixes
@@ -598,7 +601,8 @@ def _run(args: argparse.Namespace) -> None:
                                 or args.tighten_total_calls is not None):
         raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix'} берёт готовый перевод из "
                          "кеша: уберите --proofreading, --save-glossary и общий лимит запросов.")
-    default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number)
+    default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
+                             bilingual=getattr(args, "bilingual", False))
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
         # A folder is not a file name, so the format check below would only confuse.
         if given is not None and given.is_dir():

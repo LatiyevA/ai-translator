@@ -2242,10 +2242,11 @@ def _translate_group(
 
 
 def translate(requests: Requests, groups: list[Group], glossary: Glossary, edit: bool, progress: Progress,
-              *, fixed: Callable[[Unit, str], str] = lambda unit, text: text, **options: Any) -> None:
+              *, fixed: Callable[[Unit, str], str] = lambda unit, text: text, bilingual: bool = False, **options: Any) -> None:
     """Translate the groups and write the result into the book; the options are those of ``_translate_groups``.
 
     ``fixed`` gives the final text of a paragraph, which the reader may have asked to translate again.
+    With ``bilingual`` the Chinese paragraph follows each translated one.
     """
     # Each paragraph with its text, and the text of the original for a numbered heading.
     finished: list[tuple[Unit, str, str | None]] = []
@@ -2261,6 +2262,8 @@ def translate(requests: Requests, groups: list[Group], glossary: Glossary, edit:
         kept = [form for entry in (glossary if own_terms is None else own_terms).values()
                 for form in ([entry] if isinstance(entry, str) else [entry["ru"], *entry["forms"]])]
         for (unit, *_), text in zip(finished, uniform_yo(texts, kept)):
+            if bilingual and unit.show_original is not None and text != unit.source:
+                unit.show_original()
             unit.replace(fixed(unit, text))
 
 

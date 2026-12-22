@@ -34,7 +34,7 @@ def output_suffixes(source: Path) -> tuple[str, ...]:
 
 
 def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ...] | None = None,
-                   book_format: str | None = None) -> Path:
+                   book_format: str | None = None, bilingual: bool = False) -> Path:
     """The file beside the book; ``book_format`` is an extension from ``output_suffixes`` for a translation."""
     selection = ""
     if isinstance(chapter, tuple):
@@ -48,8 +48,8 @@ def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ..
     stem = source.name[:-len(".fb2.zip")] if compound else source.stem
     extension = book_format or book_suffix(source)
     suffix = {
-        "translate": f".ru{extension}",
-        "partial": f".part.ru{extension}",
+        "translate": f".{'zh-ru' if bilingual else 'ru'}{extension}",
+        "partial": f".part.{'zh-ru' if bilingual else 'ru'}{extension}",
         "sample": f"{selection}.sample.ru.txt",
         "glossary": ".glossary.json",
     }[operation]
