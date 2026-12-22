@@ -1,11 +1,20 @@
 """Chinese punctuation and stray formatting in an accepted translation do not reach the book."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
+from ai_translator import pipeline
+from ai_translator.cli import main as cli
 from ai_translator.formats import Unit
 from ai_translator.pipeline import Piece, _translations
-from ai_translator.tidy import russian_punctuation, russian_quotes, without_formatting
+from ai_translator.provider import Usage
+from ai_translator.tidy import russian_dashes, russian_punctuation, russian_quotes, without_formatting
 
 CASES = (
     ("Он ушёл。", "Он ушёл."),
@@ -40,16 +49,47 @@ FORMATTED = (
 )
 
 
+class Backend:
+    answers: dict = {}
+    asked: list = []
+
+    def __init__(self, *_args):
+        self.usage = Usage()
+
+    def check(self):
+        pass
+
+    def complete(self, model, instructions, data, schema):
+        payload = json.loads(data)
+        self.asked.append(payload)
+        return {"translations": [{"id": block["id"], "text": self.answers[block["text"]]} for block in payload["blocks"]]}
+
+
+def run_book(source, text, glossary=None, arguments=()):
+    """The published translation of a one-line TXT book, and the requests made for it."""
+    with TemporaryDirectory() as directory:
+        book, terms = Path(directory).resolve() / "book.txt", Path(directory).resolve() / "terms.json"
+        book.write_text(source + "\n", encoding="utf-8")
+        terms.write_text(json.dumps(glossary or {}, ensure_ascii=False), encoding="utf-8")
+        Backend.answers, Backend.asked = {source: text}, []
+        output = io.StringIO()
+        with patch.object(pipeline, "provider_backend", Backend), redirect_stdout(output), redirect_stderr(output):
+            status = cli(["translate", "--no-auto-glossary", "--glossary", str(terms), *arguments, str(book)])
+        if status:
+            raise AssertionError(output.getvalue())
+        return book.with_suffix(".ru.txt").read_text(encoding="utf-8").strip(), list(Backend.asked)
+
+
 def translate(source, text, glossary=None):
-    return _translations({"translations": [{"id": 1, "text": text}]},
-                         [Piece(Unit(source, lambda value: None), source, True, True, 0, 0)], glossary or {}, {})
+    return [run_book(source, text, glossary)[0]]
 
 
 class FormattingTests(TestCase):
     def test_formatting_the_original_lacks_is_dropped(self):
         for text, expected in FORMATTED:
             with self.subTest(text=text):
-                self.assertEqual(translate("他走了。", text), [expected])
+                self.assertEqual(pipeline._tidy(text, "他走了。", []), expected)
+        self.assertEqual(translate("他走了。", "**Он ушёл.**"), ["Он ушёл."])
 
     def test_signs_of_the_original_stay(self):
         for source, text in (("他打了**两个字。", "Он набрал **два слова**."), ("#今天的风#", "# Ветер сегодня"), ("a<b>c，对吧", "a<b>c, верно?"),
@@ -61,7 +101,13 @@ class FormattingTests(TestCase):
                 self.assertEqual(without_formatting(text, "他走了。"), text)
 
     def test_the_repairs_never_break_a_block(self):
-        self.assertEqual(translate("他走了。", "Да &#x27e6;A1⟧ нет"), ["Да &#x27e6;A1⟧ нет"])
+        self.assertEqual(pipeline._tidy("Да &#x27e6;A1⟧ нет", "他走了。", []), "Да &#x27e6;A1⟧ нет")
+        self.assertEqual(pipeline._tidy("<p></p>", "他走了。", []), "<p></p>")
+
+    def test_the_requests_keep_the_answer_as_it_came(self):
+        text, asked = run_book("他走了。", "- Он **ушёл**。", arguments=("--edit",))
+        self.assertEqual(text, "— Он ушёл.")
+        self.assertEqual(asked[1]["draft"][0]["text"], "- Он **ушёл**。")
 
 
 QUOTED = (
@@ -91,6 +137,18 @@ class QuotationTests(TestCase):
     def test_a_glossary_form_keeps_its_own_marks(self):
         self.assertEqual(translate("他进了龙门客栈。", 'Он вошёл в "Дракон".', {"龙门客栈": '"Дракон"'}), ['Он вошёл в "Дракон".'])
         self.assertEqual(translate("他进了客栈。", 'Он вошёл в "Дракон".', {"客栈": "постоялый двор"}), ["Он вошёл в «Дракон»."])
+
+
+class DashTests(TestCase):
+    def test_a_hyphen_between_spaces_is_a_dash(self):
+        for text, expected in (("- Пойдём, - сказал он. - Скорее!", "— Пойдём, — сказал он. — Скорее!"),
+                               ("⟦A1⟧- Да⟦A2⟧", "⟦A1⟧— Да⟦A2⟧"), ("Он – врач", "Он — врач"), ("Да,\n- нет", "Да,\n— нет"),
+                               ("Он -- врач", "Он — врач"), ("что-то где-то", "что-то где-то"), ("5 - 7 лет", "5 - 7 лет"),
+                               ("5–7 лет", "5–7 лет"), ("из-за", "из-за"), ("- Yes, sir", "- Yes, sir")):
+            with self.subTest(text=text):
+                self.assertEqual(russian_dashes(text, "他走了。"), expected)
+        self.assertEqual(russian_dashes("- Яблоки", "- 苹果"), "- Яблоки")
+        self.assertEqual(translate("“走吧。”他说。", '- Пойдём, - сказал он.'), ["— Пойдём, — сказал он."])
 
 
 class TranslatorNoteTests(TestCase):

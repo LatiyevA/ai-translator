@@ -79,6 +79,21 @@ def russian_quotes(text: str) -> str:
     return "".join(changed.get(place, character) for place, character in enumerate(text)) if changed else text
 
 
+_HYPHEN = re.compile(rf"((?:\A|\n)(?:{ANCHOR.pattern}|[ \u00a0])*|[ \u00a0])(?:--?|–)(?=[ \u00a0])")
+
+
+def russian_dashes(text: str, source: str) -> str:
+    """«- Да, - сказал он» with the dashes of Russian dialogue: «— Да, — сказал он». A range, 5 - 7, stays."""
+    if not _CYRILLIC.search(text) or any(mark in source for mark in "-–"):
+        return text
+
+    def dash(match: re.Match[str]) -> str:
+        before, after = text[:match.end(1)].rstrip()[-1:], text[match.end():].lstrip()[:1]
+        return match[0] if before.isdecimal() and after.isdecimal() else match[1] + "—"
+
+    return _HYPHEN.sub(dash, text)
+
+
 def _word(character: str) -> bool:
     return character.isalnum()
 
