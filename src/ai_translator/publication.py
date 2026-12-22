@@ -34,10 +34,18 @@ BUSY_LOCK_ERRORS = frozenset(code for code in (errno.EWOULDBLOCK, errno.EAGAIN, 
 
 
 @contextmanager
-def exclusive_lock(path: Path, message: str):
-    """Hold an exclusive lock file and remove it afterwards, so that no empty lock files pile up by the book."""
+def exclusive_lock(path: Path, message: str, unwritable: str | None = None):
+    """Hold an exclusive lock file and remove it afterwards, so that no empty lock files pile up by the book.
+
+    ``unwritable`` replaces the plain access error when the folder takes no new files.
+    """
     for _ in range(8):
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError as exc:
+            if unwritable is None or not (isinstance(exc, PermissionError) or exc.errno == errno.EROFS):
+                raise
+            raise ValueError(unwritable) from exc
         lock = os.fdopen(fd, "r+b")
         try:
             try:

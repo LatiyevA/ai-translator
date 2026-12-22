@@ -82,3 +82,22 @@ class CacheErrorTests(TestCase):
             with self.subTest(text=text):
                 self.assertIn(str(path), cli._cache_error(sqlite3.OperationalError(text), path))
         self.assertIn("запросить заново", cli._cache_error(sqlite3.DatabaseError("file is not a database"), path))
+
+
+class ReadOnlyFolderTests(TestCase):
+    def test_a_read_only_book_folder_points_to_state(self):
+        from ai_translator import pipeline as pipeline_module
+        from ai_translator import publication
+
+        real_open = os.open
+
+        def refusing(path, flags, *rest):
+            if str(path).endswith(".lock"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, flags, *rest)
+
+        with TemporaryDirectory() as directory, patch.object(publication.os, "open", refusing):
+            state = Path(directory) / ".book.txt.ai-translator.sqlite3"
+            with self.assertRaisesRegex(ValueError, "--state"):
+                with pipeline_module.open_state(state):
+                    pass
