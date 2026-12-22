@@ -92,7 +92,7 @@ class FormFeedTests(Folder):
 
     def test_the_kept_form_feed_reaches_the_written_book(self):
         path, output = self.directory / "book.txt", self.directory / "book.ru.txt"
-        path.write_text("他走了很远。\x0c她来了。\r\n第二行。\r\n", encoding="utf-8")
+        path.write_bytes("他走了很远。\x0c她来了。\r\n第二行。\r\n".encode())
         self.write_translated(path, output, {"他走了很远。\x0c她来了。": "Он ушёл далеко.\x0cОна пришла.",
                                              "第二行。": "Вторая\u2028строка."})
         self.assertEqual(output.read_bytes().decode("utf-8"),
