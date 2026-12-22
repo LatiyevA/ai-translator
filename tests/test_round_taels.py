@@ -36,3 +36,14 @@ class HeadingNumberTests(TestCase):
                              ("第二节 开始", "Раздел 3. Начало"), ("第一章 九八年的夏天", "Глава 2. Лето 1998 года")):
             with self.subTest(source=source), self.assertRaisesRegex(InvalidAnswer, "Число"):
                 _translations(answer(text), [piece(source)])
+
+
+class SameTranslationTests(TestCase):
+    def test_blocks_that_differ_only_in_digits_need_their_own_translations(self):
+        sources = ["叮！恭喜宿主完成任务，获得灵石100块。", "叮！恭喜宿主完成任务，获得灵石500块。"]
+        text = "Дзинь! Поздравляем, задание выполнено, получено 100 духовных камней."
+        with self.assertRaises(InvalidAnswer):
+            _translations(answer(text, text), [piece(source) for source in sources])
+        same = ["叮！恭喜宿主完成任务。", "叮！恭喜宿主完成任务。"]
+        text = "Дзинь! Поздравляем, задание выполнено."
+        self.assertEqual(_translations(answer(text, text), [piece(source) for source in same]), [text, text])

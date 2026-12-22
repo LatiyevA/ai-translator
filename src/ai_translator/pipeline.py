@@ -1122,6 +1122,9 @@ SPELLING_MARKS = 0xE000
 _DOUBLED_VERB = re.compile(r"(\w)了\1")
 
 
+SAME_SOURCE_TEXT = re.compile(f"{HAN.pattern}|[0-9A-Za-z]")
+
+
 class _SameSource:
     """Tells whether two paragraphs say the same thing, so that one translation fits both.
 
@@ -1139,7 +1142,8 @@ class _SameSource:
         self.pattern = re.compile("|".join(map(re.escape, terms))) if terms else None
 
     def canonical(self, source: str) -> str:
-        han = "".join(HAN.findall(source))
+        # Digits and Latin letters count too: 灵石100块 and 灵石500块 are two different rewards.
+        han = "".join(SAME_SOURCE_TEXT.findall(unicodedata.normalize("NFKC", source)))
         return self.pattern.sub(lambda match: self.marks[match[0]], han) if self.pattern is not None else han
 
     @staticmethod
