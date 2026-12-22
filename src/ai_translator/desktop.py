@@ -71,6 +71,7 @@ WINDOW_WORDS = (
     ("--start-batch вне диапазона", "«Первый пакет пробы» вне диапазона"),
     ("Запустите команду снова", "Запустите снова"),
     ("Уменьшите batch_chars в профиле", "Уменьшите «Символов в пакете»"),
+    ("параметром --state", "в поле «Файл кеша»"),
 )
 BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-total-calls": "Общий лимит запросов"}
 
@@ -818,7 +819,7 @@ class Window(QMainWindow):
             dialog = GlossaryDialog(self._beside_book(current) if current else None, self, protected=protected, context=context,
                                     suggestions=self._collected_terms(),
                                     suggested_path=self._beside_book("glossary.json"))
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RecursionError) as exc:
             self.status.setText(f"Не удалось открыть глоссарий. {describe(exc)}")
             return
         try:
@@ -1159,7 +1160,7 @@ class Window(QMainWindow):
             return
         try:
             self._load_profile(Path(filename))
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RecursionError) as exc:
             self.status.setText(f"Не удалось загрузить настройки. {describe(exc)}")
             return
         self.status.setText(f"Профиль загружен · {Path(filename).name}")
@@ -1247,7 +1248,7 @@ class Window(QMainWindow):
                 dialog = TxtMapEditor(document, anchors, self, source=source, save=save)
             finally:
                 QApplication.restoreOverrideCursor()
-        except (ValueError, OSError, LookupError) as exc:
+        except (ValueError, OSError, LookupError, RecursionError) as exc:
             self.status.setText(f"Не удалось подготовить карту TXT. {describe(exc)}")
             return
         if stale is not None:
@@ -1367,6 +1368,8 @@ class Window(QMainWindow):
         return rows
 
     def _clear_source_results(self):
+        # Asked for one run of one book: another book's kept drafts would be requested again unasked.
+        self.retry_kept_drafts.setChecked(False)
         if self.job_action != "doctor":
             # Discard this worker's view data even if the reader returns to its source before it exits.
             self.job_matches_source = False
@@ -1411,8 +1414,14 @@ class Window(QMainWindow):
             if previous_source:
                 self.encodings[previous_source] = self.encoding.text()
                 self.book_files[previous_source] = (self.txt_map.text(), self.cache.text())
-            txt_map, cache = self.book_files.get(source, ("", ""))
-            for field, value in ((self.txt_map, txt_map), (self.encoding, self.encodings.get(source, ""))):
+            # Paths typed before the first book was chosen are kept for it, as the glossary is.
+            if previous_source or source in self.book_files:
+                txt_map, cache = self.book_files.get(source, ("", ""))
+            else:
+                txt_map, cache = self.txt_map.text(), self.cache.text()
+            encoding = (self.encodings.get(source, "") if previous_source or source in self.encodings
+                        else self.encoding.text())
+            for field, value in ((self.txt_map, txt_map), (self.encoding, encoding)):
                 blocked = field.blockSignals(True)
                 field.setText(value)
                 field.blockSignals(blocked)
@@ -1595,8 +1604,10 @@ class Window(QMainWindow):
         except (OSError, ValueError) as exc:
             self.status.setText(f"Не удалось открыть кеш. {describe(exc)}")
             return
-        if self.cache.text().strip() and state is not None and not state.parent.is_dir():
-            self.status.setText(f"Папка для файла кеша не существует: {state.parent}")
+        # An estimate reads the typed cache too, so it is checked for every action that opens one.
+        typed_cache = Path(self.cache.text().strip()) if self.cache.text().strip() else None
+        if typed_cache is not None and action not in ("doctor", "chapters") and not typed_cache.parent.is_dir():
+            self.status.setText(f"Папка для файла кеша не существует: {typed_cache.parent}")
             return
         output = None
         replacements = []
@@ -2012,7 +2023,7 @@ class Window(QMainWindow):
             rows.append(self.status.text())
             if "kept_drafts" in events:
                 # The command line names its option; the window names its own checkbox instead.
-                rows.append(f"Редактура или сверка не удалась в пакетах: "
+                rows.append(f"Пакетов, где редактура или сверка не удалась: "
                             f"{events['kept_drafts'].get('batches')}. Для них сохранён черновой перевод. "
                             f"Чтобы запросить их снова, отметьте «{self.retry_kept_drafts.text()}».")
                 if success:

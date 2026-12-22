@@ -174,4 +174,6 @@ def describe(exc: BaseException) -> str:
         return os_error(exc)
     if isinstance(exc, sqlite3.Error):
         return sqlite_error(exc)
+    if isinstance(exc, RecursionError):
+        return "Файл содержит слишком глубокую вложенность."
     return str(exc)

@@ -68,7 +68,7 @@ class RefusalTests(TestCase):
         status, output = self.run_command("--edit")
         self.assertEqual(status, 0, output)
         self.assertEqual((self.folder / "out.txt").read_text(encoding="utf-8"), "Он ушёл.\n")
-        self.assertIn("Редактура или сверка не удалась в пакетах: 1", output)
+        self.assertIn("Пакетов, где редактура или сверка не удалась: 1", output)
         self.assertNotIn("дважды", output)
         Backend.calls = []
         status, output = self.run_command("--edit", "--force")

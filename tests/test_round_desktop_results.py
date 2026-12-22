@@ -86,4 +86,4 @@ class DesktopResultTests(TestCase):
             self.window.start("translate")
             self._until(lambda: self.window.process is None)
         self.assertIn("Редактура или сверка не удалась в части пакетов", self.window.status.text())
-        self.assertIn("пакетах: 2", self.window.run_summary.toPlainText())
+        self.assertIn("не удалась: 2.", self.window.run_summary.toPlainText())

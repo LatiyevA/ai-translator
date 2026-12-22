@@ -88,7 +88,7 @@ class RetryKeptDraftsTests(Opened):
         window.job_events = {"kept_drafts": {"message": "… --retry-kept-drafts.", "batches": 2}}
         window._finish_summary(True)
         summary = window.run_summary.toPlainText()
-        self.assertIn("в пакетах: 2", summary)
+        self.assertIn("не удалась: 2.", summary)
         self.assertIn(window.retry_kept_drafts.text(), summary)
         self.assertNotIn("--retry-kept-drafts", summary)
 
