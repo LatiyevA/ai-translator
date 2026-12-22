@@ -218,8 +218,10 @@ def _mirror_key(unit: Unit) -> str | None:
 
 def _mirrored(value: str, source: Unit, target: Unit) -> str | None:
     """The translation of one title written for another with the same original, or None if it cannot carry it."""
-    if source.markup_markers == target.markup_markers and source.line_breaks == target.line_breaks:
+    if source.source == target.source:
         return value
+    # The same markers in another place, such as 第一章 <em>风云</em> against <span>第一章</span> 风云, would put
+    # the entry's styling around other words.
     if target.markup_markers:
         # Its own markup, such as a <span> in a contents entry, would be lost; it keeps its own translation.
         return None
@@ -1266,6 +1268,11 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
             source_lang.tail = lang.tail
             lang.addnext(source_lang)
         lang.text = "ru"
+    elif any(sections) and title is not None:
+        # The FB2 schema requires lang, and readers hyphenate by it; the book now has Chinese text translated.
+        _insert_fb2_lang(title, "ru", source="zh")
+        if original_title is not None:
+            _insert_fb2_lang(original_title, "zh")
     if any(sections) and title is not None and original_title is not None:
         title.addnext(original_title)
 
@@ -1276,6 +1283,25 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
         output.write_bytes(serialize())
 
     return Book(sections, write, chapters=tuple(chapters) if with_chapters else ()), serialize
+
+
+# Elements of title-info that come before lang in the FB2 schema.
+FB2_BEFORE_LANG = ("genre", "author", "book-title", "annotation", "keywords", "date", "coverpage")
+
+
+def _insert_fb2_lang(title: etree._Element, value: str, *, source: str | None = None) -> None:
+    namespace = etree.QName(title).namespace
+    added = [etree.Element(etree.QName(namespace, "lang").text)]
+    if source is not None:
+        added.append(etree.Element(etree.QName(namespace, "src-lang").text))
+        added[1].text = source
+    added[0].text = value
+    before = [child for child in title if _name(child) in FB2_BEFORE_LANG]
+    index = title.index(before[-1]) + 1 if before else 0
+    tail = before[-1].tail if before else title.text
+    for offset, element in enumerate(added):
+        element.tail = tail
+        title.insert(index + offset, element)
 
 
 def _href(base: str, href: str) -> str:
