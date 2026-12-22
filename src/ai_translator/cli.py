@@ -11,6 +11,7 @@ import traceback
 import zipfile
 import zlib
 from bisect import bisect_right
+from collections import Counter
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from pathlib import Path
@@ -188,6 +189,8 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
+            sub.add_argument("--bilingual", action="store_true",
+                             help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             fix = sub.add_mutually_exclusive_group()
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
@@ -448,7 +451,8 @@ def _run(args: argparse.Namespace) -> None:
                       notes=glossary_notes(terms), own_terms=spellings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
-                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply)
+                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply,
+                      bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
                 proofreading.unused_terms(lookup)
         return terms, sample, fixes
@@ -517,6 +521,7 @@ def _run(args: argparse.Namespace) -> None:
             resolved_groups = amount
 
         request_budget = None
+        survey: Counter[str] | None = None
         first_missing = ("glossary" if glossary_calls else "translate") if groups else None
         per_chapter = False
         if state.is_file():
@@ -539,6 +544,14 @@ def _run(args: argparse.Namespace) -> None:
                     except CacheMiss as miss:
                         first_missing, per_chapter = miss.stage, miss.per_chapter
                     cached_hits = probe.hits
+                    if first_missing is not None:
+                        # After a changed term or another setting most answers may still fit: every batch is looked up.
+                        counter = Requests(db, settings, inspect_cache=True,
+                                           retry_kept_drafts=getattr(args, "retry_kept_drafts", False),
+                                           fresh_context=getattr(args, "fresh_context", False),
+                                           leave_failed=getattr(args, "leave_failed", False))
+                        counter.survey = survey = Counter()
+                        process_book(counter, lambda *_: None)
         translated = 0 if operation == "glossary" else initial_count
         if operation == "translate" and resolved_groups is not None:
             translated = resolved_groups
@@ -580,6 +593,14 @@ def _run(args: argparse.Namespace) -> None:
             report("cache_replay", f"До первого нового запроса{scope} будет использовано ответов из кеша: "
                    f"{cached_hits}. Следующий этап · {STAGE_NAMES[first_missing]}.",
                    reusable_answers=cached_hits, complete=False, first_missing_stage=first_missing)
+            if survey is not None:
+                # A batch translated anew is edited and reviewed anew.
+                fresh = {"glossary": survey["glossary"], "translate": survey["translate"]}
+                fresh["edit"] = survey["edit"] + fresh["translate"] if edit_calls else 0
+                fresh["review"] = survey["review"] + fresh["edit"] if review_calls else 0
+                parts = ", ".join(f"{STAGE_NAMES[stage]}: {amount}" for stage, amount in fresh.items() if amount)
+                report("new_requests", f"Новых запросов понадобится примерно {sum(fresh.values())} ({parts}). Остальное есть "
+                       "в кеше.", requests=sum(fresh.values()), stages=fresh)
         if request_budget is not None:
             attempts, ceiling = request_budget
             report("request_budget", f"Всего учтённых запросов: {attempts}. Общий лимит: "
@@ -598,7 +619,8 @@ def _run(args: argparse.Namespace) -> None:
                                 or args.tighten_total_calls is not None):
         raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix'} берёт готовый перевод из "
                          "кеша: уберите --proofreading, --save-glossary и общий лимит запросов.")
-    default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number)
+    default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
+                             bilingual=getattr(args, "bilingual", False))
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
         # A folder is not a file name, so the format check below would only confuse.
         if given is not None and given.is_dir():
@@ -765,6 +787,10 @@ def _run(args: argparse.Namespace) -> None:
                attempts=initial_attempts, ceiling=requests.total_limit, changed=update_limit, phase="start")
         try:
             glossary, sample, fixes = process_book(requests, progress, proofreading=proofreading)
+        except BaseException:
+            if args.command == "translate":
+                args.finished = requests.finished
+            raise
         finally:
             try:
                 db.commit()
@@ -794,6 +820,11 @@ def _run(args: argparse.Namespace) -> None:
         if fixes.applied:
             report("fixes", f"Абзацев, исправленных по вашей просьбе: {len(fixes.applied)}.", error_stream=True,
                    paragraphs=len(fixes.applied))
+            if lacking := fixes.without_terms(expand_glossary(glossary)):
+                shown = ", ".join(f"«{text}»" for text in lacking[:SITE_LINES_SHOWN])
+                report("fixes_outdated", f"Исправленных абзацев без обязательных форм из глоссария: {len(lacking)}. {shown}. "
+                       "Если термин изменился после исправления, исправьте их ещё раз или верните прежний перевод "
+                       "параметром --unfix.", error_stream=True, paragraphs=len(lacking))
         if requests.left:
             shown = ", ".join(f"«{excerpt}»" for excerpt in requests.left[:LEFT_SHOWN])
             more = f" и ещё {len(requests.left) - LEFT_SHOWN}" if len(requests.left) > LEFT_SHOWN else ""
@@ -1000,6 +1031,11 @@ def main(argv: list[str] | None = None) -> int:
         _Parser.json_events = False
 
     def failure(event: str, message: str, **fields) -> None:
+        finished = getattr(args, "finished", 0)
+        if finished:
+            fields["finished"] = finished
+            if not args.json_events:
+                message += f"\nГотовых пакетов: {finished}. Готовую часть книги сохранит та же команда с --partial."
         try:
             with _OUTPUT_LOCK:
                 if args.json_events:

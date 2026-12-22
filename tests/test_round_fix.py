@@ -4,6 +4,7 @@ import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
 import json
 import sqlite3
+import unicodedata
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -128,6 +129,30 @@ class FixTests(TestCase):
         self.assertEqual(self.run_cli("--fix", "и не обернулся", "--fix-text", " ", "--force")[0], 1)
         self.assertEqual(self.run_cli("--fix", "x", "--fix-text", "y", "--remark", "z")[0], 2)
         self.assertEqual(self.translated()[4], "Он ушёл и не обернулся.")
+
+    def test_decomposed_letters_are_joined(self):
+        self.run_cli()
+        apart = unicodedata.normalize("NFD", "Он ушёл, мой герой.")
+        self.assertEqual(self.run_cli("--fix", "не оглянувшись", "--fix-text", apart, "--force")[0], 0)
+        self.assertEqual(self.translated()[4], "Он ушёл, мой герой.")
+        remark = unicodedata.normalize("NFD", "Чужой")
+        self.assertEqual(self.run_cli("--fix", unicodedata.normalize("NFD", "мой герой"), "--remark", remark, "--force")[0], 0)
+        self.assertEqual(self.backend.fixes[-1]["remark"], "Чужой")
+
+    def test_a_fix_without_a_required_form_is_named(self):
+        SOURCES = {"李雪走了，头也不回。": "Ли Сюэ ушла, не оглянувшись."}
+        with patch.dict(TEXTS, SOURCES):
+            self.book.write_text("李雪走了，头也不回。\n", encoding="utf-8")
+            terms = self.folder / "terms.json"
+            terms.write_text(json.dumps({"李雪": {"ru": "Ли Сюэ", "forms": []}}, ensure_ascii=False), encoding="utf-8")
+            self.run_cli("--glossary", str(terms))
+            self.assertEqual(self.run_cli("--glossary", str(terms), "--fix", "Ли Сюэ", "--fix-text", "Ли Сюэ исчезла.", "--force")[0], 0)
+            self.assertNotIn("обязательных форм", self.run_cli("--glossary", str(terms), "--force")[1])
+            terms.write_text(json.dumps({"李雪": {"ru": "Ли Снежка", "forms": []}}, ensure_ascii=False), encoding="utf-8")
+            TEXTS["李雪走了，头也不回。"] = "Ли Снежка ушла, не оглянувшись."
+            code, output = self.run_cli("--glossary", str(terms), "--force")
+        self.assertEqual(code, 0, output)
+        self.assertIn("без обязательных форм из глоссария: 1. «Ли Сюэ исчезла.».", output)
 
     def test_a_list_of_paragraphs(self):
         self.run_cli()

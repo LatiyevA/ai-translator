@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from ai_translator.cli import _parser
-from ai_translator.mcp_server import ACTIONS, Translator
+from ai_translator.mcp_server import ACTIONS, ServerError, Translator
 
 REQUEST_OPTIONS = {"leave_failed": True, "character_notes": True, "fresh_context": True, "skip_site_lines": True}
 
@@ -48,9 +48,14 @@ class McpOptionTests(TestCase):
             return 0, [{"event": "partial", "finished": 1, "batches": 2}, {"event": "output", "path": "x"}], ""
 
         with patch.object(Translator, "_quick", quick):
-            self.translator.save_partial(str(self.book), "codex", **REQUEST_OPTIONS)
+            self.translator.save_partial(str(self.book), "codex", bilingual=True, **REQUEST_OPTIONS)
         parsed = _parser().parse_args(seen)
         self.assertTrue(parsed.partial and parsed.leave_failed and parsed.fresh_context and parsed.character_notes)
+        self.assertTrue(parsed.bilingual)
+        with patch.object(Translator, "_launch", lambda self, action, source, provider, arguments: arguments):
+            self.assertIn("--bilingual", self.translator.start_job("translate", str(self.book), "codex", bilingual=True))
+            with self.assertRaises(ServerError):
+                self.translator.start_job("sample", str(self.book), "codex", bilingual=True)
 
 
 if __name__ == "__main__":

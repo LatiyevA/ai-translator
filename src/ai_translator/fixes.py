@@ -3,6 +3,7 @@
 import hashlib
 import re
 import sqlite3
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -11,7 +12,7 @@ from typing import Any
 
 from .formats import ANCHOR, HAN, Book, Unit, _mirror_key, _mirrored
 from .pipeline import (
-    INVALID_TEXT, TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _blocks, _context_text, _normalize_form, _relevant, _tidy,
+    INVALID_TEXT, TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _RequiredTerms, _blocks, _context_text, _normalize_form, _relevant, _tidy,
     _translations, changed_by_tidying,
 )
 from .seal import seal, sealed
@@ -100,6 +101,18 @@ class Fixes:
             self.paragraphs[id(unit)] = _Paragraph(unit, text, text if fixed is None else fixed)
         return text if fixed is None else fixed
 
+    def without_terms(self, glossary: Glossary) -> list[str]:
+        """The fixed paragraphs that lack a required form, for example of a name changed in the glossary since then."""
+        required = _RequiredTerms({term: entry for term, entry in glossary.items() if isinstance(entry, dict)},
+                                  whole_words=True)
+        lacking = []
+        for section in self.book.sections:
+            for unit in section:
+                fixed = self.stored.get(self._keys.get(id(unit), ""))
+                if fixed is not None and required.missing(unit.visible_text(unit.source), unit.visible_text(fixed)) is not None:
+                    lacking.append(_excerpt(unit.visible_text(fixed)))
+        return lacking
+
     def find(self, phrase: str) -> tuple[Unit, bool]:
         """The only paragraph with the phrase, and whether the phrase is only in what a fix has replaced already.
 
@@ -155,7 +168,7 @@ class Fixes:
             "glossary": {term: entry["ru"] if isinstance(entry, dict) else entry for term, entry in relevant.items()},
             "before": self._around(units[:place][::-1], settings.preceding_chars, _title(unit), last=True),
             "after": self._around(units[place + 1:], settings.following_chars, _title(unit), last=False),
-            "draft": self.paragraphs[id(unit)].text, "remark": " ".join(remark.split()),
+            "draft": self.paragraphs[id(unit)].text, "remark": _typed(remark),
         }
         instructions = FIX_PROMPT
         if explained := {term: notes[term] for term in relevant if term in notes}:
@@ -170,7 +183,7 @@ class Fixes:
 
     def written(self, unit: Unit, text: str) -> str:
         """The reader's own text of the paragraph with the markup of the book put back into it."""
-        text = " ".join(text.split())
+        text = _typed(text)
         if not text or INVALID_TEXT.search(text) or ANCHOR.search(text):
             raise ValueError("Свой текст абзаца пуст или содержит недопустимые символы.")
         marked = _with_markers(self.paragraphs[id(unit)].text, text)
@@ -259,6 +272,11 @@ def _title(unit: Unit) -> str | None:
     """The original of a title, by which its copies are found; None for a paragraph of the text."""
     source = _mirror_key(unit)
     return None if source is None or len(source) > 60 or source.endswith(_SENTENCE_END) else source
+
+
+def _typed(text: str) -> str:
+    """One line of what the reader typed. On macOS the window passes «й» as two characters, и and a breve."""
+    return " ".join(unicodedata.normalize("NFC", text).split())
 
 
 def _searched(text: str) -> str:
