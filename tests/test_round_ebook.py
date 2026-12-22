@@ -93,6 +93,8 @@ class EbookTests(TestCase):
         tops = nav.findall(f".//{XHTML}nav/{XHTML}ol/{XHTML}li")
         self.assertEqual([len(top.findall(f"{XHTML}ol/{XHTML}li")) for top in tops], [2, 1])
         self.assertIn("Она &lt;улыбнулась&gt;.", text)
+        # The title page has the title and the author, so they are not repeated before the first volume.
+        self.assertNotIn("Линь Моу", text)
         self.assertIn('<p class="break">***</p>', text)
         book = read_book(target, with_chapters=True)
         self.assertEqual(sum(map(len, book.sections)), 0)
@@ -174,7 +176,7 @@ class EbookTests(TestCase):
             ([("《雪夜》（校对版全本）", "«Снежная ночь» (выверенная полная версия)")], ("Снежная ночь", "")),
         ):
             with self.subTest(lines=lines):
-                self.assertEqual(_credits(lines), expected)
+                self.assertEqual(_credits(lines)[:2], expected)
 
     def test_the_same_translation_gives_the_same_file(self):
         first, second = self.folder / "1.epub", self.folder / "2.epub"

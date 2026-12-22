@@ -74,11 +74,15 @@ def _shortened(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
 
 
-def _credits(lines: Iterable[Line]) -> tuple[str, str]:
-    """The Russian title and author from the lines before the first chapter: 《雪夜》 and 作者：林某."""
+def _credits(lines: Iterable[Line]) -> tuple[str, str, set[int]]:
+    """The Russian title and author from the lines before the first chapter, 《雪夜》 and 作者：林某, and the lines used.
+
+    The title page shows both, so the lines themselves would only repeat it.
+    """
     title = author = ""
-    earlier: tuple[str, str] | None = None
-    for line in lines:
+    used: set[int] = set()
+    earlier: tuple[str, str, int] | None = None
+    for index, line in enumerate(lines):
         if line is None:
             continue
         source, text = line[0].strip(), _clean(line[1])
@@ -88,19 +92,23 @@ def _credits(lines: Iterable[Line]) -> tuple[str, str]:
         credit = _AUTHOR_NAME.match(text) if _AUTHOR.fullmatch(source) else None
         if credit is not None and not author:
             author = credit[1].strip(" .»")
+            used.add(index)
         if title:
             pass
         elif named is not None and (credit is not None or named.end() == len(source)):
             head = text[:credit.start(1)] if credit is not None else text
             if quoted := _QUOTED.search(head):
                 title = next(filter(None, quoted.groups())).strip()
+                used.add(index)
         elif _LABELLED.fullmatch(source) and (value := _VALUE.fullmatch(text)):
             title = value[1].strip(" «»“”\"")
+            used.add(index)
         elif credit is not None and earlier is not None and len(earlier[0]) <= _TITLE_LINE and not _SENTENCE.search(earlier[0]):
             # The usual head of a web novel: its title alone on a line, then the author.
             title = earlier[1].strip(" «»“”\"")
-        earlier = source, text
-    return title, author
+            used.add(earlier[2])
+        earlier = source, text, index
+    return title, author, used
 
 
 def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, moment: datetime) -> Novel:
@@ -135,24 +143,26 @@ def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, mo
             run = []
     # In a file that separates all paragraphs by an empty line such a line says nothing about the scenes.
     scenes = len(apart) * 3 < len(filled)
+    first = min(headings, default=len(lines))
+    title, author, credits = _credits(lines[:min(first, 40)])
     sections = [Section()]
     previous: int | None = None
     for index in filled:
         source, text = lines[index]  # type: ignore[misc]
         text = _clean(text)
-        if not text:
+        if not text or index in credits:
             continue
         if index in headings:
-            level, title = headings[index]
+            level, given = headings[index]
             repeated = previous is not None and previous in headings and lines[previous][0].strip() == source.strip()  # type: ignore[index]
             if repeated:
                 previous = index
                 continue
-            if not title and len(text) > LONGEST_HEADING:
+            if not given and len(text) > LONGEST_HEADING:
                 # A border of the user's own at an ordinary paragraph.
-                title = _shortened(text, LONGEST_HEADING)
-            sections.append(Section(title or text, level))
-            if title and title != text:
+                given = _shortened(text, LONGEST_HEADING)
+            sections.append(Section(given or text, level))
+            if given and given != text:
                 sections[-1].paragraphs.append(text)
         else:
             paragraphs = sections[-1].paragraphs
@@ -160,8 +170,6 @@ def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, mo
                 paragraphs.append("")
             paragraphs.append(text)
         previous = index
-    first = min(headings, default=len(lines))
-    title, author = _credits(lines[:min(first, 40)])
     sections = [section for section in sections if section.title or section.paragraphs]
     return Novel(title or _clean(name) or "Книга", author, sections, moment)
 
