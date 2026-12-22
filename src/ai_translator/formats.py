@@ -460,10 +460,24 @@ def _serialize(tree: etree._ElementTree, *, xhtml: bool = False) -> bytes:
                 node.text = ""
     data = etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
     if xhtml:
+        # lxml writes ">" as "&gt;", which a reader that parses the page as HTML keeps literally in CSS and scripts,
+        # so "div > p" would stop matching. A bare ">" is valid XML text except after "]]".
+        data = STYLE_OR_SCRIPT.sub(_unescaped_greater, data)
         # A rewritten style sheet loses the /*<![CDATA[*/ … /*]]>*/ comments that hide the markers from HTML readers.
         # Moving the comment marks outside the section keeps the same XML text and restores them.
         data = CDATA_STYLE.sub(rb"\1\2/*<![CDATA[*/\3/*]]>*/\4\5", data)
     return data
+
+
+STYLE_OR_SCRIPT = re.compile(rb"(<(?:[\w.-]+:)?(style|script)\b[^>]*>)(.*?)(</(?:[\w.-]+:)?\2>)", re.DOTALL)
+CDATA_SECTION = re.compile(rb"(<!\[CDATA\[.*?\]\]>)", re.DOTALL)
+
+
+def _unescaped_greater(match: re.Match) -> bytes:
+    pieces = CDATA_SECTION.split(match[3])
+    body = b"".join(piece if index % 2 else re.sub(rb"(?<!\]\])&gt;", b">", piece)
+                    for index, piece in enumerate(pieces))
+    return match[1] + body + match[4]
 
 
 def _name(node: etree._Element) -> str:
@@ -501,8 +515,10 @@ CHINESE_LANGUAGES = frozenset(("zh", "cmn", "zho", "chi", "cn", "yue", "hak", "n
 
 
 def _chinese_language(value: str) -> bool:
-    # Accept the common misspellings "cn" and "zh_TW" as well as BCP 47 tags.
-    return value.strip().lower().replace("_", "-").split("-")[0] in CHINESE_LANGUAGES
+    # Accept the common misspellings "cn" and "zh_TW" as well as BCP 47 tags. Pinyin (zh-Latn-pinyin) is Chinese
+    # written in Latin letters, which stay as they are in the translation.
+    parts = value.strip().lower().replace("_", "-").split("-")
+    return parts[0] in CHINESE_LANGUAGES and "latn" not in parts[1:]
 
 
 # A whole book tagged "unknown" or "several languages" is Russian once translated.
@@ -1635,7 +1651,8 @@ def _neutral_font_family(match: re.Match) -> str:
 # In the font shorthand the family list follows the size and an optional /line-height.
 CSS_FONT_SHORTHAND = re.compile(r"(?<![\w-])(font\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
 CSS_FONT_SIZE = re.compile(
-    r"(?:^|\s)(?:[\d.]+[a-z%]*|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)"
+    # A bare number is a font weight (400, 700); a size has a unit or is zero.
+    r"(?:^|\s)(?:[\d.]+(?:[a-z]+|%)|0|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)"
     r"(?:\s*/\s*[^\s,]+)?\s+(?=\S)",
     re.IGNORECASE,
 )
@@ -1696,6 +1713,9 @@ def _horizontal_stylesheet(data: bytes) -> bytes:
     return data
 
 
+SVG_VERTICAL_MODES = frozenset(("tb-rl", "tb-lr", "tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"))
+
+
 def _horizontal_markup(root: etree._Element) -> bool:
     changed = False
     for node in root.iter():
@@ -1707,6 +1727,13 @@ def _horizontal_markup(root: etree._Element) -> bool:
             changed = True
         if _name(node) == "font" and (face := node.get("face")) and (families := _neutral_families(face)):
             node.set("face", families)
+            changed = True
+        # SVG sets the same properties as presentation attributes: <text writing-mode="tb-rl" font-family="SimSun">.
+        if (mode := node.get("writing-mode")) and mode.strip().lower() in SVG_VERTICAL_MODES:
+            node.set("writing-mode", "lr-tb")
+            changed = True
+        if (family := node.get("font-family")) and (families := _neutral_families(family)):
+            node.set("font-family", families)
             changed = True
         if _name(node) == "style" and node.text and (rewritten := _horizontal_css(node.text)) != node.text:
             # Keep a CDATA section where the source had one, so that "a > b" is not escaped.
@@ -1947,8 +1974,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if xhtml:
                 xhtml_documents.add(name)
                 _strip_ruby_annotations(tree.getroot())
-                if _horizontal_markup(tree.getroot()):
-                    rewritten.add(name)
+            if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot()):
+                rewritten.add(name)
             resources[name] = (identifier, media_type, tree)
 
         def navigation_document(identifier: str) -> bool:
