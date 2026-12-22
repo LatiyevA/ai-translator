@@ -405,6 +405,26 @@ def _xhtml_numeric_entities(data: bytes) -> bytes:
     return XHTML_NAMED_ENTITY_BYTES.sub(numeric, data)
 
 
+UNDEFINED_PREFIX = etree.ErrorTypes.NS_ERR_UNDEFINED_NAMESPACE
+UNDECLARED_ENTITY = etree.ErrorTypes.ERR_UNDECLARED_ENTITY
+KNOWN_PREFIXES = {b"epub": b"http://www.idpf.org/2007/ops", b"mbp": b"urn:x-ai-translator:mbp",
+                  b"xlink": b"http://www.w3.org/1999/xlink", b"opf": b"http://www.idpf.org/2007/opf"}
+ROOT_START_TAG = re.compile(rb"<(?![?!])[A-Za-z_][^\s/>]*")
+
+
+def _declare_prefixes(data: bytes) -> bytes:
+    """Declare the well-known prefixes a document uses without declaring them, on its root element."""
+    match = ROOT_START_TAG.search(data)
+    if match is None or data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data
+    end = data.find(b">", match.end())
+    start_tag = data[match.start():end]
+    declarations = b"".join(
+        b' xmlns:%s="%s"' % (prefix, uri) for prefix, uri in KNOWN_PREFIXES.items()
+        if re.search(rb"[<\s]" + prefix + rb":", data) and b"xmlns:" + prefix + b"=" not in start_tag)
+    return data[:match.end()] + declarations + data[match.end():] if declarations and end > 0 else data
+
+
 def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str | None = None,
          html_entities: bool = False) -> etree._ElementTree:
     data = _decode_declared(data)
@@ -419,20 +439,29 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
         return etree.parse(BytesIO(content), parser)
 
     try:
-        try:
-            tree = parse(data)
-        except etree.XMLSyntaxError as exc:
-            # <!DOCTYPE html> declares no entities, yet EPUB tools often write &nbsp; and the like,
-            # also in the NCX and the package document. FB2 converters copy them from HTML sources too.
-            if not (xhtml or name is not None or html_entities) or "not defined" not in str(exc):
-                raise
+        tree = None
+        while tree is None:
             try:
-                converted = _xhtml_numeric_entities(data)
-            except UnicodeDecodeError:
-                raise exc from None
-            if converted == data:
-                raise
-            tree = parse(converted)
+                tree = parse(data)
+            except etree.XMLSyntaxError as exc:
+                if not (xhtml or name is not None or html_entities):
+                    raise
+                kinds = {error.type for error in exc.error_log}
+                converted = data
+                if UNDEFINED_PREFIX in kinds and (xhtml or name is not None):
+                    # Kindle and Sigil books write epub:type or mbp:pagebreak without declaring the prefix, and
+                    # HTML readers open them all the same.
+                    converted = _declare_prefixes(converted)
+                if UNDECLARED_ENTITY in kinds:
+                    # <!DOCTYPE html> declares no entities, yet EPUB tools often write &nbsp; and the like,
+                    # also in the NCX and the package document. FB2 converters copy them from HTML sources too.
+                    try:
+                        converted = _xhtml_numeric_entities(converted)
+                    except UnicodeDecodeError:
+                        raise exc from None
+                if converted == data:
+                    raise
+                data = converted
     except etree.XMLSyntaxError as exc:
         if name is None:
             raise
@@ -1572,7 +1601,8 @@ def _epub_chapter_targets(links, reading: dict[str, etree._Element]):
                 if _name(root) == "body" and (html := root.getparent()) is not None:
                     if identifier := html.get("id") or html.get(XML_ID):
                         identifiers[name].setdefault(identifier, root)
-            target = identifiers[name].get(fragment)
+            # Converters often drop the id a contents entry points to; readers then open the top of the file.
+            target = identifiers[name].get(fragment, root)
         if target is not None:
             target = _epub_block_target(root, target, label, headings.setdefault(name, _HeadingIndex(root)))
             targets.setdefault(name, {}).setdefault(target, label or fragment[:180] or posixpath.basename(name))
