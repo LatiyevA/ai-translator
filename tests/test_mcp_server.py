@@ -1,0 +1,261 @@
+"""The MCP server: quick tools run the real CLI, background jobs run a stand-in command, and the MCP wiring is
+checked through an in-process client when the mcp extra is installed."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import asyncio
+import json
+import os
+import sys
+import textwrap
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipIf
+
+from ai_translator.config import DEFAULT_MODELS
+from ai_translator.mcp_server import PROVIDERS, ServerError, Translator, failure_message, parse_events
+
+try:
+    import mcp  # noqa: F401
+except ImportError:
+    # CI sets this so a missing extra fails the run instead of silently skipping the wiring tests.
+    if os.environ.get("AI_TRANSLATOR_REQUIRE_MCP") == "1":
+        raise
+    HAS_MCP = False
+else:
+    HAS_MCP = True
+
+BOOK = "第一章 雨\n窗外下着雨。\n第二章 风\n风很大。\n"
+
+# Stands in for the CLI: the book's file name picks the behaviour, so no provider is ever called.
+FAKE_CLI = textwrap.dedent('''
+    import json, sys, time
+    args = sys.argv[1:]
+    book = args[-1]
+    def emit(event, message, **fields):
+        print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
+    try:
+        if book.endswith("fail.txt"):
+            emit("authentication", "Войдите в провайдера.")
+            sys.exit(4)
+        if book.endswith("slow.txt"):
+            emit("progress", "перевод 1/9", stage="перевод", current=1, total=9)
+            time.sleep(60)
+        for index in range(3):
+            emit("progress", f"перевод {index + 1}/3", stage="перевод", current=index + 1, total=3)
+        if "--sample-pairs" in args:
+            emit("sample_pair", "", original="雨", translation="Дождь")
+        if "-o" in args:
+            target = args[args.index("-o") + 1]
+            with open(target, "w", encoding="utf-8") as stream:
+                stream.write("Дождь за окном.\\n")
+            emit("output", target, path=target, role="book")
+        emit("usage", "Токены", input_tokens=10, output_tokens=5, cached_input_tokens=0)
+    except KeyboardInterrupt:
+        emit("cancelled", "Прервано. Полученные ответы сохранены в кеше.")
+        sys.exit(130)
+''')
+
+
+def wait(translator: Translator, job_id: str, timeout: float = 30) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status = translator.job_status(job_id)
+        if status["state"] != "running":
+            return status
+        time.sleep(0.05)
+    raise AssertionError(f"Задание {job_id} не завершилось: {translator.job_status(job_id)}")
+
+
+class QuickTools(TestCase):
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.book = Path(self.folder.name, "rain.txt")
+        self.book.write_text(BOOK, encoding="utf-8")
+        self.translator = Translator()
+
+    def test_list_chapters_runs_the_cli(self):
+        result = self.translator.list_chapters(str(self.book))
+        self.assertEqual(result["count"], 2)
+        self.assertEqual([chapter["title"] for chapter in result["chapters"]], ["第一章 雨", "第二章 风"])
+        self.assertRegex(result["revision"], r"^[0-9a-f]{64}$")
+
+    def test_estimate_returns_the_plan_without_a_provider_call(self):
+        result = self.translator.estimate(str(self.book), provider="anthropic-api", edit=True)
+        self.assertEqual(result["plan"]["translate"], 1)
+        self.assertEqual(result["plan"]["edit"], 1)
+        self.assertEqual(result["cache"]["cached_answers"], 0)
+        self.assertEqual(result["settings"]["provider"], "anthropic-api")
+        # inspect leaves no cache file next to the book.
+        self.assertEqual(sorted(path.name for path in Path(self.folder.name).iterdir()), ["rain.txt"])
+
+    def test_cli_errors_reach_the_client(self):
+        broken = Path(self.folder.name, "broken.epub")
+        broken.write_bytes(b"not a zip")
+        with self.assertRaises(ServerError) as caught:
+            self.translator.list_chapters(str(broken))
+        self.assertTrue(str(caught.exception))
+
+    def test_paths_must_be_absolute_and_exist(self):
+        with self.assertRaisesRegex(ServerError, "абсолютный"):
+            self.translator.list_chapters("rain.txt")
+        with self.assertRaisesRegex(ServerError, "не найден"):
+            self.translator.list_chapters(str(Path(self.folder.name, "missing.txt")))
+
+    def test_review_needs_edit(self):
+        with self.assertRaisesRegex(ServerError, "edit"):
+            self.translator.estimate(str(self.book), review="changes")
+
+    def test_paid_provider_needs_a_request_limit(self):
+        for provider in ("anthropic-api", "openai-api"):
+            with self.assertRaisesRegex(ServerError, "max_calls"):
+                self.translator.start_job("translate", str(self.book), provider)
+            with self.assertRaisesRegex(ServerError, "max_calls"):
+                self.translator.translate_text("雨", provider)
+        with self.assertRaisesRegex(ServerError, "max_calls"):
+            self.translator.start_job("translate", str(self.book), "codex", max_calls=0)
+        self.assertEqual(self.translator.jobs, {})
+
+    def test_chapters_only_for_a_sample(self):
+        with self.assertRaisesRegex(ServerError, "sample"):
+            self.translator.start_job("translate", str(self.book), "codex", chapters=["1"])
+
+    def test_failure_message_prefers_the_cli_event(self):
+        events = parse_events('noise\n{"event": "progress", "message": "1/2"}\n{"event": "budget", "message": "Лимит."}\n')
+        self.assertEqual([event["event"] for event in events], ["progress", "budget"])
+        self.assertEqual(failure_message(3, events, "traceback"), "Лимит.")
+        self.assertEqual(failure_message(1, [], "first\nlast line\n"), "last line")
+        self.assertIn("кодом 9", failure_message(9, [], ""))
+
+
+class GlossaryFiles(TestCase):
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.path = Path(self.folder.name, "canon.json")
+
+    def test_update_creates_merges_and_removes(self):
+        result = Translator.update_glossary(str(self.path), {"哈利": "Гарри", "赫敏": {"ru": "Гермиона", "forms": ["Гермионы"]}})
+        self.assertEqual(result["count"], 2)
+        Translator.update_glossary(str(self.path), {"罗恩": "Рон"}, ["哈利"])
+        read = Translator.read_glossary(str(self.path))
+        self.assertEqual(read["entries"], {"赫敏": {"ru": "Гермиона", "forms": ["Гермионы"]}, "罗恩": "Рон"})
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), read["entries"])
+
+    def test_invalid_entry_leaves_the_file_unchanged(self):
+        Translator.update_glossary(str(self.path), {"哈利": "Гарри"})
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ServerError, "не сохранён"):
+            Translator.update_glossary(str(self.path), {"赫敏": {"ru": "Гермиона", "colour": "red"}})
+        with self.assertRaisesRegex(ServerError, "нет терминов"):
+            Translator.update_glossary(str(self.path), remove=["罗恩"])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(sorted(path.name for path in Path(self.folder.name).iterdir()), ["canon.json"])
+
+
+class BackgroundJobs(TestCase):
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        fake = Path(self.folder.name, "fake_cli.py")
+        fake.write_text(FAKE_CLI, encoding="utf-8")
+        self.translator = Translator(command=lambda arguments: [sys.executable, "-I", str(fake), *arguments])
+        self.addCleanup(self.translator.shutdown, 5)
+
+    def book(self, name: str) -> str:
+        path = Path(self.folder.name, name)
+        path.write_text(BOOK, encoding="utf-8")
+        return str(path)
+
+    def test_finished_job_reports_progress_outputs_and_usage(self):
+        output = str(Path(self.folder.name, "rain.ru.txt"))
+        started = self.translator.start_job("translate", self.book("rain.txt"), "codex", output=output, edit=True)
+        self.assertIn(started["state"], ("running", "done"))
+        status = wait(self.translator, started["job_id"])
+        self.assertEqual(status["state"], "done")
+        self.assertEqual(status["progress"], {"stage": "перевод", "current": 3, "total": 3})
+        self.assertEqual(status["outputs"], [{"path": output, "role": "book"}])
+        self.assertEqual(status["usage"]["output_tokens"], 5)
+        self.assertEqual(Path(output).read_text(encoding="utf-8"), "Дождь за окном.\n")
+        later = self.translator.job_status(started["job_id"], since=status["next_since"] - 1)
+        self.assertEqual(len(later["messages"]), 1)
+        self.assertEqual(self.translator.list_jobs()["jobs"][0]["job_id"], started["job_id"])
+
+    def test_sample_job_returns_pairs(self):
+        started = self.translator.start_job("sample", self.book("rain.txt"), "claude-code", chapters=["2"])
+        status = wait(self.translator, started["job_id"])
+        self.assertEqual(status["sample_pairs"], [{"original": "雨", "translation": "Дождь"}])
+
+    def test_failed_job_keeps_the_cli_message(self):
+        status = wait(self.translator, self.translator.start_job("translate", self.book("fail.txt"), "codex")["job_id"])
+        self.assertEqual(status["state"], "failed")
+        self.assertEqual(status["exit_code"], 4)
+        self.assertEqual(status["error"], "Войдите в провайдера.")
+
+    def test_cancel_stops_the_job_and_a_second_job_on_the_book_waits(self):
+        book = self.book("slow.txt")
+        started = self.translator.start_job("translate", book, "codex")
+        deadline = time.monotonic() + 30
+        while "progress" not in self.translator.job_status(started["job_id"]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with self.assertRaisesRegex(ServerError, "уже идёт"):
+            self.translator.start_job("translate", book, "codex")
+        self.translator.cancel_job(started["job_id"])
+        status = wait(self.translator, started["job_id"])
+        self.assertEqual(status["state"], "cancelled")
+        self.assertTrue(status["cancel_requested"])
+        self.assertTrue(status["error"])
+
+    def test_text_job_returns_the_translation_and_removes_its_folder(self):
+        started = self.translator.translate_text("窗外下着雨。", "antigravity")
+        status = wait(self.translator, started["job_id"])
+        self.assertEqual(status["state"], "done")
+        self.assertEqual(status["text"], "Дождь за окном.\n")
+        self.assertNotIn("book", status)
+        folder = self.translator.jobs[started["job_id"]].temp_dir
+        self.assertFalse(folder.exists())
+
+    def test_shutdown_stops_running_jobs(self):
+        started = self.translator.start_job("translate", self.book("slow.txt"), "codex")
+        self.translator.shutdown(10)
+        self.assertEqual(wait(self.translator, started["job_id"], 15)["state"], "cancelled")
+
+    def test_unknown_job(self):
+        with self.assertRaisesRegex(ServerError, "не найдено"):
+            self.translator.job_status("nope")
+
+
+@skipIf(not HAS_MCP, "нет дополнения mcp")
+class Wiring(TestCase):
+    def test_tools_are_listed_and_errors_keep_their_text(self):
+        from mcp import Client
+
+        from ai_translator.mcp_server import build_server
+
+        async def scenario():
+            with TemporaryDirectory() as folder:
+                book = Path(folder, "rain.txt")
+                book.write_text(BOOK, encoding="utf-8")
+                async with Client(build_server()) as client:
+                    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                    chapters = await client.call_tool("list_chapters", {"book": str(book)})
+                    relative = await client.call_tool("list_chapters", {"book": "rain.txt"})
+                    paid = await client.call_tool("start_job", {"action": "translate", "book": str(book),
+                                                                "provider": "anthropic-api"})
+                    return tools, chapters, relative, paid
+
+        tools, chapters, relative, paid = asyncio.run(scenario())
+        self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "start_job", "translate_text",
+                                      "job_status", "list_jobs", "cancel_job", "read_glossary", "update_glossary"})
+        self.assertEqual(tools["start_job"].input_schema["properties"]["provider"]["enum"], list(PROVIDERS))
+        self.assertTrue(tools["estimate"].annotations.read_only_hint)
+        self.assertFalse(chapters.is_error)
+        self.assertEqual(json.loads(chapters.content[0].text)["count"], 2)
+        self.assertTrue(relative.is_error)
+        self.assertIn("абсолютный", relative.content[0].text)
+        self.assertTrue(paid.is_error)
+        self.assertIn("max_calls", paid.content[0].text)
+
+    def test_provider_list_matches_the_config(self):
+        self.assertEqual(PROVIDERS, tuple(DEFAULT_MODELS))

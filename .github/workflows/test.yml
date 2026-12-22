@@ -23,6 +23,7 @@ jobs:
       PYTHONUTF8: '1'
       AI_TRANSLATOR_REQUIRE_QT: '1'
       AI_TRANSLATOR_REQUIRE_ANTHROPIC: '1'
+      AI_TRANSLATOR_REQUIRE_MCP: '1'
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -46,7 +47,7 @@ jobs:
       - name: Lint
         run: uv tool run ruff@0.11.13 check src tests scripts
       - run: uv build --wheel --out-dir dist
-      - run: uv sync --locked --extra desktop --extra anthropic --no-install-project --python ${{ matrix.python }}
+      - run: uv sync --locked --extra desktop --extra anthropic --extra mcp --no-install-project --python ${{ matrix.python }}
       - name: Type check
         if: runner.os == 'Linux' && matrix.python == '3.12'
         run: uv tool run --from mypy==1.15.0 --with lxml-stubs==0.5.1 mypy --python-executable .venv/bin/python
@@ -60,6 +61,7 @@ jobs:
           uv pip install --no-deps --no-index --find-links dist ai-translator
           uv run --no-sync ai-translator --help
           uv run --no-sync ai-translator-desktop --help
+          uv run --no-sync ai-translator-mcp --help
       - name: Run the CLI with the Windows code page
         if: runner.os == 'Windows' && matrix.python == '3.12'
         shell: bash
