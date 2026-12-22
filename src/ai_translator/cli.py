@@ -619,7 +619,11 @@ def _run(args: argparse.Namespace) -> None:
             glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},
                                        ensure_ascii=False, indent=2) + "\n"
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
-        write_outputs(writers, overwrite)
+        try:
+            write_outputs(writers, overwrite)
+        except OSError as exc:
+            raise ValueError(f"Не удалось записать результат: {os_error(exc)}. Ответы модели сохранены в кеше: устраните "
+                             "причину и запустите снова, новых запросов не будет.") from exc
         printing["saved"] = True
         if sample_pairs:
             if glossary:

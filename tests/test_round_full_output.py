@@ -73,6 +73,30 @@ class SavedBookTests(TestCase):
             self.assertTrue(output.exists())
 
 
+class FullDiskOutputTests(TestCase):
+    def run_translation(self, directory, *arguments):
+        from ai_translator import publication
+
+        source = Path(directory) / "book.txt"
+        source.write_text("他走了。\n", encoding="utf-8")
+        stderr = io.StringIO()
+        with patch.object(publication, "_sync_prepared_file", side_effect=OSError(28, "No space left on device")), \
+                patch.object(pipeline, "provider_backend", lambda name, timeout: Backend(timeout)), \
+                patch.object(sys, "stderr", stderr):
+            code = cli.main(["translate", str(source), "--no-auto-glossary", *arguments])
+        return code, stderr.getvalue()
+
+    def test_the_book_that_could_not_be_written_is_named_with_what_to_do(self):
+        with TemporaryDirectory() as directory:
+            glossary = Path(directory) / "terms.json"
+            for arguments in ((), ("--save-glossary", str(glossary))):
+                with self.subTest(arguments):
+                    code, text = self.run_translation(directory, *arguments)
+                    self.assertEqual(code, 1)
+                    self.assertRegex(text, r"на диске закончилось место: \S*book\.ru\.txt\. Ответы модели сохранены")
+            self.assertEqual([path.name for path in Path(directory).iterdir() if "sqlite" not in path.name], ["book.txt"])
+
+
 class CacheErrorTests(TestCase):
     def test_every_cache_error_names_the_cache_file(self):
         import sqlite3
