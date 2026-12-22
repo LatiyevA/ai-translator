@@ -1105,9 +1105,13 @@ class _RequiredTerms:
     def present(self, term: str, translation: str) -> bool:
         if (pattern := self.forms.get(term)) is None:
             entry = self.strict[term]
-            alternatives = "|".join(re.escape(_normalize_form(form)) for form in (entry["ru"], *entry["forms"]))
-            pattern = self.forms[term] = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)")
-        return bool(pattern.search(_normalize_form(translation)))
+            forms = [_cased_form(form) for form in (entry["ru"], *entry["forms"]) if form.strip()]
+            # A short capitalised name such as Ли or Луну is told from the words ли and луну by its capital.
+            short = [form for form in forms if _short_name(form)]
+            pieces = [re.escape(form[0]) + "(?i:" + re.escape(form[1:]) + ")" for form in short]
+            pieces += ["(?i:" + re.escape(form) + ")" for form in forms if form not in short]
+            pattern = self.forms[term] = re.compile(rf"(?<!\w)(?:{'|'.join(pieces) or '(?!)'})(?!\w)")
+        return bool(pattern.search(_cased_form(translation)))
 
     def missing(self, source: str, translation: str, *, words: dict[str, str] | None = None) -> str | None:
         found = self.occurrences(source, words=words, translation=translation)
@@ -1206,6 +1210,16 @@ def _missing_required_term(source: str, translation: str, strict: dict[str, Glos
 # Typography that a model may use for the same name: О’Нил for О'Нил, Жан‑Поль with a non-breaking hyphen.
 _FORM_SPELLINGS = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "`": "'", "´": "'",
                                  "\u2010": "-", "\u2011": "-", "\u00ad": None})
+
+
+def _cased_form(text: str) -> str:
+    """A spelling as compared, keeping capitals: _normalize_form without the case folding."""
+    return " ".join(unicodedata.normalize("NFC", text).translate(_FORM_SPELLINGS)
+                    .replace("ё", "е").replace("Ё", "Е").split())
+
+
+def _short_name(form: str) -> bool:
+    return " " not in form and len(form) <= 4 and form[0].isupper() and not form.isupper()
 
 
 def _normalize_form(text: str) -> str:

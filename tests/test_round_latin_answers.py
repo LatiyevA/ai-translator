@@ -106,3 +106,17 @@ class ShortLineTests(TestCase):
                 _translations(answer(text), [piece(source)])
         with self.assertRaises(InvalidAnswer):
             _translations(answer("«I do not know»"), [piece("他说：“我不知道。”")])
+
+
+class ShortNameTests(TestCase):
+    def test_a_short_name_is_not_found_in_a_common_word(self):
+        strict = {"李": {"ru": "Ли", "forms": []}}
+        group = [piece("李和王是朋友。"), piece("李走了。")]
+        with self.assertRaisesRegex(InvalidAnswer, "пропущена форма"):
+            _translations(answer("Он и Ван дружат.", "Неизвестно, ушёл ли он."), group, strict=strict)
+        texts = ["Ли и Ван дружат.", "ЛИ УШЁЛ."]
+        self.assertEqual(_translations(answer(*texts), group, strict=strict), texts)
+        moon = {"龙儿": {"ru": "Лун", "forms": ["Луну", "Луна"]}}
+        with self.assertRaisesRegex(InvalidAnswer, "пропущена форма"):
+            _translations(answer("Она подняла голову и посмотрела на луну."), [piece("龙儿抬头看着月亮。")],
+                          strict=moon)
