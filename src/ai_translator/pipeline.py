@@ -1019,6 +1019,11 @@ def _relevant(glossary: Glossary, source: list[str]) -> Glossary:
     return {key: value for key, value in glossary.items() if key in joined}
 
 
+def _hidden_characters(text: str) -> bool:
+    return bool(INVALID_TEXT.search(text)) or any(
+        unicodedata.category(char) in ("Cc", "Cf") or char in "\u2028\u2029" for char in text)
+
+
 def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, str]:
     if not isinstance(response, dict) or not isinstance(response.get("entries"), list):
         raise InvalidAnswer("В ответе отсутствует список entries.")
@@ -1028,13 +1033,17 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
         if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("zh", "ru")):
             raise InvalidAnswer("Все записи глоссария должны содержать строки zh и ru.")
         zh, ru = entry["zh"].strip(), entry["ru"].strip()
+        if _hidden_characters(zh):
+            # A form feed or a zero-width space copied from a TXT line would be sent with every later request.
+            continue
         if zh in known or not (zh and ru and HAN.search(zh) and not INVALID_TEXT.search(ru)
                 and any(zh in text for text in source)):
             continue
         if not any(char.isalpha() for char in ru):
             # "—" or "..." is no translation, and as an approved rendering it would let the term through untranslated.
             continue
-        if required.missing(zh, ru) is not None:
+        # 王子 «принц» holds the one-character name 王 but is a word of its own, so it does not ask for «Ван».
+        if required.missing(zh, ru, words={zh: ru}) is not None:
             continue
         letters = [char for char in ru if char.isalpha()]
         if letters and all(HAN.fullmatch(char) for char in letters):
@@ -1100,8 +1109,9 @@ class _RequiredTerms:
             pattern = self.forms[term] = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)")
         return bool(pattern.search(_normalize_form(translation)))
 
-    def missing(self, source: str, translation: str) -> str | None:
-        return next((term for term in self.occurrences(source) if not self.present(term, translation)), None)
+    def missing(self, source: str, translation: str, *, words: dict[str, str] | None = None) -> str | None:
+        found = self.occurrences(source, words=words, translation=translation)
+        return next((term for term in found if not self.present(term, translation)), None)
 
 
 # Particles that shade a sentence without changing what it says: 轻轻地点头 and 轻轻点头 both read "тихо кивнул".

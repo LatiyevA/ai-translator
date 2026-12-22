@@ -67,3 +67,22 @@ class QuotedAndDeclinedTests(TestCase):
                              ("他读了道德经。", "Он прочёл «Дао дэ цзин 道德经».")):
             with self.subTest(text=text):
                 self.assertEqual(_translations(answer(text), [piece(source)]), [text])
+
+
+class GlossaryWordTests(TestCase):
+    def test_a_word_holding_a_one_character_name_keeps_its_own_rendering(self):
+        from ai_translator.pipeline import _entries
+
+        known = {"王": {"ru": "Ван", "forms": []}, "哈利": {"ru": "Гарри", "forms": []}}
+        response = {"entries": [{"zh": "王子", "ru": "принц"}, {"zh": "哈利的魔杖", "ru": "палочка"},
+                                {"zh": "哈利的猫头鹰", "ru": "сова Гарри"}]}
+        self.assertEqual(_entries(response, ["王子拿起哈利的魔杖，看着哈利的猫头鹰。"], known),
+                         {"王子": "принц", "哈利的猫头鹰": "сова Гарри"})
+
+    def test_a_term_with_hidden_characters_is_left_out(self):
+        from ai_translator.pipeline import _entries
+
+        source = ["师\u200b父来了。", "长\x0c老来了。", "师父来了。"]
+        response = {"entries": [{"zh": "师\u200b父", "ru": "учитель"}, {"zh": "长\x0c老", "ru": "старейшина"},
+                                {"zh": "师父", "ru": "учитель"}]}
+        self.assertEqual(_entries(response, source, {}), {"师父": "учитель"})
