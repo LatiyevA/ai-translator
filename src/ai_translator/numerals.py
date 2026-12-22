@@ -39,6 +39,9 @@ NUMERIC_HAN = set(DIGITS) | set(UNITS) | set(TENS) | set("年月日号点时分�
 
 def _integer(text: str, *, shorthand: bool = False) -> int:
     text = "".join(TENS.get(character, character) for character in text)
+    if len(text) > 1 and text[-1] == "两" and text[-2] in UNITS:
+        # After a unit, 两 is the tael, not a digit: 五百两 is «500 лянов» and 十两 «10 лянов».
+        text = text[:-1]
     if not any(character in UNITS for character in text):
         return int("".join(DIGITS.get(character, character) for character in text))
     result = group = 0
