@@ -427,7 +427,7 @@ def open_state_readonly(path: Path, *, timeout: float = 5):
 _CACHE_COLUMNS = {
     "responses": ("key", "body"), "corrections": ("key", "message"), "response_rejections": ("key", "reason"),
     "response_seals": ("key", "mac"), "correction_seals": ("key", "mac"), "kept_drafts": ("key", "reason", "mac"),
-    "request_budget": ("id", "attempts", "ceiling"),
+    "request_budget": ("id", "attempts", "ceiling"), "response_contexts": ("key", "answer"),
 }
 
 
@@ -470,7 +470,7 @@ class Requests:
         report_rejections: bool = False, retry_kept_drafts: bool = False,
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
         retry_delays: tuple[float, ...] = RETRY_DELAYS, sleep: Callable[[float], None] | None = None,
-        on_limit: Callable[[str, float, ProviderError], None] | None = None,
+        on_limit: Callable[[str, float, ProviderError], None] | None = None, fresh_context: bool = False,
     ):
         self.db = connection
         self.on_retry = on_retry
@@ -493,6 +493,8 @@ class Requests:
         self.report_rejections = report_rejections
         # A stored decision to keep a draft is reused unless the user asks to try editing again.
         self.retry_kept_drafts = retry_kept_drafts
+        # An answer is reused when only the translation before its batch has changed, unless the user asks not to.
+        self.fresh_context = fresh_context
         self.lock = threading.RLock()
         # Set while parallel lanes run: a lane waiting to retry stops waiting once another lane has failed.
         self.stopping: threading.Event | None = None
@@ -505,8 +507,9 @@ class Requests:
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self._marked = "response_seals" in tables
             self._kept = "kept_drafts" in tables
+            self._contexts = "response_contexts" in tables
             return
-        self._kept = True
+        self._kept = self._contexts = True
         self._marked = True
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY, body TEXT NOT NULL)"
@@ -523,6 +526,8 @@ class Requests:
         # Editing or review rejected twice: the batch keeps its draft, and a later run reuses that outcome.
         self.db.execute("CREATE TABLE IF NOT EXISTS kept_drafts (key TEXT PRIMARY KEY, reason TEXT NOT NULL, "
                         "mac TEXT NOT NULL)")
+        # The request without the translation that precedes it → the key of the answer it last received.
+        self.db.execute("CREATE TABLE IF NOT EXISTS response_contexts (key TEXT PRIMARY KEY, answer TEXT NOT NULL)")
         with self.db:
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS request_budget (id INTEGER PRIMARY KEY CHECK (id = 1), "
@@ -621,6 +626,52 @@ class Requests:
             raise _LaneStopped from exc
         return retries
 
+    def _remember(self, base: str | None, key: str) -> None:
+        """Note which answer a request last had, for a later run where another translation precedes it.
+
+        The note is committed with the next answer or at the end of the run: replaying a long book from the cache
+        would otherwise wait for the disk once per batch.
+        """
+        if base is None or self.inspect_cache:
+            return
+        with self.lock:
+            noted = self.db.execute("SELECT answer FROM response_contexts WHERE key = ?", (base,)).fetchone()
+            if noted is None or noted[0] != key:
+                self.db.execute("INSERT OR REPLACE INTO response_contexts VALUES (?, ?)", (base, key))
+
+    def _borrow(self, base: str, key: str, validate: Callable[[Any], Any], keep_rejection: bool) -> None:
+        """Copy to ``key`` the outcome of the same request that followed another translation of the previous batch.
+
+        One changed name would otherwise change the context of the next batch, then of the one after it, and the
+        rest of the book would be paid for again.
+        """
+        if self.db.execute("SELECT 1 FROM responses WHERE key = ?1 UNION ALL SELECT 1 FROM kept_drafts WHERE key = ?1",
+                           (key,)).fetchone():
+            return
+        found = self.db.execute("SELECT answer FROM response_contexts WHERE key = ?", (base,)).fetchone()
+        if found is None or found[0] == key:
+            return
+        earlier = found[0]
+        answer = self.db.execute(
+            "SELECT r.body, s.mac FROM responses r JOIN response_seals s ON s.key = r.key WHERE r.key = ?", (earlier,)
+        ).fetchone()
+        with self.db:
+            if answer and isinstance(answer[0], str) and sealed("response", earlier, answer[0], answer[1]):
+                try:
+                    validate(json.loads(answer[0]))
+                except (InvalidAnswer, json.JSONDecodeError):
+                    return
+                self.db.execute("INSERT OR REPLACE INTO responses VALUES (?, ?)", (key, answer[0]))
+                self.db.execute("INSERT OR REPLACE INTO response_seals VALUES (?, ?)",
+                                (key, seal("response", key, answer[0])))
+                self.db.execute("INSERT OR REPLACE INTO response_rejections "
+                                "SELECT ?, reason FROM response_rejections WHERE key = ?", (key, earlier))
+            elif keep_rejection:
+                kept = self.db.execute("SELECT reason, mac FROM kept_drafts WHERE key = ?", (earlier,)).fetchone()
+                if kept and sealed("kept", earlier, kept[0], kept[1]):
+                    self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
+                                    (key, kept[0], seal("kept", key, kept[0])))
+
     def _wait_for_reset(self, stage: str, exc: UsageLimit) -> None:
         """Waits until a spent limit resets. The end is a clock time, so a computer that slept wakes on time."""
         assert exc.resets_at is not None and self.on_limit is not None
@@ -679,8 +730,18 @@ class Requests:
         key = hashlib.sha256(_json([
             1, self.settings.provider, stage, model.name, model.reasoning, instructions, data, schema,
         ]).encode()).hexdigest()
+        base = None
+        if "preceding" in payload:
+            # The same request whatever Russian text precedes it; a changed length of that context is a new wish.
+            base = hashlib.sha256(_json([
+                1, self.settings.provider, stage, model.name, model.reasoning, instructions,
+                {name: value for name, value in payload.items() if name != "preceding"}, schema,
+                self.settings.preceding_chars,
+            ]).encode()).hexdigest()
         # The lock covers SQLite and the budget counters; provider calls run outside it.
         with self.lock:
+            if base is not None and self._contexts and not self.fresh_context:
+                self._borrow(base, key, validate, keep_rejection)
             cached = self.db.execute(
                 "SELECT r.body, s.mac FROM responses r LEFT JOIN response_seals s ON s.key = r.key WHERE r.key = ?"
                 if self._marked else "SELECT body, NULL FROM responses WHERE key = ?", (key,)
@@ -702,6 +763,7 @@ class Requests:
                         self.db.execute("DELETE FROM response_seals WHERE key = ?", (key,))
                 else:
                     self.hits += 1
+                    self._remember(base, key)
                     started()
                     if self.report_rejections:
                         record = self.db.execute(
@@ -715,6 +777,7 @@ class Requests:
                 # A retry keeps the stored outcome until a new answer passes or is rejected again,
                 # so an interrupted retry still leaves later runs able to replay the draft.
                 if kept and sealed("kept", key, kept[0], kept[1]) and not (editorial and self.retry_kept_drafts):
+                    self._remember(base, key)
                     started()
                     raise RejectedAnswer(kept[0])
             if self.inspect_cache:
@@ -790,6 +853,7 @@ class Requests:
                     self._forget_correction(key)
                     self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
                                     (key, message, seal("kept", key, message)))
+                self._remember(base, key)
                 raise RejectedAnswer(message) from exc
             except ProviderRefusal as exc:
                 if not (keep_rejection and editorial):
@@ -801,6 +865,7 @@ class Requests:
                     self._forget_correction(key)
                     self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
                                     (key, message, seal("kept", key, message)))
+                self._remember(base, key)
                 raise RejectedAnswer(message) from exc
             except (InvalidAnswer, InvalidStructuredOutput) as exc:
                 if correction is not None:
@@ -810,6 +875,8 @@ class Requests:
                         if keep_rejection:
                             self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
                                             (key, message, seal("kept", key, message)))
+                    if keep_rejection:
+                        self._remember(base, key)
                     raise RejectedAnswer(message) from exc
                 correction = str(exc)
                 with self.lock:
@@ -825,6 +892,7 @@ class Requests:
                         "чтобы отправить запрос на исправление.", "--max-calls"
                     ) from exc
             else:
+                self._remember(base, key)
                 with self.lock, self.db:
                     body = _json(response)
                     cursor = self.db.execute("INSERT OR IGNORE INTO responses VALUES (?, ?)", (key, body))

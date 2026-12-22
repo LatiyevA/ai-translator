@@ -388,7 +388,7 @@ class Passages(TestCase):
 
     def test_the_finished_part_of_a_book_is_saved(self):
         book = Path(self.folder.name, "book.txt")
-        book.write_text("".join("雨" * 2300 + "。\n" for _ in range(3)), encoding="utf-8")
+        book.write_text("".join(name * 2300 + "。\n" for name in "雨风雪"), encoding="utf-8")
         with self.assertRaisesRegex(ServerError, "нет готовых пакетов"):
             self.translator.save_partial(str(book), "openai-api", auto_glossary=False)
         with patch("ai_translator.mcp_server.QUICK_TIMEOUT", 60):

@@ -139,6 +139,8 @@ def _parser() -> argparse.ArgumentParser:
                                 help="Сверить черновик и редактуру с оригиналом. Требуется --edit.")
             review.add_argument("--repair-review", action="store_true",
                                 help="Сверить все пакеты и разрешить исправление общих ошибок. Требуется --edit.")
+            sub.add_argument("--fresh-context", action="store_true",
+                             help="Запрашивать пакет заново и тогда, когда изменился только перевод перед ним.")
             sub.add_argument("--retry-kept-drafts", action="store_true",
                              help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик. Требуется --edit.")
         sub.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
@@ -437,7 +439,8 @@ def _run(args: argparse.Namespace) -> None:
                 request_budget = read_request_budget(db)
                 if cached_count:
                     probe = Requests(db, settings, inspect_cache=True,
-                                     retry_kept_drafts=getattr(args, "retry_kept_drafts", False))
+                                     retry_kept_drafts=getattr(args, "retry_kept_drafts", False),
+                                     fresh_context=getattr(args, "fresh_context", False))
                     first_missing = None
                     try:
                         process_book(probe, lambda *_: None, remember_groups)
@@ -549,7 +552,7 @@ def _run(args: argparse.Namespace) -> None:
             with open_state_readonly(state) as source, closing(sqlite3.connect(":memory:")) as db:
                 source.backup(db)
                 source.close()
-                reader = Requests(db, settings, inspect_cache=True)
+                reader = Requests(db, settings, inspect_cache=True, fresh_context=args.fresh_context)
                 with suppress(CacheMiss):
                     process_book(reader, lambda *_: None, count_batches)
         if reader is None or not reader.finished:
@@ -589,7 +592,8 @@ def _run(args: argparse.Namespace) -> None:
 
         requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
                             tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
-                            retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry)
+                            retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry,
+                            fresh_context=getattr(args, "fresh_context", False))
         initial_attempts = requests.total_calls
         if args.tighten_total_calls is not None:
             budget_message = "Применён наиболее строгий общий лимит."
@@ -603,6 +607,7 @@ def _run(args: argparse.Namespace) -> None:
             glossary, sample = process_book(requests, progress, proofreading=proofreading)
         finally:
             try:
+                db.commit()
                 budget = read_request_budget(db)
             except sqlite3.Error:
                 budget = None
