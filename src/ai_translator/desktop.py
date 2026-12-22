@@ -302,8 +302,15 @@ class Window(QMainWindow):
         self.fix_remark.setAccessibleName("Замечание")
         self.fix_remark.setPlaceholderText("Что исправить, необязательно")
         form.addRow("Замечание", self.fix_remark)
+        self.fix_text = QPlainTextEdit()
+        self.fix_text.setAccessibleName("Свой текст")
+        self.fix_text.setPlaceholderText("Готовый текст абзаца, если модель не нужна")
+        self.fix_text.setTabChangesFocus(True)
+        self.fix_text.setFixedHeight(72)
+        form.addRow("Свой текст", self.fix_text)
         self.fix_undo = QCheckBox("Вернуть абзацу прежний перевод")
-        self.fix_undo.toggled.connect(lambda checked: self.fix_remark.setDisabled(checked))
+        self.fix_undo.toggled.connect(self._update_fix)
+        self.fix_text.textChanged.connect(self._update_fix)
         form.addRow(self.fix_undo)
         self.glossary = self._path_field(form, "Готовый глоссарий", "JSON (*.json)")
         self.edit_glossary = QPushButton("Редактировать глоссарий…")
@@ -1486,6 +1493,11 @@ class Window(QMainWindow):
         else:
             self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
+    def _update_fix(self) -> None:
+        undo = self.fix_undo.isChecked()
+        self.fix_text.setDisabled(undo)
+        self.fix_remark.setDisabled(undo or bool(self.fix_text.toPlainText().strip()))
+
     def _fix_reviewed(self) -> None:
         """Prepare the fix of a paragraph from the proofreading report; the user adds a remark and starts it."""
         excerpt = self.review_summary.excerpt()
@@ -1495,6 +1507,7 @@ class Window(QMainWindow):
         self.fix_undo.setChecked(False)
         self.fix_phrase.setText(excerpt)
         self.fix_remark.clear()
+        self.fix_text.clear()
         self.options.setCurrentIndex(0)
         self.fix_remark.setFocus()
         self.status.setText("Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
@@ -1572,7 +1585,7 @@ class Window(QMainWindow):
             self.output.setText(self.output_paths.get(selection, ""))
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
-        for control in (self.fix_phrase, self.fix_remark, self.fix_undo):
+        for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo):
             self.form.setRowVisible(control, operation == "fix")
         self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
                                        if valid else "Рядом с исходником")
@@ -1665,7 +1678,11 @@ class Window(QMainWindow):
         elif action == "fix":
             phrase = self.fix_phrase.text().strip()
             args.append(f"--unfix={phrase}" if self.fix_undo.isChecked() else f"--fix={phrase}")
-            if (remark := self.fix_remark.text().strip()) and not self.fix_undo.isChecked():
+            if self.fix_undo.isChecked():
+                pass
+            elif text := self.fix_text.toPlainText().strip():
+                args.append(f"--fix-text={text}")
+            elif remark := self.fix_remark.text().strip():
                 args.append(f"--remark={remark}")
             if self.wait_for_limit.isChecked():
                 args.append("--wait-for-limit")

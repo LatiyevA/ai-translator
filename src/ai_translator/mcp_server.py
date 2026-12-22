@@ -146,6 +146,7 @@ _PARAMETERS = {
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
     "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
     "--fresh-context": "fresh_context=true", "--fix": "fix", "--unfix": "unfix", "--remark": "remark",
+    "--fix-text": "fix_text",
     "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
     "--wait-for-limit": "wait_for_limit=true",
 }
@@ -460,10 +461,10 @@ class Translator:
                   proofreading: bool = False, max_total_calls: int | None = None,
                   wait_for_limit: bool = False, leave_failed: bool = False, character_notes: bool = False,
                   fresh_context: bool = False, fix: str | None = None, unfix: str | None = None,
-                  remark: str | None = None) -> dict[str, Any]:
+                  remark: str | None = None, fix_text: str | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
-        if action != "translate" and (fix, unfix, remark) != (None, None, None):
+        if action != "translate" and (fix, unfix, remark, fix_text) != (None,) * 4:
             raise ServerError("Абзац исправляется в готовом переводе книги: задайте action=translate.")
         self._check_limit(provider, max_calls)
         _check_parallel(parallel)
@@ -505,7 +506,8 @@ class Translator:
                 raise ServerError("Для сбора глоссария путь результата задаёт output.")
             arguments += ["--save-glossary", str(_absolute(save_glossary, "сохранение глоссария"))]
         # Joined to its flag, a phrase that starts with a dash is still a value.
-        arguments += [f"{flag}={value}" for flag, value in (("--fix", fix), ("--unfix", unfix), ("--remark", remark))
+        arguments += [f"{flag}={value}" for flag, value in (("--fix", fix), ("--unfix", unfix), ("--remark", remark),
+                                                           ("--fix-text", fix_text))
                       if value is not None]
         _optional_path(arguments, "-o", output, "выходной файл")
         if max_calls is not None:
@@ -967,6 +969,8 @@ def build_server(translator: Translator | None = None):
                       "параметры те же, что при переводе; для замены книги нужен overwrite=true."))] = None,
                   unfix: Annotated[str | None, Field(description="Фраза из абзаца, которому вернуть прежний перевод.")] = None,
                   remark: Annotated[str | None, Field(description="Замечание к абзацу из fix: что исправить.")] = None,
+                  fix_text: Annotated[str | None, Field(description=(
+                      "Готовый текст абзаца из fix вместо нового перевода; модель не вызывается."))] = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -976,7 +980,7 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context, fix, unfix, remark))
+                                               character_notes, fresh_context, fix, unfix, remark, fix_text))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,

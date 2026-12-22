@@ -1,14 +1,16 @@
 """Single paragraphs translated again at the reader's word; every later run of the book uses the new text."""
 
 import hashlib
+import re
 import sqlite3
 from collections import Counter
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Any
 
 from .formats import ANCHOR, HAN, Book, Unit, _mirror_key, _mirrored
 from .pipeline import (
-    TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _blocks, _context_text, _normalize_form, _relevant, _tidy,
+    INVALID_TEXT, TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _blocks, _context_text, _normalize_form, _relevant, _tidy,
     _translations, changed_by_tidying,
 )
 from .seal import seal, sealed
@@ -134,6 +136,18 @@ class Fixes:
                              lambda response: _translations(response, [piece], payload["glossary"], strict), renew=True)
         return _tidy(text, unit.visible_text(unit.source), changed_by_tidying(own_terms))
 
+    def written(self, unit: Unit, text: str) -> str:
+        """The reader's own text of the paragraph with the markup of the book put back into it."""
+        text = " ".join(text.split())
+        if not text or INVALID_TEXT.search(text) or ANCHOR.search(text):
+            raise ValueError("Свой текст абзаца пуст или содержит недопустимые символы.")
+        marked = _with_markers(self.paragraphs[id(unit)].text, text)
+        for first, last in unit.link_labels:
+            label = marked.split(first, 1)[1] if first else marked
+            if not ANCHOR.sub("", label.split(last, 1)[0] if last else label).strip():
+                raise ValueError("В абзаце есть ссылка, а в новом тексте для неё не осталось слов. Сохраните слова ссылки.")
+        return marked
+
     def _around(self, units: list[Unit], limit: int, title: str | None, *, last: bool) -> str:
         """The finished text next to the paragraph, up to the limit; ``units`` start with the nearest one."""
         texts: list[str] = []
@@ -165,6 +179,44 @@ class Fixes:
                 elif (value := _mirrored(text, unit, target)) is not None:
                     db.execute("INSERT OR REPLACE INTO fixes VALUES (?, ?, ?)", (key, value, seal("fix", key, value)))
                     target.replace(value)
+
+
+def _with_markers(marked: str, text: str) -> str:
+    """Put the markup markers of the earlier text between the same words of the new one."""
+    markers, plain, end = [], "", 0
+    for match in ANCHOR.finditer(marked):
+        plain += marked[end:match.start()]
+        markers.append((len(plain), match[0]))
+        end = match.end()
+    plain += marked[end:]
+    if not markers:
+        return text
+    # Compared by words, since single letters match by chance and would tear a word apart.
+    before, after = (re.findall(r"\d+|[^\W\d]+|\s+|[^\w\s]", value) for value in (plain, text))
+    places = [0]
+    for word in before:
+        places.append(places[-1] + len(word))
+    moved: dict[int, int] = {}
+    starts = [0]
+    for word in after:
+        starts.append(starts[-1] + len(word))
+    for tag, first, last, start, stop in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if tag == "equal":
+            # A marker may stand inside a word, as before the number of a footnote.
+            for place in range(places[first], places[last] + 1):
+                moved.setdefault(place, starts[start] + place - places[first])
+            continue
+        for index in range(first, last + 1):
+            # Inside a changed stretch only its edges have a place in the new text.
+            moved.setdefault(places[index], starts[start + index - first if last - first == stop - start else
+                                                   start if index == first else stop])
+    result, end = "", 0
+    for place, marker in markers:
+        known = max(edge for edge in moved if edge <= place)
+        position = max(end, moved[known])
+        result += text[end:position] + marker
+        end = position
+    return result + text[end:]
 
 
 def _title(unit: Unit) -> str | None:

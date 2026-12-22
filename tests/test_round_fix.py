@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
-from ai_translator.fixes import FIX_PROMPT
+from ai_translator.fixes import FIX_PROMPT, _with_markers
+from ai_translator.formats import ANCHOR
 from ai_translator.provider import Usage
 
 TEXTS = {"第一章 雪": "Глава 1. Снег", "他走了。": "Он ушёл.", "天亮了，雪还在下。": "Рассвело, а снег всё шёл.",
@@ -117,6 +118,33 @@ class FixTests(TestCase):
         self.assertEqual(self.run_cli("--unfix", "头也不回", "--force")[0], 0)
         self.assertEqual(self.translated()[4], "Он ушёл, не оглянувшись.")
         self.assertEqual(self.run_cli("--fix", "他走了", "--force")[0], 1)
+
+    def test_the_reader_may_write_the_text(self):
+        self.run_cli()
+        paid = self.backend.requests
+        code, output = self.run_cli("--fix", "не оглянувшись", "--fix-text", " Он ушёл\nи не обернулся. ", "--force")
+        self.assertEqual((code, self.backend.requests), (0, paid), output)
+        self.assertEqual(self.translated()[4], "Он ушёл и не обернулся.")
+        self.assertEqual(self.run_cli("--fix", "и не обернулся", "--fix-text", " ", "--force")[0], 1)
+        self.assertEqual(self.run_cli("--fix", "x", "--fix-text", "y", "--remark", "z")[0], 2)
+        self.assertEqual(self.translated()[4], "Он ушёл и не обернулся.")
+
+    def test_markup_stays_beside_the_same_words(self):
+        for marked, text, expected in (
+            ("Он ⟦A1⟧быстро⟦A2⟧ ушёл.", "Он очень быстро ушёл домой.", "Он очень ⟦A1⟧быстро⟦A2⟧ ушёл домой."),
+            ("Он ⟦A1⟧быстро⟦A2⟧ ушёл.", "Он ⟦тихо ушёл.", None),
+            ("Он ⟦A1⟧быстро⟦A2⟧ ушёл.", "Он тихо ушёл.", "Он ⟦A1⟧тихо⟦A2⟧ ушёл."),
+            ("⟦A1⟧Да⟦A2⟧", "Нет, никогда", "⟦A1⟧Нет, никогда⟦A2⟧"),
+            ("Он ушёл⟦A1⟧Она пришла", "Он ушёл. Она пришла", None),
+            ("Он ушёл⟦A1⟧1⟦A2⟧.", "Он вернулся1.", "Он вернулся⟦A1⟧1⟦A2⟧."),
+            ("Просто текст", "Другой", "Другой"),
+        ):
+            with self.subTest(text=text):
+                result = _with_markers(marked, text)
+                self.assertEqual(ANCHOR.sub("", result), text)
+                self.assertEqual(ANCHOR.findall(result), ANCHOR.findall(marked))
+                if expected is not None:
+                    self.assertEqual(result, expected)
 
     def test_a_whole_paragraph_is_chosen_over_one_that_contains_it(self):
         TEXTS["天亮了，雪还在下。"], kept = "Рассвело. Он ушёл, не оглянувшись. И снег шёл.", TEXTS["天亮了，雪还在下。"]

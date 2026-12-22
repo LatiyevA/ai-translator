@@ -190,6 +190,8 @@ def _parser() -> argparse.ArgumentParser:
                                   "Новый текст запоминается для следующих запусков.")
             fix.add_argument("--unfix", metavar="ФРАЗА", help="Вернуть абзацу с этой фразой прежний перевод.")
             sub.add_argument("--remark", metavar="ТЕКСТ", help="Что исправить в абзаце. Требуется --fix.")
+            sub.add_argument("--fix-text", metavar="ТЕКСТ",
+                             help="Свой текст абзаца вместо нового перевода, без запроса к модели. Требуется --fix.")
         sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
         sub.add_argument("--wait-for-limit", action="store_true",
                          help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время.")
@@ -300,6 +302,9 @@ def _run(args: argparse.Namespace) -> None:
     remark = getattr(args, "remark", None)
     if remark is not None and fix is None:
         raise UsageError("--remark применяется вместе с --fix.")
+    fix_text = getattr(args, "fix_text", None)
+    if fix_text is not None and (fix is None or remark is not None):
+        raise UsageError("--fix-text применяется вместе с --fix и без --remark.")
     partial = getattr(args, "partial", False)
     if partial and (fix is not None or unfix is not None):
         raise UsageError("--partial нельзя сочетать с --fix и --unfix.")
@@ -612,10 +617,11 @@ def _run(args: argparse.Namespace) -> None:
             report("fix", f"Этот абзац уже исправлен: «{before}» Чтобы изменить его снова, укажите фразу из нового текста.",
                    error_stream=True, original=unit.visible_text(unit.source), before=before, after=before)
             return
+        written = fixes.written(unit, fix_text) if fix_text is not None else None
         with open_state(state_path) as db:
             requests = Requests(db, settings, args.max_calls, on_retry=retry, on_limit=wait if args.wait_for_limit else None)
-            text = None
-            if fix is not None:
+            text = written
+            if fix is not None and written is None:
                 stage = "edit" if args.edit else "translate"
                 progress("Исправление", 1, 1)
                 try:
@@ -625,7 +631,7 @@ def _run(args: argparse.Namespace) -> None:
                            error_stream=True, calls=requests.calls, cache_hits=requests.hits)
             fixes.save(db, unit, text)
         after = unit.visible_text(fixes.own(unit) if text is None else text)
-        note = " Модель оставила абзац без изменений: уточните замечание." if after == before else ""
+        note = " Модель оставила абзац без изменений: уточните замечание." if after == before and written is None else ""
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
                original=unit.visible_text(unit.source), before=before, after=after)
 
