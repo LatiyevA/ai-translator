@@ -1389,7 +1389,7 @@ class Proofreading:
 # The terms can be added by hand, so a batch the model keeps getting wrong need not stop the translation.
 GLOSSARY_BY_HAND = "Термины этого пакета можно внести в глоссарий вручную."
 GLOSSARY_WAY_OUT = ("Термины этого пакета можно внести в глоссарий вручную или запустить перевод "
-                    "без автоматического сбора терминов.")
+                    "без автоматического сбора терминов, с параметром --no-auto-glossary.")
 
 
 def extract(requests: Requests, groups: list[Group], glossary: Glossary, progress: Progress,
@@ -1899,7 +1899,9 @@ def open_state(path: Path):
     path = path.resolve()
     if path.is_file() and path.stat().st_nlink > 1:
         raise ValueError(f"Кеш не должен иметь дополнительных жёстких ссылок: {path}")
-    with exclusive_lock(_state_lock(path), f"Кеш уже используется другим запуском: {path}"):
+    with exclusive_lock(_state_lock(path), f"Кеш уже используется другим запуском: {path}",
+                        f"В папке {path.parent} нельзя создать файл кеша: она закрыта для записи. "
+                        "Укажите файл кеша в другой папке параметром --state."):
         if (legacy := _unmigrated_state(path)) is not None:
             _copy_legacy_state(legacy.resolve(), path)
         with _connect_state(path) as connection:

@@ -51,3 +51,15 @@ class CacheKeyFileTests(TestCase):
         path = self.folder / "cache-key"
         path.write_bytes(b"k" * seal.KEY_BYTES)
         self.assertEqual(seal._load(path), b"k" * seal.KEY_BYTES)
+
+
+class KeyPathTests(TestCase):
+    def test_a_home_path_is_expanded_and_a_relative_one_refused(self):
+        from unittest.mock import patch
+
+        from ai_translator.seal import KEY_FILE_ENV, key_path
+
+        with patch.dict("os.environ", {KEY_FILE_ENV: "~/ai-key"}):
+            self.assertEqual(key_path(), Path("~/ai-key").expanduser())
+        with patch.dict("os.environ", {KEY_FILE_ENV: "keys/ai-key"}), self.assertRaisesRegex(ValueError, "полный путь"):
+            key_path()

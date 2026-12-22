@@ -12,8 +12,10 @@ gives the server. A run with a provider billed per request needs an explicit req
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,10 +40,11 @@ REVIEW_MODES = ("off", "changes", "repair")
 QUICK_TIMEOUT = 180
 MESSAGE_LIMIT = 500
 MESSAGE_PAGE = 50
-SAMPLE_PAIR_PAGE = 50
+ROW_PAGE = 50
 TEXT_LIMIT = 20_000
 STOP_GRACE = 10.0
 FINISHED_JOB_LIMIT = 50
+PASSAGE_DAYS = 30
 
 MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. Установите его командой uv sync --extra mcp "
                "или uv tool install \"ai-translator[mcp]\".")
@@ -50,6 +53,44 @@ _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelle
 # Events whose latest copy is enough to tell the client where a job stands.
 _LATEST_EVENTS = ("progress", "usage", "request_budget", "request_budget_update", "requests", "parallel", "settings",
                   "plan", "inspection", "cache_replay", "kept_drafts", "proofreading", "sample_range")
+
+
+_GLOSSARY_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _passage_folder(text: str) -> Path:
+    """The folder of one passage, named by its text, beside the cache key: the same passage finds its answers again."""
+    import hashlib
+
+    from .seal import key_path
+
+    try:
+        return key_path().parent / "passages" / hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+    except ValueError as exc:
+        raise ServerError(f"Не удалось создать папку для отрывка: {exc}") from None
+
+
+def _forget_old_passages(passages: Path) -> None:
+    """Remove passages nobody came back to: they hold the user's text, and nothing else would ever delete them."""
+    limit = time.time() - PASSAGE_DAYS * 24 * 60 * 60
+    try:
+        for folder in passages.iterdir():
+            files = [folder, *folder.iterdir()]
+            if max(file.stat().st_mtime for file in files) < limit:
+                shutil.rmtree(folder, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def _check_text(text: str) -> None:
+    if not isinstance(text, str) or not text.strip():
+        raise ServerError("Передайте непустой текст.")
+    if len(text) > TEXT_LIMIT:
+        raise ServerError(f"Отрывок длиннее {TEXT_LIMIT} знаков. Сохраните его в TXT и переведите как книгу.")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ServerError("В тексте есть повреждённые символы (половины суррогатных пар). Скопируйте отрывок заново.") from None
 
 
 class ServerError(ValueError):
@@ -94,10 +135,30 @@ def parse_events(text: str) -> list[dict[str, Any]]:
     return events
 
 
+# The command line names its flags in messages; an MCP client has parameters of its own.
+_PARAMETERS = {
+    "--batches": "batches", "--chapter": "chapters", "--config": "config", "--edit": "edit=true",
+    "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
+    "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-total-calls": "max_total_calls",
+    "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
+    "--proofreading": "proofreading=true", "--provider": "provider", "--repair-review": "review=repair",
+    "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
+    "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
+}
+# A flag inside a path or a longer flag is left as it is.
+_FLAG = re.compile(r"(?<![\w/\\.-])(?:" + "|".join(sorted(map(re.escape, _PARAMETERS), key=len, reverse=True)) + r")(?![\w/\\-])")
+
+
+def client_words(message: str) -> str:
+    """A message of the command line with the names of the tools' parameters in place of its flags."""
+    return _FLAG.sub(lambda match: _PARAMETERS[match.group()], message)
+
+
 def failure_message(code: int | None, events: list[dict[str, Any]], stderr: str = "") -> str:
     for event in reversed(events):
         if event["event"] in _FAILURE_EVENTS and isinstance(event.get("message"), str):
-            return event["message"]
+            option = _PARAMETERS.get(str(event.get("option")))
+            return client_words(event["message"]) + (f" Параметр: {option}." if option else "")
     lines = [line for line in stderr.splitlines() if line.strip()]
     if lines:
         return lines[-1].strip()
@@ -145,7 +206,7 @@ def _check_parallel(parallel: int | None) -> None:
         raise ServerError(f"parallel должен быть от 1 до {MAX_PARALLEL}.")
 
 
-def _chapter_arguments(chapters: list[str] | None) -> list[str]:
+def _chapter_arguments(chapters: list[int | str] | None) -> list[str]:
     arguments: list[str] = []
     for chapter in chapters or []:
         text = str(chapter).strip()
@@ -161,6 +222,12 @@ def _review_arguments(review: str, edit: bool) -> list[str]:
     if review != "off" and not edit:
         raise ServerError("Сверка (review) работает только вместе с редактурой: задайте edit=true.")
     return {"off": [], "changes": ["--review-edits"], "repair": ["--repair-review"]}[review]
+
+
+def _retry_arguments(retry_kept_drafts: bool, edit: bool) -> list[str]:
+    if retry_kept_drafts and not edit:
+        raise ServerError("retry_kept_drafts работает только вместе с редактурой: задайте edit=true.")
+    return ["--retry-kept-drafts"] if retry_kept_drafts else []
 
 
 def _common(arguments: list[str], *, provider: str | None, config: str | None, glossary: str | None,
@@ -201,6 +268,7 @@ class Job:
     latest: dict[str, dict[str, Any]] = field(default_factory=dict)
     outputs: list[dict[str, Any]] = field(default_factory=list)
     sample_pairs: list[dict[str, Any]] = field(default_factory=list)
+    findings: list[dict[str, Any]] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
     stderr: deque = field(default_factory=lambda: deque(maxlen=40))
     events: list[dict[str, Any]] = field(default_factory=list)
@@ -211,8 +279,11 @@ class Job:
         kind = event["event"]
         with self.lock:
             message = event.get("message")
-            if isinstance(message, str) and message and kind != "sample_pair":
-                self.messages.append({"index": self.next_index, "event": kind, "message": message})
+            # A proofreading row comes back whole in its own list, so it does not push out the job's messages.
+            if isinstance(message, str) and message and kind not in ("sample_pair", "proofreading_item"):
+                # The other messages can quote the book or name a file, which stay as they are.
+                shown = client_words(message) if kind in (*_FAILURE_EVENTS, "kept_drafts") else message
+                self.messages.append({"index": self.next_index, "event": kind, "message": shown})
                 self.next_index += 1
             if kind in _LATEST_EVENTS:
                 self.latest[kind] = _fields(event)
@@ -220,6 +291,8 @@ class Job:
                 self.outputs.append(_fields(event))
             elif kind == "sample_pair":
                 self.sample_pairs.append(_fields(event))
+            elif kind == "proofreading_item":
+                self.findings.append({key: value for key, value in _fields(event).items() if key != "revision"})
             elif kind == "notice" and isinstance(message, str):
                 self.notices.append(message)
             if kind in _FAILURE_EVENTS:
@@ -272,10 +345,11 @@ class Translator:
         raise ServerError("ai-translator не вернул список глав.")
 
     def estimate(self, book: str, action: str = "translate", provider: str | None = None, edit: bool = False,
-                 review: str = "off", parallel: int | None = None, chapters: list[str] | None = None,
+                 review: str = "off", parallel: int | None = None, chapters: list[int | str] | None = None,
                  batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                  glossary: str | None = None, config: str | None = None, state: str | None = None,
-                 encoding: str | None = None, txt_map: str | None = None) -> dict[str, Any]:
+                 encoding: str | None = None, txt_map: str | None = None,
+                 retry_kept_drafts: bool = False) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         _check_parallel(parallel)
@@ -286,6 +360,7 @@ class Translator:
             if edit:
                 arguments.append("--edit")
             arguments += _review_arguments(review, edit)
+            arguments += _retry_arguments(retry_kept_drafts, edit)
         if not auto_glossary:
             arguments.append("--no-auto-glossary")
         if parallel is not None:
@@ -296,6 +371,28 @@ class Translator:
         if start_batch is not None:
             arguments += ["--start-batch", str(start_batch)]
         arguments += ["--", str(existing_file(book, "книга"))]
+        return self._plan(action, arguments)
+
+    def estimate_text(self, text: str, provider: str | None = None, edit: bool = False, review: str = "off",
+                      glossary: str | None = None, config: str | None = None,
+                      auto_glossary: bool = False) -> dict[str, Any]:
+        """The plan for the same passage in translate_text, with the answers a stopped run has already saved."""
+        _check_text(text)
+        with tempfile.TemporaryDirectory(prefix="ai-translator-") as folder:
+            source = Path(folder, "passage.txt")
+            source.write_text(text, encoding="utf-8", newline="")
+            arguments = ["inspect", "--json-events", "--for", "translate"]
+            state = _passage_folder(text) / "cache.sqlite"
+            _common(arguments, provider=provider, config=config, glossary=glossary,
+                    state=str(state) if state.exists() else None, encoding="utf-8", txt_map=None)
+            if edit:
+                arguments.append("--edit")
+            arguments += _review_arguments(review, edit)
+            if not auto_glossary:
+                arguments.append("--no-auto-glossary")
+            return self._plan("text", [*arguments, "--", str(source)])
+
+    def _plan(self, action: str, arguments: list[str]) -> dict[str, Any]:
         code, events, stderr = self._quick(arguments)
         if code != 0:
             raise ServerError(failure_message(code, events, stderr))
@@ -308,15 +405,20 @@ class Translator:
     # Background jobs ----------------------------------------------------------------------------------------
 
     def start_job(self, action: str, book: str, provider: str, output: str | None = None, edit: bool = False,
-                  review: str = "off", parallel: int | None = None, chapters: list[str] | None = None,
+                  review: str = "off", parallel: int | None = None, chapters: list[int | str] | None = None,
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: str | None = None, save_glossary: str | None = None, config: str | None = None,
                   state: str | None = None, encoding: str | None = None, txt_map: str | None = None,
-                  max_calls: int | None = None, overwrite: bool = False) -> dict[str, Any]:
+                  max_calls: int | None = None, overwrite: bool = False, retry_kept_drafts: bool = False,
+                  proofreading: bool = False, max_total_calls: int | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         self._check_limit(provider, max_calls)
         _check_parallel(parallel)
+        if max_total_calls is not None and (type(max_total_calls) is not int or max_total_calls < -1):
+            raise ServerError("max_total_calls должен быть целым числом не меньше 0, а -1 снимает общий лимит.")
+        if proofreading and action != "translate":
+            raise ServerError("Сводка вычитки (proofreading) есть только у перевода книги (action=translate).")
         source = existing_file(book, "книга")
         arguments = [action, "--json-events"]
         _common(arguments, provider=provider, config=config, glossary=glossary, state=state, encoding=encoding,
@@ -325,8 +427,11 @@ class Translator:
             if edit:
                 arguments.append("--edit")
             arguments += _review_arguments(review, edit)
+            arguments += _retry_arguments(retry_kept_drafts, edit)
             if not auto_glossary:
                 arguments.append("--no-auto-glossary")
+            if proofreading:
+                arguments.append("--proofreading")
         elif edit or review != "off":
             raise ServerError("Сбор глоссария не делает редактуру: уберите edit и review.")
         if parallel is not None:
@@ -349,6 +454,8 @@ class Translator:
         _optional_path(arguments, "-o", output, "выходной файл")
         if max_calls is not None:
             arguments += ["--max-calls", str(max_calls)]
+        if max_total_calls is not None:
+            arguments += ["--max-total-calls", str(max_total_calls)]
         if overwrite:
             arguments.append("--force")
         arguments += ["--", str(source)]
@@ -357,51 +464,50 @@ class Translator:
     def translate_text(self, text: str, provider: str, edit: bool = False, review: str = "off",
                        glossary: str | None = None, config: str | None = None, auto_glossary: bool = False,
                        max_calls: int | None = None) -> dict[str, Any]:
-        if not isinstance(text, str) or not text.strip():
-            raise ServerError("Передайте непустой текст.")
-        if len(text) > TEXT_LIMIT:
-            raise ServerError(f"Отрывок длиннее {TEXT_LIMIT} знаков. Сохраните его в TXT и переведите как книгу.")
-        self._check_limit(provider, max_calls)
-        folder = Path(tempfile.mkdtemp(prefix="ai-translator-mcp-"))
+        _check_text(text)
+        self._check_limit(provider, max_calls, "estimate_text")
+        folder = _passage_folder(text)
+        source = folder / "passage.txt"
         try:
-            source = folder / "passage.txt"
-            source.write_text(text, encoding="utf-8")
-            target = folder / "passage.ru.txt"
-            arguments = ["translate", "--json-events"]
-            _common(arguments, provider=provider, config=config, glossary=glossary, state=str(folder / "cache.sqlite"),
-                    encoding=None, txt_map=None)
-            if edit:
-                arguments.append("--edit")
-            arguments += _review_arguments(review, edit)
-            if not auto_glossary:
-                arguments.append("--no-auto-glossary")
-            if max_calls is not None:
-                arguments += ["--max-calls", str(max_calls)]
-            arguments += ["-o", str(target), "--", str(source)]
-            return self._launch("text", source, provider, arguments, temp_dir=folder, text_output=target)
-        except BaseException:
-            shutil.rmtree(folder, ignore_errors=True)
-            raise
+            _forget_old_passages(folder.parent)
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            source.write_text(text, encoding="utf-8", newline="")
+        except OSError as exc:
+            from .errors import os_error
+            raise ServerError(f"Не удалось сохранить отрывок: {os_error(exc)}") from None
+        target = folder / "passage.ru.txt"
+        arguments = ["translate", "--json-events"]
+        _common(arguments, provider=provider, config=config, glossary=glossary, state=str(folder / "cache.sqlite"),
+                encoding="utf-8", txt_map=None)
+        if edit:
+            arguments.append("--edit")
+        arguments += _review_arguments(review, edit)
+        if not auto_glossary:
+            arguments.append("--no-auto-glossary")
+        if max_calls is not None:
+            arguments += ["--max-calls", str(max_calls)]
+        arguments += ["--force", "-o", str(target), "--", str(source)]
+        return self._launch("text", source, provider, arguments, temp_dir=folder, text_output=target)
 
     @staticmethod
-    def _check_limit(provider: str, max_calls: int | None) -> None:
+    def _check_limit(provider: str, max_calls: int | None, plan: str = "estimate") -> None:
         if not provider:
             raise ServerError(f"Укажите провайдера: {', '.join(PROVIDERS)}.")
         _check_provider(provider)
         if max_calls is not None and (type(max_calls) is not int or max_calls < 1):
             raise ServerError("max_calls должен быть целым числом не меньше 1.")
         if provider in PAID_PROVIDERS and max_calls is None:
-            raise ServerError(f"Провайдер {provider} оплачивает каждый запрос по ключу API. Сначала вызовите estimate, "
+            raise ServerError(f"Провайдер {provider} оплачивает каждый запрос по ключу API. Сначала вызовите {plan}, "
                               "покажите пользователю план запросов и передайте max_calls, который он одобрил.")
 
     def _launch(self, action: str, source: Path, provider: str, arguments: list[str], *,
                 temp_dir: Path | None = None, text_output: Path | None = None) -> dict[str, Any]:
         with self.lock:
-            if temp_dir is None:
-                for job in self.jobs.values():
-                    if job.state == "running" and job.book == str(source):
-                        raise ServerError(f"Для этой книги уже идёт задание {job.id}. Дождитесь его или остановите "
-                                          "через cancel_job.")
+            for job in self.jobs.values():
+                if job.state == "running" and job.book == str(source):
+                    what = "этого отрывка" if temp_dir is not None else "этой книги"
+                    raise ServerError(f"Для {what} уже идёт задание {job.id}. Дождитесь его или остановите "
+                                      "через cancel_job.")
             self._forget_old_jobs()
             try:
                 process = subprocess.Popen(self.command(arguments), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -446,9 +552,14 @@ class Translator:
         text = None
         if code == 0 and job.text_output is not None:
             try:
-                text = job.text_output.read_text(encoding="utf-8")
+                # Read as bytes, so the line ends stay as the passage had them.
+                text = job.text_output.read_bytes().decode("utf-8")
             except OSError:
                 text = None
+        if job.temp_dir is not None and code == 0:
+            # A stopped or failed passage keeps its cache, so a repeat call goes on with the answers already paid for.
+            # The folder goes before the job reads as done: a repeat call after that makes the folder anew.
+            shutil.rmtree(job.temp_dir, ignore_errors=True)
         with job.lock:
             job.exit_code = code
             job.finished = time.time()
@@ -462,8 +573,6 @@ class Translator:
             else:
                 job.state = "failed"
                 job.error = failure_message(code, job.events, "\n".join(job.stderr))
-        if job.temp_dir is not None:
-            shutil.rmtree(job.temp_dir, ignore_errors=True)
         job.done.set()
 
     def _job(self, job_id: str) -> Job:
@@ -473,7 +582,7 @@ class Translator:
                               "сервера задания нужно запустить снова, кеш продолжит с места остановки.")
         return job
 
-    def job_status(self, job_id: str, since: int = 0) -> dict[str, Any]:
+    def job_status(self, job_id: str, since: int = 0, rows_since: int = 0) -> dict[str, Any]:
         job = self._job(job_id)
         with job.lock:
             end = job.finished or time.time()
@@ -499,9 +608,12 @@ class Translator:
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":
                 status["text"] = job.text
-            if job.action == "sample" and job.sample_pairs:
-                status["sample_pairs_total"] = len(job.sample_pairs)
-                status["sample_pairs"] = job.sample_pairs[:SAMPLE_PAIR_PAGE]
+            for name, rows in (("sample_pairs", job.sample_pairs), ("proofreading_items", job.findings)):
+                if rows:
+                    first = max(0, rows_since)
+                    status[f"{name}_total"] = len(rows)
+                    status[name] = rows[first:first + ROW_PAGE]
+                    status["next_rows_since"] = first + ROW_PAGE if first + ROW_PAGE < len(rows) else None
         return {key: value for key, value in status.items() if value is not None}
 
     def list_jobs(self) -> dict[str, Any]:
@@ -590,54 +702,91 @@ class Translator:
             raise ServerError(f"Глоссарий {file} должен быть в кодировке UTF-8.") from None
         except ValueError as exc:
             raise ServerError(str(exc)) from None
+        except OSError as exc:
+            from .errors import os_error
+            raise ServerError(f"Не удалось прочитать глоссарий: {os_error(exc)}") from None
         return {"path": str(file), "count": len(raw), "entries": raw}
 
     @staticmethod
     def update_glossary(path: str, set_entries: dict[str, Any] | None = None,
                         remove: list[str] | None = None) -> dict[str, Any]:
+        from .errors import os_error
         from .pipeline import parse_glossary
+        from .publication import _locked, output_path
 
         file = _absolute(path, "глоссарий")
         if not set_entries and not remove:
             raise ServerError("Передайте записи в set или термины в remove.")
+        if file.is_dir():
+            raise ServerError(f"Нужен путь к файлу глоссария, а указана папка: {file}")
+        # A glossary reached through a link is changed where it lives, and the link stays.
+        target = file.resolve() if file.is_symlink() else file
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Calls of this server wait for each other; the translator's own lock file also keeps out a running job,
+            # so no edit is lost.
+            with _GLOSSARY_LOCKS.setdefault(str(output_path(target)), threading.Lock()), _locked([target]):
+                return Translator._change_glossary(target, file, set_entries or {}, remove or [], parse_glossary)
+        except OSError as exc:
+            raise ServerError(f"Глоссарий не сохранён: {os_error(exc)}") from None
+        except ValueError as exc:
+            raise ServerError(str(exc)) from None
+
+    @staticmethod
+    def _change_glossary(target: Path, shown: Path, set_entries: dict[str, Any], remove: list[str],
+                         parse_glossary: Callable[[str], Any]) -> dict[str, Any]:
+        from .publication import replace_file
+
+        def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ServerError(f"В глоссарии {shown} повторяется ключ {key!r}. Исправьте файл вручную.")
+                result[key] = value
+            return result
+
         current: dict[str, Any] = {}
-        if file.exists():
+        mode = 0o644
+        if target.exists():
+            mode = stat.S_IMODE(target.stat().st_mode)
             try:
-                current = json.loads(file.read_text(encoding="utf-8-sig"))
+                current = json.loads(target.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
             except UnicodeDecodeError:
-                raise ServerError(f"Глоссарий {file} должен быть в кодировке UTF-8.") from None
+                raise ServerError(f"Глоссарий {shown} должен быть в кодировке UTF-8.") from None
             except ValueError as exc:
-                raise ServerError(f"Не удалось прочитать глоссарий {file}: {exc}") from None
+                raise ServerError(f"Не удалось прочитать глоссарий {shown}: {exc}") from None
             if not isinstance(current, dict):
-                raise ServerError(f"Глоссарий {file} должен быть объектом JSON.")
-        missing = [term for term in remove or [] if term not in current]
+                raise ServerError(f"Глоссарий {shown} должен быть объектом JSON.")
+        missing = [term for term in remove if term not in current]
         if missing:
             raise ServerError(f"В глоссарии нет терминов: {', '.join(missing)}.")
-        updated = {term: value for term, value in current.items() if term not in (remove or [])}
-        updated.update(set_entries or {})
+        updated = {term: value for term, value in current.items() if term not in remove}
+        updated.update(set_entries)
         content = json.dumps(updated, ensure_ascii=False, indent=2) + "\n"
         try:
             parse_glossary(content)
         except ValueError as exc:
             raise ServerError(f"Глоссарий не сохранён: {exc}") from None
-        file.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(prefix=f".{file.name}.", dir=file.parent)
+        handle, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
                 stream.write(content)
-            os.replace(temporary, file)
+            # mkstemp makes the file private; the glossary keeps the permissions it had.
+            os.chmod(temporary, mode)
+            replace_file(Path(temporary), target)
         except BaseException:
             Path(temporary).unlink(missing_ok=True)
             raise
-        return {"path": str(file), "count": len(updated), "set": sorted(set_entries or {}), "removed": sorted(remove or [])}
+        return {"path": str(shown), "count": len(updated), "set": sorted(set_entries), "removed": sorted(remove)}
 
 
 INSTRUCTIONS = """\
 Литературный перевод книг TXT, EPUB, FB2 и FB2.ZIP с китайского на русский через ai-translator.
 Порядок работы: check_provider проверяет вход; list_chapters показывает главы; estimate считает запросы без \
-обращения к модели; start_job с action=sample переводит пробу, а с action=translate всю книгу. Долгие задания \
-идут в фоне: следите за ними через job_status и останавливайте через cancel_job, ответы остаются в кеше.
-Провайдеры openai-api и anthropic-api платные: перед запуском покажите пользователю план из estimate и передайте \
+обращения к модели; start_job с action=sample переводит пробу, а с action=translate всю книгу. Отрывок текста \
+считает estimate_text и переводит translate_text. Долгие задания идут в фоне: следите за ними через job_status и \
+останавливайте через cancel_job, ответы остаются в кеше.
+Провайдеры openai-api и anthropic-api платные: перед запуском покажите пользователю план запросов и передайте \
 одобренный им max_calls. Пути к файлам указывайте абсолютные. Ключи API задаются в окружении сервера, не в вызовах."""
 
 
@@ -665,10 +814,13 @@ def build_server(translator: Translator | None = None):
     Review = Literal["off", "changes", "repair"]
     Book = Annotated[str, Field(description="Абсолютный путь к книге TXT, EPUB, FB2 или FB2.ZIP.")]
     OptionalFile = Annotated[str | None, Field(description="Абсолютный путь, необязательно.")]
-    Chapters = Annotated[list[str] | None, Field(
+    Chapters = Annotated[list[int | str] | None, Field(
         description="Главы для пробы: номера или идентификаторы N@ревизия из list_chapters.")]
 
-    @server.tool(annotations=read_only)
+    RetryDrafts = Annotated[bool, Field(description=(
+        "Снова запросить редактуру пакетов, для которых сохранён черновик (kept_drafts в статусе). Нужен edit=true."))]
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def check_provider(provider: Provider) -> dict[str, Any]:
         """Проверить вход у провайдера без перевода (ai-translator doctor)."""
         return guarded(lambda: tools.check_provider(provider))
@@ -684,14 +836,25 @@ def build_server(translator: Translator | None = None):
                  review: Review = "off", parallel: int | None = None, chapters: Chapters = None,
                  batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                  glossary: OptionalFile = None, config: OptionalFile = None, state: OptionalFile = None,
-                 encoding: str | None = None, txt_map: OptionalFile = None) -> dict[str, Any]:
+                 encoding: str | None = None, txt_map: OptionalFile = None,
+                 retry_kept_drafts: RetryDrafts = False) -> dict[str, Any]:
         """Посчитать запросы к модели по этапам и ответы в кеше, не обращаясь к модели (ai-translator inspect).
 
         Показывает число запросов, а не деньги: токены провайдер сообщает только после запуска."""
         return guarded(lambda: tools.estimate(book, action, provider, edit, review, parallel, chapters, batches,
-                                              start_batch, auto_glossary, glossary, config, state, encoding, txt_map))
+                                              start_batch, auto_glossary, glossary, config, state, encoding, txt_map,
+                                              retry_kept_drafts))
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
+    PassageText = Annotated[str, Field(description=f"Китайский текст, до {TEXT_LIMIT} знаков.")]
+
+    @server.tool(annotations=read_only)
+    def estimate_text(text: PassageText, provider: Provider | None = None, edit: bool = False, review: Review = "off",
+                      glossary: OptionalFile = None, config: OptionalFile = None,
+                      auto_glossary: bool = False) -> dict[str, Any]:
+        """Посчитать запросы для отрывка, не обращаясь к модели. Параметры те же, что у translate_text."""
+        return guarded(lambda: tools.estimate_text(text, provider, edit, review, glossary, config, auto_glossary))
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True))
     def start_job(action: Action, book: Book, provider: Provider,
                   max_calls: Annotated[int | None, Field(
                       description="Максимум новых запросов за запуск. Обязателен для openai-api и anthropic-api.")] = None,
@@ -702,6 +865,12 @@ def build_server(translator: Translator | None = None):
                   glossary: OptionalFile = None, save_glossary: OptionalFile = None, config: OptionalFile = None,
                   state: OptionalFile = None, encoding: str | None = None, txt_map: OptionalFile = None,
                   overwrite: Annotated[bool, Field(description="Разрешить замену существующих файлов результата.")] = False,
+                  retry_kept_drafts: RetryDrafts = False,
+                  proofreading: Annotated[bool, Field(description=(
+                      "Собрать адресную сводку вычитки перевода; строки приходят в proofreading_items статуса."))] = False,
+                  max_total_calls: Annotated[int | None, Field(description=(
+                      "Общий лимит запросов для этого кеша, сохраняется между запусками; -1 снимает его. Меняйте только "
+                      "по решению пользователя."))] = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -709,11 +878,12 @@ def build_server(translator: Translator | None = None):
         ключу API, поэтому сначала покажите пользователю план из estimate."""
         return guarded(lambda: tools.start_job(action, book, provider, output, edit, review, parallel, chapters,
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
-                                               state, encoding, txt_map, max_calls, overwrite))
+                                               state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
+                                               proofreading, max_total_calls))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
-    def translate_text(text: Annotated[str, Field(description=f"Китайский текст, до {TEXT_LIMIT} знаков.")],
-                       provider: Provider, max_calls: int | None = None, edit: bool = False, review: Review = "off",
+    def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,
+                       review: Review = "off",
                        glossary: OptionalFile = None, config: OptionalFile = None,
                        auto_glossary: bool = False) -> dict[str, Any]:
         """Перевести отрывок текста в фоне. Перевод появится в поле text ответа job_status."""
@@ -722,9 +892,12 @@ def build_server(translator: Translator | None = None):
 
     @server.tool(annotations=read_only)
     def job_status(job_id: str, since: Annotated[int, Field(
-            description="Показать сообщения начиная с этого номера (next_since прошлого ответа).")] = 0) -> dict[str, Any]:
+            description="Показать сообщения начиная с этого номера (next_since прошлого ответа).")] = 0,
+                   rows_since: Annotated[int, Field(description=(
+                       "Показать пары пробы и строки вычитки начиная с этой (next_rows_since прошлого ответа)."))] = 0,
+                   ) -> dict[str, Any]:
         """Состояние фонового задания: running, done, failed или cancelled, прогресс, файлы результата, сообщения."""
-        return guarded(lambda: tools.job_status(job_id, since))
+        return guarded(lambda: tools.job_status(job_id, since, rows_since))
 
     @server.tool(annotations=read_only)
     def list_jobs() -> dict[str, Any]:
@@ -741,7 +914,7 @@ def build_server(translator: Translator | None = None):
         """Прочитать и проверить JSON-глоссарий."""
         return guarded(lambda: tools.read_glossary(path))
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def update_glossary(path: Annotated[str, Field(description="Абсолютный путь к JSON-глоссарию; создаётся, если его нет.")],
                         set: Annotated[dict[str, Any] | None, Field(description=(
                             "Записи для добавления или замены: «китайский» → «русский» или объект с полями ru, forms, "

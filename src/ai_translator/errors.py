@@ -131,6 +131,7 @@ _OS_ERRORS = {
     "EPERM": "нет доступа к файлу или папке",
     "EISDIR": "ожидался файл, а указана папка",
     "ELOOP": "циклическая символическая ссылка",
+    "EFBIG": "файл слишком большой для этого диска или ограничения системы",
 }
 # Windows reports a file held open by another program as a permission error with its own code.
 _WINDOWS_ERRORS = {32: "файл открыт в другой программе", 33: "файл открыт в другой программе",

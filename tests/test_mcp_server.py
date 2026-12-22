@@ -11,9 +11,11 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf
+from unittest.mock import patch
 
 from ai_translator.config import DEFAULT_MODELS
-from ai_translator.mcp_server import PROVIDERS, ServerError, Translator, failure_message, parse_events
+from ai_translator.mcp_server import PROVIDERS, ServerError, Translator, client_words, failure_message, parse_events
+from ai_translator.seal import KEY_FILE_ENV
 
 try:
     import mcp  # noqa: F401
@@ -46,10 +48,16 @@ FAKE_CLI = textwrap.dedent('''
         for index in range(3):
             emit("progress", f"перевод {index + 1}/3", stage="перевод", current=index + 1, total=3)
         if "--sample-pairs" in args:
-            emit("sample_pair", "", original="雨", translation="Дождь")
+            for index in range(int(args[args.index("--batches") + 1]) if "--batches" in args else 1):
+                emit("sample_pair", "", original="雨", translation="Дождь", **({"index": index} if index else {}))
+        if "--proofreading" in args:
+            emit("proofreading", "Вычитка: замечаний 1", findings=1)
+            emit("proofreading_item", "1/2/1 · Редактура · причина", revision="abc", section=1, block=2, part=1,
+                 stage="edit", reason="причина")
+        emit("arguments", " ".join(args[:-1]))
         if "-o" in args:
             target = args[args.index("-o") + 1]
-            with open(target, "w", encoding="utf-8") as stream:
+            with open(target, "w", encoding="utf-8", newline="\\n") as stream:
                 stream.write("Дождь за окном.\\n")
             emit("output", target, path=target, role="book")
         emit("usage", "Токены", input_tokens=10, output_tokens=5, cached_input_tokens=0)
@@ -131,6 +139,38 @@ class QuickTools(TestCase):
         self.assertIn("кодом 9", failure_message(9, [], ""))
 
 
+    def test_messages_name_the_parameters_of_the_tools(self):
+        book = Path(self.folder.name, "book.epub")
+        book.write_bytes(b"PK")
+        with self.assertRaisesRegex(ServerError, "Ошибка команды: encoding применяется только к TXT"):
+            self.translator.list_chapters(str(book), encoding="gb18030")
+        self.assertEqual(client_words("Для замены укажите --force."), "Для замены укажите overwrite=true.")
+        self.assertEqual(client_words("параметром --encoding, например --encoding=big5hkscs."),
+                         "параметром encoding, например encoding=big5hkscs.")
+        self.assertEqual(client_words("--start-batch и --batches"), "start_batch и batches")
+        for path in ("/книги/--force/x.txt", r"C:\--state\x.txt", "uv sync --locked --extra anthropic", "--stateful"):
+            self.assertEqual(client_words(path), path)
+        budget = [{"event": "budget", "message": "Исчерпан общий лимит.", "option": "--max-total-calls"}]
+        self.assertEqual(failure_message(3, budget), "Исчерпан общий лимит. Параметр: max_total_calls.")
+
+    def test_every_flag_in_a_message_has_a_parameter(self):
+        """A new hint in the command line needs a word for MCP clients too."""
+        import re
+
+        from ai_translator import mcp_server
+
+        # Kept out: the packaging commands, and flags of tools that MCP clients never call that way.
+        known = {"--extra", "--locked", "--replace-existing", "--json-events", "--sample-pairs", "--sample-versions",
+                 "--sample-boundaries", "--chapter-revision", "--chapter-file", "--tighten-total-calls", "--for"}
+        folder = Path(mcp_server.__file__).parent
+        for name in ("pipeline", "publication", "formats", "cli", "anthropic_provider", "errors", "config"):
+            for line in (folder / f"{name}.py").read_text(encoding="utf-8").splitlines():
+                if re.search("[а-яё]", line) and "help=" not in line:
+                    for flag in re.findall(r"--[a-z][a-z-]+", line):
+                        with self.subTest(f"{name}: {flag}"):
+                            self.assertTrue(flag in mcp_server._PARAMETERS or flag in known, line)
+
+
 class GlossaryFiles(TestCase):
     def setUp(self):
         self.folder = TemporaryDirectory()
@@ -154,6 +194,42 @@ class GlossaryFiles(TestCase):
             Translator.update_glossary(str(self.path), remove=["罗恩"])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(sorted(path.name for path in Path(self.folder.name).iterdir()), ["canon.json"])
+
+
+    def test_parallel_updates_keep_every_term(self):
+        import threading
+
+        terms = [chr(0x4E00 + index) + "人" for index in range(24)]
+        threads = [threading.Thread(target=Translator.update_glossary, args=(str(self.path), {term: f"Имя{index}"}))
+                   for index, term in enumerate(terms)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(Translator.read_glossary(str(self.path))["entries"]), sorted(terms))
+
+    def test_duplicates_are_refused_and_the_mode_and_link_are_kept(self):
+        self.path.write_text('{"哈利": "Гарри", "哈利": "Хари"}', encoding="utf-8")
+        with self.assertRaisesRegex(ServerError, "повторяется"):
+            Translator.update_glossary(str(self.path), {"罗恩": "Рон"})
+        self.path.write_text('{"哈利": "Гарри"}', encoding="utf-8")
+        os.chmod(self.path, 0o644)
+        link = Path(self.folder.name, "link.json")
+        try:
+            link.symlink_to(self.path)
+        except OSError:
+            link = self.path
+        Translator.update_glossary(str(link), {"罗恩": "Рон"})
+        self.assertEqual(len(json.loads(self.path.read_text(encoding="utf-8"))), 2)
+        if os.name == "posix":
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
+            self.assertTrue(link.is_symlink())
+
+    def test_a_folder_is_named_in_the_error(self):
+        folder = Path(self.folder.name, "dir.json")
+        folder.mkdir()
+        with self.assertRaisesRegex(ServerError, "папка"):
+            Translator.update_glossary(str(folder), {"罗恩": "Рон"})
 
 
 class BackgroundJobs(TestCase):
@@ -188,6 +264,34 @@ class BackgroundJobs(TestCase):
         started = self.translator.start_job("sample", self.book("rain.txt"), "claude-code", chapters=["2"])
         status = wait(self.translator, started["job_id"])
         self.assertEqual(status["sample_pairs"], [{"original": "雨", "translation": "Дождь"}])
+
+    def test_long_samples_come_in_pages(self):
+        job = self.translator.start_job("sample", self.book("rain.txt"), "codex", batches=120)["job_id"]
+        first = wait(self.translator, job)
+        self.assertEqual((first["sample_pairs_total"], len(first["sample_pairs"]), first["next_rows_since"]), (120, 50, 50))
+        last = self.translator.job_status(job, rows_since=100)
+        self.assertEqual([pair["index"] for pair in last["sample_pairs"]], list(range(100, 120)))
+        self.assertNotIn("next_rows_since", last)
+
+    def test_proofreading_drafts_and_the_total_limit_reach_the_cli(self):
+        status = wait(self.translator, self.translator.start_job(
+            "translate", self.book("rain.txt"), "codex", edit=True, proofreading=True, retry_kept_drafts=True,
+            max_total_calls=-1)["job_id"])
+        self.assertEqual(status["proofreading"], {"findings": 1})
+        self.assertEqual(status["proofreading_items"], [
+            {"section": 1, "block": 2, "part": 1, "stage": "edit", "reason": "причина"}])
+        command = next(entry["message"] for entry in status["messages"] if entry["event"] == "arguments")
+        for flag in ("--proofreading", "--retry-kept-drafts", "--max-total-calls -1"):
+            self.assertIn(flag, command)
+        self.assertNotIn("proofreading_item", {entry["event"] for entry in status["messages"]})
+
+    def test_new_parameters_are_checked_first(self):
+        book = self.book("rain.txt")
+        for wrong, words in (({"proofreading": True, "action": "sample"}, "proofreading"),
+                             ({"retry_kept_drafts": True}, "edit=true"), ({"max_total_calls": -2}, "max_total_calls")):
+            with self.subTest(wrong), self.assertRaisesRegex(ServerError, words):
+                self.translator.start_job(**{"action": "translate", "book": book, "provider": "codex", **wrong})
+        self.assertEqual(self.translator.jobs, {})
 
     def test_failed_job_keeps_the_cli_message(self):
         status = wait(self.translator, self.translator.start_job("translate", self.book("fail.txt"), "codex")["job_id"])
@@ -228,6 +332,86 @@ class BackgroundJobs(TestCase):
             self.translator.job_status("nope")
 
 
+# The real command line with a stand-in model, which answers every request at once.
+STAND_IN_MODEL = textwrap.dedent('''
+    import json, sys
+    sys.path.insert(0, sys.argv.pop(1))
+    from ai_translator import cli, pipeline
+    from ai_translator.provider import Usage
+
+    class Backend:
+        def __init__(self):
+            self.usage = Usage()
+        def check(self):
+            pass
+        def complete(self, model, instructions, data, schema):
+            blocks = json.loads(data)["blocks"]
+            return {"translations": [{"id": block["id"], "text": "За окном шёл дождь."} for block in blocks]}
+
+    pipeline.provider_backend = lambda name, timeout: Backend()
+    sys.exit(cli.main(sys.argv[1:]))
+''')
+
+
+class Passages(TestCase):
+    TEXT = "窗外下着雨。"
+
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        stand_in = Path(self.folder.name, "stand_in.py")
+        stand_in.write_text(STAND_IN_MODEL, encoding="utf-8")
+        source = str(Path(__file__).resolve().parents[1] / "src")
+        key = patch.dict(os.environ, {KEY_FILE_ENV: str(Path(self.folder.name, "keys", "cache-key"))})
+        key.start()
+        self.addCleanup(key.stop)
+        self.passages = Path(self.folder.name, "keys", "passages")
+        self.translator = Translator(command=lambda arguments: [sys.executable, str(stand_in), source, *arguments])
+        self.addCleanup(self.translator.shutdown, 5)
+
+    def test_a_stopped_passage_goes_on_from_its_answers(self):
+        before = self.translator.estimate_text(self.TEXT, "openai-api", edit=True)
+        self.assertEqual((before["action"], before["cache"]["cached_answers"]), ("text", 0))
+        self.assertFalse(self.passages.exists())
+        # One request pays for the translation; the limit stops the run before the edit.
+        stopped = self.translator.translate_text(self.TEXT, "openai-api", edit=True, max_calls=1)
+        self.assertEqual(wait(self.translator, stopped["job_id"])["state"], "failed")
+        self.assertEqual(len(list(self.passages.iterdir())), 1)
+        between = self.translator.estimate_text(self.TEXT, "openai-api", edit=True)
+        self.assertEqual(between["cache"]["cached_answers"], 1)
+        finished = wait(self.translator, self.translator.translate_text(
+            self.TEXT, "openai-api", edit=True, max_calls=1)["job_id"])
+        self.assertEqual(finished["state"], "done", finished)
+        self.assertEqual(finished["text"], "За окном шёл дождь.")
+        self.assertEqual(list(self.passages.iterdir()), [])
+
+    def test_line_ends_of_a_passage_are_kept(self):
+        started = self.translator.translate_text("窗外下着雨。\r\n窗外下着雨。\r\n", "codex")
+        self.assertEqual(wait(self.translator, started["job_id"])["text"], "За окном шёл дождь.\r\nЗа окном шёл дождь.\r\n")
+
+    def test_passages_nobody_came_back_to_are_removed(self):
+        for name, days in (("old", 40), ("recent", 5)):
+            folder = self.passages / name
+            folder.mkdir(parents=True)
+            text = folder / "passage.txt"
+            text.write_text("雨", encoding="utf-8")
+            moment = time.time() - days * 24 * 60 * 60
+            for path in (text, folder):
+                os.utime(path, (moment, moment))
+        wait(self.translator, self.translator.translate_text(self.TEXT, "codex")["job_id"])
+        self.assertEqual([path.name for path in self.passages.iterdir()], ["recent"])
+
+    def test_a_folder_that_cannot_be_made_is_a_server_error(self):
+        self.passages.parent.mkdir()
+        self.passages.write_text("файл", encoding="utf-8")
+        with self.assertRaisesRegex(ServerError, "сохранить отрывок"):
+            self.translator.translate_text(self.TEXT, "codex")
+
+    def test_broken_characters_are_refused(self):
+        with self.assertRaisesRegex(ServerError, "суррогат"):
+            self.translator.translate_text("雨\ud800", "codex")
+
+
 @skipIf(not HAS_MCP, "нет дополнения mcp")
 class Wiring(TestCase):
     def test_tools_are_listed_and_errors_keep_their_text(self):
@@ -248,8 +432,8 @@ class Wiring(TestCase):
                     return tools, chapters, relative, paid
 
         tools, chapters, relative, paid = asyncio.run(scenario())
-        self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "start_job", "translate_text",
-                                      "job_status", "list_jobs", "cancel_job", "read_glossary", "update_glossary"})
+        self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "estimate_text", "start_job",
+                                      "translate_text", "job_status", "list_jobs", "cancel_job", "read_glossary", "update_glossary"})
         self.assertEqual(tools["start_job"].input_schema["properties"]["provider"]["enum"], list(PROVIDERS))
         self.assertTrue(tools["estimate"].annotations.read_only_hint)
         self.assertFalse(chapters.is_error)
@@ -261,3 +445,10 @@ class Wiring(TestCase):
 
     def test_provider_list_matches_the_config(self):
         self.assertEqual(PROVIDERS, tuple(DEFAULT_MODELS))
+
+
+class SmallFixes(TestCase):
+    def test_chapter_numbers_may_be_integers(self):
+        from ai_translator.mcp_server import _chapter_arguments
+
+        self.assertEqual(_chapter_arguments([2, "3@abc"]), ["--chapter", "2", "--chapter", "3@abc"])
