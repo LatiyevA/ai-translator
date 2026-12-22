@@ -33,7 +33,7 @@ from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .fixes import Fixes, Wish, read_wishes
+from .fixes import Fixes, Wish, read_wishes, write_wishes
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
@@ -183,6 +183,8 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--list-chapters", action="store_true", help="Показать только список глав без чтения кеша.")
             sub.add_argument("--sample-boundaries", action="store_true",
                              help="Показать только границы пробы без чтения кеша.")
+            sub.add_argument("--save-fixes", type=Path, metavar="ФАЙЛ",
+                             help="Сохранить исправленные абзацы списком для --fix-file, например для другого компьютера.")
             continue
         if command == "translate":
             sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
@@ -298,6 +300,11 @@ def _run(args: argparse.Namespace) -> None:
     boundaries_only = getattr(args, "sample_boundaries", False)
     if boundaries_only and (not preview or list_chapters):
         raise UsageError("--sample-boundaries применяется к inspect --for sample без --list-chapters.")
+    save_fixes = getattr(args, "save_fixes", None)
+    if save_fixes is not None and (list_chapters or boundaries_only):
+        raise UsageError("--save-fixes нельзя сочетать с --list-chapters и --sample-boundaries.")
+    if save_fixes is not None and save_fixes.suffix.lower() != ".txt":
+        raise UsageError("--save-fixes ждёт путь к файлу с расширением .txt.")
     expected_revision = getattr(args, "chapter_revision", None)
     chapter_flag = "--chapter-file" if chapter_file is not None else "--chapter"
     if references or chapter_file is not None:
@@ -396,6 +403,23 @@ def _run(args: argparse.Namespace) -> None:
         state = state_for_reading(state)
         if state.exists() and not state.is_file():
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
+        if save_fixes is not None:
+            args.cache_file = state
+            entries = []
+            if state.is_file():
+                with open_state_readonly(state) as source:
+                    entries = Fixes(source, book).entries()
+            if not entries:
+                report("notice", "В кеше этой книги нет исправленных абзацев. Файл не создан.", error_stream=True, outputs=[])
+                return
+            if save_fixes.exists():
+                raise ValueError(f"Файл уже существует: {save_fixes}. Укажите другое имя.")
+            validate_job_paths([path for path in (args.input, args.txt_map) if path is not None], state, [save_fixes], False)
+            write_outputs([(save_fixes, lambda path: write_wishes(path, entries))], False)
+            report("fixes", f"Сохранено исправленных абзацев: {len(entries)}. Файл подходит для --fix-file.",
+                   error_stream=True, paragraphs=len(entries))
+            report("output", str(save_fixes), path=str(save_fixes.resolve()), role="fixes")
+            return
     # Kept for the error message: a hidden cache beside the book is a file the user never chose.
     args.cache_file = state
     offset = args.start_batch - 1 if preview and args.start_batch is not None else 0
