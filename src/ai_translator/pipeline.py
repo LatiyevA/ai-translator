@@ -9,7 +9,7 @@ import threading
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from contextlib import closing, contextmanager
@@ -307,6 +307,10 @@ class RejectedAnswer(ProviderError):
     """The answer and its correction both failed validation."""
 
 
+class ParagraphFailed(RejectedAnswer):
+    """One paragraph stopped the translation; ``--leave-failed`` would leave it in Chinese and go on."""
+
+
 class BudgetExceeded(ProviderError):
     """A request limit stopped the run. option names the CLI flag, which the command line adds to the message."""
 
@@ -471,6 +475,7 @@ class Requests:
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
         retry_delays: tuple[float, ...] = RETRY_DELAYS, sleep: Callable[[float], None] | None = None,
         on_limit: Callable[[str, float, ProviderError], None] | None = None, fresh_context: bool = False,
+        leave_failed: bool = False,
     ):
         self.db = connection
         self.on_retry = on_retry
@@ -495,6 +500,10 @@ class Requests:
         self.retry_kept_drafts = retry_kept_drafts
         # An answer is reused when only the translation before its batch has changed, unless the user asks not to.
         self.fresh_context = fresh_context
+        # A paragraph that cannot be translated stays in Chinese and the book goes on.
+        self.leave_failed = leave_failed
+        self.left: list[str] = []
+        self._failed_in_a_row = 0
         self.lock = threading.RLock()
         # Set while parallel lanes run: a lane waiting to retry stops waiting once another lane has failed.
         self.stopping: threading.Event | None = None
@@ -693,6 +702,20 @@ class Requests:
         self.db.execute("DELETE FROM corrections WHERE key = ?", (key,))
         self.db.execute("DELETE FROM correction_seals WHERE key = ?", (key,))
 
+    def paragraph_translated(self) -> None:
+        with self.lock:
+            self._failed_in_a_row = 0
+
+    def paragraph_failed(self) -> bool:
+        """Count a paragraph that could not be translated; False once the model fails at one after another.
+
+        Failures replayed from the cache are not counted, so running again goes on from the next paragraph.
+        """
+        with self.lock:
+            if not getattr(self._local, "replayed", False):
+                self._failed_in_a_row += 1
+            return self._failed_in_a_row < LEFT_IN_A_ROW
+
     def _budget_left(self) -> bool:
         return ((self.max_calls is None or self.calls < self.max_calls)
                 and (self.total_limit is None or self.total_calls < self.total_limit))
@@ -723,7 +746,10 @@ class Requests:
                 call()
 
         self.last_rejection = None
+        self._local.replayed = False
         editorial = stage in ("edit", "review")
+        # A refused edit keeps the draft and a refused paragraph may stay in Chinese; both are stored outcomes.
+        refusal_stored = keep_rejection and (editorial or stage == "translate" and self.leave_failed)
         model = self.settings.models[stage]
         instructions = f"{GUIDANCE}\n\n{prompt}"
         data = _json(payload)
@@ -779,6 +805,7 @@ class Requests:
                 if kept and sealed("kept", key, kept[0], kept[1]) and not (editorial and self.retry_kept_drafts):
                     self._remember(base, key)
                     started()
+                    self._local.replayed = True
                     raise RejectedAnswer(kept[0])
             if self.inspect_cache:
                 raise CacheMiss(stage)
@@ -856,7 +883,7 @@ class Requests:
                 self._remember(base, key)
                 raise RejectedAnswer(message) from exc
             except ProviderRefusal as exc:
-                if not (keep_rejection and editorial):
+                if not refusal_stored:
                     raise
                 # A refused edit or review keeps the checked draft, as a twice rejected answer does,
                 # and later runs replay that outcome instead of sending the same request again.
@@ -1562,6 +1589,9 @@ class Proofreading:
                           f"Пакет начинается здесь. Первый ответ отклонён: {requests.last_rejection}")
 
 
+# With --leave-failed, this many paragraphs failing one after another mean the model cannot do the task at all.
+LEFT_IN_A_ROW = 10
+
 # The terms can be added by hand, so a batch the model keeps getting wrong need not stop the translation.
 # After this many batches in a row without terms the model is not up to the task, and the run stops.
 SKIPPED_IN_A_ROW = 3
@@ -1617,8 +1647,12 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
     return glossary
 
 
-def _remember_context(tails: dict[int, str], group: Group, current: list[str], limit: int = 700) -> None:
-    for piece, text in zip(group, current):
+def _remember_context(tails: dict[int, str], group: Group, current: list[str], limit: int = 700,
+                      skipped: Container[int] = ()) -> None:
+    for key, (piece, text) in enumerate(zip(group, current), 1):
+        if key in skipped:
+            # A paragraph left in Chinese is no sample of the translation.
+            continue
         section = piece.context_section
         parts = tails.get(section, "") + "\n" + piece.unit.visible_text(text, show_line_breaks=False)
         tails[section] = parts[-limit:].strip() if limit else ""
@@ -1694,6 +1728,8 @@ class _GroupResult:
     notes: list[tuple[int, str, str]] = dataclasses.field(default_factory=list)
     # (stage, reason) when editing or review was rejected twice and the draft was kept instead.
     kept_draft: tuple[str, str] | None = None
+    # Block id → why the paragraph stays in Chinese.
+    left: dict[int, str] = dataclasses.field(default_factory=dict)
 
 
 def _chapter_owners(book: Book) -> dict[int, int]:
@@ -1749,7 +1785,8 @@ def _located_group(requests: Requests, groups: list[Group], position: int, *args
     try:
         return _translate_group(requests, groups, position, *args, **options)
     except (RejectedAnswer, ProviderRefusal) as exc:
-        raise type(exc)(f"{exc} {_batch_location(groups, position)}") from exc
+        message = f"{exc} {_batch_location(groups, position)}"
+        raise (type(exc)(message) if requests.leave_failed else ParagraphFailed(message)) from exc
 
 
 # Straight quotes both open and close a quotation, so a part that starts with one keeps its space.
@@ -1874,7 +1911,7 @@ def _translate_group(
         payload, added, required = context, instructions, strict
         if len(part) < len(group):
             tail = dict(draft_tails)
-            _remember_context(tail, group[:first], translated, requests.settings.preceding_chars)
+            _remember_context(tail, group[:first], translated, requests.settings.preceding_chars, skipped=left)
             ahead = [_context_text(piece) for piece in group[last:]
                      if piece.context_section == part[-1].context_section] + following
             payload, added, required = request_context(
@@ -1888,8 +1925,15 @@ def _translate_group(
 
         try:
             texts = requests.run("translate", TRANSLATE_PROMPT + added, payload, TRANSLATION_SCHEMA, check,
-                                 keep_rejection=len(part) > 1, announce=announce)
+                                 keep_rejection=len(part) > 1 or requests.leave_failed, announce=announce)
         except (RejectedAnswer, AnswerTooLong) as exc:
+            if len(part) == 1 and requests.leave_failed:
+                if not requests.paragraph_failed():
+                    raise RejectedAnswer(f"Не удалось перевести {LEFT_IN_A_ROW} абзацев подряд. {exc} Проверьте модель "
+                                         "и провайдера. Повторный запуск продолжит со следующего абзаца.") from exc
+                left[first + 1] = str(exc)
+                translated.append(part[0].text)
+                return [part[0].text]
             if len(part) == 1:
                 # The caller names the batch by its opening; here the paragraph that failed is known exactly.
                 raise RejectedAnswer(f"{exc} Абзац: «{_excerpt(part[0])}»." if len(group) > 1 else str(exc)) from exc
@@ -1898,15 +1942,17 @@ def _translate_group(
             parted.append((first, last))
             middle = (first + last + 1) // 2
             return [text for start, stop in ((first, middle), (middle, last)) for text in translate_part(start, stop)]
+        requests.paragraph_translated()
         translated.extend(texts)
         stage_notes.extend((first + key, reason) for key, reason in notes)
         note_rejection("translate")
         return texts
 
     translated: list[str] = []
+    left: dict[int, str] = {}
     parted: list[tuple[int, int]] = []
     draft_text = translate_part(0, len(group), announce=lambda: report("Перевод"))
-    if len(group) > 1 and parted:
+    if len(group) > 1 and parted and not left:
         # Each part passed on its own. What only the whole batch shows, such as one translation for two different
         # paragraphs, is left to proofreading: the model has given the same answer to separate requests.
         found = list(stage_notes)
@@ -1916,13 +1962,16 @@ def _translate_group(
             found.append((1, f"Пакет переведён по частям и не проходит общую проверку: {exc}"))
         stage_notes[:] = found
     keep_notes("translate")
-    _remember_context(draft_tails, group, draft_text, requests.settings.preceding_chars)
+    _remember_context(draft_tails, group, draft_text, requests.settings.preceding_chars, skipped=left)
     result = draft_text
     edited_text = None
     choices = {}
     checked = set()
     kept_draft = None
-    if edit:
+    if edit and left:
+        # An editor asked to polish a batch with Chinese in it would be refused for the same paragraph again.
+        _remember_context(edit_tails, group, draft_text, requests.settings.preceding_chars, skipped=left)
+    elif edit:
         draft = [{"id": key, "text": text} for key, text in enumerate(draft_text, 1)]
         preceding_edit = edit_tails.get(section, "")
         # A batch whose editing fails twice keeps its checked draft, so the rest of the book is still finished.
@@ -1987,7 +2036,7 @@ def _translate_group(
         unchecked.setdefault(key, (versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage,
                                    reason))
     notes = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
-    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, notes, kept_draft)
+    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, notes, kept_draft, left)
 
 
 def translate(
@@ -2018,11 +2067,16 @@ def translate(
         requests.finished += 1
         if record.kept_draft is not None:
             requests.kept_drafts += 1
+        for key in record.left:
+            requests.left.append(_excerpt(group[key - 1]))
         if proofreading is not None:
             if record.kept_draft is not None:
                 stage, reason = record.kept_draft
                 proofreading.decision(group[0], stage, "draft_kept",
                                       f"Пакет начинается здесь. Оставлен черновой перевод. {reason}")
+            for key, reason in record.left.items():
+                proofreading.decision(group[key - 1], "translate", "left_untranslated",
+                                      f"Абзац остался на китайском. {reason}")
             for stage, reason in record.rejections:
                 proofreading.decision(group[0], stage, "rejected_then_accepted",
                                       f"Пакет начинается здесь. Первый ответ отклонён: {reason}")

@@ -315,6 +315,10 @@ class Window(QMainWindow):
         self.retry_kept_drafts.setToolTip("Если редактура или сверка пакета не удалась, перевод хранит "
                                           "черновик и больше не запрашивает её. Отметьте, чтобы запросить заново.")
         form.addRow(self.retry_kept_drafts)
+        self.leave_failed = QCheckBox("Оставлять на китайском абзац, который не удалось перевести")
+        self.leave_failed.setToolTip("Без отметки перевод остановится на таком абзаце. С отметкой книга будет готова "
+                                     "целиком, а оставшиеся абзацы названы во вкладке «Итог».")
+        form.addRow(self.leave_failed)
         self.proofreading = QCheckBox("Показать адресную сводку вычитки")
         form.addRow(self.proofreading)
         self.chapter = QComboBox()
@@ -552,7 +556,7 @@ class Window(QMainWindow):
             self.context_before.valueChanged, self.context_after.valueChanged,
             self.glossary.textChanged,
             self.auto_glossary.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
-            self.retry_kept_drafts.toggled,
+            self.retry_kept_drafts.toggled, self.leave_failed.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
             *(editor.currentTextChanged for models in self.models for editor in models),
         ):
@@ -892,7 +896,7 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
-            "wait_for_limit": self.wait_for_limit,
+            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed,
         }
 
     def _history(self):
@@ -1089,7 +1093,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False}
+                        "wait_for_limit": False, "leave_failed": False}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1479,6 +1483,7 @@ class Window(QMainWindow):
         package = "каждый пакет" if self.repair_review.isEnabled() and self.repair_review.isChecked() else "пакет с изменениями"
         self.review_edits.setToolTip(f"Без кеша обычно нужен один запрос на {package}. При ошибке возможен повтор.")
         self.auto_glossary.setEnabled(operation != "glossary")
+        self.leave_failed.setEnabled(operation != "glossary")
         self.save_glossary.setEnabled(operation not in ("glossary", "partial"))
         self.run.setText(OPERATIONS[operation])
         self.run.setEnabled(valid and self.process is None)
@@ -1528,6 +1533,8 @@ class Window(QMainWindow):
             # The finished part comes from the cache of the full translation, so the estimate is the translation's.
             args += ["--for", "translate" if selection == "partial" else selection]
         if selection != "glossary":
+            if self.leave_failed.isChecked():
+                args.append("--leave-failed")
             if not self.auto_glossary.isChecked():
                 args.append("--no-auto-glossary")
             if self.edit.isChecked():
@@ -1855,7 +1862,7 @@ class Window(QMainWindow):
             return
         if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
                     "requests", "usage", "output", "notice", "partial", "proofreading", "kept_drafts",
-                    "glossary_skipped"}:
+                    "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         self._append_log(message, kind == "progress")
         if kind == "progress":
@@ -1872,6 +1879,8 @@ class Window(QMainWindow):
                 self.worker_error += f" Лимит задаётся в поле «{field}»."
             elif event.get("option") == "--wait-for-limit":
                 self.worker_error += f" Чтобы перевод дождался сброса сам, отметьте «{self.wait_for_limit.text()}»."
+            elif event.get("option") == "--leave-failed":
+                self.worker_error += f" Чтобы закончить книгу без этого абзаца, отметьте «{self.leave_failed.text()}»."
         elif kind == "authentication_ok":
             self.worker_success = message
         elif kind == "request_budget":
@@ -2056,6 +2065,11 @@ class Window(QMainWindow):
             if "glossary_skipped" in events:
                 rows.append("Термины части пакетов собрать не удалось: пакеты названы во вкладке «Журнал». "
                             "Недостающие термины можно внести в глоссарий вручную.")
+            if "left_untranslated" in events:
+                rows.append(events["left_untranslated"]["message"])
+                if success:
+                    self.status.setText(f"{self.status.text()} Часть абзацев осталась на китайском, "
+                                        "подробности во вкладке «Итог».")
             if "kept_drafts" in events:
                 # The command line names its option; the window names its own checkbox instead.
                 rows.append(f"Пакетов, где редактура или сверка не удалась: "

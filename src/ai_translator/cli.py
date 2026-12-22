@@ -28,7 +28,7 @@ from .formats import HAN, chapter_revision, chapter_selection, read_book, read_c
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
+    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -48,6 +48,9 @@ class UsageError(ValueError):
 class _Terminated(KeyboardInterrupt):
     """SIGTERM or SIGHUP, handled like Ctrl+C so the run stops cleanly and reports its totals."""
 
+
+# Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
+LEFT_SHOWN = 10
 
 _PROVIDER_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity"}
 
@@ -141,6 +144,9 @@ def _parser() -> argparse.ArgumentParser:
                                 help="Сверить все пакеты и разрешить исправление общих ошибок. Требуется --edit.")
             sub.add_argument("--fresh-context", action="store_true",
                              help="Запрашивать пакет заново и тогда, когда изменился только перевод перед ним.")
+            sub.add_argument("--leave-failed", action="store_true",
+                             help="Оставлять на китайском абзац, который не удалось перевести или от которого "
+                                  "отказался провайдер, и продолжать.")
             sub.add_argument("--retry-kept-drafts", action="store_true",
                              help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик. Требуется --edit.")
         sub.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
@@ -442,7 +448,8 @@ def _run(args: argparse.Namespace) -> None:
                 if cached_count:
                     probe = Requests(db, settings, inspect_cache=True,
                                      retry_kept_drafts=getattr(args, "retry_kept_drafts", False),
-                                     fresh_context=getattr(args, "fresh_context", False))
+                                     fresh_context=getattr(args, "fresh_context", False),
+                                     leave_failed=getattr(args, "leave_failed", False))
                     first_missing = None
                     try:
                         process_book(probe, lambda *_: None, remember_groups)
@@ -554,7 +561,8 @@ def _run(args: argparse.Namespace) -> None:
             with open_state_readonly(state) as source, closing(sqlite3.connect(":memory:")) as db:
                 source.backup(db)
                 source.close()
-                reader = Requests(db, settings, inspect_cache=True, fresh_context=args.fresh_context)
+                reader = Requests(db, settings, inspect_cache=True, fresh_context=args.fresh_context,
+                                  leave_failed=args.leave_failed)
                 with suppress(CacheMiss):
                     process_book(reader, lambda *_: None, count_batches)
         if reader is None or not reader.finished:
@@ -595,7 +603,8 @@ def _run(args: argparse.Namespace) -> None:
         requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
                             tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
                             retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry,
-                            fresh_context=getattr(args, "fresh_context", False))
+                            fresh_context=getattr(args, "fresh_context", False),
+                            leave_failed=getattr(args, "leave_failed", False))
         initial_attempts = requests.total_calls
         if args.tighten_total_calls is not None:
             budget_message = "Применён наиболее строгий общий лимит."
@@ -633,6 +642,11 @@ def _run(args: argparse.Namespace) -> None:
             stage_note += "Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
+        if requests.left:
+            shown = ", ".join(f"«{excerpt}»" for excerpt in requests.left[:LEFT_SHOWN])
+            more = f" и ещё {len(requests.left) - LEFT_SHOWN}" if len(requests.left) > LEFT_SHOWN else ""
+            report("left_untranslated", f"Абзацев, оставшихся на китайском: {len(requests.left)}. {shown}{more}.",
+                   error_stream=True, paragraphs=len(requests.left), excerpts=requests.left[:LEFT_SHOWN])
         if not groups:
             # Nothing was translated, so no copy of the original is published under a translated name.
             # A requested glossary is a separate JSON file and is still written.
@@ -890,6 +904,10 @@ def main(argv: list[str] | None = None) -> int:
                 option = {"option": "--wait-for-limit"}
                 if not args.json_events:
                     message += " С параметром --wait-for-limit перевод дождётся сброса сам."
+        if isinstance(exc, ParagraphFailed):
+            option = {"option": "--leave-failed"}
+            if not args.json_events:
+                message += " С параметром --leave-failed этот абзац останется на китайском, а перевод продолжится."
         failure("error", message, **option)
         return 1
     except Exception as exc:

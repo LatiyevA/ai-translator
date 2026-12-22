@@ -2,6 +2,7 @@
 file dialogs start beside the book, and the summary names a glossary written for a book with no Chinese text."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import json
 from unittest import TestCase, skipIf
 from unittest.mock import patch
 
@@ -120,3 +121,25 @@ class DesktopResultTests(TestCase):
             self.window.start("translate")
             self._until(lambda: self.window.process is None)
         self.assertIn("Термины части пакетов собрать не удалось", self.window.run_summary.toPlainText())
+
+    def test_the_window_can_leave_a_failed_paragraph_in_chinese(self):
+        window = self.window
+        config = self.directory / "settings.toml"
+        self.assertNotIn("--leave-failed", window._arguments("translate", config, self.source, self.source, []))
+        code = ('print(json.dumps({"event": "error", "message": "Абзац не переведён.", "option": "--leave-failed"}), '
+                'flush=True)\nsys.exit(1)\n')
+        with patch("ai_translator.desktop.worker_command", _worker(code)):
+            window.start("translate")
+            self._until(lambda: window.process is None)
+        self.assertIn(f"отметьте «{window.leave_failed.text()}»", window.status.text())
+        window.leave_failed.setChecked(True)
+        for action in ("translate", "inspect"):
+            self.assertIn("--leave-failed", window._arguments(action, config, self.source, self.source, []))
+        message = "Абзацев, оставшихся на китайском: 1. «坏话»."
+        event = json.dumps({"event": "left_untranslated", "message": message, "paragraphs": 1}, ensure_ascii=True)
+        with patch("ai_translator.desktop.worker_command", _worker(f"print({event!r}, flush=True)\n")), \
+                patch("ai_translator.desktop.dialogs._confirm_replace", return_value=True):
+            window.start("translate")
+            self._until(lambda: window.process is None)
+        self.assertIn(message, window.run_summary.toPlainText())
+        self.assertIn("Часть абзацев осталась на китайском", window.status.text())
