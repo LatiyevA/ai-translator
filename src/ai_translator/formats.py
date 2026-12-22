@@ -1164,7 +1164,8 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         def replace(text: str, start=start, stop=stop, indent=indent, ending=ending) -> None:
             # A paragraph is one line of the file: a line break in the answer would split it, without the
             # indent and with another line ending than the rest of the book.
-            text = " ".join(part.strip() for part in text.splitlines() if part.strip())
+            # Only CR and LF end a line, as on reading: a form feed kept inside the paragraph stays in place.
+            text = " ".join(part.strip() for part in re.split(r"\r\n|[\r\n]", text) if part.strip())
             lines[start:stop] = [indent + text + ending, *[""] * (stop - start - 1)]
 
         units.append(Unit(_txt_join([line.strip() for line in lines[start:stop]]), replace))

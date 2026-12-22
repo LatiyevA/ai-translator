@@ -89,3 +89,11 @@ class FormFeedTests(Folder):
         group = next(iter(batches(read_book(path), 2000)))
         with self.assertRaisesRegex(Exception, "корректный текст"):
             _translations({"translations": [{"id": 1, "text": "Он ушёл далеко.\x0cОна пришла."}]}, group)
+
+    def test_the_kept_form_feed_reaches_the_written_book(self):
+        path, output = self.directory / "book.txt", self.directory / "book.ru.txt"
+        path.write_text("他走了很远。\x0c她来了。\r\n第二行。\r\n", encoding="utf-8")
+        self.write_translated(path, output, {"他走了很远。\x0c她来了。": "Он ушёл далеко.\x0cОна пришла.",
+                                             "第二行。": "Вторая\u2028строка."})
+        self.assertEqual(output.read_bytes().decode("utf-8"),
+                         "Он ушёл далеко.\x0cОна пришла.\r\nВторая\u2028строка.\r\n")
