@@ -7,7 +7,7 @@ translation states another one.
 
 import re
 
-from .numerals import DIGITS, NUMBER, UNITS, _integer, _simplified
+from .numerals import DIGITS, MONTH_NAME, MONTH_STEMS, NUMBER, UNITS, _integer, _simplified
 
 _ENDING = r"(?:[а-яё]*)"
 _ORDINAL_ENDING = r"(?:ый|ая|ое|ого|ой|ую|ым|ом|ому|ые|ых|ыми?)"
@@ -200,3 +200,59 @@ def _decimal_of(value: float, known: set[float]) -> bool:
         return False
     whole, _, fraction = f"{value:.6f}".rstrip("0").partition(".")
     return int(whole) in known and int(fraction) in known
+
+
+# The hour with its part of the day: 下午三点 is «три часа дня», not «три часа утра».
+_PERIOD_HOUR = re.compile(rf"(凌晨|半夜|夜里|深夜|早上|早晨|清晨|上午|中午|下午|傍晚|晚上)({NUMBER})[点时:]")
+_DAY_PARTS = {"凌晨": "ночи утра", "半夜": "ночи утра", "夜里": "ночи утра вечера", "深夜": "ночи утра вечера", "早上": "утра",
+              "早晨": "утра", "清晨": "утра", "上午": "утра дня", "中午": "дня", "下午": "дня вечера", "傍晚": "вечера дня",
+              "晚上": "вечера ночи"}
+_RUSSIAN_HOUR = re.compile(r"([0-9]{1,2}(?::[0-9]{2})?|[а-яё]+)(?:\s+час(?:а|ов|у)?)?\s+(утра|дня|вечера|ночи)(?![а-яё])",
+                           re.IGNORECASE)
+_MONTH = re.compile(rf"(?<![个個])({NUMBER})月(?!初)")
+_LUNAR = re.compile("初|正月|腊月|臘月|农历|農曆|阴历|陰曆")
+_BELOW_ZERO = re.compile(rf"零下({NUMBER})")
+_COLD = re.compile(r"[-−–—] ?[0-9]|минус|мороз|ниже нуля|холод|стуж", re.IGNORECASE)
+
+
+def _changed_day_part(source: str, translation: str) -> tuple[str, str] | None:
+    hours = _PERIOD_HOUR.findall(source)
+    written = _RUSSIAN_HOUR.findall(translation)
+    # With several times in one sentence it is not known which is which.
+    if len(hours) != 1 or len(written) != 1:
+        return None
+    (period, numeral), (hour, part) = hours[0], written[0]
+    value = int(hour.partition(":")[0]) if hour[0].isdecimal() else 1 if hour.casefold() == "час" else _word(hour.casefold())
+    if value is None or value % 12 != _integer(numeral) % 12 or part.casefold() in _DAY_PARTS[period].split():
+        # «Два дня» for 两天 beside another hour is a count of days, not a time.
+        return None
+    return f"{period}{numeral}点", f"{hour} {part}"
+
+
+def _changed_month(source: str, translation: str) -> tuple[str, str] | None:
+    if _LUNAR.search(source):
+        return None
+    months = {_integer(numeral) for numeral in _MONTH.findall(source)}
+    if not months or not all(1 <= month <= 12 for month in months):
+        return None
+    named = [match[0] for match in MONTH_NAME.finditer(translation)]
+    for name in named:
+        stem = name.casefold()
+        if (MONTH_STEMS.index(stem if stem in MONTH_STEMS else "ма") + 1) not in months:
+            return f"{sorted(months)[0]}月", name.casefold() + "…" if stem in MONTH_STEMS else name
+    return None
+
+
+def number_doubt(source: str, translation: str) -> str | None:
+    """Why a sentence's number, time or date should be compared with the original, or None when all looks right."""
+    if changed := changed_number(source, translation):
+        return (f"Число «{changed[0]}» из оригинала не найдено в переводе, зато есть {changed[1]}. "
+                "Сверьте с оригиналом.")
+    source = _simplified(source)
+    if len(source) > 4000 or len(translation) > 12000:
+        return None
+    if changed := _changed_day_part(source, translation) or _changed_month(source, translation):
+        return f"В оригинале «{changed[0]}», а в переводе «{changed[1]}». Сверьте с оригиналом."
+    if (cold := _BELOW_ZERO.search(source)) and not _COLD.search(translation):
+        return f"В оригинале температура ниже нуля («{cold[0]}»), а в переводе этого не видно. Сверьте с оригиналом."
+    return None

@@ -33,7 +33,7 @@ from .provider import (
 )
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
-from .sentence_numbers import changed_number
+from .sentence_numbers import number_doubt
 from . import seal as seal_key
 from .seal import seal, sealed
 
@@ -1398,9 +1398,8 @@ def _translations(
                 or len(han_source) >= LONG_BLOCK and len(set(han_source)) >= 20
                 and letters < len(han_source) * LONG_BLOCK_LETTERS):
             raise InvalidAnswer(f"Блок {identifier} слишком короткий. Проверь, что переведена вся сцена.")
-        if check_numbers and (changed := changed_number(src, raw)):
-            unchecked.append((identifier, f"Число «{changed[0]}» из оригинала не найдено в переводе, зато есть "
-                                          f"{changed[1]}. Сверьте с оригиналом."))
+        if check_numbers and (doubt := number_doubt(src, raw)):
+            unchecked.append((identifier, doubt))
         if len(han_source) >= 8 and letters >= 20:
             prose[identifier] = (sources.canonical(src), " ".join(raw.casefold().split()))
         result[identifier] = text.strip()

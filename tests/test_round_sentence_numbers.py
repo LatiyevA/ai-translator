@@ -12,7 +12,7 @@ from unittest.mock import patch
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.provider import Usage
-from ai_translator.sentence_numbers import changed_number, russian_numbers
+from ai_translator.sentence_numbers import changed_number, number_doubt, russian_numbers
 
 # Faithful translations: rounded, converted, spelled out or idiomatic.
 FAITHFUL = (
@@ -151,12 +151,31 @@ class SentenceNumberTests(TestCase):
     def test_faithful_translations_are_not_noted(self):
         for source, translation in FAITHFUL:
             with self.subTest(source=source, translation=translation):
-                self.assertIsNone(changed_number(source, translation))
+                self.assertIsNone(number_doubt(source, translation))
 
     def test_a_changed_number_is_noted(self):
         for source, translation, numeral, written in CHANGED:
             with self.subTest(source=source, translation=translation):
                 self.assertEqual(changed_number(source, translation), (numeral, written))
+
+    def test_a_changed_time_of_day_month_or_sign_is_noted(self):
+        for source, translation, words in (
+            ("我们下午三点出发。", "Мы выезжаем в три часа утра.", "«下午三点», а в переводе «три утра»"),
+            ("我们早上八点出发。", "Мы выезжаем в 8 вечера.", "«早上八点», а в переводе «8 вечера»"),
+            ("说好五月还。", "Обещал вернуть в июне.", "«5月», а в переводе «июн…»"),
+            ("说好六月还。", "Обещал вернуть в мае.", "«6月», а в переводе «мае»"),
+            ("气温是零下五度。", "Температура — пять градусов тепла.", "ниже нуля («零下五»)"),
+        ):
+            with self.subTest(source):
+                self.assertIn(words, number_doubt(source, translation) or "")
+        for source, translation in (
+            ("我们下午三点出发。", "Мы выезжаем в три часа дня."), ("凌晨四点", "В четыре утра"), ("晚上十二点", "В двенадцать ночи"),
+            ("中午一点", "В час дня"), ("下午五点他到了", "К пяти вечера он приехал"), ("晚上八点，过了三天", "В восемь, спустя три дня"),
+            ("农历五月十五", "Середина июня"), ("五月初五", "Пятое июня"), ("五个月后", "В июне, через пять месяцев"),
+            ("零下二十度", "Двадцать градусов мороза"), ("零下二十度", "−20 °C"), ("早上三点到晚上八点", "С трёх утра до восьми вечера"),
+        ):
+            with self.subTest(source=source, translation=translation):
+                self.assertIsNone(number_doubt(source, translation))
 
     def test_russian_numbers_are_read(self):
         for text, expected in (
