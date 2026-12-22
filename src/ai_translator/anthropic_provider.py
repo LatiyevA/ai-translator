@@ -22,6 +22,8 @@ MAX_TOKENS = 64000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _TRANSIENT_STATUSES = frozenset({500, 502, 503, 529})
 BROKEN_OFF = "Соединение с Claude API оборвалось до конца ответа. Запустите перевод снова"
+BAD_ADDRESS = ("Адрес Claude API в ANTHROPIC_BASE_URL или адрес прокси в HTTPS_PROXY записан неверно. "
+               "Проверьте эти переменные окружения.")
 SIGN_IN = "Войдите командой ant auth login или задайте ANTHROPIC_API_KEY для провайдера anthropic-api."
 # Optional request features that some models reject with HTTP 400. Such a rejection happens before the
 # request is processed, so the request is resent once without the feature, and the model is remembered.
@@ -185,6 +187,13 @@ class AnthropicAPI:
         except (TypeError, self.sdk.AnthropicError) as exc:
             # Missing or broken credentials of an ant auth profile or workload identity fail here.
             raise self._failure(exc, opened=False) from exc
+        except Exception as exc:
+            # A malformed base URL or proxy address is refused while the client is built; the HTTP library's
+            # own wording is English and may repeat the address with its password.
+            if not isinstance(exc, ProviderError) and (
+                    isinstance(exc, ValueError) or type(exc).__name__ == "InvalidURL"):
+                raise ProviderError(BAD_ADDRESS) from exc
+            raise
 
     def _failure(self, exc: Exception, *, opened: bool) -> ProviderError:
         sdk = self.sdk
