@@ -2053,7 +2053,7 @@ class Window(QMainWindow):
             if kind == "budget" and (field := BUDGET_FIELDS.get(str(event.get("option")))):
                 self.worker_error += f" Лимит задаётся в поле «{field}»."
             elif event.get("option") == "--wait-for-limit":
-                self.worker_error += f" Чтобы перевод дождался сброса сам, отметьте «{self.wait_for_limit.text()}»."
+                self.worker_error += f" Чтобы перевод подождал и продолжил сам, отметьте «{self.wait_for_limit.text()}»."
             elif event.get("option") == "--leave-failed":
                 self.worker_error += f" Чтобы закончить книгу без этого абзаца, отметьте «{self.leave_failed.text()}»."
         elif kind == "authentication_ok":

@@ -35,7 +35,7 @@ from .pipeline import (
 )
 from .fixes import Fixes, Wish, read_wishes
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
-from .provider import AuthenticationError, ProviderError, ProviderRefusal, UsageLimit
+from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
 
@@ -1113,6 +1113,11 @@ def main(argv: list[str] | None = None) -> int:
                 option = {"option": "--wait-for-limit"}
                 if not args.json_events:
                     message += " С параметром --wait-for-limit перевод дождётся сброса сам."
+        if isinstance(exc, TransientProviderError) and getattr(args, "wait_for_limit", None) is False:
+            message += " Готовые ответы сохранены в кеше: запустите снова, и работа продолжится с места остановки."
+            option = {"option": "--wait-for-limit"}
+            if not args.json_events:
+                message += " С параметром --wait-for-limit перевод будет ждать связи до двух часов."
         if isinstance(exc, ParagraphFailed):
             option = {"option": "--leave-failed"}
             if not args.json_events:
