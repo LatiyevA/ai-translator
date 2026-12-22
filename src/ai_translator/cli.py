@@ -820,6 +820,11 @@ def _run(args: argparse.Namespace) -> None:
         if fixes.applied:
             report("fixes", f"Абзацев, исправленных по вашей просьбе: {len(fixes.applied)}.", error_stream=True,
                    paragraphs=len(fixes.applied))
+            if lacking := fixes.without_terms(expand_glossary(glossary)):
+                shown = ", ".join(f"«{text}»" for text in lacking[:SITE_LINES_SHOWN])
+                report("fixes_outdated", f"Исправленных абзацев без обязательных форм из глоссария: {len(lacking)}. {shown}. "
+                       "Если термин изменился после исправления, исправьте их ещё раз или верните прежний перевод "
+                       "параметром --unfix.", error_stream=True, paragraphs=len(lacking))
         if requests.left:
             shown = ", ".join(f"«{excerpt}»" for excerpt in requests.left[:LEFT_SHOWN])
             more = f" и ещё {len(requests.left) - LEFT_SHOWN}" if len(requests.left) > LEFT_SHOWN else ""

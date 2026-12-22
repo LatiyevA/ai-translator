@@ -12,7 +12,7 @@ from typing import Any
 
 from .formats import ANCHOR, HAN, Book, Unit, _mirror_key, _mirrored
 from .pipeline import (
-    INVALID_TEXT, TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _blocks, _context_text, _normalize_form, _relevant, _tidy,
+    INVALID_TEXT, TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _RequiredTerms, _blocks, _context_text, _normalize_form, _relevant, _tidy,
     _translations, changed_by_tidying,
 )
 from .seal import seal, sealed
@@ -100,6 +100,18 @@ class Fixes:
         if self.track:
             self.paragraphs[id(unit)] = _Paragraph(unit, text, text if fixed is None else fixed)
         return text if fixed is None else fixed
+
+    def without_terms(self, glossary: Glossary) -> list[str]:
+        """The fixed paragraphs that lack a required form, for example of a name changed in the glossary since then."""
+        required = _RequiredTerms({term: entry for term, entry in glossary.items() if isinstance(entry, dict)},
+                                  whole_words=True)
+        lacking = []
+        for section in self.book.sections:
+            for unit in section:
+                fixed = self.stored.get(self._keys.get(id(unit), ""))
+                if fixed is not None and required.missing(unit.visible_text(unit.source), unit.visible_text(fixed)) is not None:
+                    lacking.append(_excerpt(unit.visible_text(fixed)))
+        return lacking
 
     def find(self, phrase: str) -> tuple[Unit, bool]:
         """The only paragraph with the phrase, and whether the phrase is only in what a fix has replaced already.

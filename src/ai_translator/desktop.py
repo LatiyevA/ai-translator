@@ -74,6 +74,7 @@ WINDOW_WORDS = (
     ("Уменьшите batch_chars в профиле", "Уменьшите «Символов в пакете»"),
     ("параметром --state", "в поле «Файл кеша»"),
     ("добавьте --skip-site-lines", "отметьте «Убрать из TXT вставки сайта»"),
+    (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
 BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-total-calls": "Общий лимит запросов"}
@@ -2032,7 +2033,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "language", "repeated", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
-                    "requests", "usage", "output", "notice", "partial", "fix", "fixes", "proofreading", "kept_drafts",
+                    "requests", "usage", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
                     "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         self._append_log(message, kind == "progress")
@@ -2242,6 +2243,8 @@ class Window(QMainWindow):
                             "Недостающие термины можно внести в глоссарий вручную.")
             if "fixes" in events:
                 rows.append(events["fixes"]["message"])
+            if "fixes_outdated" in events:
+                rows.append(window_words(events["fixes_outdated"]["message"]))
             if "left_untranslated" in events:
                 rows.append(events["left_untranslated"]["message"])
                 if success:
