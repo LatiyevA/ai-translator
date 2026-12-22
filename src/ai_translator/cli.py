@@ -32,6 +32,7 @@ from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
+from .fixes import Fixes
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .provider import AuthenticationError, ProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
@@ -183,6 +184,12 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
+            fix = sub.add_mutually_exclusive_group()
+            fix.add_argument("--fix", metavar="ФРАЗА",
+                             help="Перевести заново один абзац готовой книги, в котором есть эта фраза, и сохранить книгу. "
+                                  "Новый текст запоминается для следующих запусков.")
+            fix.add_argument("--unfix", metavar="ФРАЗА", help="Вернуть абзацу с этой фразой прежний перевод.")
+            sub.add_argument("--remark", metavar="ТЕКСТ", help="Что исправить в абзаце. Требуется --fix.")
         sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
         sub.add_argument("--wait-for-limit", action="store_true",
                          help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время.")
@@ -289,6 +296,13 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError(f"{flag} применяется к переводу или пробе вместе с --edit.")
     if getattr(args, "retry_kept_drafts", False) and not args.edit:
         raise UsageError("--retry-kept-drafts применяется вместе с --edit.")
+    fix, unfix = getattr(args, "fix", None), getattr(args, "unfix", None)
+    remark = getattr(args, "remark", None)
+    if remark is not None and fix is None:
+        raise UsageError("--remark применяется вместе с --fix.")
+    partial = getattr(args, "partial", False)
+    if partial and (fix is not None or unfix is not None):
+        raise UsageError("--partial нельзя сочетать с --fix и --unfix.")
     with_chapters = list_chapters or bool(numbers)
     needs_revision = with_chapters or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
@@ -351,8 +365,9 @@ def _run(args: argparse.Namespace) -> None:
     if preview and (offset < 0 or offset >= max(1, len(groups))):
         raise ValueError(f"--start-batch вне диапазона. Пакетов: {len(groups)}.")
 
-    def process_book(requests: Requests, progress, groups_ready=None, proofreading=None):
+    def process_book(requests: Requests, progress, groups_ready=None, proofreading=None, track=False):
         work_groups = groups
+        fixes = Fixes(requests.db, book, track=track)
         terms = glossary
         lookup = spellings
         sample: list[SamplePair] | None = [] if preview else None
@@ -395,10 +410,10 @@ def _run(args: argparse.Namespace) -> None:
                       notes=glossary_notes(terms), own_terms=spellings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
-                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel)
+                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply)
             if proofreading is not None:
                 proofreading.unused_terms(lookup)
-        return terms, sample
+        return terms, sample, fixes
 
     if args.command == "inspect":
         units = chapter.unit_count if chapter is not None else sum(map(len, book.sections))
@@ -534,10 +549,11 @@ def _run(args: argparse.Namespace) -> None:
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
-    partial = getattr(args, "partial", False)
-    if partial and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
-                    or args.tighten_total_calls is not None):
-        raise UsageError("--partial только читает кеш: уберите --proofreading, --save-glossary и общий лимит запросов.")
+    fixing = fix is not None or unfix is not None
+    if (partial or fixing) and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
+                                or args.tighten_total_calls is not None):
+        raise UsageError(f"{'--partial' if partial else '--fix' if fix is not None else '--unfix'} берёт готовый перевод из "
+                         "кеша: уберите --proofreading, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number)
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
         # A folder is not a file name, so the format check below would only confuse.
@@ -574,10 +590,50 @@ def _run(args: argparse.Namespace) -> None:
                stage=stage, current=current, total=total)
 
     assert state is not None, "Без кеша работает только проверка границ."
-    if partial:
+    def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:
+        report("retry", f"{error} Повтор этапа «{STAGE_NAMES.get(stage, stage)}» через {delay:g} с "
+               f"(попытка {attempt}).",
+               error_stream=True, stage=stage, attempt=attempt, delay=delay)
+
+    def wait(stage: str, end: float, error: ProviderError) -> None:
+        until = datetime.fromtimestamp(end)
+        report("limit_wait", f"{error} Жду до {until:%d.%m %H:%M} и продолжу. Готовые ответы сохранены в кеше.",
+               error_stream=True, stage=stage, until=until.astimezone().isoformat(timespec="seconds"))
+
+    def fix_paragraph(state_path: Path, fixes: Fixes, terms) -> None:
+        """Ask for the paragraph again, or return it to the model's own translation, and remember the outcome."""
+        unit, replaced = fixes.find(fix or unfix or "")
+        before = fixes.text(unit)
+        if fix is None:
+            if fixes.own(unit) == fixes.paragraphs[id(unit)].text:
+                raise ValueError("Этот абзац не исправлялся, возвращать нечего.")
+        elif replaced:
+            # The same command again, after the paragraph was fixed but the book could not be written.
+            report("fix", f"Этот абзац уже исправлен: «{before}» Чтобы изменить его снова, укажите фразу из нового текста.",
+                   error_stream=True, original=unit.visible_text(unit.source), before=before, after=before)
+            return
+        with open_state(state_path) as db:
+            requests = Requests(db, settings, args.max_calls, on_retry=retry, on_limit=wait if args.wait_for_limit else None)
+            text = None
+            if fix is not None:
+                stage = "edit" if args.edit else "translate"
+                progress("Исправление", 1, 1)
+                try:
+                    text = fixes.ask(requests, stage, unit, remark or "", expand_glossary(terms), glossary_notes(terms), spellings)
+                finally:
+                    report("requests", f"Запросов к модели: {requests.calls}. Ответов из кеша: {requests.hits}.",
+                           error_stream=True, calls=requests.calls, cache_hits=requests.hits)
+            fixes.save(db, unit, text)
+        after = unit.visible_text(fixes.own(unit) if text is None else text)
+        note = " Модель оставила абзац без изменений: уточните замечание." if after == before else ""
+        report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
+               original=unit.visible_text(unit.source), before=before, after=after)
+
+    if partial or fixing:
         # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
-        state = state_for_reading(state)
+        writable, state = state, state_for_reading(state)
         batch_count, reader = len(groups), None
+        fixes = terms = None
 
         def count_batches(amount: int) -> None:
             nonlocal batch_count
@@ -590,16 +646,22 @@ def _run(args: argparse.Namespace) -> None:
                 reader = Requests(db, settings, inspect_cache=True, fresh_context=args.fresh_context,
                                   leave_failed=args.leave_failed)
                 with suppress(CacheMiss):
-                    process_book(reader, lambda *_: None, count_batches)
+                    terms, _, fixes = process_book(reader, lambda *_: None, count_batches, track=fixing)
         if reader is None or not reader.finished:
             report("notice", "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан.",
                    error_stream=True, outputs=[])
             return
+        if fixing:
+            if fixes is None:
+                raise ValueError(f"Перевод книги с этими параметрами не закончен: готово пакетов {reader.finished} из "
+                                 f"{batch_count}. Сначала завершите его, затем исправляйте абзацы.")
+            fix_paragraph(writable, fixes, terms)
         write_outputs([(output, book.writer(output, args.input))], overwrite)
         printing["saved"] = True
-        rest = "" if reader.finished == batch_count else " Остальной текст оставлен на китайском."
-        report("partial", f"Готовых пакетов: {reader.finished} из {batch_count}.{rest}", error_stream=True,
-               finished=reader.finished, batches=batch_count)
+        if partial:
+            rest = "" if reader.finished == batch_count else " Остальной текст оставлен на китайском."
+            report("partial", f"Готовых пакетов: {reader.finished} из {batch_count}.{rest}", error_stream=True,
+                   finished=reader.finished, batches=batch_count)
         report("output", str(output), path=str(output.resolve()), role="result")
         return
     update_limit = args.max_total_calls is not None or args.tighten_total_calls is not None
@@ -616,16 +678,6 @@ def _run(args: argparse.Namespace) -> None:
             proofreading = Proofreading(lambda row: spool.write(json.dumps(row, ensure_ascii=False) + "\n"))
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
-        def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:
-            report("retry", f"{error} Повтор этапа «{STAGE_NAMES.get(stage, stage)}» через {delay:g} с "
-                   f"(попытка {attempt}).",
-                   error_stream=True, stage=stage, attempt=attempt, delay=delay)
-
-        def wait(stage: str, end: float, error: ProviderError) -> None:
-            until = datetime.fromtimestamp(end)
-            report("limit_wait", f"{error} Жду до {until:%d.%m %H:%M} и продолжу. Готовые ответы сохранены в кеше.",
-                   error_stream=True, stage=stage, until=until.astimezone().isoformat(timespec="seconds"))
-
         requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
                             tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
                             retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry,
@@ -641,7 +693,7 @@ def _run(args: argparse.Namespace) -> None:
         report("request_budget", budget_message, error_stream=True,
                attempts=initial_attempts, ceiling=requests.total_limit, changed=update_limit, phase="start")
         try:
-            glossary, sample = process_book(requests, progress, proofreading=proofreading)
+            glossary, sample, fixes = process_book(requests, progress, proofreading=proofreading)
         finally:
             try:
                 db.commit()
@@ -668,6 +720,9 @@ def _run(args: argparse.Namespace) -> None:
             stage_note += "Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
+        if fixes.applied:
+            report("fixes", f"Абзацев, исправленных по вашей просьбе: {fixes.applied}.", error_stream=True,
+                   paragraphs=fixes.applied)
         if requests.left:
             shown = ", ".join(f"«{excerpt}»" for excerpt in requests.left[:LEFT_SHOWN])
             more = f" и ещё {len(requests.left) - LEFT_SHOWN}" if len(requests.left) > LEFT_SHOWN else ""

@@ -1,0 +1,152 @@
+"""Single paragraphs translated again at the reader's word; every later run of the book uses the new text."""
+
+import hashlib
+import sqlite3
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any
+
+from .formats import ANCHOR, Book, Unit
+from .pipeline import (
+    TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _blocks, _context_text, _normalize_form, _relevant, _tidy,
+    _translations, changed_by_tidying,
+)
+from .seal import seal, sealed
+
+FIX_PROMPT = """Читатель недоволен русским переводом одного абзаца. Его китайский текст дан в blocks, нынешний перевод —
+в draft. Поле remark содержит замечание читателя: учти его. Пустое поле remark значит, что абзац нужно перевести
+заново, точнее и живее. Сверяйся с оригиналом: не придумывай событий и деталей и ничего не пропускай.
+Сохраняй числа, отрицания, действующее лицо и направление действия. Используй формы из glossary, склоняй их по
+грамматике. Поле style задаёт пожелания редактора. before и after — соседние абзацы готового перевода: новый текст
+должен читаться с ними слитно, но повторять их не нужно. Верни одну запись с полным новым текстом абзаца.
+Метки вида ⟦A1⟧ — границы разметки. Сохрани их число, вид и порядок. Каждая пара в link_labels указывает границы
+непустой подписи ссылки. null означает край блока."""
+SHOWN = 3
+
+
+@dataclass
+class _Paragraph:
+    unit: Unit
+    # The model's own translation and the one the book gets, which differ in a fixed paragraph.
+    own: str
+    text: str
+
+
+class Fixes:
+    def __init__(self, db: sqlite3.Connection, book: Book, *, track: bool = False) -> None:
+        """The stored fixes; with ``track`` the paragraphs of the finished book are kept to look for a phrase."""
+        self.book = book
+        self.stored: dict[str, str] = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fixes'").fetchone():
+            self.stored = {key: body for key, body, mark in db.execute("SELECT key, body, mac FROM fixes")
+                           if sealed("fix", key, body, mark)}
+        self.track = track
+        self.applied = 0
+        self.paragraphs: dict[int, _Paragraph] = {}
+        self._keys: dict[int, str] = {}
+        if self.stored or track:
+            # The place of the paragraph may move when the book gets new chapters, so the text names it.
+            seen: Counter[str] = Counter()
+            for section in book.sections:
+                for unit in section:
+                    seen[unit.source] += 1
+                    identity = f"{seen[unit.source]}\0{unit.source}".encode("utf-8", errors="surrogatepass")
+                    self._keys[id(unit)] = hashlib.sha256(identity).hexdigest()
+
+    def apply(self, unit: Unit, text: str) -> str:
+        """The text for the book: the fix of this paragraph, if there is one."""
+        fixed = self.stored.get(self._keys.get(id(unit), ""))
+        if fixed is None or ANCHOR.findall(fixed) != ANCHOR.findall(unit.source):
+            fixed = None
+        else:
+            self.applied += 1
+        if self.track:
+            self.paragraphs[id(unit)] = _Paragraph(unit, text, text if fixed is None else fixed)
+        return text if fixed is None else fixed
+
+    def find(self, phrase: str) -> tuple[Unit, bool]:
+        """The only paragraph with the phrase, and whether the phrase is only in what a fix has replaced already."""
+        wanted = _searched(phrase)
+        if not wanted:
+            raise ValueError("Укажите фразу из перевода.")
+        for replaced in (False, True):
+            found = [(paragraph.unit, text) for paragraph in self.paragraphs.values()
+                     if (not replaced or paragraph.own != paragraph.text)
+                     and wanted in (text := _searched(paragraph.unit.visible_text(paragraph.own if replaced else paragraph.text)))]
+            if len(found) > 1:
+                found = [(unit, text) for unit, text in found if text == wanted] or found
+            if len(found) > 1:
+                places = "; ".join(f"«{_excerpt(self.text(unit))}»" for unit, _ in found[:SHOWN])
+                more = f" и ещё {len(found) - SHOWN}" if len(found) > SHOWN else ""
+                raise ValueError(f"Фраза встречается в нескольких абзацах: {places}{more}. Скопируйте больше текста, "
+                                 "чтобы она указывала на один абзац.")
+            if found:
+                return found[0][0], replaced
+        raise ValueError("Фраза не найдена в готовом переводе. Скопируйте её из книги без изменений, из одного абзаца. "
+                         "Параметры запуска должны быть теми же, что при переводе.")
+
+    def text(self, unit: Unit) -> str:
+        return unit.visible_text(self.paragraphs[id(unit)].text)
+
+    def own(self, unit: Unit) -> str:
+        return self.paragraphs[id(unit)].own
+
+    def ask(self, requests: Requests, stage: str, unit: Unit, remark: str, glossary: Glossary, notes: dict[str, str],
+            own_terms: Glossary) -> str:
+        """A new translation of the paragraph from the model of the given stage."""
+        settings = requests.settings
+        section = next(index for index, units in enumerate(self.book.sections) if any(unit is other for other in units))
+        units = self.book.sections[section]
+        place = next(index for index, other in enumerate(units) if other is unit)
+        piece = Piece(unit, unit.source, True, True, section, section, tuple(unit.link_labels), tuple(unit.positioned_labels))
+        relevant = _relevant(glossary, [unit.visible_text(unit.source)])
+        strict = {term: entry for term, entry in relevant.items() if isinstance(entry, dict)}
+        payload: dict[str, Any] = {
+            "fandom": settings.fandom, "style": settings.style, "blocks": _blocks([piece]),
+            "glossary": {term: entry["ru"] if isinstance(entry, dict) else entry for term, entry in relevant.items()},
+            "before": self._around(units[:place][::-1], settings.preceding_chars, last=True),
+            "after": self._around(units[place + 1:], settings.following_chars, last=False),
+            "draft": self.paragraphs[id(unit)].text, "remark": " ".join(remark.split()),
+        }
+        instructions = FIX_PROMPT
+        if explained := {term: notes[term] for term in relevant if term in notes}:
+            payload["term_notes"] = explained
+            instructions += TERM_NOTES
+        if strict:
+            payload["required_terms"] = strict
+            instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
+        text, = requests.run(stage, instructions, payload, TRANSLATION_SCHEMA,
+                             lambda response: _translations(response, [piece], payload["glossary"], strict), renew=True)
+        return _tidy(text, unit.visible_text(unit.source), changed_by_tidying(own_terms))
+
+    def _around(self, units: list[Unit], limit: int, *, last: bool) -> str:
+        """The finished text next to the paragraph, up to the limit; ``units`` start with the nearest one."""
+        texts: list[str] = []
+        for unit in units:
+            if limit <= 0 or id(unit) not in self.paragraphs:
+                break
+            text = _context_text(Piece(unit, self.paragraphs[id(unit)].text, True, True, 0, 0))
+            texts.append(text[-limit:] if last else text[:limit])
+            limit -= len(text) + 1
+        return "\n".join(reversed(texts) if last else texts)
+
+    def save(self, db: sqlite3.Connection, unit: Unit, text: str | None) -> None:
+        """Store the new text of the paragraph, or with None return it to the model's own."""
+        key = self._keys[id(unit)]
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS fixes (key TEXT PRIMARY KEY, body TEXT NOT NULL, mac TEXT NOT NULL)")
+            if text is None:
+                db.execute("DELETE FROM fixes WHERE key = ?", (key,))
+            else:
+                db.execute("INSERT OR REPLACE INTO fixes VALUES (?, ?, ?)", (key, text, seal("fix", key, text)))
+        unit.replace(self.own(unit) if text is None else text)
+
+
+def _searched(text: str) -> str:
+    """The words of the text as compared: a reader may copy it with other quotes, dashes or spaces."""
+    return " ".join("".join(char if char.isalnum() else " " for char in _normalize_form(text)).split())
+
+
+def _excerpt(text: str, limit: int = 60) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
