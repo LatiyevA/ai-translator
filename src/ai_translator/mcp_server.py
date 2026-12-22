@@ -56,6 +56,20 @@ _LATEST_EVENTS = ("progress", "usage", "request_budget", "request_budget_update"
 _GLOSSARY_LOCKS: dict[str, threading.Lock] = {}
 
 
+def _passage_folder(text: str) -> Path:
+    """A folder for one passage, named by its text, beside the cache key: the same passage finds its answers again."""
+    import hashlib
+
+    from .seal import key_path
+
+    try:
+        folder = key_path().parent / "passages" / hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        raise ServerError(f"Не удалось создать папку для отрывка: {exc}") from None
+    return folder
+
+
 class ServerError(ValueError):
     """A request the server refuses, or a command that failed; its text goes to the client as the tool error."""
 
@@ -366,26 +380,22 @@ class Translator:
         if len(text) > TEXT_LIMIT:
             raise ServerError(f"Отрывок длиннее {TEXT_LIMIT} знаков. Сохраните его в TXT и переведите как книгу.")
         self._check_limit(provider, max_calls)
-        folder = Path(tempfile.mkdtemp(prefix="ai-translator-mcp-"))
-        try:
-            source = folder / "passage.txt"
-            source.write_text(text, encoding="utf-8")
-            target = folder / "passage.ru.txt"
-            arguments = ["translate", "--json-events"]
-            _common(arguments, provider=provider, config=config, glossary=glossary, state=str(folder / "cache.sqlite"),
-                    encoding=None, txt_map=None)
-            if edit:
-                arguments.append("--edit")
-            arguments += _review_arguments(review, edit)
-            if not auto_glossary:
-                arguments.append("--no-auto-glossary")
-            if max_calls is not None:
-                arguments += ["--max-calls", str(max_calls)]
-            arguments += ["-o", str(target), "--", str(source)]
-            return self._launch("text", source, provider, arguments, temp_dir=folder, text_output=target)
-        except BaseException:
-            shutil.rmtree(folder, ignore_errors=True)
-            raise
+        folder = _passage_folder(text)
+        source = folder / "passage.txt"
+        source.write_text(text, encoding="utf-8")
+        target = folder / "passage.ru.txt"
+        arguments = ["translate", "--json-events"]
+        _common(arguments, provider=provider, config=config, glossary=glossary, state=str(folder / "cache.sqlite"),
+                encoding=None, txt_map=None)
+        if edit:
+            arguments.append("--edit")
+        arguments += _review_arguments(review, edit)
+        if not auto_glossary:
+            arguments.append("--no-auto-glossary")
+        if max_calls is not None:
+            arguments += ["--max-calls", str(max_calls)]
+        arguments += ["--force", "-o", str(target), "--", str(source)]
+        return self._launch("text", source, provider, arguments, temp_dir=folder, text_output=target)
 
     @staticmethod
     def _check_limit(provider: str, max_calls: int | None) -> None:
@@ -401,11 +411,11 @@ class Translator:
     def _launch(self, action: str, source: Path, provider: str, arguments: list[str], *,
                 temp_dir: Path | None = None, text_output: Path | None = None) -> dict[str, Any]:
         with self.lock:
-            if temp_dir is None:
-                for job in self.jobs.values():
-                    if job.state == "running" and job.book == str(source):
-                        raise ServerError(f"Для этой книги уже идёт задание {job.id}. Дождитесь его или остановите "
-                                          "через cancel_job.")
+            for job in self.jobs.values():
+                if job.state == "running" and job.book == str(source):
+                    what = "этого отрывка" if temp_dir is not None else "этой книги"
+                    raise ServerError(f"Для {what} уже идёт задание {job.id}. Дождитесь его или остановите "
+                                      "через cancel_job.")
             self._forget_old_jobs()
             try:
                 process = subprocess.Popen(self.command(arguments), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -466,7 +476,8 @@ class Translator:
             else:
                 job.state = "failed"
                 job.error = failure_message(code, job.events, "\n".join(job.stderr))
-        if job.temp_dir is not None:
+        if job.temp_dir is not None and code == 0:
+            # A stopped or failed passage keeps its cache, so a repeat call goes on with the answers already paid for.
             shutil.rmtree(job.temp_dir, ignore_errors=True)
         job.done.set()
 
