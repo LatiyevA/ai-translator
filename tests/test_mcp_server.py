@@ -30,6 +30,8 @@ BOOK = "第一章 雨\n窗外下着雨。\n第二章 风\n风很大。\n"
 # Stands in for the CLI: the book's file name picks the behaviour, so no provider is ever called.
 FAKE_CLI = textwrap.dedent('''
     import json, sys, time
+    # -I ignores PYTHONIOENCODING, and a Windows pipe would otherwise take cp1252, as the real CLI avoids too.
+    sys.stdout.reconfigure(encoding="utf-8")
     args = sys.argv[1:]
     book = args[-1]
     def emit(event, message, **fields):
