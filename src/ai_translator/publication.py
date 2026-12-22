@@ -512,7 +512,9 @@ def _remove_placeholder(path: Path) -> None:
 
 def _reserve_and_replace(source: Path, destination: Path) -> None:
     # Claim the name first, so that an existing file is never replaced, then move the content over the claim.
-    descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    # O_BINARY: on Windows a descriptor opened without it writes the placeholder's newline as CRLF.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(destination, flags, 0o600)
     try:
         os.write(descriptor, _placeholder(destination))
     finally:
