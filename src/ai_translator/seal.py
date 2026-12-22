@@ -20,7 +20,12 @@ KEY_FILE_ENV = "AI_TRANSLATOR_CACHE_KEY_FILE"
 def key_path() -> Path:
     explicit = os.environ.get(KEY_FILE_ENV)
     if explicit:
-        return Path(explicit)
+        path = Path(explicit).expanduser()
+        if not path.is_absolute():
+            # A relative path would make a new key in every folder the translator is started from, and every
+            # cached answer would be requested again.
+            raise ValueError(f"В переменной {KEY_FILE_ENV} укажите полный путь к файлу ключа кеша, а не {explicit!r}.")
+        return path
     if os.name == "nt":
         appdata = os.environ.get("APPDATA")
         base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
