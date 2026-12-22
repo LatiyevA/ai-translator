@@ -1655,6 +1655,11 @@ def _epub_document_chapters(body: etree._Element, title: str, listed: dict[etree
 
 
 EPUB_XHTML_TYPES = frozenset(("application/xhtml+xml", "text/html"))
+
+
+def _media_type(node: etree._Element) -> str:
+    """A media type as compared: Application/XHTML+XML and application/xhtml+xml; charset=utf-8 are the same."""
+    return node.get("media-type", "").split(";")[0].strip().lower()
 EPUB_METADATA = frozenset(DC + name for name in ("title", "description", "subject", "creator", "contributor"))
 # Font obfuscation is not DRM: readers undo it with the book identifier, and fonts are copied as they are.
 FONT_OBFUSCATION = frozenset(("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"))
@@ -1918,7 +1923,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         container = parse_markup("META-INF/container.xml")
         rootfiles = container.findall(".//{*}rootfile")
         # A container may also list other renditions, such as a PDF; the EPUB package is the one to read.
-        rootfile = next((node for node in rootfiles if node.get("media-type") == "application/oebps-package+xml"),
+        rootfile = next((node for node in rootfiles if _media_type(node) == "application/oebps-package+xml"),
                         rootfiles[0] if rootfiles else None)
         if rootfile is None or not rootfile.get("full-path"):
             raise ValueError("В EPUB отсутствует путь к файлу пакета.")
@@ -1984,7 +1989,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             while identifier in manifest and identifier not in visited:
                 visited.add(identifier)
                 item = manifest[identifier]
-                if item.get("media-type") in EPUB_XHTML_TYPES | {"image/svg+xml"}:
+                if _media_type(item) in EPUB_XHTML_TYPES | {"image/svg+xml"}:
                     spine_resources.append(identifier)
                     if ref.get("linear") != "no":
                         linear_resources.add(identifier)
@@ -2002,7 +2007,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if identifier not in manifest:
                 raise ValueError(f"Неразрешённый idref в EPUB: {identifier}")
             item = manifest[identifier]
-            media_type = item.get("media-type")
+            media_type = _media_type(item)
             if media_type == "text/css":
                 with contextlib.suppress(ValueError):
                     if (name := _href(package_name, item.get("href", ""))) in archive.NameToInfo:
