@@ -25,11 +25,11 @@ from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
-from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters
+from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -134,6 +134,8 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
         sub.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
         sub.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Входной JSON с утверждёнными соответствиями.")
+        sub.add_argument("--character-notes", action="store_true",
+                         help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
         sub.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
             sub.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
@@ -302,6 +304,8 @@ def _run(args: argparse.Namespace) -> None:
         settings = load_config(args.config, getattr(args, "provider", None))
         if parallel is not None:
             settings = replace(settings, parallel=parallel)
+        if getattr(args, "character_notes", False):
+            settings = replace(settings, character_notes=True)
         # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
         book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1 or proofreading_enabled,
                          txt_map=args.txt_map)
@@ -355,7 +359,7 @@ def _run(args: argparse.Namespace) -> None:
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else work_groups
             terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading,
-                            translating=operation != "glossary", book_groups=work_groups, first=offset if preview else 0,
+                            workers=settings.parallel, translating=operation != "glossary", book_groups=work_groups, first=offset if preview else 0,
                             skipped=None if requests.inspect_cache else lambda message: report(
                                 "glossary_skipped", message, error_stream=True))
             if terms.keys() != glossary.keys():
@@ -409,6 +413,17 @@ def _run(args: argparse.Namespace) -> None:
         # The amount of text says more about the cost than the number of requests does.
         characters = sum(len(HAN.findall(piece.text)) for group in (groups[offset:offset + limit] if preview else groups)
                          for piece in group)
+        if not preview and (passages := repeated_passages(book)):
+            amounts = sum(amount for _, amount in passages)
+            opening = passages[0][0]
+            report("repeated", f"Повторяется дословно: фрагментов {len(passages)}, иероглифов {amounts}. Первый повтор "
+                   f"начинается «{opening}». Если это лишняя копия главы, удалите её, чтобы не переводить дважды.",
+                   error_stream=True, passages=len(passages), characters=amounts,
+                   openings=[text for text, _ in passages[:LEFT_SHOWN]])
+        kana = sum(len(KANA_HANGUL.findall(piece.text)) for group in groups[:20] for piece in group)
+        if kana * 3 > sum(len(HAN.findall(piece.text)) for group in groups[:20] for piece in group):
+            report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
+                   "перевод с другого языка будет ненадёжным.", error_stream=True)
         amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
         report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(groups)}.{encoding_note}",
                units=units, characters=characters, batches=len(groups), operation=operation, selected_batches=initial_count,

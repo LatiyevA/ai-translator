@@ -1,0 +1,58 @@
+"""Every option of the MCP tools is one the command line understands, and an estimate takes those of the run."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from ai_translator.cli import _parser
+from ai_translator.mcp_server import ACTIONS, Translator
+
+REQUEST_OPTIONS = {"leave_failed": True, "character_notes": True, "fresh_context": True}
+
+
+class McpOptionTests(TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.book = Path(temporary.name).resolve() / "book.txt"
+        self.book.write_text("他走了。\n", encoding="utf-8")
+        self.translator = Translator()
+
+    def test_the_options_reach_the_command_line(self):
+        for action in ACTIONS:
+            with self.subTest(action=action):
+                with patch.object(Translator, "_plan", lambda self, action, arguments: arguments):
+                    estimate = _parser().parse_args(self.translator.estimate(str(self.book), action, "codex", **REQUEST_OPTIONS))
+                with patch.object(Translator, "_launch", lambda self, action, source, provider, arguments, **options: arguments):
+                    run = _parser().parse_args(self.translator.start_job(action, str(self.book), "codex", wait_for_limit=True,
+                                                                         **REQUEST_OPTIONS))
+                self.assertEqual(run.command, action)
+                self.assertEqual(estimate.operation, action)
+                for parsed in (estimate, run):
+                    self.assertTrue(parsed.character_notes)
+                    if action != "glossary":
+                        self.assertTrue(parsed.leave_failed and parsed.fresh_context)
+
+    def test_nothing_is_added_unasked(self):
+        with patch.object(Translator, "_plan", lambda self, action, arguments: arguments):
+            arguments = self.translator.estimate(str(self.book))
+        self.assertFalse({"--leave-failed", "--character-notes", "--fresh-context"} & set(arguments))
+
+    def test_the_finished_part_takes_the_options_of_its_run(self):
+        seen = []
+
+        def quick(self, arguments):
+            seen.extend(arguments)
+            return 0, [{"event": "partial", "finished": 1, "batches": 2}, {"event": "output", "path": "x"}], ""
+
+        with patch.object(Translator, "_quick", quick):
+            self.translator.save_partial(str(self.book), "codex", **REQUEST_OPTIONS)
+        parsed = _parser().parse_args(seen)
+        self.assertTrue(parsed.partial and parsed.leave_failed and parsed.fresh_context and parsed.character_notes)
+
+
+if __name__ == "__main__":
+    from unittest import main
+    main()

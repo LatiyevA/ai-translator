@@ -1,0 +1,155 @@
+"""Small repairs of an accepted translation: marks and formatting that the model brought and the book does not have."""
+
+import html
+import re
+
+from .formats import ANCHOR, HAN
+
+_PLAIN = {"，": ",", "、": ",", "。": ".", "！": "!", "？": "?", "：": ":", "；": ";", "（": "(", "）": ")", "％": "%", "\u3000": " "}
+_OPENING, _CLOSING = "《「『〈", "》」』〉"
+_CHINESE = re.compile(rf"[{''.join(_PLAIN)}{_OPENING}{_CLOSING}]|…{{2,}}|—{{2,}}")
+_CYRILLIC = re.compile("[А-Яа-яЁё]")
+_MARKS = rf"(?:{ANCHOR.pattern})*"
+_BEFORE = re.compile(rf"([^⟦⟧]){_MARKS}$")
+_AFTER = re.compile(rf"{_MARKS}([^⟦⟧])")
+
+
+_ENTITY = re.compile(r"&(?:[a-zA-Z]{2,8}|#[0-9]{1,6}|#x[0-9a-fA-F]{1,5});")
+_LINE_TAG = re.compile(r"<br ?/?>", re.IGNORECASE)
+_TAG = re.compile(r"</?(?:p|b|i|u|em|strong|span|div|h[1-6])>", re.IGNORECASE)
+_STRONG = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", re.DOTALL)
+_EMPHASIS = re.compile(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])")
+_HEADING = re.compile(r"#{1,6} +(?=\S)")
+
+
+def without_formatting(text: str, source: str) -> str:
+    """Drop Markdown, HTML tags and entities, and an escaped line break, unless the original uses the same signs.
+
+    The book has its own formatting, so these would be printed as they are: «**Он ушёл.**».
+    """
+    if "\\n" in text and "\\" not in source:
+        text = text.replace("\\n", "\n")
+    if "<" in text and "<" not in source:
+        text = _TAG.sub("", _LINE_TAG.sub("\n", text))
+    if "&" in text and "&" not in source:
+        text = _ENTITY.sub(lambda match: html.unescape(match[0]), text)
+    if "*" not in source and "__" not in source:
+        text = _EMPHASIS.sub(r"\1", _STRONG.sub(r"\2", text))
+    if text.startswith("#") and not source.lstrip().startswith(("#", "＃")):
+        text = _HEADING.sub("", text, count=1) if _HEADING.match(text) else text
+    return text
+
+
+_QUOTES = re.compile('[«»„“”"]')
+_CLOSING_MARKS = {"«": "»", "„": "“”", "“": "”", '"': '"'}
+
+
+def russian_quotes(text: str) -> str:
+    """“Да” and "да" become «да», and „да“ inside another quotation, so every batch of a book quotes alike.
+
+    A block whose quotation marks do not pair up stays as it is, as does a quotation with no Russian letters.
+    """
+    marks = list(_QUOTES.finditer(text))
+    if not any(match[0] in '“”"' for match in marks):
+        return text
+    # Places of the open quotations, and the finished pairs with the number of quotations around each.
+    waiting: list[int] = []
+    pairs: list[tuple[int, int, int]] = []
+    for match in marks:
+        mark, place = match[0], match.start()
+        opens = mark in "«„" or mark == "“" and not (waiting and text[waiting[-1]] == "„")
+        if mark == '"':
+            found = _BEFORE.search(text, max(0, place - 200), place)
+            opens = found is None or found[1].isspace() or found[1] in "(«„“\"—–-["
+        if opens:
+            waiting.append(place)
+        elif waiting and mark in _CLOSING_MARKS[text[waiting[-1]]]:
+            start = waiting.pop()
+            pairs.append((start, place, len(waiting)))
+        else:
+            return text
+    if waiting:
+        return text
+    converted = [(start, stop) for start, stop, _ in pairs if text[start] in '“"' and _CYRILLIC.search(text, start, stop)]
+    changed: dict[int, str] = {}
+    for start, stop, depth in pairs:
+        inside = any(first < start and stop < last for first, last in converted)
+        if (start, stop) in converted or inside and text[start] == "«":
+            changed[start], changed[stop] = ("„", "“") if depth else ("«", "»")
+    return "".join(changed.get(place, character) for place, character in enumerate(text)) if changed else text
+
+
+_HYPHEN = re.compile(rf"((?:\A|\n)(?:{ANCHOR.pattern}|[ \u00a0])*|[ \u00a0])(?:--?|–)(?=[ \u00a0])")
+
+
+def russian_dashes(text: str, source: str) -> str:
+    """«- Да, - сказал он» with the dashes of Russian dialogue: «— Да, — сказал он». A range, 5 - 7, stays."""
+    if not _CYRILLIC.search(text) or any(mark in source for mark in "-–"):
+        return text
+
+    def dash(match: re.Match[str]) -> str:
+        before, after = text[:match.end(1)].rstrip()[-1:], text[match.end():].lstrip()[:1]
+        return match[0] if before.isdecimal() and after.isdecimal() else match[1] + "—"
+
+    return _HYPHEN.sub(dash, text)
+
+
+def _word(character: str) -> bool:
+    return character.isalnum()
+
+
+def russian_punctuation(text: str) -> str:
+    """«Он сказал：“Да。”» with Russian marks and the spaces they need: a full-width mark carries its space inside.
+
+    Marks beside a Chinese character belong to a quotation of the original and stay. So does everything in a text
+    with letters but no Russian ones, such as an address or an English line.
+    """
+    if not _CHINESE.search(text) or not _CYRILLIC.search(text) and any(map(str.isalpha, ANCHOR.sub("", text))):
+        return text
+    parts: list[str] = []
+    end = depth = 0
+    for match in _CHINESE.finditer(text):
+        parts.append(text[end:match.start()])
+        end = match.end()
+        mark = match[0]
+        found = _BEFORE.search(text, max(0, match.start() - 200), match.start())
+        before = found[1] if found else ""
+        found = _AFTER.match(text, end)
+        after = found[1] if found else ""
+        if HAN.fullmatch(before or " ") or HAN.fullmatch(after or " "):
+            parts.append(mark)
+            continue
+        depth += text.count("«", match.start() - len(parts[-1]), match.start()) - text.count(
+            "»", match.start() - len(parts[-1]), match.start())
+        leading = trailing = False
+        if mark[0] == "…":
+            mark = "…"
+        elif mark[0] == "—":
+            mark = "—"
+            leading, trailing = _word(before), _word(after)
+        elif mark in _OPENING:
+            mark = "„" if depth > 0 else "«"
+            depth += 1
+            leading = _word(before) or before in ",.!?:;…)"
+        elif mark in _CLOSING:
+            depth -= 1
+            mark = "“" if depth > 0 else "»"
+            trailing = _word(after) or after in "—("
+        else:
+            mark = _PLAIN[mark]
+            if mark == "(":
+                leading = _word(before) or before in ",.!?:;…»"
+            elif mark == ")":
+                trailing = _word(after) or after in "—«"
+            elif mark in ",.!?:;":
+                # 12：30 is a time and 3，5 a decimal.
+                numeric = mark in ",.:" and before.isdecimal() and after.isdecimal()
+                trailing = not numeric and (_word(after) or after != "" and after in "«„—(《「『〈（")
+        if leading and before:
+            # The space goes before the markup that opens here: «слово ⟦A1⟧(». A mark follows its word otherwise.
+            parts.append(" ")
+        parts.append(mark)
+        if trailing:
+            parts.append(" ")
+    parts.append(text[end:])
+    return "".join(parts)

@@ -144,7 +144,8 @@ _PARAMETERS = {
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
     "--proofreading": "proofreading=true", "--provider": "provider", "--repair-review": "review=repair",
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
-    "--leave-failed": "leave_failed=true",
+    "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
+    "--fresh-context": "fresh_context=true",
     "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
     "--wait-for-limit": "wait_for_limit=true",
 }
@@ -225,6 +226,15 @@ def _review_arguments(review: str, edit: bool) -> list[str]:
     if review != "off" and not edit:
         raise ServerError("Сверка (review) работает только вместе с редактурой: задайте edit=true.")
     return {"off": [], "changes": ["--review-edits"], "repair": ["--repair-review"]}[review]
+
+
+def _request_arguments(action: str, leave_failed: bool, character_notes: bool, fresh_context: bool) -> list[str]:
+    """Options that change which answers are asked for or accepted; an estimate needs the same as the run."""
+    arguments = ["--character-notes"] if character_notes else []
+    if action != "glossary":
+        arguments += ["--leave-failed"] if leave_failed else []
+        arguments += ["--fresh-context"] if fresh_context else []
+    return arguments
 
 
 def _retry_arguments(retry_kept_drafts: bool, edit: bool) -> list[str]:
@@ -354,7 +364,8 @@ class Translator:
                  batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                  glossary: str | None = None, config: str | None = None, state: str | None = None,
                  encoding: str | None = None, txt_map: str | None = None,
-                 retry_kept_drafts: bool = False, leave_failed: bool = False) -> dict[str, Any]:
+                 retry_kept_drafts: bool = False, leave_failed: bool = False, character_notes: bool = False,
+                 fresh_context: bool = False) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         _check_parallel(parallel)
@@ -366,12 +377,11 @@ class Translator:
                 arguments.append("--edit")
             arguments += _review_arguments(review, edit)
             arguments += _retry_arguments(retry_kept_drafts, edit)
-            if leave_failed:
-                arguments.append("--leave-failed")
         if not auto_glossary:
             arguments.append("--no-auto-glossary")
         if parallel is not None:
             arguments += ["--parallel", str(parallel)]
+        arguments += _request_arguments(action, leave_failed, character_notes, fresh_context)
         arguments += _chapter_arguments(chapters)
         if batches is not None:
             arguments += ["--batches", str(batches)]
@@ -413,7 +423,8 @@ class Translator:
                      review: str = "off", parallel: int | None = None, auto_glossary: bool = True,
                      glossary: str | None = None, config: str | None = None, state: str | None = None,
                      encoding: str | None = None, txt_map: str | None = None, overwrite: bool = False,
-                     leave_failed: bool = False) -> dict[str, Any]:
+                     leave_failed: bool = False, character_notes: bool = False,
+                     fresh_context: bool = False) -> dict[str, Any]:
         """The finished part of a book, written from the cache; a running job on the book does not get in the way."""
         _check_parallel(parallel)
         arguments = ["translate", "--json-events", "--partial"]
@@ -424,8 +435,7 @@ class Translator:
         arguments += _review_arguments(review, edit)
         if not auto_glossary:
             arguments.append("--no-auto-glossary")
-        if leave_failed:
-            arguments.append("--leave-failed")
+        arguments += _request_arguments("translate", leave_failed, character_notes, fresh_context)
         if parallel is not None:
             arguments += ["--parallel", str(parallel)]
         _optional_path(arguments, "-o", output, "выходной файл")
@@ -448,7 +458,8 @@ class Translator:
                   state: str | None = None, encoding: str | None = None, txt_map: str | None = None,
                   max_calls: int | None = None, overwrite: bool = False, retry_kept_drafts: bool = False,
                   proofreading: bool = False, max_total_calls: int | None = None,
-                  wait_for_limit: bool = False, leave_failed: bool = False) -> dict[str, Any]:
+                  wait_for_limit: bool = False, leave_failed: bool = False, character_notes: bool = False,
+                  fresh_context: bool = False) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         self._check_limit(provider, max_calls)
@@ -466,14 +477,13 @@ class Translator:
                 arguments.append("--edit")
             arguments += _review_arguments(review, edit)
             arguments += _retry_arguments(retry_kept_drafts, edit)
-            if leave_failed:
-                arguments.append("--leave-failed")
             if not auto_glossary:
                 arguments.append("--no-auto-glossary")
             if proofreading:
                 arguments.append("--proofreading")
         elif edit or review != "off":
             raise ServerError("Сбор глоссария не делает редактуру: уберите edit и review.")
+        arguments += _request_arguments(action, leave_failed, character_notes, fresh_context)
         if parallel is not None:
             arguments += ["--parallel", str(parallel)]
         if action == "sample":
@@ -875,6 +885,11 @@ def build_server(translator: Translator | None = None):
         """Оглавление книги: номера, идентификаторы, названия и число блоков глав с китайским текстом."""
         return guarded(lambda: tools.list_chapters(book, encoding, txt_map))
 
+    CharacterNotes = Annotated[bool, Field(description=(
+        "При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал. Включайте с начала "
+        "книги: для начатой термины будут запрошены заново."))]
+    FreshContext = Annotated[bool, Field(description=(
+        "Запрашивать пакет заново и тогда, когда изменился только перевод перед ним. Обычно не нужно."))]
     LeaveFailed = Annotated[bool, Field(description=(
         "Оставлять на китайском абзац, который не удалось перевести, и продолжать, а не останавливаться. Число таких "
         "абзацев приходит в left_untranslated статуса. Включайте по решению пользователя."))]
@@ -885,13 +900,14 @@ def build_server(translator: Translator | None = None):
                  batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                  glossary: OptionalFile = None, config: OptionalFile = None, state: OptionalFile = None,
                  encoding: str | None = None, txt_map: OptionalFile = None,
-                 retry_kept_drafts: RetryDrafts = False, leave_failed: LeaveFailed = False) -> dict[str, Any]:
+                 retry_kept_drafts: RetryDrafts = False, leave_failed: LeaveFailed = False,
+                 character_notes: CharacterNotes = False, fresh_context: FreshContext = False) -> dict[str, Any]:
         """Посчитать запросы к модели по этапам и ответы в кеше, не обращаясь к модели (ai-translator inspect).
 
         Показывает число запросов, а не деньги: токены провайдер сообщает только после запуска."""
         return guarded(lambda: tools.estimate(book, action, provider, edit, review, parallel, chapters, batches,
                                               start_batch, auto_glossary, glossary, config, state, encoding, txt_map,
-                                              retry_kept_drafts, leave_failed))
+                                              retry_kept_drafts, leave_failed, character_notes, fresh_context))
 
     WaitForLimit = Annotated[bool, Field(description=(
         "Дождаться сброса лимита подписки и продолжить, а не останавливаться. Время ожидания видно в limit_wait статуса."))]
@@ -901,13 +917,15 @@ def build_server(translator: Translator | None = None):
                      glossary: OptionalFile = None, config: OptionalFile = None, state: OptionalFile = None,
                      encoding: str | None = None, txt_map: OptionalFile = None,
                      overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False,
-                     leave_failed: LeaveFailed = False,
+                     leave_failed: LeaveFailed = False, character_notes: CharacterNotes = False,
+                     fresh_context: FreshContext = False,
                      ) -> dict[str, Any]:
         """Сохранить уже переведённую часть книги из кеша, не обращаясь к модели; остальное останется на китайском.
 
         Работает и во время идущего перевода. Параметры задавайте те же, что у start_job."""
         return guarded(lambda: tools.save_partial(book, provider, output, edit, review, parallel, auto_glossary, glossary,
-                                                  config, state, encoding, txt_map, overwrite, leave_failed))
+                                                  config, state, encoding, txt_map, overwrite, leave_failed, character_notes,
+                                                  fresh_context))
 
     PassageText = Annotated[str, Field(description=f"Китайский текст, до {TEXT_LIMIT} знаков.")]
 
@@ -936,6 +954,7 @@ def build_server(translator: Translator | None = None):
                       "Общий лимит запросов для этого кеша, сохраняется между запусками; -1 снимает его. Меняйте только "
                       "по решению пользователя."))] = None,
                   wait_for_limit: WaitForLimit = False, leave_failed: LeaveFailed = False,
+                  character_notes: CharacterNotes = False, fresh_context: FreshContext = False,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -944,7 +963,8 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.start_job(action, book, provider, output, edit, review, parallel, chapters,
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
-                                               proofreading, max_total_calls, wait_for_limit, leave_failed))
+                                               proofreading, max_total_calls, wait_for_limit, leave_failed,
+                                               character_notes, fresh_context))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,

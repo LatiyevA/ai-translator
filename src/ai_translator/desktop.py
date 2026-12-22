@@ -17,7 +17,7 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .errors import describe
-from .formats import StaleTxtMap, chapter_revision, read_txt_document, txt_auto_title
+from .formats import StaleTxtMap, chapter_revision, read_txt_document, txt_auto_title, unsupported_format
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -142,6 +142,8 @@ def config_text(provider: str, values: dict) -> str:
     for key, default in (("preceding_chars", 700), ("following_chars", 400)):
         if values.get(key, default) != default:
             rows.append(f"{key} = {json.dumps(values[key])}")
+    if values.get("character_notes"):
+        rows.append("character_notes = true")
     for stage, (model, effort) in zip(STAGES, values["models"]):
         rows.extend(("", f"[{stage}]", f"model = {json.dumps(model, ensure_ascii=False)}",
                      f"reasoning = {json.dumps(effort, ensure_ascii=False)}"))
@@ -299,10 +301,15 @@ class Window(QMainWindow):
         self.auto_glossary = QCheckBox("Собирать термины автоматически")
         self.auto_glossary.setChecked(True)
         form.addRow(self.auto_glossary)
+        self.character_notes = QCheckBox("Отмечать пол и речь героев")
+        self.character_notes.setToolTip("Сбор терминов запишет, кто герой: пол, возраст, манера речи. Перевод учтёт это при "
+                                        "выборе рода и тона. Термины будут запрошены заново.")
+        form.addRow(self.character_notes)
         self.edit = QCheckBox("Включить литературную редактуру")
         form.addRow(self.edit)
         self.review_edits = QCheckBox("Сверять редактуру с оригиналом")
         self.edit.toggled.connect(self._update_form)
+        self.auto_glossary.toggled.connect(self._update_form)
         self.review_edits.toggled.connect(self._update_form)
         form.addRow(self.review_edits)
         self.repair_review = QCheckBox("Исправлять общие ошибки при сверке")
@@ -528,6 +535,7 @@ class Window(QMainWindow):
         self.review_edits.setChecked(self.preferences.value("reviewEdits", False, type=bool))
         self.repair_review.setChecked(self.preferences.value("repairReview", False, type=bool))
         self.auto_glossary.setChecked(self.preferences.value("autoGlossary", True, type=bool))
+        self.character_notes.setChecked(self.preferences.value("characterNotes", False, type=bool))
         self.wait_for_limit.setChecked(self.preferences.value("waitForLimit", False, type=bool))
         self.fandom.setText(self._stored_text("fandom"))
         self._set_style(self._stored_text("style"))
@@ -556,7 +564,7 @@ class Window(QMainWindow):
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
             self.context_before.valueChanged, self.context_after.valueChanged,
             self.glossary.textChanged,
-            self.auto_glossary.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
+            self.auto_glossary.toggled, self.character_notes.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.retry_kept_drafts.toggled, self.leave_failed.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
             *(editor.currentTextChanged for models in self.models for editor in models),
@@ -884,7 +892,8 @@ class Window(QMainWindow):
         for key, value in (
             ("edit", self.edit.isChecked()), ("reviewEdits", self.review_edits.isChecked()),
             ("repairReview", self.repair_review.isChecked()),
-            ("autoGlossary", self.auto_glossary.isChecked()), ("waitForLimit", self.wait_for_limit.isChecked()),
+            ("autoGlossary", self.auto_glossary.isChecked()),
+            ("characterNotes", self.character_notes.isChecked()), ("waitForLimit", self.wait_for_limit.isChecked()),
             ("fandom", self.fandom.text()), ("style", self._style_text()),
             ("budget", self.budget.value()), ("batchSize", self.batch_size.value()),
             ("parallel", self.parallel.value()),
@@ -1156,6 +1165,7 @@ class Window(QMainWindow):
             "fandom": self.fandom.text(), "style": self._style_text(),
             "batch_chars": self.batch_size.value(), "timeout": timeout, "parallel": self.parallel.value(),
             "preceding_chars": self.context_chars[0], "following_chars": self.context_chars[1],
+            "character_notes": self.character_notes.isChecked(),
         })
 
     def _load_profile(self, path: Path) -> None:
@@ -1172,6 +1182,7 @@ class Window(QMainWindow):
         self.parallel.setValue(settings.parallel)
         self.timeout.setValue(min(settings.timeout, MAX_TIMEOUT))
         self.context_chars = (settings.preceding_chars, settings.following_chars)
+        self.character_notes.setChecked(settings.character_notes)
 
     def _choose_profile(self):
         filename, _ = QFileDialog.getOpenFileName(self, "Загрузить настройки", "", "TOML (*.toml)")
@@ -1514,6 +1525,7 @@ class Window(QMainWindow):
         package = "каждый пакет" if self.repair_review.isEnabled() and self.repair_review.isChecked() else "пакет с изменениями"
         self.review_edits.setToolTip(f"Без кеша обычно нужен один запрос на {package}. При ошибке возможен повтор.")
         self.auto_glossary.setEnabled(operation != "glossary")
+        self.character_notes.setEnabled(operation == "glossary" or self.auto_glossary.isChecked())
         self.leave_failed.setEnabled(operation != "glossary")
         self.save_glossary.setEnabled(operation not in ("glossary", "partial"))
         self.run.setText(OPERATIONS[operation])
@@ -1544,7 +1556,9 @@ class Window(QMainWindow):
                 self.source.setFocus()
                 return
         event.ignore()
-        self.status.setText("Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
+        files = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
+                            else "Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else "translate" if action == "partial" else action
@@ -1891,7 +1905,7 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
+        if kind in {"inspection", "language", "repeated", "sample_range", "plan", "cache_replay", "request_budget",
                     "requests", "usage", "output", "notice", "partial", "proofreading", "kept_drafts",
                     "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
@@ -2069,6 +2083,9 @@ class Window(QMainWindow):
                 rows.append("Кеш покрывает только часть запуска. Для продолжения нужны новые запросы.")
         if "sample_range" in events:
             rows.extend(("", events["sample_range"]["message"]))
+        for kind in ("repeated", "language"):
+            if kind in events:
+                rows.insert(1, events[kind]["message"])
         self.plan_text = "\n".join(rows)
         self.plan_inputs = self.inspect_files
         self.plan_summary.setPlainText(self.plan_text)

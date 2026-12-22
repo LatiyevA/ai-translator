@@ -218,7 +218,7 @@ class DesktopFixTests(TestCase):
         other.write_bytes(b"%PDF")
         self._drop(self.window.source, self._file_mime(other))
         self.assertEqual(self.window.source.text(), str(self.source))
-        self.assertIn("TXT, EPUB, FB2 или FB2.ZIP", self.window.status.text())
+        self.assertIn("Преобразуйте PDF в EPUB", self.window.status.text())
 
     # D-4, DI-4
     def test_browse_starts_in_the_book_folder_instead_of_the_placeholder_text(self):
