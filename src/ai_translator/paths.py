@@ -41,6 +41,7 @@ def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ..
     extension = ".fb2.zip" if compound else source.suffix.lower()
     suffix = {
         "translate": f".ru{extension}",
+        "partial": f".part.ru{extension}",
         "sample": f"{selection}.sample.ru.txt",
         "glossary": ".glossary.json",
     }[operation]

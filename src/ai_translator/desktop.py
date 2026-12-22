@@ -84,7 +84,8 @@ def window_words(message: str) -> str:
     return message
 PREVIOUS_BOOK_RUNNING = "Завершается запуск для предыдущей книги."
 
-OPERATIONS = {"translate": "Перевести", "sample": "Перевести пробу", "glossary": "Собрать глоссарий"}
+OPERATIONS = {"translate": "Перевести", "sample": "Перевести пробу", "glossary": "Собрать глоссарий",
+              "partial": "Сохранить готовую часть"}
 PROVIDERS = {
     "codex": "ChatGPT через Codex",
     "claude-code": "Claude Code",
@@ -310,10 +311,14 @@ class Window(QMainWindow):
         self.repair_review.toggled.connect(self._update_form)
         form.addRow(self.repair_review)
         # Not saved between sessions: a retry spends requests, so it is asked for one run at a time.
-        self.retry_kept_drafts = QCheckBox("Снова редактировать пакеты, где оставлен черновик")
+        self.retry_kept_drafts = QCheckBox("Повторить неудачную редактуру")
         self.retry_kept_drafts.setToolTip("Если редактура или сверка пакета не удалась, перевод хранит "
                                           "черновик и больше не запрашивает её. Отметьте, чтобы запросить заново.")
         form.addRow(self.retry_kept_drafts)
+        self.leave_failed = QCheckBox("Не останавливаться на неудачном абзаце")
+        self.leave_failed.setToolTip("Без отметки перевод остановится на таком абзаце. С отметкой книга будет готова "
+                                     "целиком, а оставшиеся абзацы названы во вкладке «Итог».")
+        form.addRow(self.leave_failed)
         self.proofreading = QCheckBox("Показать адресную сводку вычитки")
         form.addRow(self.proofreading)
         self.chapter = QComboBox()
@@ -479,6 +484,7 @@ class Window(QMainWindow):
         self.run_summary.setAccessibleName("Итог запуска")
         self.results.addTab(self.run_summary, "Итог")
         self.review_summary = ProofreadingView()
+        self.review_summary.save.clicked.connect(self._save_review)
         self.results.addTab(self.review_summary, "Вычитка")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
@@ -551,7 +557,7 @@ class Window(QMainWindow):
             self.context_before.valueChanged, self.context_after.valueChanged,
             self.glossary.textChanged,
             self.auto_glossary.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
-            self.retry_kept_drafts.toggled,
+            self.retry_kept_drafts.toggled, self.leave_failed.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
             *(editor.currentTextChanged for models in self.models for editor in models),
         ):
@@ -675,6 +681,8 @@ class Window(QMainWindow):
         field = QLineEdit()
         field.setClearButtonEnabled(True)
         field.setAccessibleName(label)
+        # In a narrow window the row wraps under its label before the path shrinks to a few letters.
+        field.setMinimumWidth(170)
         button = QPushButton("Обзор…")
         button.setAccessibleName(f"Обзор: {label}")
         button.setToolTip(f"Выбрать файл · {label}")
@@ -891,7 +899,7 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
-            "wait_for_limit": self.wait_for_limit,
+            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed,
         }
 
     def _history(self):
@@ -1088,7 +1096,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False}
+                        "wait_for_limit": False, "leave_failed": False}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1200,6 +1208,34 @@ class Window(QMainWindow):
             self.status.setText(f"Не удалось сохранить настройки. {describe(exc)}")
             return
         self.status.setText(f"Профиль сохранён · {path.name}")
+
+    def _save_review(self):
+        source = self.source.text().strip()
+        suggested = Path(source).with_suffix(".proofreading.txt") if source else Path("proofreading.txt")
+        filename, _ = QFileDialog.getSaveFileName(self, "Сохранить сводку вычитки", str(suggested), "Текст (*.txt)",
+                                                  options=QFileDialog.Option.DontConfirmOverwrite)
+        rows = self.review_summary.items
+        if not filename or rows is None:
+            return
+        path = Path(filename)
+        if not path.suffix:
+            path = path.with_suffix(".txt")
+
+        def write(target: Path) -> None:
+            with target.open("w", encoding="utf-8") as file:
+                file.write(self.review_summary.summary.text() + "\n\n")
+                rows.write(file)
+        try:
+            protected = [*self._protected_inputs(), *([self.last_output] if self.last_output else [])]
+            validate_job_paths(protected, None, [path], force=True)
+            force = path.exists() or path.is_symlink()
+            if force and not dialogs._confirm_replace(self, "Заменить сводку?", str(path)):
+                return
+            write_outputs([(path, write)], force=force)
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Не удалось сохранить сводку. {describe(exc)}")
+            return
+        self.status.setText(f"Сводка вычитки сохранена · {path.name}")
 
     def _map_path(self):
         value = self.txt_map.text().strip()
@@ -1474,11 +1510,12 @@ class Window(QMainWindow):
         self.edit.setEnabled(operation != "glossary")
         self.review_edits.setEnabled(operation != "glossary" and self.edit.isChecked())
         self.repair_review.setEnabled(self.review_edits.isEnabled() and self.review_edits.isChecked())
-        self.retry_kept_drafts.setEnabled(operation != "glossary" and self.edit.isChecked())
+        self.retry_kept_drafts.setEnabled(operation not in ("glossary", "partial") and self.edit.isChecked())
         package = "каждый пакет" if self.repair_review.isEnabled() and self.repair_review.isChecked() else "пакет с изменениями"
         self.review_edits.setToolTip(f"Без кеша обычно нужен один запрос на {package}. При ошибке возможен повтор.")
         self.auto_glossary.setEnabled(operation != "glossary")
-        self.save_glossary.setEnabled(operation != "glossary")
+        self.leave_failed.setEnabled(operation != "glossary")
+        self.save_glossary.setEnabled(operation not in ("glossary", "partial"))
         self.run.setText(OPERATIONS[operation])
         self.run.setEnabled(valid and self.process is None)
         self.inspect.setEnabled(valid and self.process is None)
@@ -1510,7 +1547,7 @@ class Window(QMainWindow):
         self.status.setText("Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
     def _arguments(self, action, config, source, output, replacements):
-        command = "inspect" if action == "boundaries" else action
+        command = "inspect" if action == "boundaries" else "translate" if action == "partial" else action
         args = ["-m", "ai_translator.cli", command, "--json-events", f"--config={config}"]
         if txt_map := self._map_path():
             args.append(f"--txt-map={txt_map}")
@@ -1524,17 +1561,22 @@ class Window(QMainWindow):
         if action == "boundaries":
             args.append("--sample-boundaries")
         if command == "inspect":
-            args += ["--for", selection]
+            # The finished part comes from the cache of the full translation, so the estimate is the translation's.
+            args += ["--for", "translate" if selection == "partial" else selection]
         if selection != "glossary":
+            if self.leave_failed.isChecked():
+                args.append("--leave-failed")
             if not self.auto_glossary.isChecked():
                 args.append("--no-auto-glossary")
             if self.edit.isChecked():
                 args.append("--edit")
                 if self.review_edits.isChecked():
                     args.append("--repair-review" if self.repair_review.isChecked() else "--review-edits")
-                if self.retry_kept_drafts.isChecked():
+                if self.retry_kept_drafts.isChecked() and selection != "partial":
                     args.append("--retry-kept-drafts")
-        if command != "inspect":
+        if action == "partial":
+            args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
+        elif command != "inspect":
             args.append(f"--output={output}")
             if action == "translate" and self.proofreading.isChecked():
                 args.append("--proofreading")
@@ -1632,7 +1674,7 @@ class Window(QMainWindow):
                 self.status.setText(f"Для этого действия укажите выходной файл {book_suffix(suggested).upper()}.")
                 return
             destinations = [output]
-            if action != "glossary" and self.save_glossary.text().strip():
+            if action not in ("glossary", "partial") and self.save_glossary.text().strip():
                 extra_glossary = Path(self.save_glossary.text().strip())
                 if extra_glossary.suffix.lower() != ".json":
                     self.status.setText("Выходной глоссарий должен иметь расширение .json.")
@@ -1683,7 +1725,8 @@ class Window(QMainWindow):
         self._start_log_section(action, source if action != "doctor" else None)
         if action == "inspect":
             self.budget_status.hide()
-        if output is not None:
+        if output is not None and action != "partial":
+            # Saving the finished part must not replace the translation that «Вернуть» would bring back.
             self.job_snapshot = self._remember_last_run(action, source, output, profile)
             if self.job_snapshot is None:
                 self.log.appendPlainText("Не удалось сохранить параметры последнего запуска.")
@@ -1717,7 +1760,8 @@ class Window(QMainWindow):
         self.worker_success = ""
         self.worker_error = ""
         self.cancel_requested = False
-        self.job_state = state
+        # Saving the finished part neither counts requests nor changes the limit kept in the cache.
+        self.job_state = state if action != "partial" else None
         self.budget_final_received = False
 
         process = QProcess(self)
@@ -1848,8 +1892,8 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
-                    "requests", "usage", "output", "notice", "proofreading", "kept_drafts",
-                    "glossary_skipped"}:
+                    "requests", "usage", "output", "notice", "partial", "proofreading", "kept_drafts",
+                    "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         self._append_log(message, kind == "progress")
         if kind == "progress":
@@ -1866,6 +1910,8 @@ class Window(QMainWindow):
                 self.worker_error += f" Лимит задаётся в поле «{field}»."
             elif event.get("option") == "--wait-for-limit":
                 self.worker_error += f" Чтобы перевод дождался сброса сам, отметьте «{self.wait_for_limit.text()}»."
+            elif event.get("option") == "--leave-failed":
+                self.worker_error += f" Чтобы закончить книгу без этого абзаца, отметьте «{self.leave_failed.text()}»."
         elif kind == "authentication_ok":
             self.worker_success = message
         elif kind == "request_budget":
@@ -2042,11 +2088,19 @@ class Window(QMainWindow):
         elif self.job_action in OPERATIONS:
             rows = [OPERATIONS[self.job_action]]
             if "notice" in events and success:
-                self.status.setText("Китайский текст не найден.")
+                self.status.setText("Готовой части пока нет." if self.job_action == "partial"
+                                    else "Китайский текст не найден.")
             rows.append(self.status.text())
+            if self.job_action == "partial":
+                rows.extend(events[kind]["message"] for kind in ("partial", "notice") if kind in events)
             if "glossary_skipped" in events:
                 rows.append("Термины части пакетов собрать не удалось: пакеты названы во вкладке «Журнал». "
                             "Недостающие термины можно внести в глоссарий вручную.")
+            if "left_untranslated" in events:
+                rows.append(events["left_untranslated"]["message"])
+                if success:
+                    self.status.setText(f"{self.status.text()} Часть абзацев осталась на китайском, "
+                                        "подробности во вкладке «Итог».")
             if "kept_drafts" in events:
                 # The command line names its option; the window names its own checkbox instead.
                 rows.append(f"Пакетов, где редактура или сверка не удалась: "
@@ -2229,7 +2283,12 @@ class Window(QMainWindow):
                     self.results.setCurrentWidget(self.preview)
         elif self.cancel_requested:
             self.status.setText("Остановлено. Повторный запуск использует готовые пакеты из кеша."
-                                if self.job_action in OPERATIONS else "Остановлено.")
+                                if self.job_action in OPERATIONS and self.job_action != "partial" else "Остановлено.")
+            if self.job_action == "translate" and any(
+                    stage == "Перевод" and reached[0] > 1 for (stage, _), reached in self.progress_stages.items()):
+                # The second batch has begun, so there is a finished one to read.
+                self.status.setText(f"{self.status.text()} Переведённое можно прочитать: "
+                                    f"выберите действие «{OPERATIONS['partial']}».")
         else:
             if self.worker_error:
                 self.status.setText(self.worker_error)

@@ -9,7 +9,7 @@ import threading
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from contextlib import closing, contextmanager
@@ -94,6 +94,10 @@ REVIEW_PROMPT = """Сверь русский черновик draft и отре�
 ошибку черновика, выбери edited. Учитывай соседние блоки при выборе, чтобы не смешать
 нестыкующиеся реплики и версии событий. Сохраняй стиль и соответствия из glossary."""
 
+TERM_NOTES = """
+Поле term_notes поясняет термины: кто это, пол, возраст, характер или манера речи. Учитывай пояснения при выборе
+рода, обращений и тона реплик. В текст их не переноси."""
+
 REPAIR_PROMPT = """Сверь русский черновик draft и отредактированный текст edited с китайским оригиналом blocks.
 Для каждого блока сначала прочитай китайский текст сам по себе. Установи, кто совершает
 действие, кто о нём знает и к чему относится отрицание. Затем сверяй обе русские версии,
@@ -166,8 +170,12 @@ class GlossaryEntry(TypedDict):
     forms: list[str]
     aliases: NotRequired[list[str]]
     strict: NotRequired[bool]
+    # Who or what the term is: the sex, age or manner of speech of a character. The model sees it, no check uses it.
+    note: NotRequired[str]
 
 
+MAX_NOTE = 300
+GLOSSARY_FIELDS = {"ru", "forms", "aliases", "strict", "note"}
 Glossary = dict[str, str | GlossaryEntry]
 
 
@@ -237,7 +245,7 @@ def parse_glossary(content: str) -> Glossary:
         aliases = []
         if _valid_term(value):
             entry = value.strip()
-        elif (isinstance(value, dict) and value.keys() <= {"ru", "forms", "aliases", "strict"}
+        elif (isinstance(value, dict) and value.keys() <= GLOSSARY_FIELDS
               and _valid_term(value.get("ru"))):
             forms = _glossary_list(key, "forms", value.get("forms", []))
             aliases = _glossary_list(key, "aliases", value.get("aliases", []))
@@ -246,16 +254,22 @@ def parse_glossary(content: str) -> Glossary:
                 raise ValueError(f"Для {key!r} задайте strict значением true или false.")
             if forms and not strict:
                 raise ValueError(f"Формы для {key!r} требуют проверки strict.")
+            note = value.get("note", "")
+            if not isinstance(note, str) or INVALID_TEXT.search(note) or len(note) > MAX_NOTE:
+                raise ValueError(f"Для {key!r} поле note должно быть строкой до {MAX_NOTE} знаков.")
+            note = " ".join(note.split())
             entry = value["ru"].strip()
-            if strict or aliases:
+            if strict or aliases or note:
                 entry = {"ru": entry, "forms": forms}
                 if aliases:
                     entry["aliases"] = aliases
                 if not strict:
                     entry["strict"] = False
-        elif isinstance(value, dict) and (unknown := sorted(set(value) - {"ru", "forms", "aliases", "strict"})):
+                if note:
+                    entry["note"] = note
+        elif isinstance(value, dict) and (unknown := sorted(set(value) - GLOSSARY_FIELDS)):
             raise ValueError(f"Неизвестное поле {unknown[0]!r} у {key!r} в глоссарии. Допустимы поля ru, forms, "
-                             "aliases и strict.")
+                             "aliases, strict и note.")
         elif isinstance(value, dict):
             raise ValueError(f"Для {key!r} укажите в поле ru непустую строку перевода.")
         else:
@@ -299,12 +313,22 @@ def expand_glossary(glossary: Glossary) -> Glossary:
     return expanded
 
 
+def glossary_notes(glossary: Glossary) -> dict[str, str]:
+    """Spelling → the note of its entry."""
+    return {spelling: entry["note"] for term, entry in glossary.items() if isinstance(entry, dict) and "note" in entry
+            for spelling in (term, *entry.get("aliases", []))}
+
+
 class InvalidAnswer(ValueError):
     pass
 
 
 class RejectedAnswer(ProviderError):
     """The answer and its correction both failed validation."""
+
+
+class ParagraphFailed(RejectedAnswer):
+    """One paragraph stopped the translation; ``--leave-failed`` would leave it in Chinese and go on."""
 
 
 class BudgetExceeded(ProviderError):
@@ -427,7 +451,7 @@ def open_state_readonly(path: Path, *, timeout: float = 5):
 _CACHE_COLUMNS = {
     "responses": ("key", "body"), "corrections": ("key", "message"), "response_rejections": ("key", "reason"),
     "response_seals": ("key", "mac"), "correction_seals": ("key", "mac"), "kept_drafts": ("key", "reason", "mac"),
-    "request_budget": ("id", "attempts", "ceiling"),
+    "request_budget": ("id", "attempts", "ceiling"), "response_contexts": ("key", "answer"),
 }
 
 
@@ -470,7 +494,8 @@ class Requests:
         report_rejections: bool = False, retry_kept_drafts: bool = False,
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
         retry_delays: tuple[float, ...] = RETRY_DELAYS, sleep: Callable[[float], None] | None = None,
-        on_limit: Callable[[str, float, ProviderError], None] | None = None,
+        on_limit: Callable[[str, float, ProviderError], None] | None = None, fresh_context: bool = False,
+        leave_failed: bool = False,
     ):
         self.db = connection
         self.on_retry = on_retry
@@ -484,6 +509,8 @@ class Requests:
         self.backend: Any = None
         self.calls = 0
         self.hits = 0
+        # Batches whose translation has gone through every stage and is in the book.
+        self.finished = 0
         # Batches whose editing or review was rejected twice, so the draft translation was kept.
         self.kept_drafts = 0
         self.max_calls = max_calls
@@ -491,6 +518,12 @@ class Requests:
         self.report_rejections = report_rejections
         # A stored decision to keep a draft is reused unless the user asks to try editing again.
         self.retry_kept_drafts = retry_kept_drafts
+        # An answer is reused when only the translation before its batch has changed, unless the user asks not to.
+        self.fresh_context = fresh_context
+        # A paragraph that cannot be translated stays in Chinese and the book goes on.
+        self.leave_failed = leave_failed
+        self.left: list[str] = []
+        self._failed_in_a_row = 0
         self.lock = threading.RLock()
         # Set while parallel lanes run: a lane waiting to retry stops waiting once another lane has failed.
         self.stopping: threading.Event | None = None
@@ -503,8 +536,9 @@ class Requests:
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self._marked = "response_seals" in tables
             self._kept = "kept_drafts" in tables
+            self._contexts = "response_contexts" in tables
             return
-        self._kept = True
+        self._kept = self._contexts = True
         self._marked = True
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY, body TEXT NOT NULL)"
@@ -521,6 +555,8 @@ class Requests:
         # Editing or review rejected twice: the batch keeps its draft, and a later run reuses that outcome.
         self.db.execute("CREATE TABLE IF NOT EXISTS kept_drafts (key TEXT PRIMARY KEY, reason TEXT NOT NULL, "
                         "mac TEXT NOT NULL)")
+        # The request without the translation that precedes it → the key of the answer it last received.
+        self.db.execute("CREATE TABLE IF NOT EXISTS response_contexts (key TEXT PRIMARY KEY, answer TEXT NOT NULL)")
         with self.db:
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS request_budget (id INTEGER PRIMARY KEY CHECK (id = 1), "
@@ -619,6 +655,52 @@ class Requests:
             raise _LaneStopped from exc
         return retries
 
+    def _remember(self, base: str | None, key: str) -> None:
+        """Note which answer a request last had, for a later run where another translation precedes it.
+
+        The note is committed with the next answer or at the end of the run: replaying a long book from the cache
+        would otherwise wait for the disk once per batch.
+        """
+        if base is None or self.inspect_cache:
+            return
+        with self.lock:
+            noted = self.db.execute("SELECT answer FROM response_contexts WHERE key = ?", (base,)).fetchone()
+            if noted is None or noted[0] != key:
+                self.db.execute("INSERT OR REPLACE INTO response_contexts VALUES (?, ?)", (base, key))
+
+    def _borrow(self, base: str, key: str, validate: Callable[[Any], Any], keep_rejection: bool) -> None:
+        """Copy to ``key`` the outcome of the same request that followed another translation of the previous batch.
+
+        One changed name would otherwise change the context of the next batch, then of the one after it, and the
+        rest of the book would be paid for again.
+        """
+        if self.db.execute("SELECT 1 FROM responses WHERE key = ?1 UNION ALL SELECT 1 FROM kept_drafts WHERE key = ?1",
+                           (key,)).fetchone():
+            return
+        found = self.db.execute("SELECT answer FROM response_contexts WHERE key = ?", (base,)).fetchone()
+        if found is None or found[0] == key:
+            return
+        earlier = found[0]
+        answer = self.db.execute(
+            "SELECT r.body, s.mac FROM responses r JOIN response_seals s ON s.key = r.key WHERE r.key = ?", (earlier,)
+        ).fetchone()
+        with self.db:
+            if answer and isinstance(answer[0], str) and sealed("response", earlier, answer[0], answer[1]):
+                try:
+                    validate(json.loads(answer[0]))
+                except (InvalidAnswer, json.JSONDecodeError):
+                    return
+                self.db.execute("INSERT OR REPLACE INTO responses VALUES (?, ?)", (key, answer[0]))
+                self.db.execute("INSERT OR REPLACE INTO response_seals VALUES (?, ?)",
+                                (key, seal("response", key, answer[0])))
+                self.db.execute("INSERT OR REPLACE INTO response_rejections "
+                                "SELECT ?, reason FROM response_rejections WHERE key = ?", (key, earlier))
+            elif keep_rejection:
+                kept = self.db.execute("SELECT reason, mac FROM kept_drafts WHERE key = ?", (earlier,)).fetchone()
+                if kept and sealed("kept", earlier, kept[0], kept[1]):
+                    self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
+                                    (key, kept[0], seal("kept", key, kept[0])))
+
     def _wait_for_reset(self, stage: str, exc: UsageLimit) -> None:
         """Waits until a spent limit resets. The end is a clock time, so a computer that slept wakes on time."""
         assert exc.resets_at is not None and self.on_limit is not None
@@ -639,6 +721,20 @@ class Requests:
     def _forget_correction(self, key: str) -> None:
         self.db.execute("DELETE FROM corrections WHERE key = ?", (key,))
         self.db.execute("DELETE FROM correction_seals WHERE key = ?", (key,))
+
+    def paragraph_translated(self) -> None:
+        with self.lock:
+            self._failed_in_a_row = 0
+
+    def paragraph_failed(self) -> bool:
+        """Count a paragraph that could not be translated; False once the model fails at one after another.
+
+        Failures replayed from the cache are not counted, so running again goes on from the next paragraph.
+        """
+        with self.lock:
+            if not getattr(self._local, "replayed", False):
+                self._failed_in_a_row += 1
+            return self._failed_in_a_row < LEFT_IN_A_ROW
 
     def _budget_left(self) -> bool:
         return ((self.max_calls is None or self.calls < self.max_calls)
@@ -670,15 +766,28 @@ class Requests:
                 call()
 
         self.last_rejection = None
+        self._local.replayed = False
         editorial = stage in ("edit", "review")
+        # A refused edit keeps the draft and a refused paragraph may stay in Chinese; both are stored outcomes.
+        refusal_stored = keep_rejection and (editorial or stage == "translate" and self.leave_failed)
         model = self.settings.models[stage]
         instructions = f"{GUIDANCE}\n\n{prompt}"
         data = _json(payload)
         key = hashlib.sha256(_json([
             1, self.settings.provider, stage, model.name, model.reasoning, instructions, data, schema,
         ]).encode()).hexdigest()
+        base = None
+        if "preceding" in payload:
+            # The same request whatever Russian text precedes it; a changed length of that context is a new wish.
+            base = hashlib.sha256(_json([
+                1, self.settings.provider, stage, model.name, model.reasoning, instructions,
+                {name: value for name, value in payload.items() if name != "preceding"}, schema,
+                self.settings.preceding_chars,
+            ]).encode()).hexdigest()
         # The lock covers SQLite and the budget counters; provider calls run outside it.
         with self.lock:
+            if base is not None and self._contexts and not self.fresh_context:
+                self._borrow(base, key, validate, keep_rejection)
             cached = self.db.execute(
                 "SELECT r.body, s.mac FROM responses r LEFT JOIN response_seals s ON s.key = r.key WHERE r.key = ?"
                 if self._marked else "SELECT body, NULL FROM responses WHERE key = ?", (key,)
@@ -700,6 +809,7 @@ class Requests:
                         self.db.execute("DELETE FROM response_seals WHERE key = ?", (key,))
                 else:
                     self.hits += 1
+                    self._remember(base, key)
                     started()
                     if self.report_rejections:
                         record = self.db.execute(
@@ -713,7 +823,9 @@ class Requests:
                 # A retry keeps the stored outcome until a new answer passes or is rejected again,
                 # so an interrupted retry still leaves later runs able to replay the draft.
                 if kept and sealed("kept", key, kept[0], kept[1]) and not (editorial and self.retry_kept_drafts):
+                    self._remember(base, key)
                     started()
+                    self._local.replayed = True
                     raise RejectedAnswer(kept[0])
             if self.inspect_cache:
                 raise CacheMiss(stage)
@@ -788,9 +900,10 @@ class Requests:
                     self._forget_correction(key)
                     self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
                                     (key, message, seal("kept", key, message)))
+                self._remember(base, key)
                 raise RejectedAnswer(message) from exc
             except ProviderRefusal as exc:
-                if not (keep_rejection and editorial):
+                if not refusal_stored:
                     raise
                 # A refused edit or review keeps the checked draft, as a twice rejected answer does,
                 # and later runs replay that outcome instead of sending the same request again.
@@ -799,6 +912,7 @@ class Requests:
                     self._forget_correction(key)
                     self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
                                     (key, message, seal("kept", key, message)))
+                self._remember(base, key)
                 raise RejectedAnswer(message) from exc
             except (InvalidAnswer, InvalidStructuredOutput) as exc:
                 if correction is not None:
@@ -808,6 +922,8 @@ class Requests:
                         if keep_rejection:
                             self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
                                             (key, message, seal("kept", key, message)))
+                    if keep_rejection:
+                        self._remember(base, key)
                     raise RejectedAnswer(message) from exc
                 correction = str(exc)
                 with self.lock:
@@ -823,6 +939,7 @@ class Requests:
                         "чтобы отправить запрос на исправление.", "--max-calls"
                     ) from exc
             else:
+                self._remember(base, key)
                 with self.lock, self.db:
                     body = _json(response)
                     cursor = self.db.execute("INSERT OR IGNORE INTO responses VALUES (?, ?)", (key, body))
@@ -1075,6 +1192,7 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
     if not isinstance(response, dict) or not isinstance(response.get("entries"), list):
         raise InvalidAnswer("В ответе отсутствует список entries.")
     result: dict[str, str] = {}
+    untranslated: str | None = None
     required = _RequiredTerms({term: entry for term, entry in known.items() if isinstance(entry, dict)})
     for entry in response["entries"]:
         if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("zh", "ru")):
@@ -1094,12 +1212,15 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
             continue
         letters = [char for char in ru if char.isalpha()]
         if letters and all(HAN.fullmatch(char) for char in letters):
-            raise InvalidAnswer(f"Запись {zh!r} осталась без русского соответствия.")
+            untranslated = untranslated or zh
+            continue
         if HAN.search(ru) or len(ru) > max(80, 8 * len(zh)):
             # A half-translated or rambling form would leak into every block, so it is left out of the glossary.
             continue
         if _normalize_form(result.setdefault(zh, ru)) != _normalize_form(ru):
             raise InvalidAnswer(f"Для {zh!r} указаны разные переводы. Выбери один по контексту.")
+    if untranslated is not None and not result:
+        raise InvalidAnswer(f"Запись {untranslated!r} осталась без русского соответствия.")
     return result
 
 
@@ -1223,8 +1344,20 @@ def _renders(rendering: str, translation: str) -> bool:
     stems = []
     for word in rendering.split():
         cut = 2 if len(word) > 5 else 1 if len(word) > 3 else 0
-        stems.append(re.escape(word[:len(word) - cut]) + r"\w{0,4}")
+        stem = word[:len(word) - cut]
+        if stem not in translation:
+            return False
+        stems.append(re.escape(stem) + r"\w{0,4}")
     return re.search(r"(?<!\w)" + r"\s+".join(stems) + r"(?!\w)", translation) is not None
+
+
+def _renders_short(rendering: str, translation: str) -> bool:
+    """A word that loses its last vowel when declined: отца for отец, Павла for Павел."""
+    match = re.fullmatch(r"(\w{2,})[еёо]([бвгджзклмнпрстфхцчшщ])", rendering)
+    if match is None:
+        return False
+    stem = match[1] + match[2]
+    return stem in translation and re.search(rf"(?<!\w){re.escape(stem)}\w{{1,3}}(?!\w)", translation) is not None
 
 
 LATIN_NAME_LINKS = frozenset(("a", "an", "and", "at", "de", "for", "in", "la", "of", "on", "the", "to"))
@@ -1419,12 +1552,52 @@ def _translations(
     return [result[index] for index in range(1, len(group) + 1)]
 
 
+# A rendering missing from fewer batches than this may be a pronoun or a synonym in its place.
+RARELY_USED = 3
+
+
 class Proofreading:
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
         self.parts = 0
         self.checked = 0
         self.findings = 0
+        # Glossary term: batches of the original that hold it, batches whose translation lacks its rendering, the
+        # first such block.
+        self.term_use: dict[str, tuple[int, int, Piece | None]] = {}
+
+    def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Count the batches where the translation uses the rendering that the glossary gives for a term.
+
+        A name may become a pronoun, so one batch without it means nothing; ``unused_terms`` looks at the book.
+        Required terms are checked in every answer and need no counting.
+        """
+        relevant = {term: ru for term, ru in _relevant(glossary, source).items()
+                    if len(term) > 1 and HAN.search(term)}
+        if not relevant:
+            return
+        # The longest term wins: 青云门 is not a mention of 青云.
+        pattern = re.compile("|".join(map(re.escape, sorted(relevant, key=lambda term: (-len(term), term)))))
+        first: dict[str, Piece] = {}
+        for piece, text in zip(group, source):
+            for term in pattern.findall(text):
+                first.setdefault(term, piece)
+        translation = _normalize_form("\n".join(piece.unit.visible_text(text) for piece, text in zip(group, result)))
+        for term, piece in first.items():
+            rendering = relevant[term]
+            if isinstance(rendering, dict) or not (form := _normalize_form(rendering)):
+                continue
+            seen, missing, place = self.term_use.get(term, (0, 0, None))
+            used = _renders(form, translation) or _renders_short(form, translation)
+            self.term_use[term] = (seen + 1, missing + (not used), place if used else place or piece)
+
+    def unused_terms(self, glossary: Glossary) -> None:
+        """Report the terms whose rendering is absent from at least half of the batches that call for it."""
+        for term, (seen, missing, piece) in self.term_use.items():
+            if piece is not None and missing >= RARELY_USED and missing * 2 >= seen:
+                self.decision(piece, "translate", "glossary_unused",
+                              f"Термин {term} в глоссарии переведён как «{glossary[term]}», но в переводе этой формы "
+                              f"нет в {missing} из {seen} пакетов с этим термином. Здесь первый из них.")
 
     def decision(self, piece: Piece, stage: str, status: str, reason: str) -> None:
         assert piece.address is not None, "Адреса вычитки задаются при разбиении."
@@ -1439,6 +1612,9 @@ class Proofreading:
             self.decision(group[0], stage, "rejected_then_accepted",
                           f"Пакет начинается здесь. Первый ответ отклонён: {requests.last_rejection}")
 
+
+# With --leave-failed, this many paragraphs failing one after another mean the model cannot do the task at all.
+LEFT_IN_A_ROW = 10
 
 # The terms can be added by hand, so a batch the model keeps getting wrong need not stop the translation.
 # After this many batches in a row without terms the model is not up to the task, and the run stops.
@@ -1495,8 +1671,12 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
     return glossary
 
 
-def _remember_context(tails: dict[int, str], group: Group, current: list[str], limit: int = 700) -> None:
-    for piece, text in zip(group, current):
+def _remember_context(tails: dict[int, str], group: Group, current: list[str], limit: int = 700,
+                      skipped: Container[int] = ()) -> None:
+    for key, (piece, text) in enumerate(zip(group, current), 1):
+        if key in skipped:
+            # A paragraph left in Chinese is no sample of the translation.
+            continue
         section = piece.context_section
         parts = tails.get(section, "") + "\n" + piece.unit.visible_text(text, show_line_breaks=False)
         tails[section] = parts[-limit:].strip() if limit else ""
@@ -1572,6 +1752,8 @@ class _GroupResult:
     notes: list[tuple[int, str, str]] = dataclasses.field(default_factory=list)
     # (stage, reason) when editing or review was rejected twice and the draft was kept instead.
     kept_draft: tuple[str, str] | None = None
+    # Block id → why the paragraph stays in Chinese.
+    left: dict[int, str] = dataclasses.field(default_factory=dict)
 
 
 def _chapter_owners(book: Book) -> dict[int, int]:
@@ -1623,11 +1805,29 @@ def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
     return frozenset(breaks)
 
 
-def _located_group(requests: Requests, groups: list[Group], position: int, *args, **options) -> "_GroupResult":
+def book_positions(book_groups: list[Group], groups: list[Group]) -> list[int] | None:
+    """Where the batches of the selected chapters stand among the batches of the whole book.
+
+    None when some batch of the selection is not a batch of the book, so its requests would differ anyway.
+    """
+    def identity(group: Group) -> tuple:
+        return tuple((id(piece.unit), piece.first, piece.text) for piece in group)
+
+    places = {identity(group): position for position, group in enumerate(book_groups)}
+    positions = [places.get(identity(group)) for group in groups]
+    return None if None in positions else [position for position in positions if position is not None]
+
+
+def _located_group(requests: Requests, groups: list[Group], position: int, *args,
+                   surroundings: tuple[list[Group], list[int]] | None = None, **options) -> "_GroupResult":
+    book_groups, place = (groups, position) if surroundings is None else (surroundings[0], surroundings[1][position])
+    if place == 0:
+        options["source_context"] = False
     try:
-        return _translate_group(requests, groups, position, *args, **options)
+        return _translate_group(requests, book_groups, place, *args, **options)
     except (RejectedAnswer, ProviderRefusal) as exc:
-        raise type(exc)(f"{exc} {_batch_location(groups, position)}") from exc
+        message = f"{exc} {_batch_location(groups, position)}"
+        raise (type(exc)(message) if requests.leave_failed else ParagraphFailed(message)) from exc
 
 
 # Straight quotes both open and close a quotation, so a part that starts with one keeps its space.
@@ -1659,6 +1859,7 @@ def _translate_group(
     requests: Requests, groups: list[Group], position: int, glossary: Glossary, edit: bool,
     report: Callable[[str], None], tails: tuple[dict[int, str], dict[int, str]], *, source_context: bool,
     review_edits: bool, repair_review: bool, proofreading: Proofreading | None,
+    term_notes: dict[str, str] | None = None,
 ) -> _GroupResult:
     draft_tails, edit_tails = tails
     group = groups[position]
@@ -1721,6 +1922,9 @@ def _translate_group(
         if preceding_source:
             context["preceding_source"] = preceding_source
             instructions += "\nПоле preceding_source содержит предшествующий китайский контекст. Не переводи его."
+        if term_notes and (explained := {term: term_notes[term] for term in relevant if term in term_notes}):
+            context["term_notes"] = explained
+            instructions += TERM_NOTES
         if strict:
             context["required_terms"] = strict
             instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
@@ -1752,22 +1956,29 @@ def _translate_group(
         payload, added, required = context, instructions, strict
         if len(part) < len(group):
             tail = dict(draft_tails)
-            _remember_context(tail, group[:first], translated, requests.settings.preceding_chars)
+            _remember_context(tail, group[:first], translated, requests.settings.preceding_chars, skipped=left)
             ahead = [_context_text(piece) for piece in group[last:]
                      if piece.context_section == part[-1].context_section] + following
             payload, added, required = request_context(
                 first, last, tail.get(part[0].context_section, ""),
                 " ".join(ahead)[:requests.settings.following_chars], "" if first else preceding_source)
-        notes: list[tuple[int, str]] = []
+        found_notes: list[tuple[int, str]] = []
 
         def check(response: dict) -> list[str]:
-            notes.clear()
-            return _translations(response, part, payload["glossary"], required, notes, proofreading is not None)
+            found_notes.clear()
+            return _translations(response, part, payload["glossary"], required, found_notes, proofreading is not None)
 
         try:
             texts = requests.run("translate", TRANSLATE_PROMPT + added, payload, TRANSLATION_SCHEMA, check,
-                                 keep_rejection=len(part) > 1, announce=announce)
+                                 keep_rejection=len(part) > 1 or requests.leave_failed, announce=announce)
         except (RejectedAnswer, AnswerTooLong) as exc:
+            if len(part) == 1 and requests.leave_failed:
+                if not requests.paragraph_failed():
+                    raise RejectedAnswer(f"Не удалось перевести {LEFT_IN_A_ROW} абзацев подряд. {exc} Проверьте модель "
+                                         "и провайдера. Повторный запуск продолжит со следующего абзаца.") from exc
+                left[first + 1] = str(exc)
+                translated.append(part[0].text)
+                return [part[0].text]
             if len(part) == 1:
                 # The caller names the batch by its opening; here the paragraph that failed is known exactly.
                 raise RejectedAnswer(f"{exc} Абзац: «{_excerpt(part[0])}»." if len(group) > 1 else str(exc)) from exc
@@ -1776,15 +1987,17 @@ def _translate_group(
             parted.append((first, last))
             middle = (first + last + 1) // 2
             return [text for start, stop in ((first, middle), (middle, last)) for text in translate_part(start, stop)]
+        requests.paragraph_translated()
         translated.extend(texts)
-        stage_notes.extend((first + key, reason) for key, reason in notes)
+        stage_notes.extend((first + key, reason) for key, reason in found_notes)
         note_rejection("translate")
         return texts
 
     translated: list[str] = []
+    left: dict[int, str] = {}
     parted: list[tuple[int, int]] = []
     draft_text = translate_part(0, len(group), announce=lambda: report("Перевод"))
-    if len(group) > 1 and parted:
+    if len(group) > 1 and parted and not left:
         # Each part passed on its own. What only the whole batch shows, such as one translation for two different
         # paragraphs, is left to proofreading: the model has given the same answer to separate requests.
         found = list(stage_notes)
@@ -1794,13 +2007,16 @@ def _translate_group(
             found.append((1, f"Пакет переведён по частям и не проходит общую проверку: {exc}"))
         stage_notes[:] = found
     keep_notes("translate")
-    _remember_context(draft_tails, group, draft_text, requests.settings.preceding_chars)
+    _remember_context(draft_tails, group, draft_text, requests.settings.preceding_chars, skipped=left)
     result = draft_text
     edited_text = None
     choices = {}
     checked = set()
     kept_draft = None
-    if edit:
+    if edit and left:
+        # An editor asked to polish a batch with Chinese in it would be refused for the same paragraph again.
+        _remember_context(edit_tails, group, draft_text, requests.settings.preceding_chars, skipped=left)
+    elif edit:
         draft = [{"id": key, "text": text} for key, text in enumerate(draft_text, 1)]
         preceding_edit = edit_tails.get(section, "")
         # A batch whose editing fails twice keeps its checked draft, so the rest of the book is still finished.
@@ -1864,8 +2080,8 @@ def _translate_group(
         # After a review a block is the draft's or the edit's text, so the note names the stage that wrote it.
         unchecked.setdefault(key, (versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage,
                                    reason))
-    notes = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
-    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, notes, kept_draft)
+    unverified = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
+    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, unverified, kept_draft, left)
 
 
 def translate(
@@ -1874,8 +2090,12 @@ def translate(
     limit: int | None = None, start: int = 0,
     review_edits: bool = False, repair_review: bool = False, proofreading: Proofreading | None = None,
     breaks: frozenset[int] = frozenset(), workers: int = 1,
+    surroundings: tuple[list[Group], list[int]] | None = None, notes: dict[str, str] | None = None,
 ) -> None:
     """Translate groups[start:start + limit].
+
+    ``surroundings`` gives the batches of the whole book and the place of every group among them, so that a sample
+    of a chapter sees the text around it and sends the same requests as the translation of the book.
 
     ``breaks`` lists batch positions that start an independent lane: the lane opens with the preceding
     Chinese text instead of the previous Russian translation, so lanes can run on ``workers`` threads.
@@ -1889,22 +2109,30 @@ def translate(
         if not lanes or position in breaks:
             lanes.append([])
         lanes[-1].append(position)
-    options: dict[str, Any] = {"review_edits": review_edits, "repair_review": repair_review, "proofreading": proofreading}
+    options: dict[str, Any] = {"review_edits": review_edits, "repair_review": repair_review, "proofreading": proofreading,
+                               "surroundings": surroundings, "term_notes": notes}
 
     def publish(position: int, record: _GroupResult) -> None:
         group = groups[position]
+        requests.finished += 1
         if record.kept_draft is not None:
             requests.kept_drafts += 1
+        for key in record.left:
+            requests.left.append(_excerpt(group[key - 1]))
         if proofreading is not None:
             if record.kept_draft is not None:
                 stage, reason = record.kept_draft
                 proofreading.decision(group[0], stage, "draft_kept",
                                       f"Пакет начинается здесь. Оставлен черновой перевод. {reason}")
+            for key, reason in record.left.items():
+                proofreading.decision(group[key - 1], "translate", "left_untranslated",
+                                      f"Абзац остался на китайском. {reason}")
             for stage, reason in record.rejections:
                 proofreading.decision(group[0], stage, "rejected_then_accepted",
                                       f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
             proofreading.parts += len(group)
             proofreading.checked += len(record.checked)
+            proofreading.terms(group, record.source, record.result, glossary)
             for key, stage, reason in record.notes:
                 proofreading.decision(group[key - 1], stage, "unverified", reason)
             for key, piece in enumerate(group, 1):
@@ -1944,7 +2172,7 @@ def translate(
                         progress(stage, step, total)
                     publish(position, _located_group(
                         requests, groups, position, glossary, edit, report, tails,
-                        source_context=position == lane[0] and position > 0, **options,
+                        source_context=position == lane[0], **options,
                     ))
             except CacheMiss as miss:
                 if not requests.inspect_cache or len(lanes) == 1:
@@ -1977,7 +2205,7 @@ def translate(
             try:
                 results[position] = _located_group(
                     requests, groups, position, glossary, edit, report, tails,
-                    source_context=position == lane[0] and position > 0, **options,
+                    source_context=position == lane[0], **options,
                 )
             except _LaneStopped:
                 return

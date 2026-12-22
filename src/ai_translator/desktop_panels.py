@@ -1,4 +1,5 @@
 import codecs
+import shutil
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -393,6 +394,12 @@ class ProofreadingRows:
         self.file.seek(self.offsets[number - 1])
         return "".join(self.file.readline() for _ in range(self.PAGE_SIZE)).rstrip("\n")
 
+    def write(self, target):
+        """Copy every row to an open text file."""
+        self.file.seek(0)
+        shutil.copyfileobj(self.file, target)
+        self.file.seek(0, 2)
+
     def close(self):
         self.file.close()
 
@@ -410,8 +417,13 @@ class ProofreadingView(QWidget):
         self.page.setAccessibleName("Страница вычитки")
         self.page.setPrefix("Страница ")
         layout = QVBoxLayout(self)
-        for widget in (self.summary, self.rows, self.page):
+        for widget in (self.summary, self.rows):
             layout.addWidget(widget)
+        self.save = QPushButton("Сохранить сводку…")
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.page, 1)
+        bottom.addWidget(self.save)
+        layout.addLayout(bottom)
         self.page.valueChanged.connect(self._render)
         self.items = None
         self.set_report(None, None)
@@ -427,7 +439,7 @@ class ProofreadingView(QWidget):
             self.summary.setText(
                 f"{header['message']} Без сверки: {header['parts'] - header['checked']}.\n"
                 f"{header['source']} · ревизия {header['revision']}\n"
-                "Адрес: секция / блок с китайским текстом / часть. "
+                "Адрес: секция / блок с китайским текстом / часть, затем глава. "
                 "Прежний кеш может не содержать причины повторных запросов."
             )
         else:
@@ -436,6 +448,7 @@ class ProofreadingView(QWidget):
         self.page.setRange(1, pages)
         self.page.setSuffix(f" из {pages}")
         self.page.setEnabled(pages > 1)
+        self.save.setEnabled(bool(rows and rows.count))
         self.page.setValue(1)
         self._render(1)
 

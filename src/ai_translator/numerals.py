@@ -30,6 +30,8 @@ RANGE = re.compile(rf"(?P<first>{NUMBER})(?:到|至|~|-|—|–)(?P<last>{NUMBER
 ENUMERATION = re.compile(rf"{NUMBER}(?:[、,，和与及]{NUMBER})+")
 # 三十五点六 is 35,6. The same text also reads as a time (35 past), which the date check still accepts.
 DECIMAL = re.compile(rf"(?P<whole>{NUMBER})点(?P<fraction>[0-9{''.join(DIGITS)}]+)")
+# 三十八度五 is 38,5 and 一米七五 is 1,75: the digits after the unit are its fraction.
+MEASURE = re.compile(rf"(?P<whole>{NUMBER})[米块塊元度](?P<fraction>[0-9{''.join(DIGITS)}]{{1,2}})")
 # 三分之一 is 1/3: the denominator comes first.
 FRACTION = re.compile(rf"(?P<denominator>{NUMBER})分之(?P<numerator>{NUMBER})")
 # Han characters a numeric block may contain. A block with other Han words needs words in translation.
@@ -266,6 +268,14 @@ def _compare(source: str, target: str) -> bool | None:
         if (found and _plain_number(found[1]) == _integer(match["whole"], shorthand=True)
                 and found[2] == fraction):
             return True
+    if match := MEASURE.fullmatch(source):
+        found = re.fullmatch(r"([0-9]+)[,.]([0-9]{1,2}) ?[°₽¥]?", target)
+        fraction = "".join(DIGITS.get(character, character) for character in match["fraction"])
+        if found:
+            # 三块五 is 3,5 and 3,50 alike.
+            return (int(found[1]), found[2].rstrip("0")) == (_integer(match["whole"], shorthand=True), fraction.rstrip("0"))
+        # «175» for 一米七五 is the same height in centimetres; other renderings are left to proofreading.
+        return True if target == str(_integer(match["whole"], shorthand=True) * 100 + int(fraction.ljust(2, "0"))) else None
     if match := FRACTION.fullmatch(source):
         found = re.fullmatch(r"([0-9]+) ?/ ?([0-9]+)", target)
         if found:
@@ -383,6 +393,22 @@ def _month_contradiction(source: str, target: str) -> bool:
     return bool(named) and not named <= months
 
 
+def _date_name(source: str, target: str, stated: list[int]) -> bool | None:
+    """九一八 is «18 сентября», a day known by the digits of its date, the month first.
+
+    None when the original is not such a form or the translation does not name a single date.
+    """
+    if not re.fullmatch(rf"[{''.join(DIGITS)}0-9]{{2,4}}", source) or _estimate(source) or len(stated) != 1:
+        return None
+    named = [MONTH_STEMS.index(word if word in MONTH_STEMS else "ма") + 1
+             for word in (found.lower() for found in MONTH_NAME.findall(target))]
+    if len(named) != 1:
+        return None
+    digits = "".join(DIGITS.get(character, character) for character in source)
+    return any((int(digits[:cut]), int(digits[cut:])) == (named[0], stated[0])
+               for cut in (1, 2) if cut < len(digits))
+
+
 def numeric_contradiction(source: str, translation: str) -> bool:
     """The digits in a worded translation state another value than the numeric original.
 
@@ -399,6 +425,8 @@ def numeric_contradiction(source: str, translation: str) -> bool:
         return False
     if not (stated := _stated(target)):
         return False
+    if (same_day := _date_name(source, target, stated)) is not None:
+        return not same_day
     if (match := NUMBERED_HEADING.fullmatch(source)) and match["title"]:
         # The title may hold numbers of its own (第一卷 第三章, 风起（一）, 一九四五年) that come before or instead of
         # a chapter number written in words.

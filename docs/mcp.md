@@ -45,6 +45,7 @@ Claude Desktop и другие клиенты с файлом настроек:
 | `estimate` | План запросов по этапам и ответы в кеше без обращения к модели (`inspect`). |
 | `estimate_text` | То же для отрывка текста, который переведёт `translate_text`. |
 | `start_job` | Запускает в фоне перевод (`translate`), пробу (`sample`) или сбор глоссария (`glossary`) и сразу возвращает `job_id`. |
+| `save_partial` | Сохраняет уже переведённую часть книги из кеша без запросов к модели, в том числе во время идущего перевода. |
 | `translate_text` | Переводит в фоне отрывок до 20 000 знаков. Перевод приходит в поле `text` статуса. Ответы остановленного отрывка хранятся рядом с ключом кеша до 30 дней, и повторный вызов с тем же текстом продолжает с них. |
 | `job_status` | Состояние задания (`running`, `done`, `failed`, `cancelled`), прогресс, файлы результата, токены, сообщения, пары пробы. |
 | `list_jobs` | Задания этого сервера. |
@@ -52,7 +53,7 @@ Claude Desktop и другие клиенты с файлом настроек:
 | `read_glossary` | Читает и проверяет JSON-глоссарий. |
 | `update_glossary` | Добавляет, заменяет или удаляет записи. Файл сохраняется, только если весь глоссарий корректен. |
 
-Параметры повторяют флаги CLI: `edit`, `review` (`off`, `changes`, `repair`), `parallel`, `chapters`, `batches`, `start_batch`, `glossary`, `config`, `state`, `encoding`, `txt_map`, `output`, `save_glossary`, `max_calls`, `max_total_calls`, `wait_for_limit`, `proofreading`, `retry_kept_drafts`. Флаг `overwrite` соответствует `--force`. Пути указываются абсолютными, потому что рабочая папка сервера зависит от клиента.
+Параметры повторяют флаги CLI: `edit`, `review` (`off`, `changes`, `repair`), `parallel`, `chapters`, `batches`, `start_batch`, `glossary`, `config`, `state`, `encoding`, `txt_map`, `output`, `save_glossary`, `max_calls`, `max_total_calls`, `wait_for_limit`, `leave_failed`, `proofreading`, `retry_kept_drafts`. Флаг `overwrite` соответствует `--force`. Пути указываются абсолютными, потому что рабочая папка сервера зависит от клиента.
 
 ## Долгие и платные запуски
 

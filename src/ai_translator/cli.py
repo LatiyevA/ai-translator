@@ -10,7 +10,8 @@ import threading
 import traceback
 import zipfile
 import zlib
-from contextlib import ExitStack, closing
+from bisect import bisect_right
+from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -28,7 +29,7 @@ from .formats import HAN, chapter_revision, chapter_selection, read_book, read_c
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
+    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -48,6 +49,9 @@ class UsageError(ValueError):
 class _Terminated(KeyboardInterrupt):
     """SIGTERM or SIGHUP, handled like Ctrl+C so the run stops cleanly and reports its totals."""
 
+
+# Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
+LEFT_SHOWN = 10
 
 _PROVIDER_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity"}
 
@@ -139,6 +143,11 @@ def _parser() -> argparse.ArgumentParser:
                                 help="Сверить черновик и редактуру с оригиналом. Требуется --edit.")
             review.add_argument("--repair-review", action="store_true",
                                 help="Сверить все пакеты и разрешить исправление общих ошибок. Требуется --edit.")
+            sub.add_argument("--fresh-context", action="store_true",
+                             help="Запрашивать пакет заново и тогда, когда изменился только перевод перед ним.")
+            sub.add_argument("--leave-failed", action="store_true",
+                             help="Оставлять на китайском абзац, который не удалось перевести или от которого "
+                                  "отказался провайдер, и продолжать.")
             sub.add_argument("--retry-kept-drafts", action="store_true",
                              help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик. Требуется --edit.")
         sub.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
@@ -169,6 +178,9 @@ def _parser() -> argparse.ArgumentParser:
             continue
         if command == "translate":
             sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
+            sub.add_argument("--partial", action="store_true",
+                             help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
+                                  "Остальной текст останется на китайском.")
         sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
         sub.add_argument("--wait-for-limit", action="store_true",
                          help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время.")
@@ -291,7 +303,7 @@ def _run(args: argparse.Namespace) -> None:
         if parallel is not None:
             settings = replace(settings, parallel=parallel)
         # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
-        book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1,
+        book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1 or proofreading_enabled,
                          txt_map=args.txt_map)
     if revision is not None and revision != chapter_revision(args.input, args.encoding, args.txt_map):
         raise ValueError("Книга или карта TXT изменилась при чтении. Повторите выбор главы.")
@@ -368,10 +380,20 @@ def _run(args: argparse.Namespace) -> None:
                            else "В книге одна глава. Перевод идёт последовательно." if book.chapters
                            else "Границы глав не найдены. Перевод идёт последовательно.")
                 report("parallel", message, error_stream=True, lanes=lanes, workers=workers)
-            translate(requests, work_groups, lookup, args.edit, progress,
+            surroundings = None
+            if chapter is not None and settings.parallel > 1:
+                # Chapters translate independently here, so with the text around it a sampled chapter sends the
+                # requests of the whole book, and the translation takes the sample's answers from the cache.
+                book_groups = list(batches(book, settings.batch_chars, tuple(spellings), split_chapters=True))
+                if (places := book_positions(book_groups, work_groups)) is not None:
+                    surroundings = book_groups, places
+            translate(requests, work_groups, lookup, args.edit, progress, surroundings=surroundings,
+                      notes=glossary_notes(terms),
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
                       breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel)
+            if proofreading is not None:
+                proofreading.unused_terms(lookup)
         return terms, sample
 
     if args.command == "inspect":
@@ -434,7 +456,9 @@ def _run(args: argparse.Namespace) -> None:
                 request_budget = read_request_budget(db)
                 if cached_count:
                     probe = Requests(db, settings, inspect_cache=True,
-                                     retry_kept_drafts=getattr(args, "retry_kept_drafts", False))
+                                     retry_kept_drafts=getattr(args, "retry_kept_drafts", False),
+                                     fresh_context=getattr(args, "fresh_context", False),
+                                     leave_failed=getattr(args, "leave_failed", False))
                     first_missing = None
                     try:
                         process_book(probe, lambda *_: None, remember_groups)
@@ -495,7 +519,11 @@ def _run(args: argparse.Namespace) -> None:
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
-    default = default_output(args.input, args.command, chapter=chapter_number)
+    partial = getattr(args, "partial", False)
+    if partial and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
+                    or args.tighten_total_calls is not None):
+        raise UsageError("--partial только читает кеш: уберите --proofreading, --save-glossary и общий лимит запросов.")
+    default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number)
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
         # A folder is not a file name, so the format check below would only confuse.
         if given is not None and given.is_dir():
@@ -529,6 +557,34 @@ def _run(args: argparse.Namespace) -> None:
                stage=stage, current=current, total=total)
 
     assert state is not None, "Без кеша работает только проверка границ."
+    if partial:
+        # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
+        state = state_for_reading(state)
+        batch_count, reader = len(groups), None
+
+        def count_batches(amount: int) -> None:
+            nonlocal batch_count
+            batch_count = amount
+
+        if state.is_file():
+            with open_state_readonly(state) as source, closing(sqlite3.connect(":memory:")) as db:
+                source.backup(db)
+                source.close()
+                reader = Requests(db, settings, inspect_cache=True, fresh_context=args.fresh_context,
+                                  leave_failed=args.leave_failed)
+                with suppress(CacheMiss):
+                    process_book(reader, lambda *_: None, count_batches)
+        if reader is None or not reader.finished:
+            report("notice", "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан.",
+                   error_stream=True, outputs=[])
+            return
+        write_outputs([(output, book.write)], overwrite)
+        printing["saved"] = True
+        rest = "" if reader.finished == batch_count else " Остальной текст оставлен на китайском."
+        report("partial", f"Готовых пакетов: {reader.finished} из {batch_count}.{rest}", error_stream=True,
+               finished=reader.finished, batches=batch_count)
+        report("output", str(output), path=str(output.resolve()), role="result")
+        return
     update_limit = args.max_total_calls is not None or args.tighten_total_calls is not None
     if not groups and glossary_output is None and not update_limit:
         # Nothing would be asked or written, so no cache file is left next to the book.
@@ -555,7 +611,9 @@ def _run(args: argparse.Namespace) -> None:
 
         requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
                             tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
-                            retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry)
+                            retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry,
+                            fresh_context=getattr(args, "fresh_context", False),
+                            leave_failed=getattr(args, "leave_failed", False))
         initial_attempts = requests.total_calls
         if args.tighten_total_calls is not None:
             budget_message = "Применён наиболее строгий общий лимит."
@@ -569,6 +627,7 @@ def _run(args: argparse.Namespace) -> None:
             glossary, sample = process_book(requests, progress, proofreading=proofreading)
         finally:
             try:
+                db.commit()
                 budget = read_request_budget(db)
             except sqlite3.Error:
                 budget = None
@@ -592,6 +651,11 @@ def _run(args: argparse.Namespace) -> None:
             stage_note += "Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
+        if requests.left:
+            shown = ", ".join(f"«{excerpt}»" for excerpt in requests.left[:LEFT_SHOWN])
+            more = f" и ещё {len(requests.left) - LEFT_SHOWN}" if len(requests.left) > LEFT_SHOWN else ""
+            report("left_untranslated", f"Абзацев, оставшихся на китайском: {len(requests.left)}. {shown}{more}.",
+                   error_stream=True, paragraphs=len(requests.left), excerpts=requests.left[:LEFT_SHOWN])
         if not groups:
             # Nothing was translated, so no copy of the original is published under a translated name.
             # A requested glossary is a separate JSON file and is still written.
@@ -647,8 +711,17 @@ def _run(args: argparse.Namespace) -> None:
                    parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
                    review_mode="repair" if repair_review else "changes" if review_edits else "off")
             assert spool is not None
+            starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
+                            for section, start, end in entry.spans)
             for row in _book_order(spool):
                 address = f"{row['section']}/{row['block']}/{row['part']}"
+                # The block numbers count only Chinese text, so the chapter is the quickest way to the place.
+                place = bisect_right(starts, (row["section"] - 1, row["block"] - 1, sys.maxsize)) - 1
+                if place >= 0 and starts[place][0] == row["section"] - 1 and row["block"] - 1 < starts[place][2]:
+                    number = starts[place][3]
+                    title = " ".join(book.chapters[number - 1].title.split())
+                    row.update(chapter=number, chapter_title=title)
+                    address += f" · {title[:60]}"
                 reason = " ".join(row["reason"].split())
                 report("proofreading_item",
                        f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {row['original_excerpt']}",
@@ -849,6 +922,10 @@ def main(argv: list[str] | None = None) -> int:
                 option = {"option": "--wait-for-limit"}
                 if not args.json_events:
                     message += " С параметром --wait-for-limit перевод дождётся сброса сам."
+        if isinstance(exc, ParagraphFailed):
+            option = {"option": "--leave-failed"}
+            if not args.json_events:
+                message += " С параметром --leave-failed этот абзац останется на китайском, а перевод продолжится."
         failure("error", message, **option)
         return 1
     except Exception as exc:
