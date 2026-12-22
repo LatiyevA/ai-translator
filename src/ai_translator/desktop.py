@@ -18,7 +18,7 @@ from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelS
 from .console import configure_output
 from .errors import describe
 from .formats import StaleTxtMap, chapter_revision, read_txt_document, txt_auto_title, unsupported_format
-from .paths import book_suffix, default_output
+from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
     SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
@@ -86,6 +86,8 @@ PREVIOUS_BOOK_RUNNING = "Завершается запуск для предыд
 
 OPERATIONS = {"translate": "Перевести", "sample": "Перевести пробу", "glossary": "Собрать глоссарий",
               "partial": "Сохранить готовую часть"}
+# The actions that write the book itself.
+BOOK_ACTIONS = ("translate", "partial")
 PROVIDERS = {
     "codex": "ChatGPT через Codex",
     "claude-code": "Claude Code",
@@ -257,7 +259,7 @@ class Window(QMainWindow):
         splitter.addWidget(self.options)
         setup = QWidget()
         self._add_form_tab(setup, "Книга")
-        form = QFormLayout(setup)
+        form = self.form = QFormLayout(setup)
         form.setContentsMargins(14, 16, 14, 14)
         form.setSpacing(10)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -283,6 +285,12 @@ class Window(QMainWindow):
         for key, label in OPERATIONS.items():
             self.operation.addItem(label, key)
         form.addRow("Действие", self.operation)
+        self.book_format = QComboBox()
+        self.book_format.setAccessibleName("Формат перевода")
+        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением.")
+        for extension in output_suffixes(Path("book.txt")):
+            self.book_format.addItem(extension[1:].upper(), extension)
+        form.addRow("Формат", self.book_format)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.glossary = self._path_field(form, "Готовый глоссарий", "JSON (*.json)")
         self.edit_glossary = QPushButton("Редактировать глоссарий…")
@@ -531,6 +539,7 @@ class Window(QMainWindow):
         outer.addLayout(buttons)
 
         self.setCentralWidget(workspace)
+        self.book_format.setCurrentIndex(max(0, self.book_format.findData(self.preferences.value("bookFormat", ".txt"))))
         self.edit.setChecked(self.preferences.value("edit", False, type=bool))
         self.review_edits.setChecked(self.preferences.value("reviewEdits", False, type=bool))
         self.repair_review.setChecked(self.preferences.value("repairReview", False, type=bool))
@@ -549,6 +558,8 @@ class Window(QMainWindow):
         self.provider.setCurrentIndex(max(0, self.provider.findData(self.preferences.value("provider", "codex"))))
         self._provider_changed()
         self.provider.currentIndexChanged.connect(self._provider_changed)
+        self.output.textChanged.connect(self._show_output_format)
+        self.book_format.activated.connect(self._format_chosen)
         self.source.textChanged.connect(self._update_form)
         self.operation.currentIndexChanged.connect(self._update_form)
         self.chapter.currentIndexChanged.connect(self._update_form)
@@ -702,12 +713,18 @@ class Window(QMainWindow):
             default_extension = (".fb2.zip" if placeholder.lower().endswith(".fb2.zip")
                                  else Path(placeholder).suffix)
             extension = suffix or (".json" if filters else default_extension)
+            offered = {}
             if save and not selection:
-                selection = f"{extension[1:].upper()} (*{extension})" if extension else FORMATS
+                extensions = [extension] if extension else []
+                if field is self.output and self._formats_offered():
+                    extensions += [other for other in output_suffixes(Path("book.txt")) if other != extension]
+                offered = {f"{ending[1:].upper()} (*{ending})": ending for ending in extensions}
+                selection = ";;".join(offered) or FORMATS
             if save:
                 # Replacing an existing file is confirmed by the window itself before the run starts.
-                filename, _ = QFileDialog.getSaveFileName(self, label, self._browse_start(field), selection,
-                                                          options=QFileDialog.Option.DontConfirmOverwrite)
+                filename, chosen = QFileDialog.getSaveFileName(self, label, self._browse_start(field), selection,
+                                                               options=QFileDialog.Option.DontConfirmOverwrite)
+                extension = offered.get(chosen, extension)
             else:
                 filename, _ = QFileDialog.getOpenFileName(self, label, self._browse_start(field), selection)
             if filename:
@@ -1455,6 +1472,30 @@ class Window(QMainWindow):
         else:
             self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
+    def _formats_offered(self) -> bool:
+        """Whether the current action writes a book that may have another format than its original."""
+        source = self.source.text().strip()
+        return self.operation.currentData() in BOOK_ACTIONS and len(output_suffixes(Path(source))) > 1
+
+    def _suggested_output(self, source: Path, action: str, chapter) -> Path:
+        book_format = (self.book_format.currentData()
+                       if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
+        return default_output(source, action, chapter=chapter, book_format=book_format)
+
+    def _show_output_format(self, text: str) -> None:
+        """A typed path names the format itself."""
+        index = self.book_format.findData(book_suffix(Path(text.strip())))
+        if index >= 0 and self._formats_offered():
+            self.book_format.setCurrentIndex(index)
+
+    def _format_chosen(self) -> None:
+        extension = self.book_format.currentData()
+        self.preferences.setValue("bookFormat", extension)
+        typed = self.output.text().strip()
+        if typed and (old := book_suffix(Path(typed))) in output_suffixes(Path("book.txt")):
+            self.output.setText(typed[:-len(old)] + extension)
+        self._update_form()
+
     def _update_form(self):
         operation = self.operation.currentData()
         source = self.source.text().strip()
@@ -1502,7 +1543,8 @@ class Window(QMainWindow):
             self.output_selection = selection
             self.output.setText(self.output_paths.get(selection, ""))
         valid = is_book(Path(source))
-        self.output.setPlaceholderText(str(default_output(Path(source), operation, chapter=chapter))
+        self.form.setRowVisible(self.book_format, self._formats_offered())
+        self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
         self.encoding.setEnabled(is_txt)
@@ -1682,10 +1724,11 @@ class Window(QMainWindow):
         replacements = []
         chapter = self.chapter.currentData() if action == "sample" else None
         if action in OPERATIONS:
-            suggested = default_output(source, action, chapter=chapter)
+            suggested = self._suggested_output(source, action, chapter)
             output = Path(self.output.text().strip()) if self.output.text().strip() else suggested
-            if book_suffix(output) != book_suffix(suggested):
-                self.status.setText(f"Для этого действия укажите выходной файл {book_suffix(suggested).upper()}.")
+            formats = output_suffixes(source) if action in BOOK_ACTIONS else (book_suffix(suggested),)
+            if book_suffix(output) not in formats:
+                self.status.setText(f"Для этого действия укажите выходной файл {' или '.join(map(str.upper, formats))}.")
                 return
             destinations = [output]
             if action not in ("glossary", "partial") and self.save_glossary.text().strip():
