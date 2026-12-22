@@ -143,3 +143,10 @@ class DesktopResultTests(TestCase):
             self._until(lambda: window.process is None)
         self.assertIn(message, window.run_summary.toPlainText())
         self.assertIn("Часть абзацев осталась на китайском", window.status.text())
+
+    def test_path_fields_stay_readable_in_a_narrow_window(self):
+        self.window.show()
+        self.window.resize(self.window.minimumSizeHint())
+        self.app.processEvents()
+        for field in (self.window.source, self.window.output, self.window.glossary, self.window.cache):
+            self.assertGreaterEqual(field.width(), 170)

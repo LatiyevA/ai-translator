@@ -311,11 +311,11 @@ class Window(QMainWindow):
         self.repair_review.toggled.connect(self._update_form)
         form.addRow(self.repair_review)
         # Not saved between sessions: a retry spends requests, so it is asked for one run at a time.
-        self.retry_kept_drafts = QCheckBox("Снова редактировать пакеты, где оставлен черновик")
+        self.retry_kept_drafts = QCheckBox("Повторить неудачную редактуру")
         self.retry_kept_drafts.setToolTip("Если редактура или сверка пакета не удалась, перевод хранит "
                                           "черновик и больше не запрашивает её. Отметьте, чтобы запросить заново.")
         form.addRow(self.retry_kept_drafts)
-        self.leave_failed = QCheckBox("Оставлять на китайском абзац, который не удалось перевести")
+        self.leave_failed = QCheckBox("Не останавливаться на неудачном абзаце")
         self.leave_failed.setToolTip("Без отметки перевод остановится на таком абзаце. С отметкой книга будет готова "
                                      "целиком, а оставшиеся абзацы названы во вкладке «Итог».")
         form.addRow(self.leave_failed)
@@ -680,6 +680,8 @@ class Window(QMainWindow):
         field = QLineEdit()
         field.setClearButtonEnabled(True)
         field.setAccessibleName(label)
+        # In a narrow window the row wraps under its label before the path shrinks to a few letters.
+        field.setMinimumWidth(170)
         button = QPushButton("Обзор…")
         button.setAccessibleName(f"Обзор: {label}")
         button.setToolTip(f"Выбрать файл · {label}")
