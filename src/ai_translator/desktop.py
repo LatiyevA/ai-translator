@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
+from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .errors import describe
@@ -2256,11 +2257,12 @@ def main(argv: list[str] | None = None) -> int:
         from .cli import main as cli_main
         return cli_main(arguments)
     configure_output()
-    parser = argparse.ArgumentParser(
-        prog="ai-translator-desktop", description="Десктопное приложение для литературного перевода книг.",
-    )
-    parser.add_argument("book", nargs="?", metavar="книга", help="Открыть книгу TXT, EPUB, FB2 или FB2.ZIP.")
-    args = parser.parse_args(argv)
+    with russian_argparse():
+        parser = argparse.ArgumentParser(
+            prog="ai-translator-desktop", description="Десктопное приложение для литературного перевода книг.",
+        )
+        parser.add_argument("book", nargs="?", metavar="КНИГА", help="Открыть книгу TXT, EPUB, FB2 или FB2.ZIP.")
+        args = parser.parse_args(argv)
     if QApplication is None:
         print(QT_ERROR, file=sys.stderr)
         return 1

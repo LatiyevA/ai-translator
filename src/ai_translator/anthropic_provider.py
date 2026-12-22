@@ -41,8 +41,8 @@ def _sdk():
         import anthropic
     except ImportError as exc:
         raise ProviderError(
-            "Для провайдера anthropic-api установите дополнение: uv sync --extra anthropic "
-            "или пакет ai-translator[anthropic]."
+            "Для провайдера anthropic-api установите дополнение: uv sync --locked --extra anthropic "
+            "(с --extra desktop, если нужно окно) или пакет ai-translator[anthropic]."
         ) from exc
     return anthropic
 

@@ -5,16 +5,18 @@
 ## Десктопное приложение
 
 ```bash
-uv sync --locked --extra desktop
+uv sync --locked --extra desktop --extra anthropic
 uv run --extra desktop ai-translator-desktop
 ```
 
 Для запуска вне репозитория установите wheel как инструмент. Команда `uv build --wheel` создаст wheel в папке `dist`.
 
 ```bash
-uv tool install "./dist/ai_translator-0.1.0-py3-none-any.whl[desktop]"
+uv tool install "$(ls dist/ai_translator-*.whl)[desktop,anthropic]"
 ai-translator-desktop "книга.epub"
 ```
+
+Дополнение `anthropic` нужно только для провайдера «Claude API». Команда `uv sync` удаляет дополнения, которые в ней не названы, поэтому перечисляйте все нужные `--extra` в каждой такой команде.
 
 Если `uv` сообщит, что каталог инструментов отсутствует в `PATH`, выполните `uv tool update-shell` и откройте терминал заново.
 
@@ -30,7 +32,7 @@ ai-translator-desktop "книга.epub"
 Нужны Python 3.11 или новее, uv и актуальный Codex CLI. Для подписочного режима войдите в Codex через ChatGPT. Перевод использует лимиты Codex вашего плана. [Установка uv](https://docs.astral.sh/uv/) · [Установка Codex CLI](https://developers.openai.com/codex/cli) · [Вход и лимиты Codex](https://developers.openai.com/codex/auth)
 
 ```bash
-uv sync --locked
+uv sync --locked   # Добавьте --extra desktop --extra anthropic, если нужны окно и Claude API.
 uv run ai-translator doctor --provider codex   # Для входа используйте codex login.
 uv run ai-translator inspect "книга.epub" --for sample --edit
 uv run ai-translator sample "книга.epub" --edit
@@ -44,7 +46,7 @@ uv run ai-translator translate "книга.epub" --edit
 uv run ai-translator translate "книга.fb2" --edit -o "перевод.fb2"
 ```
 
-TXT, FB2 и EPUB сохраняются в исходном формате. Для TXT распознаются UTF-8, UTF-16 и UTF-32 с BOM, затем GB18030 и Big5 (CP950). Метки BOM в начале строк файла, склеенного из нескольких, отбрасываются. При необходимости задайте `--encoding` явно. Выходной TXT записывается в UTF-8. FB2 сохраняет структуру, сноски и вложенные изображения. EPUB сохраняет порядок чтения, ссылки, оформление и ресурсы. В EPUB переводится китайский текст в XHTML, оглавлении и заголовках, включая доступные подписи ссылок и изображений, а также подписи, описания и XHTML внутри foreignObject на страницах SVG и в SVG, встроенных в XHTML. Запись оглавления, совпадающая с единственной строкой книги, например с заголовком главы, получает её перевод. Для нестандартного раздела используется указанный в книге запасной XHTML или SVG. Текст внутри растровых изображений и защищённые DRM-книги не поддерживаются.
+TXT, FB2, FB2.ZIP и EPUB сохраняются в исходном формате: из `книга.fb2.zip` получится `книга.ru.fb2.zip`. Архив FB2.ZIP должен содержать ровно один файл FB2 без шифрования. Для TXT распознаются UTF-8, UTF-16 и UTF-32 с BOM, UTF-8 без BOM, затем GB18030, Big5 (CP950) и Big5-HKSCS. Метки BOM в начале строк файла, склеенного из нескольких, отбрасываются. При необходимости задайте `--encoding` явно. Выходной TXT записывается в UTF-8. FB2 сохраняет структуру, сноски и вложенные изображения. EPUB сохраняет порядок чтения, ссылки, оформление и ресурсы. В EPUB переводится китайский текст в XHTML, оглавлении и заголовках, включая доступные подписи ссылок и изображений, а также подписи, описания и XHTML внутри foreignObject на страницах SVG и в SVG, встроенных в XHTML. Запись оглавления, совпадающая с единственной строкой книги, например с заголовком главы, получает её перевод. Для нестандартного раздела используется указанный в книге запасной XHTML или SVG. Текст внутри растровых изображений и защищённые DRM-книги не поддерживаются.
 
 ## Документация
 
