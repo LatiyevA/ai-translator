@@ -15,6 +15,7 @@ from concurrent.futures import wait as futures_wait
 from contextlib import closing, contextmanager
 import dataclasses
 from dataclasses import dataclass
+from functools import partial
 from itertools import accumulate
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -333,7 +334,11 @@ class InvalidAnswer(ValueError):
 
 
 class RejectedAnswer(ProviderError):
-    """The answer and its correction both failed validation."""
+    """The answer and its correction both failed validation. ``key`` names the stored outcome, if it was stored."""
+
+    def __init__(self, message: str, key: str | None = None):
+        super().__init__(message)
+        self.key = key
 
 
 class ParagraphFailed(RejectedAnswer):
@@ -727,6 +732,12 @@ class Requests:
                 return
             self.sleep(min(left, 0.5))
 
+    def forget_rejection(self, key: str | None) -> None:
+        """Let the next run ask again for an answer whose final rejection was stored."""
+        if key is not None and not self.inspect_cache:
+            with self.lock, self.db:
+                self.db.execute("DELETE FROM kept_drafts WHERE key = ?", (key,))
+
     def _forget_correction(self, key: str) -> None:
         self.db.execute("DELETE FROM corrections WHERE key = ?", (key,))
         self.db.execute("DELETE FROM correction_seals WHERE key = ?", (key,))
@@ -759,11 +770,13 @@ class Requests:
         self._local.last_rejection = value
 
     def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable[[Any], Any],
-            *, keep_rejection: bool = False, announce: Callable[[], None] | None = None) -> Any:
+            *, keep_rejection: bool = False, announce: Callable[[], None] | None = None, cached_only: bool = False) -> Any:
         """Return the validated answer. With ``keep_rejection`` a final rejection is stored and raised again later.
 
         After it the glossary and the translation go on another way, without the terms or in smaller parts, which
         a refusal by the provider does not call for and a request to retry kept drafts does not concern.
+
+        With ``cached_only`` a request that the cache cannot answer raises CacheMiss instead of being sent.
 
         ``announce`` reports the stage as started: once the answer comes from the cache, or once a request has
         passed the limits, so a stage that a limit stopped never shows as started.
@@ -810,7 +823,7 @@ class Requests:
                         raise InvalidAnswer("Ответ в кеше сохранён не на этом компьютере.")
                     value = validate(json.loads(cached[0]))
                 except (InvalidAnswer, json.JSONDecodeError):
-                    if self.inspect_cache:
+                    if self.inspect_cache or cached_only:
                         raise CacheMiss(stage) from None
                     with self.db:
                         self.db.execute("DELETE FROM responses WHERE key = ?", (key,))
@@ -835,8 +848,8 @@ class Requests:
                     self._remember(base, key)
                     started()
                     self._local.replayed = True
-                    raise RejectedAnswer(kept[0])
-            if self.inspect_cache:
+                    raise RejectedAnswer(kept[0], key)
+            if self.inspect_cache or cached_only:
                 raise CacheMiss(stage)
             pending = self.db.execute(
                 "SELECT c.message, s.mac FROM corrections c LEFT JOIN correction_seals s ON s.key = c.key "
@@ -910,7 +923,7 @@ class Requests:
                     self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
                                     (key, message, seal("kept", key, message)))
                 self._remember(base, key)
-                raise RejectedAnswer(message) from exc
+                raise RejectedAnswer(message, key) from exc
             except ProviderRefusal as exc:
                 if not refusal_stored:
                     raise
@@ -922,7 +935,7 @@ class Requests:
                     self.db.execute("INSERT OR REPLACE INTO kept_drafts VALUES (?, ?, ?)",
                                     (key, message, seal("kept", key, message)))
                 self._remember(base, key)
-                raise RejectedAnswer(message) from exc
+                raise RejectedAnswer(message, key) from exc
             except (InvalidAnswer, InvalidStructuredOutput) as exc:
                 if correction is not None:
                     message = f"Этап «{STAGE_NAMES.get(stage, stage)}»: {exc}"
@@ -933,7 +946,7 @@ class Requests:
                                             (key, message, seal("kept", key, message)))
                     if keep_rejection:
                         self._remember(base, key)
-                    raise RejectedAnswer(message) from exc
+                    raise RejectedAnswer(message, key if keep_rejection else None) from exc
                 correction = str(exc)
                 with self.lock:
                     with self.db:
@@ -1659,7 +1672,7 @@ GLOSSARY_WAY_OUT = ("Термины этого пакета можно внес�
 def extract(requests: Requests, groups: list[Group], glossary: Glossary, progress: Progress,
             *, proofreading: Proofreading | None = None, translating: bool = False,
             book_groups: list[Group] | None = None, first: int = 0,
-            skipped: Callable[[str], None] | None = None) -> Glossary:
+            skipped: Callable[[str], None] | None = None, workers: int = 1) -> Glossary:
     """``translating`` is set when the terms are gathered before a translation, which can also run without them.
 
     When ``groups`` is a slice of the book's batches, ``book_groups`` and ``first`` place it, so a rejection names
@@ -1668,40 +1681,115 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
     A batch whose terms are rejected twice adds none, and ``skipped`` is told why: the terms only help the
     translation, so they do not stop it. The outcome is stored, so later runs replay it. Several such batches in
     a row do stop the run, before the rest of the book is paid for in vain; the last of them is asked again next time.
+
+    With ``workers`` above 1 the batches are asked in rounds, several at once.
     """
     glossary = glossary.copy()
     known = expand_glossary(glossary)
     described = requests.settings.character_notes
-    failed = 0
-    for index, group in enumerate(groups, 1):
-        source = [piece.unit.visible_text(piece.text) for piece in group]
-        relevant = _relevant(known, source)
+    prompt, schema = ((GLOSSARY_PROMPT + CHARACTER_PROMPT, CHARACTER_SCHEMA) if described
+                      else (GLOSSARY_PROMPT, GLOSSARY_SCHEMA))
+    failed = reached = 0
+    lock = threading.Lock()
+
+    def announce() -> None:
+        nonlocal reached
+        with lock:
+            reached += 1
+            progress("Глоссарий", reached, len(groups))
+
+    def location(index: int) -> str:
+        return _batch_location(book_groups or groups, first + index)
+
+    def ask(index: int, terms: Glossary, *, keep_rejection: bool = True, cached_only: bool = False) -> _Terms:
+        source = [piece.unit.visible_text(piece.text) for piece in groups[index]]
+        relevant = _relevant(terms, source)
         try:
-            entries = requests.run("glossary", GLOSSARY_PROMPT + (CHARACTER_PROMPT if described else ""), {
-                "fandom": requests.settings.fandom,
-                "blocks": _blocks(group),
-                "glossary": relevant,
-            }, CHARACTER_SCHEMA if described else GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant),
-                keep_rejection=failed + 1 < SKIPPED_IN_A_ROW,
-                announce=lambda: progress("Глоссарий", index, len(groups)))
+            entries = requests.run("glossary", prompt, {
+                "fandom": requests.settings.fandom, "blocks": _blocks(groups[index]), "glossary": relevant,
+            }, schema, lambda response: _entries(response, source, relevant), keep_rejection=keep_rejection,
+                announce=announce, cached_only=cached_only)
         except (RejectedAnswer, AnswerTooLong) as exc:
+            return _Terms({}, failure=exc)
+        except ProviderRefusal as exc:
+            raise ProviderRefusal(f"{exc} {location(index)} "
+                                  f"{GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
+        return _Terms(entries, rejection=requests.last_rejection)
+
+    def accept(index: int, terms: _Terms) -> None:
+        nonlocal failed
+        if (exc := terms.failure) is not None:
             failed += 1
-            location = _batch_location(book_groups or groups, first + index - 1)
             if failed >= SKIPPED_IN_A_ROW:
-                raise RejectedAnswer(f"Термины не собраны в {failed} пакетах подряд. {exc} {location} "
+                requests.forget_rejection(getattr(exc, "key", None))
+                raise RejectedAnswer(f"Термины не собраны в {failed} пакетах подряд. {exc} {location(index)} "
                                      f"{GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
             if skipped is not None:
-                skipped(f"Термины не собраны. {exc} {location} {GLOSSARY_BY_HAND}")
-            continue
-        except ProviderRefusal as exc:
-            raise ProviderRefusal(f"{exc} {_batch_location(book_groups or groups, first + index - 1)} "
-                                  f"{GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
+                skipped(f"Термины не собраны. {exc} {location(index)} {GLOSSARY_BY_HAND}")
+            return
         failed = 0
         if proofreading is not None:
-            proofreading.rejection(requests, group, "glossary")
-        glossary.update(entries)
-        known.update(expand_glossary(entries))
+            requests.last_rejection = terms.rejection
+            proofreading.rejection(requests, groups[index], "glossary")
+        for term, entry in terms.entries.items():
+            # In a round two batches may name one term; the earlier one wins, as it does when they run in turn.
+            if term not in known:
+                glossary[term] = entry
+        known.update({term: ru for term, ru in expand_glossary(terms.entries).items() if term not in known})
+
+    if workers <= 1:
+        for index in range(len(groups)):
+            accept(index, ask(index, known, keep_rejection=failed + 1 < SKIPPED_IN_A_ROW))
+        return glossary
+
+    for start in range(0, len(groups), GLOSSARY_ROUND):
+        indexes = range(start, min(start + GLOSSARY_ROUND, len(groups)))
+        found = _cached_round(ask, indexes, known)
+        if missing := [index for index in indexes if index not in found]:
+            if requests.inspect_cache:
+                raise CacheMiss("glossary")
+
+            def collect(index: int, terms: Glossary, _stop: threading.Event) -> None:
+                found[index] = ask(index, terms)
+
+            _in_parallel(requests, [partial(collect, index, known) for index in missing], workers)
+        for index in indexes:
+            accept(index, found[index])
     return glossary
+
+
+# With --parallel the terms are gathered in rounds of this many batches at once. Every request of a round knows
+# the terms of the earlier rounds only, so it does not depend on the number of threads or on their order.
+GLOSSARY_ROUND = 8
+
+
+@dataclass(slots=True)
+class _Terms:
+    entries: Glossary
+    rejection: str | None = None
+    failure: ProviderError | None = None
+
+
+def _cached_round(ask: Callable[..., _Terms], indexes: range, known: Glossary) -> dict[int, _Terms]:
+    """The answers of a round that the cache holds, also those gathered batch by batch: by a run without --parallel
+    or by a version that never gathered the terms in rounds."""
+    found: dict[int, _Terms] = {}
+    in_turn: Glossary | None = dict(known)
+    for index in indexes:
+        for terms in (known, in_turn):
+            if terms is None:
+                continue
+            try:
+                found[index] = ask(index, terms, cached_only=True)
+                break
+            except CacheMiss:
+                pass
+        if index not in found:
+            # The batches after this one were asked with its terms, which are not known.
+            in_turn = None
+        elif in_turn is not None:
+            in_turn = {**expand_glossary(found[index].entries), **in_turn}
+    return found
 
 
 def _remember_context(tails: dict[int, str], group: Group, current: list[str], limit: int = 700,
@@ -2246,13 +2334,12 @@ def _translate_groups(
         return
 
     results: dict[int, _GroupResult] = {}
-    stop = threading.Event()
     progress_lock = threading.Lock()
     # Lanes reach each stage in their own order, so every stage counts the batches that reached it.
     # The count never goes back, unlike the number of the batch that happens to report.
     reached: dict[str, int] = {}
 
-    def run_lane(lane: list[int]) -> None:
+    def run_lane(lane: list[int], stop: threading.Event) -> None:
         tails: tuple[dict[int, str], dict[int, str]] = ({}, {})
         for position in lane:
             if stop.is_set():
@@ -2262,20 +2349,35 @@ def _translate_groups(
                 with progress_lock:
                     reached[stage] = reached.get(stage, 0) + 1
                     progress(stage, reached[stage], total)
-            try:
-                results[position] = _located_group(
-                    requests, groups, position, glossary, edit, report, tails,
-                    source_context=position == lane[0], **options,
-                )
-            except _LaneStopped:
-                return
-            except BaseException:
-                stop.set()
-                raise
+            results[position] = _located_group(
+                requests, groups, position, glossary, edit, report, tails,
+                source_context=position == lane[0], **options,
+            )
+
+    _in_parallel(requests, [partial(run_lane, lane) for lane in lanes], workers)
+    for position in positions:
+        publish(position, results[position])
+
+
+def _in_parallel(requests: Requests, tasks: list[Callable[[threading.Event], None]], workers: int) -> None:
+    """Run the tasks on ``workers`` threads. After a failure the event is set and the others stop at their next
+    request; the failure that comes first in the order of the tasks is raised once every thread has stopped."""
+    stop = threading.Event()
+
+    def run(task: Callable[[threading.Event], None]) -> None:
+        if stop.is_set():
+            return
+        try:
+            task(stop)
+        except _LaneStopped:
+            return
+        except BaseException:
+            stop.set()
+            raise
 
     requests.stopping = stop
-    pool = ThreadPoolExecutor(max_workers=min(workers, len(lanes)), thread_name_prefix="chapter")
-    futures = [pool.submit(run_lane, lane) for lane in lanes]
+    pool = ThreadPoolExecutor(max_workers=min(workers, len(tasks)), thread_name_prefix="chapter")
+    futures = [pool.submit(run, task) for task in tasks]
     try:
         for future in futures:
             future.exception()
@@ -2291,12 +2393,9 @@ def _translate_groups(
         _wait_for_lanes(pool, futures)
         requests.stopping = None
         CANCELLED.clear()
-    # Report the failure that comes first in the book, after every lane has stopped.
     for future in futures:
         if not future.cancelled() and (failure := future.exception()) is not None:
             raise failure
-    for position in positions:
-        publish(position, results[position])
 
 
 def _wait_for_lanes(pool: ThreadPoolExecutor, futures: list[Future]) -> None:
