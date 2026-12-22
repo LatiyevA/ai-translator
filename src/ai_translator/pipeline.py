@@ -153,6 +153,9 @@ STRING = {"type": "string"}
 # Pauses before resending a request the provider rejected without processing (rate limit, outage).
 RETRY_DELAYS = (5.0, 20.0, 60.0)
 MAX_RETRY_AFTER = 120.0
+# An unattended run, which waits for limits too, outlasts a longer outage: 5, 15 and then 30 minutes, about two hours.
+PATIENT_DELAYS = (*RETRY_DELAYS, 300.0, 900.0, 1800.0, 1800.0, 1800.0)
+PATIENT_RETRY_AFTER = 3600.0
 # A limit resets a little later than announced, and a wait is never shorter than this either.
 LIMIT_MARGIN = 60.0
 # Waits in a row without one accepted answer in between: the limit does not really reset.
@@ -508,7 +511,7 @@ class Requests:
         *, max_total_calls: int | None = None, tighten_total_calls: int | None = None, inspect_cache: bool = False,
         report_rejections: bool = False, retry_kept_drafts: bool = False,
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
-        retry_delays: tuple[float, ...] = RETRY_DELAYS, sleep: Callable[[float], None] | None = None,
+        retry_delays: tuple[float, ...] | None = None, sleep: Callable[[float], None] | None = None,
         on_limit: Callable[[str, float, ProviderError], None] | None = None, fresh_context: bool = False,
         leave_failed: bool = False,
     ):
@@ -517,7 +520,8 @@ class Requests:
         # Set when the run is to wait for a spent subscription limit to reset; called with the end of the wait.
         self.on_limit = on_limit
         self._limit_end = 0.0
-        self.retry_delays = retry_delays
+        self.retry_delays = retry_delays or (RETRY_DELAYS if on_limit is None else PATIENT_DELAYS)
+        self.max_retry_after = MAX_RETRY_AFTER if on_limit is None else PATIENT_RETRY_AFTER
         # The default pause ends at once when the run is cancelled.
         self.sleep = sleep or cancellable_sleep
         self.settings = settings
@@ -644,7 +648,7 @@ class Requests:
         """Waits before a retry and returns the new retry count."""
         delay = self.retry_delays[retries]
         if exc.retry_after is not None:
-            if exc.retry_after > MAX_RETRY_AFTER:
+            if exc.retry_after > self.max_retry_after:
                 # Retrying sooner than the provider asked would only be refused again and use up the retries,
                 # so the run stops and says how long the provider wants it to wait.
                 raise ProviderError(f"{exc} Провайдер просит повторить запрос не раньше чем через "

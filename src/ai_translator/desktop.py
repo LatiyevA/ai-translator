@@ -400,7 +400,8 @@ class Window(QMainWindow):
         self.budget.setSpecialValueText("Без лимита")
         self.budget.setToolTip("0 позволяет использовать только кеш. Лимит учитывает исправления.")
         self.wait_for_limit = QCheckBox("Ждать сброса лимита подписки и продолжать")
-        self.wait_for_limit.setToolTip("Codex, Claude Code и Antigravity сообщают, когда сбросится лимит. Отметьте, чтобы "
+        self.wait_for_limit.setToolTip("Codex, Claude Code и Antigravity сообщают, когда сбросится лимит. Сбой сети такой запуск тоже "
+                                       "пережидает дольше, до двух часов. Отметьте, чтобы "
                                        "перевод дождался этого времени сам, например ночью. Не закрывайте окно.")
         form.addRow(self.wait_for_limit)
         self.cache = self._path_field(form, "Файл кеша", "База SQLite (*.sqlite3 *.sqlite *.db);;Все файлы (*)",

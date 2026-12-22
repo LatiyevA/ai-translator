@@ -197,7 +197,8 @@ def _parser() -> argparse.ArgumentParser:
                              help="Свой текст абзаца вместо нового перевода, без запроса к модели. Требуется --fix.")
         sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
         sub.add_argument("--wait-for-limit", action="store_true",
-                         help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время.")
+                         help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время. "
+                              "Сбой сети или сервиса такой запуск тоже пережидает дольше, до двух часов.")
         sub.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
         total = sub.add_mutually_exclusive_group()
         total.add_argument("--max-total-calls", type=int, metavar="ЧИСЛО", help="Сохранить общий лимит в SQLite. -1 снимает лимит.")
@@ -607,7 +608,7 @@ def _run(args: argparse.Namespace) -> None:
 
     assert state is not None, "Без кеша работает только проверка границ."
     def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:
-        report("retry", f"{error} Повтор этапа «{STAGE_NAMES.get(stage, stage)}» через {delay:g} с "
+        report("retry", f"{error} Повтор этапа «{STAGE_NAMES.get(stage, stage)}» через {_pause_text(delay)} "
                f"(попытка {attempt}).",
                error_stream=True, stage=stage, attempt=attempt, delay=delay)
 
@@ -1034,6 +1035,10 @@ def main(argv: list[str] | None = None) -> int:
         for number, handler in previous_handlers.items():
             signal.signal(number, handler)  # type: ignore[arg-type]
     return 0
+
+
+def _pause_text(delay: float) -> str:
+    return f"{delay:g} с" if delay < 120 else f"{delay / 60:.0f} мин"
 
 
 def _cache_error(exc: sqlite3.Error, path: Path | None) -> str:
