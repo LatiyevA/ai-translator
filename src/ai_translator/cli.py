@@ -787,6 +787,10 @@ def _run(args: argparse.Namespace) -> None:
                attempts=initial_attempts, ceiling=requests.total_limit, changed=update_limit, phase="start")
         try:
             glossary, sample, fixes = process_book(requests, progress, proofreading=proofreading)
+        except BaseException:
+            if args.command == "translate":
+                args.finished = requests.finished
+            raise
         finally:
             try:
                 db.commit()
@@ -1022,6 +1026,11 @@ def main(argv: list[str] | None = None) -> int:
         _Parser.json_events = False
 
     def failure(event: str, message: str, **fields) -> None:
+        finished = getattr(args, "finished", 0)
+        if finished:
+            fields["finished"] = finished
+            if not args.json_events:
+                message += f"\nГотовых пакетов: {finished}. Готовую часть книги сохранит та же команда с --partial."
         try:
             with _OUTPUT_LOCK:
                 if args.json_events:
