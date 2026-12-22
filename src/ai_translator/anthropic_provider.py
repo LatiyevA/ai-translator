@@ -32,6 +32,8 @@ _EFFORT = "effort"
 _EFFORT_VALUES = re.compile(r"input should be|invalid value|must be (?:one of|either)|expected one of"
                             r"|(?:allowed|valid|permitted|supported) values")
 _FALLBACKS = "fallbacks"
+# A 400 naming the model's own output cap, e.g. "max_tokens: 64000 > 32000, which is the maximum allowed ...".
+_OUTPUT_CAP = re.compile(r"max_tokens:\s*(\d+)\s*>\s*(\d+)")
 
 
 def _sdk():
@@ -177,6 +179,8 @@ class AnthropicAPI:
         self.usage = Usage()
         self.sdk = _sdk()
         self.unsupported: dict[str, set[str]] = {}
+        # Models whose output cap is below MAX_TOKENS, learned from their 400 answer.
+        self.output_caps: dict[str, int] = {}
         # The pipeline owns retries so every attempt is counted against the request budget, and a timed-out
         # request that may already be billed is never resent automatically.
         try:
@@ -311,9 +315,15 @@ class AnthropicAPI:
             if _FALLBACKS not in unsupported:
                 extra = {"betas": [FALLBACK_BETA], "fallbacks": "default"}
                 features.add(_FALLBACKS)
+            cap = self.output_caps.get(model.name, MAX_TOKENS)
             try:
-                message = self._stream(model, instructions, data, options, extra)
+                message = self._stream(model, instructions, data, options, extra, cap)
             except _Rejected as rejected:
+                lower = self._output_cap(rejected.error)
+                if lower is not None and 0 < lower < cap:
+                    # Like a rejected feature, this 400 came before any processing; resend under the model's cap.
+                    self.output_caps[model.name] = lower
+                    continue
                 feature = self._rejected_feature(rejected.error, features, model)
                 if feature is None:
                     raise self._failure(rejected.error, opened=False) from rejected.error
@@ -322,7 +332,15 @@ class AnthropicAPI:
                 continue
             return self._result(message)
 
-    def _stream(self, model: Model, instructions: str, data: str, options: dict, extra: dict) -> Any:
+    def _output_cap(self, exc: Exception) -> int | None:
+        """The output cap a 400 response names for the model, if it is the reason for the refusal."""
+        if not isinstance(exc, self.sdk.BadRequestError):
+            return None
+        found = _OUTPUT_CAP.search(str(getattr(exc, "message", "") or exc))
+        return int(found.group(2)) if found else None
+
+    def _stream(self, model: Model, instructions: str, data: str, options: dict, extra: dict,
+                max_tokens: int = MAX_TOKENS) -> Any:
         check_cancelled()
         watchdog = _Watchdog(self.timeout)
         outcome: dict[str, Any] = {"opened": False}
@@ -332,7 +350,7 @@ class AnthropicAPI:
             try:
                 with self.client.beta.messages.stream(
                     model=model.name,
-                    max_tokens=MAX_TOKENS,
+                    max_tokens=max_tokens,
                     # The stage instructions repeat for every batch, so they are the cacheable prefix.
                     system=[{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}],
                     messages=[{"role": "user", "content": data}],

@@ -1,6 +1,7 @@
 """Malformed addresses in the environment: a proxy or a Claude API base URL written wrongly."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import json
 import os
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf
@@ -67,3 +68,30 @@ class AnthropicAddressTests(Environment):
         with self.assertRaises(ProviderError) as caught:
             AnthropicAPI(10)
         self.assertEqual(str(caught.exception), BAD_ADDRESS)
+
+
+@skipIf(AnthropicAPI is None, "Нужно дополнение anthropic")
+class AnthropicOutputCapTests(TestCase):
+    setUp = base.AnthropicProviderTests.setUp
+
+    def test_a_model_with_a_lower_output_cap_is_asked_again_under_it(self):
+
+        message = ("max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens "
+                   "for claude-opus-4-1-20250805")
+        payload = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": message}})
+        self.api.script += [(400, {"content-type": "application/json"}, payload.encode()),
+                            base.streamed('{"result": "раз"}'), base.streamed('{"result": "два"}')]
+        backend = AnthropicAPI(30)
+        model = Model("claude-opus-4-1", "")
+        self.assertEqual(backend.complete(model, "I", "{}", base.SCHEMA), {"result": "раз"})
+        self.assertEqual(backend.complete(model, "I", "{}", base.SCHEMA), {"result": "два"})
+        self.assertEqual([r["body"]["max_tokens"] for r in self.api.requests], [64000, 32000, 32000])
+
+    def test_a_cap_that_does_not_lower_the_limit_is_reported(self):
+
+        message = "max_tokens: 64000 > 64000, which is the maximum allowed number of output tokens"
+        payload = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": message}})
+        self.api.script.append((400, {"content-type": "application/json"}, payload.encode()))
+        with self.assertRaises(ProviderError):
+            AnthropicAPI(30).complete(Model("claude-x", ""), "I", "{}", base.SCHEMA)
+        self.assertEqual(len(self.api.requests), 1)
