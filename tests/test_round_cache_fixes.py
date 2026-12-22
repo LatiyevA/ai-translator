@@ -34,3 +34,23 @@ class MediaTypeTests(Folder):
                     b'href="c0.xhtml" media-type="application/xhtml+xml"',
                     f'href="c0.xhtml" media-type="{spelling}"'.encode()))
                 self.assertIn(["章", "第一章正文。"], books.sources(read_book(path)))
+
+
+class InlineTargetTests(Folder):
+    def test_units_are_the_same_with_and_without_chapters(self):
+        bodies = {
+            "anchor": '<div><p>第一章开始了。</p> <a id="c2"></a>第二章的文字。<br/>继续。</div>',
+            "drawing": ('<div><p>第一章开始了。</p> <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+                        '<text id="c2">第二章标题</text></svg>第二章的文字。</div>'),
+        }
+        for kind, body in bodies.items():
+            with self.subTest(kind=kind):
+                path = self.directory / f"{kind}.epub"
+                books.write_epub(path, [("c0.xhtml", books.xhtml(body))])
+                self.rewrite(path, "OEBPS/nav.xhtml", lambda data: data.replace(
+                    b'<li><a href="c0.xhtml">', b'<li><a href="c0.xhtml#c1">', 1).replace(
+                    b"</ol></nav>", '<li><a href="c0.xhtml#c2">第二章</a></li></ol></nav>'.encode(), 1))
+                plain = books.sources(read_book(path))
+                chapters = read_book(path, with_chapters=True)
+                self.assertEqual(books.sources(chapters), plain)
+                self.assertGreaterEqual(len(chapters.chapters), 2)

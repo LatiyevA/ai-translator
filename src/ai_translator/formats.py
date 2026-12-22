@@ -626,20 +626,16 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                 flush()
             return
         inline = xhtml and (_name(node) in XHTML_INLINE or node.tag == SVG + "svg")
-        # Text already gathered for the current block: a chapter target inside the line must not cut it.
-        mid_line = inline and any((getattr(slot, field) or "").strip() for slot, field in slots)
         if positions is not None and node in positions:
-            if not mid_line:
+            # An inline target, such as <a id="c2"/> at the start of a line, leaves the block's units as they are
+            # without chapters, so a chapter or parallel run sends the same text; the chapter starts with the
+            # block that holds the target.
+            if not inline:
                 flush()
-            # Mid-line, the chapter starts with the block that holds the target.
             positions[node] = position_offset + len(units)
         if xhtml and node.tag == SVG + "svg":
-            if not mid_line and positions is not None and any(target in positions for target in node.iter()):
-                flush()
-                units.extend(_svg_units(node, positions, position_offset + len(units)))
-            else:
-                # Keep the surrounding XHTML paragraph intact; the drawing's labels follow it.
-                deferred.append(node)
+            # Keep the surrounding XHTML paragraph intact; the drawing's labels follow it, with or without chapters.
+            deferred.append(node)
             return
         name = _name(node)
         if not name:
