@@ -191,6 +191,26 @@ def _sync_directories(paths: Iterable[Path]) -> None:
         _sync_directory(path)
 
 
+# On Windows a virus scanner or the search indexer may hold a file that has just been written, and moving it or
+# replacing it is then refused for a moment.
+_MOVE_PAUSES = (0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8) if os.name == "nt" else ()
+
+
+def _patiently(move: Callable[[Path], object], target: Path) -> None:
+    for pause in _MOVE_PAUSES:
+        try:
+            move(target)
+            return
+        except PermissionError:
+            time.sleep(pause)
+    move(target)
+
+
+def replace_file(source: Path, target: Path) -> None:
+    """Move source over target, waiting out a program that holds either of them for a moment."""
+    _patiently(source.replace, target)
+
+
 def _atomic_text(path: Path, content: str | bytes, owner: Path) -> None:
     """Replace a small recovery file; its temporary name is one the holder of owner's lock may clean up."""
     temporary = None
@@ -200,7 +220,7 @@ def _atomic_text(path: Path, content: str | bytes, owner: Path) -> None:
             stream.write(content.encode("utf-8") if isinstance(content, str) else content)
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(path)
+        replace_file(temporary, path)
         _sync_directory(path.parent)
     finally:
         if temporary is not None:
@@ -536,7 +556,7 @@ def _reserve_and_replace(source: Path, destination: Path) -> None:
 
 def _publish_new(source: Path, destination: Path) -> None:
     if os.name == "nt":
-        source.rename(destination)  # Windows rename fails if the destination exists.
+        _patiently(source.rename, destination)  # Windows rename fails if the destination exists.
         return
     try:
         os.link(source, destination)
@@ -618,7 +638,7 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
         for entry, path in zip(entries, paths):
             temporary = Path(entry["staged"])
             if path in replacements:
-                temporary.replace(path)
+                replace_file(temporary, path)
             else:
                 _publish_new(temporary, path)
         _sync_directories(path.parent for path in paths)
@@ -724,7 +744,7 @@ def write_outputs(outputs: list[tuple[Path, Callable[[Path], None]]], force: boo
             _sync_prepared_file(temporary)
             _set_output_mode(temporary, path)
             if path in replacements:
-                temporary.replace(path)
+                replace_file(temporary, path)
             else:
                 _publish_new(temporary, path)
             published = True

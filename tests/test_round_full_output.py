@@ -114,3 +114,36 @@ class MessageWordsTests(TestCase):
         self.assertIn("--no-auto-glossary", GLOSSARY_WAY_OUT)
         self.assertIn("«Собирать термины автоматически»", window_words(GLOSSARY_WAY_OUT))
         self.assertNotIn("File too large", os_error(OSError(errno.EFBIG, "File too large", "book.ru.epub")))
+
+
+class BusyFileTests(TestCase):
+    """Windows refuses to replace a file that another program holds for a moment."""
+
+    def replace(self, refusals: int):
+        from ai_translator import publication
+
+        real, tried = Path.replace, []
+
+        def replace(source, target):
+            tried.append(target)
+            if len(tried) <= refusals:
+                raise PermissionError(13, "Access is denied")
+            return real(source, target)
+
+        with TemporaryDirectory() as directory, patch.object(publication, "_MOVE_PAUSES", (0, 0)), \
+                patch.object(Path, "replace", replace):
+            source, target = Path(directory, "new"), Path(directory, "book.txt")
+            source.write_text("new", encoding="utf-8")
+            target.write_text("old", encoding="utf-8")
+            try:
+                publication.replace_file(source, target)
+            finally:
+                self.assertEqual(target.read_text(encoding="utf-8"), "new" if refusals < 3 else "old")
+        return len(tried)
+
+    def test_a_file_held_for_a_moment_is_replaced(self):
+        self.assertEqual(self.replace(2), 3)
+
+    def test_a_file_that_stays_held_is_an_error(self):
+        with self.assertRaises(PermissionError):
+            self.replace(3)
