@@ -86,3 +86,12 @@ class GlossaryWordTests(TestCase):
         response = {"entries": [{"zh": "师\u200b父", "ru": "учитель"}, {"zh": "长\x0c老", "ru": "старейшина"},
                                 {"zh": "师父", "ru": "учитель"}]}
         self.assertEqual(_entries(response, source, {}), {"师父": "учитель"})
+
+
+class ShortLineTests(TestCase):
+    def test_a_short_line_returned_in_chinese_is_refused(self):
+        for source, text in (("“走吧。”", "«走吧.»"), ("“好！”", "«好!»"), ("“是你？”", "«是你?»"), ("走吧。", "«走吧»"),
+                             ("他说：“走吧。”", "(走吧)")):
+            with self.subTest(text=text), self.assertRaises(InvalidAnswer):
+                _translations(answer(text), [piece(source)])
+        self.assertEqual(_translations(answer("«Пошли.»"), [piece("“走吧。”")]), ["«Пошли.»"])

@@ -1255,7 +1255,10 @@ def _translations(
             if term in src and (HAN.search(rendering) or LATIN.search(rendering)):
                 checked = checked.replace(rendering, "", src.count(term))
         # A written character quoted in a wordplay, «日» плюс «月» даёт «明», is not text left untranslated.
-        unquoted = QUOTED.sub(lambda match: "" if len(HAN.findall(match[0])) <= 2 else match[0], checked)
+        # An answer with no Russian at all, «走吧» for “走吧。”, is the line left in Chinese, quotes or not.
+        russian = CYRILLIC.search(checked) is not None
+        unquoted = (QUOTED.sub(lambda match: "" if len(HAN.findall(match[0])) <= 2 else match[0], checked)
+                    if russian else checked)
         han_result = HAN.findall(unquoted)
         russian_letters = CYRILLIC.findall(checked)
         latin_letters = LATIN.findall(checked)
@@ -1266,7 +1269,7 @@ def _translations(
             raise InvalidAnswer(f"Блок {identifier} остался на китайском.")
         if KANA_HANGUL.search(raw) and not KANA_HANGUL.search(src):
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
-        if han_source and HAN.search(QUOTED.sub(_explained, checked)):
+        if han_source and HAN.search(QUOTED.sub(_explained, checked) if russian else checked):
             raise InvalidAnswer(f"В блоке {identifier} остались китайские иероглифы. Переведи их на русский.")
         # Full-width ＧＡＭＥ ＯＶＥＲ in the original is Latin text too.
         latin_source = unicodedata.normalize("NFKC", src)
