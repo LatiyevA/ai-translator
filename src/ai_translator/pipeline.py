@@ -2231,12 +2231,13 @@ def _translate_group(
         _remember_context(edit_tails, group, result, requests.settings.preceding_chars)
     stage, reasons = published
     versions = {"draft": "translate", "edited": "edit"}
-    unchecked: dict[int, tuple[str, str]] = {}
+    unverified: list[tuple[int, str, str]] = []
     for key, reason in reasons:
         # After a review a block is the draft's or the edit's text, so the note names the stage that wrote it.
-        unchecked.setdefault(key, (versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage,
-                                   reason))
-    unverified = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
+        row = (key, versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage, reason)
+        if row not in unverified:
+            unverified.append(row)
+    unverified.sort(key=lambda row: row[0])
     return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, unverified, kept_draft, left)
 
 

@@ -1,10 +1,19 @@
 """Round 155: the proofreading report points at speech and questions that the translation has lost."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
+from ai_translator import pipeline
+from ai_translator.cli import main as cli
 from ai_translator.formats import Unit
 from ai_translator.pipeline import Piece, _doubts, _translations
+from ai_translator.provider import Usage
 
 
 class DoubtTests(TestCase):
@@ -31,3 +40,23 @@ class DoubtTests(TestCase):
             notes = []
             _translations(response, [Piece(unit, unit.source, True, True, 0, 0)], notes=notes, check_numbers=wanted)
             self.assertEqual(len(notes), wanted)
+
+    def test_the_report_has_every_reason(self):
+        class Backend:
+            usage = Usage()
+
+            def check(self):
+                pass
+
+            def complete(self, model, instructions, data, schema):
+                return {"translations": [{"id": block["id"], "text": "Ты, наверное, пойдёшь."}
+                                         for block in json.loads(data)["blocks"]]}
+
+        output = io.StringIO()
+        with TemporaryDirectory() as folder, patch.object(pipeline, "provider_backend", lambda *_: Backend()), \
+                redirect_stdout(output), redirect_stderr(io.StringIO()):
+            book = Path(folder) / "book.txt"
+            book.write_text("“你去吗？”\n", encoding="utf-8")
+            self.assertEqual(cli(["translate", "--no-auto-glossary", "--proofreading", "--json-events", str(book)]) or 0, 0)
+        reasons = [row["reason"] for row in map(json.loads, output.getvalue().splitlines()) if row["event"] == "proofreading_item"]
+        self.assertEqual([reason.split()[0] for reason in reasons], ["В", "Оригинал"])
