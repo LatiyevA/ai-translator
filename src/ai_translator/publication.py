@@ -27,6 +27,12 @@ _BACKUP_DIGEST = re.compile(r"(?:file|link):[0-9a-f]{64}")
 _MAX_METADATA = 4 * 1024 * 1024
 
 
+# A lock held by another process; EDEADLK is what msvcrt reports after its retries.
+BUSY_LOCK_ERRORS = frozenset(code for code in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES,
+                                               getattr(errno, "EDEADLK", None), getattr(errno, "EDEADLOCK", None))
+                             if code is not None)
+
+
 @contextmanager
 def exclusive_lock(path: Path, message: str):
     """Hold an exclusive lock file and remove it afterwards, so that no empty lock files pile up by the book."""
@@ -42,7 +48,11 @@ def exclusive_lock(path: Path, message: str):
                     import fcntl
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
-                raise ValueError(message) from exc
+                if exc.errno in BUSY_LOCK_ERRORS:
+                    raise ValueError(message) from exc
+                # ENOLCK and the like: a network folder without a lock service, not another run.
+                raise ValueError(f"В папке {path.parent} не работают блокировки файлов, например на сетевом диске. "
+                                 "Укажите кеш на локальном диске параметром --state.") from exc
             # A previous holder may have removed the name after this process opened it: lock the current file.
             try:
                 current: os.stat_result | None = os.stat(path)
@@ -546,6 +556,7 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
         entries.append({"path": str(path), "staged": str(staged), "identity": None, "backup_digest": None,
                         "backup": str(backup) if path in replacements and _identity(path) is not None else None})
     record = {"version": 2, "entries": entries, "committed": False}
+    durable = False
     try:
         _atomic_text(journal, json.dumps(record), paths[0])
         for path in paths:
@@ -575,11 +586,32 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
         _sync_directories(path.parent for path in paths)
         record["committed"] = True
         _atomic_text(journal, json.dumps(record), paths[0])
+        durable = True
     finally:
-        if any(_identity(_marker(path)) is not None for path in paths):
-            _recover(paths)
+        def clean_up() -> None:
+            if any(_identity(_marker(path)) is not None for path in paths):
+                _recover(paths)
+            else:
+                journal.unlink(missing_ok=True)
+
+        if durable:
+            _despite_interrupts(clean_up)
         else:
-            journal.unlink(missing_ok=True)
+            clean_up()
+
+
+def _despite_interrupts(clean_up: Callable[[], None]) -> None:
+    """Finish the cleanup of outputs that are already published, even if Ctrl+C or a stop arrives meanwhile.
+
+    The new files are in place, so the run succeeded; reporting it as cancelled would leave the next identical run
+    refusing to replace them. Cleanup can run again, and after a few interrupts the next run finishes it instead.
+    """
+    for _ in range(3):
+        try:
+            clean_up()
+            return
+        except KeyboardInterrupt:
+            continue
 
 
 def _remove_stale_probes(directory: Path) -> None:
@@ -648,6 +680,7 @@ def write_outputs(outputs: list[tuple[Path, Callable[[Path], None]]], force: boo
         prefix = _temporary_prefix(path)
         with NamedTemporaryFile(dir=path.parent, prefix=prefix, delete=False) as stream:
             temporary = Path(stream.name)
+        published = False
         try:
             writer(temporary)
             _sync_prepared_file(temporary)
@@ -656,6 +689,13 @@ def write_outputs(outputs: list[tuple[Path, Callable[[Path], None]]], force: boo
                 temporary.replace(path)
             else:
                 _publish_new(temporary, path)
+            published = True
         finally:
+            if not published:
+                temporary.unlink(missing_ok=True)
+
+        def clean_up() -> None:
             temporary.unlink(missing_ok=True)
-        _sync_directory(path.parent)
+            _sync_directory(path.parent)
+
+        _despite_interrupts(clean_up)

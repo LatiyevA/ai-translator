@@ -114,7 +114,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="КОМАНДА")
     doctor = commands.add_parser("doctor", help="Проверить вход у провайдера без перевода.")
-    doctor.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="Провайдер для проверки входа.")
+    doctor.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="Провайдер для проверки входа (по умолчанию codex).")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
         ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
@@ -139,7 +139,7 @@ def _parser() -> argparse.ArgumentParser:
             review.add_argument("--repair-review", action="store_true",
                                 help="Сверить все пакеты и разрешить исправление общих ошибок. Требуется --edit.")
             sub.add_argument("--retry-kept-drafts", action="store_true",
-                             help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик.")
+                             help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик. Требуется --edit.")
         sub.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
         if command == "glossary":
             # The terms are gathered one batch at a time; N only splits the book as the translation will.
@@ -157,11 +157,11 @@ def _parser() -> argparse.ArgumentParser:
             chapters.add_argument("--chapter-file", type=Path, metavar="JSON",
                                   help="Выбрать главы из JSON с полями version (1), chapters и revision.")
             sub.add_argument("--chapter-revision", metavar="РЕВИЗИЯ", help=argparse.SUPPRESS)
-            sub.add_argument("--batches", type=_positive, metavar="ЧИСЛО", help="Сколько пакетов взять для пробы по пакетам.")
-            sub.add_argument("--start-batch", type=_positive, metavar="НОМЕР", help="Номер первого пакета пробы по пакетам.")
+            sub.add_argument("--batches", type=_positive, metavar="ЧИСЛО", help="Сколько пакетов взять для пробы по пакетам (по умолчанию 1).")
+            sub.add_argument("--start-batch", type=_positive, metavar="НОМЕР", help="Номер первого пакета пробы по пакетам (по умолчанию 1).")
         if command == "inspect":
             sub.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
-                             default="translate", help="Действие для расчёта запросов.")
+                             default="translate", help="Действие для расчёта запросов (по умолчанию translate).")
             sub.add_argument("--list-chapters", action="store_true", help="Показать только список глав без чтения кеша.")
             sub.add_argument("--sample-boundaries", action="store_true",
                              help="Показать только границы пробы без чтения кеша.")
@@ -177,12 +177,12 @@ def _parser() -> argparse.ArgumentParser:
         override = sub.add_mutually_exclusive_group()
         override.add_argument("--force", action="store_true", help="Разрешить замену всех выходных файлов.")
         override.add_argument("--replace-existing", type=Path, action="append", default=[], metavar="ФАЙЛ",
-                              help="Разрешить замену только указанного выходного файла.")
+                              help="Разрешить замену только указанного выходного файла. Можно повторить.")
         if command in ("translate", "sample"):
             sub.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий в JSON.")
         if command == "sample":
             sub.add_argument("--sample-pairs", action="store_true",
-                             help="Включить пары оригинала и перевода в поток --json-events.")
+                             help="Добавить пары оригинала и перевода в поток событий JSON (вместе с --json-events).")
             sub.add_argument("--sample-versions", action="store_true",
                              help="Добавить в пары черновик, редактуру и выбор сверки. Требуются --sample-pairs и --edit.")
     return parser
@@ -704,6 +704,9 @@ def _install_termination_handlers() -> dict[int, object]:
         if number is None:
             continue
         try:
+            if signal.getsignal(number) == signal.SIG_IGN:
+                # nohup asked for the run to outlive the terminal.
+                continue
             previous[number] = signal.signal(number, terminate)
         except (OSError, ValueError):
             pass

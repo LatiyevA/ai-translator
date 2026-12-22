@@ -43,12 +43,13 @@ SVG_TEXT_POSITION = frozenset(("x", "y", "dx", "dy", "rotate"))
 TXT_NUMBER = "〇零一二三四五六七八九十百千万两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟0-9０-９"
 # Separators that may follow a chapter number: punctuation, brackets, dots and dashes used by Chinese typesetters.
 TXT_SEPARATOR = r"\s:：、.．·・•—–―－\-~～_＿|｜,，(（\[【《〈「『〔)）\]】》〉」』〕"
+TXT_SEPARATOR_CHARACTERS = " \t\u3000:：、.．·・•—–―－-~～_＿|｜,，"
 # Some typesetters put spaces around the number: 第 1 章.
 TXT_HEADING = re.compile(rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?=$|[{TXT_SEPARATOR}])")
 # In a short line a numbered heading may run straight into its title: 第七章风起云涌. A particle or pronoun
 # after the number means a sentence that mentions a chapter instead: 第二章里他才明白.
 TXT_BARE_HEADING = re.compile(
-    rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還在和与與跟时時后後前以之所把被将將会會要能已经經没沒不让讓给給我你他她它这這那])"
+    rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還和与與跟之所以已经經])"
 )
 TXT_SPECIAL_HEADING = re.compile(
     rf"(?:序章|序言|序|前言|引言|楔子|引子|尾声|尾聲|后记|後記|后序|後序|终章|終章|完本感言|内容简介|內容簡介|作品简介|简介|簡介"
@@ -60,8 +61,8 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 7
-FORMAT_CATALOG_VERSIONS = {".fb2": 11, ".zip": 11, ".epub": 11}
+CHAPTER_CATALOG_VERSION = 8
+FORMAT_CATALOG_VERSIONS = {".fb2": 11, ".zip": 11, ".epub": 12}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
 BLOCKS = frozenset("""
@@ -625,20 +626,16 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                 flush()
             return
         inline = xhtml and (_name(node) in XHTML_INLINE or node.tag == SVG + "svg")
-        # Text already gathered for the current block: a chapter target inside the line must not cut it.
-        mid_line = inline and any((getattr(slot, field) or "").strip() for slot, field in slots)
         if positions is not None and node in positions:
-            if not mid_line:
+            # An inline target, such as <a id="c2"/> at the start of a line, leaves the block's units as they are
+            # without chapters, so a chapter or parallel run sends the same text; the chapter starts with the
+            # block that holds the target.
+            if not inline:
                 flush()
-            # Mid-line, the chapter starts with the block that holds the target.
             positions[node] = position_offset + len(units)
         if xhtml and node.tag == SVG + "svg":
-            if not mid_line and positions is not None and any(target in positions for target in node.iter()):
-                flush()
-                units.extend(_svg_units(node, positions, position_offset + len(units)))
-            else:
-                # Keep the surrounding XHTML paragraph intact; the drawing's labels follow it.
-                deferred.append(node)
+            # Keep the surrounding XHTML paragraph intact; the drawing's labels follow it, with or without chapters.
+            deferred.append(node)
             return
         name = _name(node)
         if not name:
@@ -799,6 +796,13 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
             return encoding, content
         candidates.append((share, encoding, content))
     if not candidates:
+        damaged = _damaged_gb18030(data)
+        if damaged is not None:
+            position, count = damaged
+            raise ValueError(
+                f"TXT похож на GB18030, но повреждён: недопустимые байты на позиции {position} "
+                f"(повреждённых мест: {count}). Скачайте книгу заново или исправьте эти места."
+            )
         raise ValueError(
             f"Не удалось определить кодировку TXT: это не UTF-8 (байт {utf8_error.start}), не GB18030 и не Big5. "
             "Укажите её параметром --encoding."
@@ -811,6 +815,21 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
             f"(не меньше {share:.0%}). Укажите кодировку параметром --encoding, например --encoding=big5hkscs."
         )
     return encoding, content
+
+
+def _damaged_gb18030(data: bytes) -> tuple[int, int] | None:
+    """The first bad byte and the number of bad places of a GB18030 text with a few damaged spots, or None."""
+    text = data.decode("gb18030", errors="replace")
+    count = text.count("\ufffd")
+    if not count or count > max(3, len(text) // 2000) or _private_use_share(text) > MAX_PRIVATE_USE_SHARE:
+        return None
+    if not HAN.search(text):
+        return None
+    try:
+        data.decode("gb18030")
+    except UnicodeDecodeError as error:
+        return error.start, count
+    return None
 
 
 # Both UTF-8 spellings drop a byte order mark here, and GB2312 and GBK files are read as GB18030.
@@ -914,18 +933,28 @@ def _short_heading(core: str) -> bool:
     return len(core) <= TXT_SHORT_HEADING and not TXT_SENTENCE_END.search(core)
 
 
-# A numbered heading may sit in brackets, 【第一章】, or after the word 正文 that opens the story.
-TXT_HEADING_PREFIX = re.compile(r"(?:正文[\s:：]*|[【\[〔「『《〈(（]\s*)")
+# A title may end in an exclamation or a question: 第十章不要啊！ · 第三章你是谁？
+TXT_TITLE_END = re.compile(r"[？！?!…]+$")
+# A numbered heading may sit in brackets, 【第一章】, or after the word 正文 that opens the story, or after the volume
+# names that Qidian gives by default and downloaders copy in: 正文卷, VIP卷.
+TXT_HEADING_PREFIX = re.compile(r"(?:(?:正文|VIP)卷?[\s:：]*|[【\[〔「『《〈(（]\s*)")
+TXT_CLAUSE_SEPARATORS = "，,、"
 
 
 def _numbered_heading(core: str) -> re.Match | None:
     if prefix := TXT_HEADING_PREFIX.match(core):
         core = core[prefix.end():]
-    return TXT_HEADING.match(core) or (TXT_BARE_HEADING.match(core) if _short_heading(core) else None)
+    if (match := TXT_HEADING.match(core)) is not None:
+        # 第二节，是体育课。 is a sentence about a lesson: after a comma the line must still read as a heading.
+        if core[match.end():match.end() + 1] in TXT_CLAUSE_SEPARATORS and not _short_heading(core):
+            return None
+        return match
+    return TXT_BARE_HEADING.match(core) if _short_heading(TXT_TITLE_END.sub("", core)) else None
 
 
 def txt_auto_title(line: str) -> str | None:
-    core = line.strip()
+    # A zero-width space or a stray byte order mark is invisible and says nothing about the line.
+    core = line.strip().strip("\u200b\ufeff").strip()
     if len(core) > 120:
         return None
     if _numbered_heading(core) or _short_heading(core) and (
@@ -935,20 +964,26 @@ def txt_auto_title(line: str) -> str | None:
 
 
 def txt_number_gaps(anchors: dict[int, str]) -> list[tuple[int, int, int]]:
-    """Report jumps between consecutive recognizable headings of the same kind."""
+    """Report jumps between recognizable headings of the same kind.
+
+    Each kind keeps its own last number, so a volume line between chapters does not hide a missing chapter, and
+    第一卷 第五章 is read as chapter five of volume one.
+    """
     gaps = []
-    prior_kind, prior_number = None, 0
+    last: dict[str, int] = {}
     for line, title in sorted(anchors.items()):
-        match = _numbered_heading(title.strip())
-        if match is None:
-            prior_kind = None
-            continue
-        digits, kind = match.groups()
-        number = _integer(digits.translate(str.maketrans("兩貳參陸", "两贰叁陆")))
-        kind = kind.replace("節", "节")
-        if kind == prior_kind and number > prior_number + 1:
-            gaps.append((line, prior_number, number))
-        prior_kind, prior_number = kind, number
+        core = title.strip()
+        for _ in range(4):
+            match = _numbered_heading(core)
+            if match is None:
+                break
+            digits, kind = match.groups()
+            number = _integer(digits.translate(str.maketrans("兩貳參陸", "两贰叁陆")))
+            kind = kind.replace("節", "节")
+            if kind in last and number > last[kind] + 1:
+                gaps.append((line, last[kind], number))
+            last[kind] = number
+            core = core[match.end():].lstrip(TXT_SEPARATOR_CHARACTERS)
     return gaps
 
 
@@ -1002,12 +1037,22 @@ def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int,
             core = line.strip()
             while (index < len(lines) and len(core) >= width - 2 and not core.endswith(tuple(TXT_PARAGRAPH_END))
                    and (following := lines[index]).strip() and HAN.search(following)
-                   and not following.startswith(TXT_INDENT) and txt_auto_title(following) is None
+                   and not following.startswith(TXT_INDENT)
+                   and (txt_auto_title(following) is None or _clause_heading(following))
                    and (anchors is None or index + 1 not in anchors)):
                 core = following.strip()
                 index += 1
         segments[start] = index
     return segments
+
+
+def _clause_heading(line: str) -> bool:
+    """第三章，里面记载着…: after a wrapped line this is the sentence going on, not a heading."""
+    core = line.strip()
+    if prefix := TXT_HEADING_PREFIX.match(core):
+        core = core[prefix.end():]
+    match = TXT_HEADING.match(core)
+    return match is not None and core[match.end():match.end() + 1] in TXT_CLAUSE_SEPARATORS
 
 
 def _txt_join(parts: list[str]) -> str:
@@ -1021,15 +1066,38 @@ def _txt_join(parts: list[str]) -> str:
 
 
 def _txt_titles(lines: list[str], segments: dict[int, int], anchors: dict[int, str] | None):
-    """Yield (unit position, title) for chapter starts; map anchors may sit on lines without Chinese text."""
+    """Yield (unit position, title) for chapter starts; map anchors may sit on lines without Chinese text.
+
+    Without a map, a Latin or Cyrillic heading such as Chapter 1 counts too, and a heading line followed straight
+    by another, such as a repeated title or 第一卷 before 第一章, opens one chapter rather than one per line.
+    """
     count = 0
+    pending: tuple[int, str] | None = None
+    heading_only = False
+    inside = 0
     for index, line in enumerate(lines):
-        title = (anchors.get(index + 1) if anchors is not None
-                 else txt_auto_title(line) if index in segments else None)
+        if index in segments:
+            inside = segments[index]
+        elif index < inside:
+            # A line that a hard-wrapped paragraph took in is part of that paragraph.
+            continue
+        title = anchors.get(index + 1) if anchors is not None else txt_auto_title(line)
         if title is not None:
-            yield count, title
+            if anchors is None and pending is not None and heading_only and count == pending[0] + 1:
+                # The previous chapter would hold its heading alone.
+                first = pending[1]
+                pending = (pending[0], first if title == first else f"{first} · {title}")
+            else:
+                if pending is not None:
+                    yield pending
+                pending = (count, title)
+            heading_only = index in segments
+        elif index in segments:
+            heading_only = False
         if index in segments:
             count += 1
+    if pending is not None:
+        yield pending
 
 
 def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None) -> tuple[Chapter, ...]:
@@ -1626,6 +1694,11 @@ def _epub_document_chapters(body: etree._Element, title: str, listed: dict[etree
 
 
 EPUB_XHTML_TYPES = frozenset(("application/xhtml+xml", "text/html"))
+
+
+def _media_type(node: etree._Element) -> str:
+    """A media type as compared: Application/XHTML+XML and application/xhtml+xml; charset=utf-8 are the same."""
+    return node.get("media-type", "").split(";")[0].strip().lower()
 EPUB_METADATA = frozenset(DC + name for name in ("title", "description", "subject", "creator", "contributor"))
 # Font obfuscation is not DRM: readers undo it with the book identifier, and fonts are copied as they are.
 FONT_OBFUSCATION = frozenset(("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"))
@@ -1889,7 +1962,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         container = parse_markup("META-INF/container.xml")
         rootfiles = container.findall(".//{*}rootfile")
         # A container may also list other renditions, such as a PDF; the EPUB package is the one to read.
-        rootfile = next((node for node in rootfiles if node.get("media-type") == "application/oebps-package+xml"),
+        rootfile = next((node for node in rootfiles if _media_type(node) == "application/oebps-package+xml"),
                         rootfiles[0] if rootfiles else None)
         if rootfile is None or not rootfile.get("full-path"):
             raise ValueError("В EPUB отсутствует путь к файлу пакета.")
@@ -1955,7 +2028,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             while identifier in manifest and identifier not in visited:
                 visited.add(identifier)
                 item = manifest[identifier]
-                if item.get("media-type") in EPUB_XHTML_TYPES | {"image/svg+xml"}:
+                if _media_type(item) in EPUB_XHTML_TYPES | {"image/svg+xml"}:
                     spine_resources.append(identifier)
                     if ref.get("linear") != "no":
                         linear_resources.add(identifier)
@@ -1973,7 +2046,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if identifier not in manifest:
                 raise ValueError(f"Неразрешённый idref в EPUB: {identifier}")
             item = manifest[identifier]
-            media_type = item.get("media-type")
+            media_type = _media_type(item)
             if media_type == "text/css":
                 with contextlib.suppress(ValueError):
                     if (name := _href(package_name, item.get("href", ""))) in archive.NameToInfo:

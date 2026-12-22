@@ -122,6 +122,8 @@ KEPT_TXT_CONTROLS = frozenset("\x0b\x0c")
 BREAK = re.compile(r'[。！？；!?…]+[」』）”’】》〉"]*|\s+')
 # A sentence that ends right at the limit may still be closed by a few quotes just past it.
 BREAK_SLACK = 8
+CLAUSE_BREAK = re.compile(r"[，、：,:]+")
+WORD_RUN = re.compile(r"[0-9A-Za-z]+")
 LONG_HAN_RUN = re.compile(f"{HAN.pattern}{{8,}}")
 # A paragraph this long in Chinese needs at least this many letters per character in Russian.
 LONG_BLOCK = 40
@@ -701,18 +703,23 @@ class Requests:
         while True:
             # A cancelled run starts no new request; answers already received are kept.
             check_cancelled()
+            if self.stopping is not None and self.stopping.is_set():
+                # Another lane failed: this lane sends no new paid request, whatever stage it is at.
+                raise _LaneStopped
             if self.backend is None:
                 with self.lock:
                     self._check_budget()
                 self._connect(stage)
             with self.lock:
                 self._check_budget()
+                # Progress is shown before the reservation: a closed window or pipe fails here with no
+                # attempt counted for a request that was never sent.
+                started()
                 # Reserve a call before sending it so a killed worker cannot free an uncertain attempt.
                 with self.db:
                     self.db.execute("UPDATE request_budget SET attempts = attempts + 1 WHERE id = 1")
                 self.calls += 1
                 self.total_calls += 1
-            started()
             try:
                 task, request = instructions, data
                 if correction is not None:
@@ -838,8 +845,12 @@ def _split(text: str, limit: int, glossary: tuple[str, ...] = (),
         cut = max(
             (match.end() - offset for match in BREAK.finditer(text, offset + limit // 2, offset + limit + BREAK_SLACK)
              if match.start() < offset + limit and (match.end() - offset <= limit or not match[0].isspace())),
-            default=limit,
+            default=None,
         )
+        if cut is None:
+            # No sentence end or space: a comma or colon still keeps a clause whole, rather than a bare cut.
+            cut = max((match.end() - offset for match in CLAUSE_BREAK.finditer(text, offset + limit // 2, offset + limit)),
+                      default=limit)
         protected = _protected_spans(text[offset:offset + 2 * limit + 24], limit, glossary, line_breaks, markup_markers)
         cut = _safe_cut(cut, protected)
         yield text[offset:offset + cut]
@@ -870,6 +881,8 @@ def _protected_spans(text: str, limit: int, glossary: tuple[str, ...],
                      line_breaks: frozenset[str], markup_markers: frozenset[str]) -> list[tuple[int, int]]:
     markers = list(ANCHOR.finditer(text))
     spans = [marker.span() for marker in markers]
+    # A number or a Latin word cut in two would reach the model as two separate values: 123 and 45.
+    spans += [run.span() for run in WORD_RUN.finditer(text, 0, limit + 24) if 1 < len(run[0]) <= limit // 4]
     if not glossary:
         return spans
 
