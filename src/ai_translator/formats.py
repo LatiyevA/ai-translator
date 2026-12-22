@@ -293,6 +293,7 @@ HTML_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?([A-Za-z0-9._
 CDATA_STYLE = re.compile(rb"(<(?:[\w.-]+:)?style\b[^>]*>)<!\[CDATA\[(\s*)/\*\*/(.*?)/\*\*/(\s*)\]\]>(</(?:[\w.-]+:)?style>)",
                          re.DOTALL)
 XHTML_NAMED_ENTITY = re.compile(r"<!\[CDATA\[.*?\]\]>|<!--.*?-->|&([A-Za-z][A-Za-z0-9]*);", re.DOTALL)
+XHTML_NAMED_ENTITY_BYTES = re.compile(XHTML_NAMED_ENTITY.pattern.encode("ascii"), re.DOTALL)
 # Chinese files often declare a legacy charset but use characters of its superset; libxml2 then rejects the file.
 LEGACY_XML_ENCODINGS = {
     **dict.fromkeys(("gb2312", "gbk", "cp936", "x-gbk", "gb-2312-80", "euc-cn", "csgb2312", "gb18030", "windows-936"),
@@ -371,18 +372,26 @@ def _undeclared_gb(data: bytes) -> bytes:
     return data
 
 
+def _entity_reference(name: str | None) -> str | None:
+    if name is None or name in ("amp", "lt", "gt", "quot", "apos") or name not in name2codepoint:
+        # CDATA sections and comments hold literal text, such as "&copy;" in a script.
+        return None
+    return f"&#{name2codepoint[name]};"
+
+
 def _xhtml_numeric_entities(data: bytes) -> bytes:
     """Turn HTML named entities into character references for documents without an XHTML DTD."""
-    text = data.decode("utf-8")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16")
+        return XHTML_NAMED_ENTITY.sub(lambda match: _entity_reference(match[1]) or match[0], text).encode("utf-16")
 
-    def numeric(match: re.Match) -> str:
-        name = match[1]
-        if name is None or name in ("amp", "lt", "gt", "quot", "apos") or name not in name2codepoint:
-            # CDATA sections and comments hold literal text, such as "&copy;" in a script.
-            return match[0]
-        return f"&#{name2codepoint[name]};"
+    # Entity names and references are ASCII, and "&" is never part of a multibyte character in an
+    # ASCII-compatible encoding, so a Latin-1, windows-1251 or Shift_JIS page is converted without decoding it.
+    def numeric(match: re.Match) -> bytes:
+        reference = _entity_reference(match[1].decode("ascii") if match[1] is not None else None)
+        return reference.encode("ascii") if reference is not None else match[0]
 
-    return XHTML_NAMED_ENTITY.sub(numeric, text).encode("utf-8")
+    return XHTML_NAMED_ENTITY_BYTES.sub(numeric, data)
 
 
 def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str | None = None,
@@ -418,7 +427,7 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
             raise
         raise ValueError(f"Не удалось разобрать файл {name} внутри EPUB: {xml_error(exc)}.") from exc
     entities = {node.name for node in tree.iter() if isinstance(node, etree._Entity)}
-    if entities and (xhtml or name is not None) and entities <= name2codepoint.keys():
+    if entities and (xhtml or name is not None or html_entities) and entities <= name2codepoint.keys():
         # With an external DOCTYPE, such as the standard NCX one, libxml2 keeps &nbsp; as a node instead of failing.
         try:
             converted = _xhtml_numeric_entities(data)
