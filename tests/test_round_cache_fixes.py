@@ -105,3 +105,44 @@ class StricterNumberTests(TestCase):
         self.assertFalse(numeric_contradiction("一百二", "120 юаней"))
         self.assertTrue(numeric_contradiction("两万五", "20 005 юаней"))
         self.assertFalse(numeric_contradiction("一百零二", "102 юаня"))
+
+
+class TxtHeadingTests(Folder):
+    def chapters(self, text: str) -> list[str]:
+        from ai_translator.formats import read_chapters
+
+        path = self.directory / "book.txt"
+        path.write_text(text, encoding="utf-8")
+        return [chapter.title for chapter in read_chapters(path, None)]
+
+    def test_latin_and_cyrillic_headings_open_chapters(self):
+        self.assertEqual(self.chapters("Chapter 1\n\n他来了。\n\nChapter 2\n\n她走了。\n"), ["Chapter 1", "Chapter 2"])
+        self.assertEqual(self.chapters("Глава 1\n他来了。\nГлава 2\n她走了。\n"), ["Глава 1", "Глава 2"])
+
+    def test_headings_without_a_space_and_with_qidian_prefixes(self):
+        self.assertEqual(self.chapters("第一章风起云涌\n他来了。\n第二章我来了\n她走了。\n第三章你是谁？\n他笑了。\n"),
+                         ["第一章风起云涌", "第二章我来了", "第三章你是谁？"])
+        self.assertEqual(self.chapters("正文卷 第一章 少年\n他来了。\nVIP卷 第二章 青年\n她走了。\n\u200b第三章 老年\n天黑了。\n"),
+                         ["正文卷 第一章 少年", "VIP卷 第二章 青年", "第三章 老年"])
+
+    def test_sentences_that_mention_a_chapter_are_not_headings(self):
+        from ai_translator.formats import txt_auto_title
+
+        for line in ("第二节，是体育课。", "第一回，两人打成平手，谁也没有占到便宜。", "第一章、第二章都写完了，第三章还没动笔。",
+                     "第二章里他才明白", "第三章讲的是他。"):
+            with self.subTest(line=line):
+                self.assertIsNone(txt_auto_title(line))
+        self.assertEqual(txt_auto_title("第一章，风起"), "第一章，风起")
+
+    def test_a_repeated_heading_or_a_volume_line_opens_one_chapter(self):
+        self.assertEqual(self.chapters("第一章 风起\n第一章 风起\n他来了。\n第二章 云涌\n第二章 云涌\n她走了。\n"),
+                         ["第一章 风起", "第二章 云涌"])
+        self.assertEqual(self.chapters("第一卷 少年\n第一章 风起\n他来了。\n第二章 云涌\n她走了。\n"),
+                         ["第一卷 少年 · 第一章 风起", "第二章 云涌"])
+
+    def test_a_wrapped_sentence_starting_with_a_chapter_number_stays_in_its_paragraph(self):
+        width = "他翻开那本古书，发现上面记载着许多奇怪的东西，其中最神秘的就是"
+        lines = ["第一章 古书", width + "那", "第三章，里面记载着一种失传已久的功法。", "第二章 修炼", "他开始修炼。"]
+        filler = "他走了很远很远的路，终于来到了一座高山脚下，抬头望去看不到顶。"
+        text = "\n".join(lines[:1] + [filler] * 6 + lines[1:]) + "\n"
+        self.assertEqual(self.chapters(text), ["第一章 古书", "第二章 修炼"])

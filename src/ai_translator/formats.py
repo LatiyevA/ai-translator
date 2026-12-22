@@ -49,7 +49,7 @@ TXT_HEADING = re.compile(rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节
 # In a short line a numbered heading may run straight into its title: 第七章风起云涌. A particle or pronoun
 # after the number means a sentence that mentions a chapter instead: 第二章里他才明白.
 TXT_BARE_HEADING = re.compile(
-    rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還在和与與跟时時后後前以之所把被将將会會要能已经經没沒不让讓给給我你他她它这這那])"
+    rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還和与與跟之所以已经經])"
 )
 TXT_SPECIAL_HEADING = re.compile(
     rf"(?:序章|序言|序|前言|引言|楔子|引子|尾声|尾聲|后记|後記|后序|後序|终章|終章|完本感言|内容简介|內容簡介|作品简介|简介|簡介"
@@ -61,8 +61,8 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 7
-FORMAT_CATALOG_VERSIONS = {".fb2": 11, ".zip": 11, ".epub": 11}
+CHAPTER_CATALOG_VERSION = 8
+FORMAT_CATALOG_VERSIONS = {".fb2": 11, ".zip": 11, ".epub": 12}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
 BLOCKS = frozenset("""
@@ -933,18 +933,28 @@ def _short_heading(core: str) -> bool:
     return len(core) <= TXT_SHORT_HEADING and not TXT_SENTENCE_END.search(core)
 
 
-# A numbered heading may sit in brackets, 【第一章】, or after the word 正文 that opens the story.
-TXT_HEADING_PREFIX = re.compile(r"(?:正文[\s:：]*|[【\[〔「『《〈(（]\s*)")
+# A title may end in an exclamation or a question: 第十章不要啊！ · 第三章你是谁？
+TXT_TITLE_END = re.compile(r"[？！?!…]+$")
+# A numbered heading may sit in brackets, 【第一章】, or after the word 正文 that opens the story, or after the volume
+# names that Qidian gives by default and downloaders copy in: 正文卷, VIP卷.
+TXT_HEADING_PREFIX = re.compile(r"(?:(?:正文|VIP)卷?[\s:：]*|[【\[〔「『《〈(（]\s*)")
+TXT_CLAUSE_SEPARATORS = "，,、"
 
 
 def _numbered_heading(core: str) -> re.Match | None:
     if prefix := TXT_HEADING_PREFIX.match(core):
         core = core[prefix.end():]
-    return TXT_HEADING.match(core) or (TXT_BARE_HEADING.match(core) if _short_heading(core) else None)
+    if (match := TXT_HEADING.match(core)) is not None:
+        # 第二节，是体育课。 is a sentence about a lesson: after a comma the line must still read as a heading.
+        if core[match.end():match.end() + 1] in TXT_CLAUSE_SEPARATORS and not _short_heading(core):
+            return None
+        return match
+    return TXT_BARE_HEADING.match(core) if _short_heading(TXT_TITLE_END.sub("", core)) else None
 
 
 def txt_auto_title(line: str) -> str | None:
-    core = line.strip()
+    # A zero-width space or a stray byte order mark is invisible and says nothing about the line.
+    core = line.strip().strip("\u200b\ufeff").strip()
     if len(core) > 120:
         return None
     if _numbered_heading(core) or _short_heading(core) and (
@@ -1027,12 +1037,22 @@ def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int,
             core = line.strip()
             while (index < len(lines) and len(core) >= width - 2 and not core.endswith(tuple(TXT_PARAGRAPH_END))
                    and (following := lines[index]).strip() and HAN.search(following)
-                   and not following.startswith(TXT_INDENT) and txt_auto_title(following) is None
+                   and not following.startswith(TXT_INDENT)
+                   and (txt_auto_title(following) is None or _clause_heading(following))
                    and (anchors is None or index + 1 not in anchors)):
                 core = following.strip()
                 index += 1
         segments[start] = index
     return segments
+
+
+def _clause_heading(line: str) -> bool:
+    """第三章，里面记载着…: after a wrapped line this is the sentence going on, not a heading."""
+    core = line.strip()
+    if prefix := TXT_HEADING_PREFIX.match(core):
+        core = core[prefix.end():]
+    match = TXT_HEADING.match(core)
+    return match is not None and core[match.end():match.end() + 1] in TXT_CLAUSE_SEPARATORS
 
 
 def _txt_join(parts: list[str]) -> str:
@@ -1046,15 +1066,38 @@ def _txt_join(parts: list[str]) -> str:
 
 
 def _txt_titles(lines: list[str], segments: dict[int, int], anchors: dict[int, str] | None):
-    """Yield (unit position, title) for chapter starts; map anchors may sit on lines without Chinese text."""
+    """Yield (unit position, title) for chapter starts; map anchors may sit on lines without Chinese text.
+
+    Without a map, a Latin or Cyrillic heading such as Chapter 1 counts too, and a heading line followed straight
+    by another, such as a repeated title or 第一卷 before 第一章, opens one chapter rather than one per line.
+    """
     count = 0
+    pending: tuple[int, str] | None = None
+    heading_only = False
+    inside = 0
     for index, line in enumerate(lines):
-        title = (anchors.get(index + 1) if anchors is not None
-                 else txt_auto_title(line) if index in segments else None)
+        if index in segments:
+            inside = segments[index]
+        elif index < inside:
+            # A line that a hard-wrapped paragraph took in is part of that paragraph.
+            continue
+        title = anchors.get(index + 1) if anchors is not None else txt_auto_title(line)
         if title is not None:
-            yield count, title
+            if anchors is None and pending is not None and heading_only and count == pending[0] + 1:
+                # The previous chapter would hold its heading alone.
+                first = pending[1]
+                pending = (pending[0], first if title == first else f"{first} · {title}")
+            else:
+                if pending is not None:
+                    yield pending
+                pending = (count, title)
+            heading_only = index in segments
+        elif index in segments:
+            heading_only = False
         if index in segments:
             count += 1
+    if pending is not None:
+        yield pending
 
 
 def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None) -> tuple[Chapter, ...]:
