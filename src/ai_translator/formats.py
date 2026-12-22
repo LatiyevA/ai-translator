@@ -62,7 +62,7 @@ TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
 CHAPTER_CATALOG_VERSION = 8
-FORMAT_CATALOG_VERSIONS = {".fb2": 11, ".zip": 11, ".epub": 12}
+FORMAT_CATALOG_VERSIONS = {".fb2": 12, ".zip": 12, ".epub": 13}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
 BLOCKS = frozenset("""
@@ -70,6 +70,13 @@ BLOCKS = frozenset("""
     figure footer h1 h2 h3 h4 h5 h6 header li main nav ol p poem pre section
     stanza subtitle table tbody td text-author tfoot th thead title tr ul v
 """.split())
+# Blocks of one format only: <cite> is a quotation block in FB2 but a title inside a sentence in XHTML.
+FB2_BLOCKS = BLOCKS | frozenset(("annotation", "cite", "date"))
+XHTML_BLOCKS = BLOCKS | frozenset("""
+    center details dialog dir fieldset form hgroup legend menu search summary
+""".split())
+# A <cite> inside a heading is a title in a sentence, so it gets no space of its own.
+TITLE_BREAKS = XHTML_BLOCKS | frozenset(("annotation", "br", "date", "hr"))
 XHTML_OPAQUE = frozenset("""
     audio canvas iframe math rt rp script style svg video
 """.split())
@@ -495,7 +502,7 @@ def _element_title(node: etree._Element | None) -> str:
 
     def walk(element: etree._Element) -> None:
         if isinstance(element.tag, str):
-            apart = element is not node and (_name(element) == "br" or _name(element) in BLOCKS)
+            apart = element is not node and (_name(element) in TITLE_BREAKS)
             if apart:
                 parts.append(" ")
             parts.append(element.text or "")
@@ -563,6 +570,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
     slots: list[tuple[etree._Element, str]] = []
     deferred: list[etree._Element | Unit] = []
     skipped = XML_EMPTY | XHTML_OPAQUE | XHTML_VOID if xhtml else XML_EMPTY
+    blocks = XHTML_BLOCKS if xhtml else FB2_BLOCKS
 
     def flush() -> None:
         values = [getattr(node, field) or "" for node, field in slots]
@@ -622,7 +630,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
 
     def visit(node: etree._Element) -> None:
         if excluded and node in excluded:
-            if _name(node) in BLOCKS:
+            if _name(node) in blocks:
                 flush()
             return
         inline = xhtml and (_name(node) in XHTML_INLINE or node.tag == SVG + "svg")
@@ -650,6 +658,9 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                     _language(node)
                     deferred.append(Unit(value, partial(node.set, attribute)))
         if name in skipped:
+            if xhtml and name == "hr":
+                # A rule between two lines of a <div> parts them, as a paragraph break would.
+                flush()
             return
         _language(node)
         if xhtml and name == "li" and any(
@@ -668,7 +679,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                     slots.append((child, "tail"))
                     flush()
             return
-        is_block = name in BLOCKS or node.tag == SVG + "desc"
+        is_block = name in blocks or node.tag == SVG + "desc"
         if is_block:
             flush()
         slots.append((node, "text"))
