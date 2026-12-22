@@ -352,6 +352,10 @@ class Window(QMainWindow):
         self.budget = self._spin(form, "Лимит запросов на запуск", -1, 100000, 20)
         self.budget.setSpecialValueText("Без лимита")
         self.budget.setToolTip("0 позволяет использовать только кеш. Лимит учитывает исправления.")
+        self.wait_for_limit = QCheckBox("Ждать сброса лимита подписки и продолжать")
+        self.wait_for_limit.setToolTip("Codex, Claude Code и Antigravity сообщают, когда сбросится лимит. Отметьте, чтобы "
+                                       "перевод дождался этого времени сам, например ночью. Не закрывайте окно.")
+        form.addRow(self.wait_for_limit)
         self.cache = self._path_field(form, "Файл кеша", "База SQLite (*.sqlite3 *.sqlite *.db);;Все файлы (*)",
                                       save=True, suffix=".sqlite3")
         self.cache.setPlaceholderText("Рядом с исходником")
@@ -518,6 +522,7 @@ class Window(QMainWindow):
         self.review_edits.setChecked(self.preferences.value("reviewEdits", False, type=bool))
         self.repair_review.setChecked(self.preferences.value("repairReview", False, type=bool))
         self.auto_glossary.setChecked(self.preferences.value("autoGlossary", True, type=bool))
+        self.wait_for_limit.setChecked(self.preferences.value("waitForLimit", False, type=bool))
         self.fandom.setText(self._stored_text("fandom"))
         self._set_style(self._stored_text("style"))
         # A hand-edited or damaged value falls back to the default rather than to 0, which would forbid requests.
@@ -871,7 +876,7 @@ class Window(QMainWindow):
         for key, value in (
             ("edit", self.edit.isChecked()), ("reviewEdits", self.review_edits.isChecked()),
             ("repairReview", self.repair_review.isChecked()),
-            ("autoGlossary", self.auto_glossary.isChecked()),
+            ("autoGlossary", self.auto_glossary.isChecked()), ("waitForLimit", self.wait_for_limit.isChecked()),
             ("fandom", self.fandom.text()), ("style", self._style_text()),
             ("budget", self.budget.value()), ("batchSize", self.batch_size.value()),
             ("parallel", self.parallel.value()),
@@ -886,6 +891,7 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
+            "wait_for_limit": self.wait_for_limit,
         }
 
     def _history(self):
@@ -1081,7 +1087,8 @@ class Window(QMainWindow):
                 raise ValueError("Некорректный сохранённый общий лимит.")
             settings = parse_config(profile)
             changes = []
-            defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False}
+            defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
+                        "wait_for_limit": False}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1531,6 +1538,8 @@ class Window(QMainWindow):
             args.append(f"--output={output}")
             if action == "translate" and self.proofreading.isChecked():
                 args.append("--proofreading")
+            if self.wait_for_limit.isChecked():
+                args.append("--wait-for-limit")
             if self.budget.value() >= 0:
                 args += ["--max-calls", str(self.budget.value())]
             mode = self.total_budget_mode.currentIndex()
@@ -1839,7 +1848,8 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
-                    "requests", "usage", "output", "notice", "proofreading", "kept_drafts"}:
+                    "requests", "usage", "output", "notice", "proofreading", "kept_drafts",
+                    "glossary_skipped"}:
             self.job_events.setdefault(kind, event)
         self._append_log(message, kind == "progress")
         if kind == "progress":
@@ -1847,13 +1857,15 @@ class Window(QMainWindow):
             current, total = event.get("current"), event.get("total")
             if type(current) is int and type(total) is int and 0 < current <= total:
                 self._show_progress(current, total, message, event.get("stage"))
-        elif kind == "retry":
+        elif kind in ("retry", "limit_wait"):
             # The run waits before it asks again; without this the window would look stuck.
             self.status.setText(window_words(message))
         elif kind in ("error", "cancelled", "budget", "authentication", "usage_error"):
             self.worker_error = window_words(message)
             if kind == "budget" and (field := BUDGET_FIELDS.get(str(event.get("option")))):
                 self.worker_error += f" Лимит задаётся в поле «{field}»."
+            elif event.get("option") == "--wait-for-limit":
+                self.worker_error += f" Чтобы перевод дождался сброса сам, отметьте «{self.wait_for_limit.text()}»."
         elif kind == "authentication_ok":
             self.worker_success = message
         elif kind == "request_budget":
@@ -1968,6 +1980,8 @@ class Window(QMainWindow):
             title += f" · пакетов {inspection['selected_batches']} из {inspection['batches']}"
         else:
             title += f" · вся книга · блоков {inspection['units']}"
+        if characters := inspection.get("characters"):
+            title += f" · иероглифов {characters:,}".replace(",", " ")
         plan = events["plan"]
         budget = events.get("request_budget", {})
         ceiling = budget.get("ceiling")
@@ -2030,6 +2044,9 @@ class Window(QMainWindow):
             if "notice" in events and success:
                 self.status.setText("Китайский текст не найден.")
             rows.append(self.status.text())
+            if "glossary_skipped" in events:
+                rows.append("Термины части пакетов собрать не удалось: пакеты названы во вкладке «Журнал». "
+                            "Недостающие термины можно внести в глоссарий вручную.")
             if "kept_drafts" in events:
                 # The command line names its option; the window names its own checkbox instead.
                 rows.append(f"Пакетов, где редактура или сверка не удалась: "

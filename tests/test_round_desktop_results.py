@@ -87,3 +87,36 @@ class DesktopResultTests(TestCase):
             self._until(lambda: self.window.process is None)
         self.assertIn("Редактура или сверка не удалась в части пакетов", self.window.status.text())
         self.assertIn("не удалась: 2.", self.window.run_summary.toPlainText())
+
+    def test_the_window_can_wait_for_a_limit_to_reset(self):
+        self.assertFalse(self.window.wait_for_limit.isChecked())
+        code = ('print(json.dumps({"event": "error", "message": "Достигнут лимит Codex.", "option": "--wait-for-limit"}), '
+                'flush=True)\nsys.exit(1)\n')
+        with patch("ai_translator.desktop.worker_command", _worker(code)):
+            self.window.start("translate")
+            self._until(lambda: self.window.process is None)
+        self.assertIn("отметьте «Ждать сброса лимита подписки и продолжать»", self.window.status.text())
+        self.window.wait_for_limit.setChecked(True)
+        seen = []
+        code = ('print(json.dumps({"event": "limit_wait", "message": "Жду до 23.12 15:31 и продолжу."}), flush=True)\n'
+                'print(json.dumps({"event": "notice", "message": " ".join(sys.argv)}), flush=True)\nimport time; time.sleep(1)\n')
+        with patch("ai_translator.desktop.worker_command", _worker(code)):
+            self.window.start("translate")
+            self._until(lambda: seen.append(self.window.status.text()) or "Жду до" in seen[-1])
+            self._until(lambda: self.window.process is None)
+        config = self.directory / "config.toml"
+        arguments = self.window._arguments("translate", config, self.source, self.directory / "out.txt", [])
+        self.assertIn("--wait-for-limit", arguments)
+        self.assertNotIn("--wait-for-limit", self.window._arguments("inspect", config, self.source, None, []))
+        # The choice is kept for the next session.
+        self.window._store_preferences()
+        again = self._open_window()
+        self.addCleanup(self._close_window, again)
+        self.assertTrue(again.wait_for_limit.isChecked())
+
+    def test_the_summary_tells_about_batches_without_terms(self):
+        code = 'print(json.dumps({"event": "glossary_skipped", "message": "x"}), flush=True)\n'
+        with patch("ai_translator.desktop.worker_command", _worker(code)):
+            self.window.start("translate")
+            self._until(lambda: self.window.process is None)
+        self.assertIn("Термины части пакетов собрать не удалось", self.window.run_summary.toPlainText())

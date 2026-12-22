@@ -12,7 +12,7 @@ from unittest.mock import patch
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.config import Model
-from ai_translator.provider import OpenAIAPI, ProviderError, ProviderRefusal, Usage, _cli_environment
+from ai_translator.provider import AnswerTooLong, OpenAIAPI, ProviderError, ProviderRefusal, Usage, _cli_environment
 
 MODEL = Model("gpt-6.2-sol", "low")
 SCHEMA = {"type": "object", "properties": {"result": {"type": "string"}}, "required": ["result"],
@@ -30,7 +30,7 @@ class OpenAICutTests(TestCase):
 
     def test_an_answer_cut_by_the_length_limit_suggests_smaller_batches(self):
         failure = self.answer("max_output_tokens")
-        self.assertIs(type(failure), ProviderError)
+        self.assertIs(type(failure), AnswerTooLong)
         self.assertIn("batch_chars", str(failure))
 
     def test_an_answer_cut_by_the_content_filter_is_a_refusal(self):

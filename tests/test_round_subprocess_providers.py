@@ -16,7 +16,7 @@ import test_provider_contracts as base
 import test_translator
 from ai_translator.cli import main as cli
 from ai_translator.formats import read_txt_document
-from ai_translator.provider import ClaudeCode, Codex, ProviderError
+from ai_translator.provider import AnswerTooLong, ClaudeCode, Codex, InvalidStructuredOutput, ProviderError
 
 SUCCESS = json.dumps({"type": "result", "subtype": "success", "is_error": False, "structured_output": {"ok": True}})
 
@@ -45,6 +45,21 @@ sys.exit(1)
             with self.assertRaises(ProviderError) as caught:
                 ClaudeCode(5).complete(base.MODEL, "instructions", "{}", base.SCHEMA)
         self.assertEqual(str(caught.exception), "Достигнут лимит Claude Code.")
+
+    def test_an_answer_over_the_output_limit_is_told_from_other_failures(self):
+        envelope = {"type": "result", "subtype": "success", "is_error": True, "usage": {}, "result":
+                    "API Error: Claude's response exceeded the 32000 output token maximum."}
+        with self.python_provider(f"import sys; sys.stdout.write({json.dumps(envelope)!r}); sys.exit(1)"):
+            with self.assertRaisesRegex(AnswerTooLong, "batch_chars"):
+                ClaudeCode(5).complete(base.MODEL, "instructions", "{}", base.SCHEMA)
+
+    def test_an_answer_in_plain_words_is_sent_back_for_a_correction(self):
+        for result, expected in (("Вот перевод: он ушёл.", InvalidStructuredOutput), ("", ProviderError)):
+            envelope = {"type": "result", "subtype": "success", "is_error": False, "usage": {}, "result": result}
+            with self.subTest(result), self.python_provider(f"print({json.dumps(envelope)!r})"):
+                with self.assertRaises(ProviderError) as caught:
+                    ClaudeCode(5).complete(base.MODEL, "instructions", "{}", base.SCHEMA)
+                self.assertIs(type(caught.exception), expected)
 
     def test_damaged_output_of_a_successful_run_is_still_refused(self):
         program = 'import sys; sys.stdout.buffer.write(b"\\xff\\xfe")'

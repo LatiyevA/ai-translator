@@ -11,6 +11,7 @@ import traceback
 import zipfile
 import zlib
 from contextlib import ExitStack, closing
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Iterator, NoReturn
@@ -23,7 +24,7 @@ from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
-from .formats import chapter_revision, chapter_selection, read_book, read_chapters
+from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -31,7 +32,7 @@ from .pipeline import (
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
-from .provider import AuthenticationError, ProviderError
+from .provider import AuthenticationError, ProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
 
@@ -169,6 +170,8 @@ def _parser() -> argparse.ArgumentParser:
         if command == "translate":
             sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
         sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
+        sub.add_argument("--wait-for-limit", action="store_true",
+                         help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время.")
         sub.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
         total = sub.add_mutually_exclusive_group()
         total.add_argument("--max-total-calls", type=int, metavar="ЧИСЛО", help="Сохранить общий лимит в SQLite. -1 снимает лимит.")
@@ -340,7 +343,9 @@ def _run(args: argparse.Namespace) -> None:
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else work_groups
             terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading,
-                            translating=operation != "glossary", book_groups=work_groups, first=offset if preview else 0)
+                            translating=operation != "glossary", book_groups=work_groups, first=offset if preview else 0,
+                            skipped=None if requests.inspect_cache else lambda message: report(
+                                "glossary_skipped", message, error_stream=True))
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
                 if operation == "translate":
@@ -379,8 +384,12 @@ def _run(args: argparse.Namespace) -> None:
             # A wrong guess shows up at once as garbage in the opening lines, before any paid request.
             opening = " / ".join(unit.source[:40] for unit in book.sections[0][:2])
             encoding_note = f" Кодировка TXT: {book.encoding}." + (f" Начало: {opening}" if opening else "")
-        report("inspection", f"Блоков с китайским текстом: {units}. {group_label}: {len(groups)}.{encoding_note}",
-               units=units, batches=len(groups), operation=operation, selected_batches=initial_count,
+        # The amount of text says more about the cost than the number of requests does.
+        characters = sum(len(HAN.findall(piece.text)) for group in (groups[offset:offset + limit] if preview else groups)
+                         for piece in group)
+        amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
+        report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(groups)}.{encoding_note}",
+               units=units, characters=characters, batches=len(groups), operation=operation, selected_batches=initial_count,
                chapters=list(numbers), encoding=book.encoding)
         if preview and initial_count:
             start, stop = offset + 1, offset + initial_count
@@ -539,7 +548,12 @@ def _run(args: argparse.Namespace) -> None:
                    f"(попытка {attempt}).",
                    error_stream=True, stage=stage, attempt=attempt, delay=delay)
 
-        requests = Requests(db, settings, args.max_calls, max_total_calls=args.max_total_calls,
+        def wait(stage: str, end: float, error: ProviderError) -> None:
+            until = datetime.fromtimestamp(end)
+            report("limit_wait", f"{error} Жду до {until:%d.%m %H:%M} и продолжу. Готовые ответы сохранены в кеше.",
+                   error_stream=True, stage=stage, until=until.astimezone().isoformat(timespec="seconds"))
+
+        requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
                             tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
                             retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry)
         initial_attempts = requests.total_calls
@@ -609,7 +623,11 @@ def _run(args: argparse.Namespace) -> None:
             glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},
                                        ensure_ascii=False, indent=2) + "\n"
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
-        write_outputs(writers, overwrite)
+        try:
+            write_outputs(writers, overwrite)
+        except OSError as exc:
+            raise ValueError(f"Не удалось записать результат: {os_error(exc)}. Ответы модели сохранены в кеше: устраните "
+                             "причину и запустите снова, новых запросов не будет.") from exc
         printing["saved"] = True
         if sample_pairs:
             if glossary:
@@ -823,7 +841,15 @@ def main(argv: list[str] | None = None) -> int:
         failure("error", f"Ошибка: {_cache_error(exc, getattr(args, 'cache_file', None))}")
         return 1
     except (ValueError, LookupError, EOFError) as exc:
-        failure("error", f"Ошибка: {exc}")
+        message, option = f"Ошибка: {exc}", {}
+        if isinstance(exc, UsageLimit) and args.command in ("translate", "sample", "glossary"):
+            message += (" Готовые ответы сохранены в кеше: после сброса лимита запустите снова, и работа продолжится "
+                        "с места остановки.")
+            if exc.resets_at is not None and not args.wait_for_limit:
+                option = {"option": "--wait-for-limit"}
+                if not args.json_events:
+                    message += " С параметром --wait-for-limit перевод дождётся сброса сам."
+        failure("error", message, **option)
         return 1
     except Exception as exc:
         if isinstance(exc, RuntimeError) and str(exc).startswith(_SYMLINK_LOOP):

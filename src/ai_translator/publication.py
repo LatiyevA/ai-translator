@@ -211,6 +211,18 @@ def replace_file(source: Path, target: Path) -> None:
     _patiently(source.replace, target)
 
 
+def _prepare(writer: Callable[[Path], None], temporary: Path, path: Path) -> None:
+    """Write an output to its temporary file; a failure names the output, which is the file the user knows."""
+    try:
+        writer(temporary)
+        _sync_prepared_file(temporary)
+    except OSError as exc:
+        # A failed write, for example on a full disk, names no file at all.
+        if exc.filename is not None and str(exc.filename) != str(temporary):
+            raise
+        raise OSError(exc.errno, exc.strerror or str(exc), str(path), getattr(exc, "winerror", None)) from exc
+
+
 def _atomic_text(path: Path, content: str | bytes, owner: Path) -> None:
     """Replace a small recovery file; its temporary name is one the holder of owner's lock may clean up."""
     temporary = None
@@ -623,8 +635,7 @@ def _replace_pair(paths: list[Path], writers: list[Callable[[Path], None]], repl
             temporary = Path(entry["staged"])
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             os.close(fd)
-            writer(temporary)
-            _sync_prepared_file(temporary)
+            _prepare(writer, temporary, path)
             _set_output_mode(temporary, path)
             entry["identity"] = _identity(temporary)
             if entry["backup"]:
@@ -740,8 +751,7 @@ def write_outputs(outputs: list[tuple[Path, Callable[[Path], None]]], force: boo
             temporary = Path(stream.name)
         published = False
         try:
-            writer(temporary)
-            _sync_prepared_file(temporary)
+            _prepare(writer, temporary, path)
             _set_output_mode(temporary, path)
             if path in replacements:
                 replace_file(temporary, path)

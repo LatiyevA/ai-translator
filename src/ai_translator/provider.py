@@ -10,7 +10,7 @@ import ssl
 import subprocess
 import tomllib
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from io import StringIO
@@ -18,7 +18,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import BoundedSemaphore, Event, Lock, Thread
-from time import monotonic
+from time import monotonic, time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -26,6 +26,7 @@ from urllib.request import (
     HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener, getproxies, proxy_bypass,
 )
 from urllib.request import _parse_proxy  # type: ignore[attr-defined]  # what ProxyHandler itself uses
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import Model
 from .errors import toml_error
@@ -47,6 +48,21 @@ class InvalidStructuredOutput(ProviderError):
 
 class ProviderRefusal(ProviderError):
     pass
+
+
+class UsageLimit(ProviderError):
+    """The subscription's usage limit is spent; the run can go on once it resets.
+
+    ``resets_at`` is the moment of the reset in seconds since the epoch, when the provider named it.
+    """
+
+    def __init__(self, message: str, resets_at: float | None = None):
+        super().__init__(message)
+        self.resets_at = resets_at
+
+
+class AnswerTooLong(ProviderError):
+    """The answer was cut at the model's length limit, so the same request would only be cut and billed again."""
 
 
 class ProviderCancelled(KeyboardInterrupt):
@@ -508,7 +524,71 @@ _CLAUDE_SIGNED_OUT = re.compile(
 _CODEX_SIGNED_OUT = re.compile(r"\b401\b|unauthorized|sign in again|log in again|log out|refresh token")
 
 
+# What the subscription CLIs say about a spent limit: "You've hit your usage limit", "5-hour limit reached".
+_LIMIT_REACHED = re.compile(r"quota|rate limit|usage limit|too many requests|limit reached|hit your (?:[\w-]+ ){0,3}limit")
+# When it resets: "limit reached|1766415600", "try again in 2 hours 13 minutes", "resets 3pm (Europe/Moscow)". Only a
+# time is taken from the message, since the rest of it may quote the request.
+_RESET_MOMENT = re.compile(r"limit reached\|(\d{10})\b", re.IGNORECASE)
+_RESET_DELAY = re.compile(r"(?:try again|resets?)(?: in| after)?((?:[ ,]+(?:and )?\d{1,4} ?(?:days?|hours?|hrs?|minutes?|mins?|[dhm])\b)+)",
+                          re.IGNORECASE)
+_RESET_CLOCK = re.compile(r"(?:try again|resets?)(?: at| on)? +((?:[a-z]{3,9}\.? \d{1,2}(?:st|nd|rd|th)?,?(?: \d{4},?)?(?: at)? )?"
+                          r"(?:\d{1,2}(?::\d{2})? ?[ap]m|\d{1,2}:\d{2})\b(?: \([\w/+-]{2,40}\))?)", re.IGNORECASE)
+_DELAY_UNITS = {"d": ("дн", 86400), "h": ("ч", 3600), "m": ("мин", 60)}
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_CLOCK = re.compile(r"(?:([a-z]{3})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}),?)?(?: at)? )?"
+                    r"(\d{1,2})(?::(\d{2}))? ?([ap]m)?(?: \(([\w/+-]+)\))?")
+
+
+def _clock_moment(text: str, now: float) -> float | None:
+    """The next moment a clock time such as "3pm (Europe/Moscow)" or "Dec 23, 2026 5:00 AM" stands for."""
+    match = _CLOCK.fullmatch(text.casefold())
+    if match is None:
+        return None
+    month, day, year, hour, minute, half, zone = match.groups()
+    try:
+        # The zone's name keeps its case in the original text; without a zone the CLI means the computer's own.
+        place = ZoneInfo(text[match.start(7):match.end(7)]) if zone else None
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        place = None  # Windows has no zone data of its own.
+    today = datetime.fromtimestamp(now, place)
+    hours = int(hour) % 12 + (12 if half == "pm" else 0) if half else int(hour)
+    try:
+        moment = today.replace(hour=hours, minute=int(minute or 0), second=0, microsecond=0)
+        if month:
+            moment = moment.replace(year=int(year or today.year), month=_MONTHS.index(month) + 1, day=int(day))
+            if not year and moment < today - timedelta(days=1):
+                moment = moment.replace(year=today.year + 1)
+        elif moment <= today:
+            moment += timedelta(days=1)
+        return moment.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _usage_limit(name: str, detail: str) -> UsageLimit:
+    """Says which limit is spent and, when the CLI tells it, when the limit resets."""
+    detail = " ".join(detail.split())
+    when, resets_at, now = "", None, time()
+    if moment := _RESET_MOMENT.search(detail):
+        try:
+            reset = datetime.fromtimestamp(int(moment[1]))
+            when = f" Он сбросится {reset:%d.%m} в {reset:%H:%M}."
+            resets_at = float(moment[1])
+        except (OSError, OverflowError, ValueError):
+            pass
+    elif delay := _RESET_DELAY.search(detail):
+        parts = re.findall(r"(\d+) ?([dhm])", delay[1].casefold())
+        when = f" Он сбросится через {' '.join(f'{int(amount)} {_DELAY_UNITS[unit][0]}' for amount, unit in parts)}."
+        resets_at = now + sum(int(amount) * _DELAY_UNITS[unit][1] for amount, unit in parts)
+    elif clock := _RESET_CLOCK.search(detail):
+        when = f" Время сброса по данным сервиса: {clock[1]}."
+        resets_at = _clock_moment(clock[1], now)
+    return UsageLimit(f"Достигнут лимит {name}.{when}", resets_at)
+
+
 def _codex_failure(detail: str, default: str = "Codex завершился без результата.") -> ProviderError:
+    if _LIMIT_REACHED.search(detail.casefold()):
+        return _usage_limit("Codex", detail)
     message = _codex_failure_text(detail, default)
     if message == _CODEX_SIGN_IN:
         return AuthenticationError(message)
@@ -517,8 +597,6 @@ def _codex_failure(detail: str, default: str = "Codex завершился бе�
 
 def _codex_failure_text(detail: str, default: str) -> str:
     detail = detail.casefold()
-    if any(phrase in detail for phrase in ("quota", "rate limit", "usage limit", "too many requests")):
-        return "Достигнут лимит Codex."
     # An expired ChatGPT sign-in shows up only when a request is sent: codex login status reads the local file.
     if _CODEX_SIGNED_OUT.search(detail):
         return _CODEX_SIGN_IN
@@ -760,8 +838,8 @@ class Antigravity:
             raise ProviderError("Antigravity прервал выполнение запроса.")
         if any(phrase in diagnostic for phrase in ("provided but not defined", "unknown flag", "unknown option")):
             raise ProviderError("Обновите Antigravity CLI до версии с поддержкой настроек запуска и JSONL.")
-        if any(phrase in diagnostic for phrase in ("quota", "rate limit", "out of credits", "resource_exhausted")):
-            raise ProviderError("Достигнут лимит Antigravity.")
+        if _LIMIT_REACHED.search(diagnostic) or "out of credits" in diagnostic or "resource_exhausted" in diagnostic:
+            raise _usage_limit("Antigravity", diagnostic)
         if "model" in diagnostic and any(phrase in diagnostic for phrase in ("not found", "not available", "unknown")):
             raise ProviderError("Выбранная модель недоступна в Antigravity.")
         raise ProviderError("Antigravity завершился без результата.")
@@ -901,6 +979,9 @@ class ClaudeCode:
             raise ProviderError("Claude Code не подтвердил успешное завершение запроса.")
         response = envelope.get("structured_output")
         if response is None:
+            if isinstance(envelope.get("result"), str) and envelope["result"].strip():
+                # The model answered in plain words instead of the requested form; a correction usually helps.
+                raise InvalidStructuredOutput("Ответ дан обычным текстом. Верни объект по схеме.")
             raise ProviderError("Claude Code не вернул структурированный ответ.")
         if not isinstance(response, dict):
             raise InvalidStructuredOutput("Структурированный ответ Claude Code должен быть объектом JSON.")
@@ -912,9 +993,12 @@ class ClaudeCode:
         details = [stderr, envelope.get("result"), envelope.get("error"), errors]
         if isinstance(errors, list):
             details.extend(errors)
-        diagnostic = " ".join(detail for detail in details if isinstance(detail, str)).casefold()
-        if any(phrase in diagnostic for phrase in ("quota", "rate limit", "usage limit", "too many requests")):
-            return ProviderError("Достигнут лимит Claude Code.")
+        message = " ".join(detail for detail in details if isinstance(detail, str))
+        diagnostic = message.casefold()
+        if "output token maximum" in diagnostic or "prompt is too long" in diagnostic:
+            return AnswerTooLong("Ответ Claude Code обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
+        if _LIMIT_REACHED.search(diagnostic):
+            return _usage_limit("Claude Code", message)
         if _CLAUDE_SIGNED_OUT.search(diagnostic):
             # claude auth status reads only the local login, so an expired token shows up at the first request.
             return AuthenticationError("Войдите в Claude Code через аккаунт Claude командой claude auth login.")
@@ -1044,7 +1128,7 @@ class OpenAIAPI:
             details = result.get("incomplete_details")
             reason = details.get("reason") if isinstance(details, dict) else None
             if reason == "max_output_tokens":
-                raise ProviderError("Ответ OpenAI API обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
+                raise AnswerTooLong("Ответ OpenAI API обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
             if reason == "content_filter":
                 raise ProviderRefusal("OpenAI API прервал ответ фильтром содержимого.")
             raise ProviderError("OpenAI API вернул неполный ответ.")

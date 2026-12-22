@@ -20,7 +20,7 @@ from ai_translator.config import Model
 from ai_translator.formats import read_book
 from ai_translator.pipeline import batches
 from ai_translator.provider import (
-    AuthenticationError, InvalidStructuredOutput, ProviderError, ProviderRefusal, TransientProviderError,
+    AnswerTooLong, AuthenticationError, InvalidStructuredOutput, ProviderError, ProviderRefusal, TransientProviderError,
 )
 
 try:
@@ -187,7 +187,7 @@ class AnthropicProviderTests(TestCase):
     def test_refusal_truncation_and_malformed_json_are_reported(self):
         for response, expected in (
             (streamed("", stop_reason="refusal"), ProviderRefusal),
-            (streamed('{"result": "обрез', stop_reason="max_tokens"), ProviderError),
+            (streamed('{"result": "обрез', stop_reason="max_tokens"), AnswerTooLong),
             (streamed("не JSON"), InvalidStructuredOutput),
         ):
             with self.subTest(expected=expected.__name__):

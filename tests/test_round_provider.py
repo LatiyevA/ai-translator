@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.config import parse_config
-from ai_translator.provider import AuthenticationError, ProviderError, TransientProviderError
+from ai_translator.provider import AnswerTooLong, AuthenticationError, ProviderError, TransientProviderError
 from test_anthropic_provider import MODEL, SCHEMA, AnthropicAPI, LocalMessagesAPI, streamed
 
 
@@ -43,7 +43,7 @@ class ClaudeLimitTests(TestCase):
         self.api.script.append(streamed('{"result": "обре', stop_reason="model_context_window_exceeded"))
         with self.assertRaises(ProviderError) as failure:
             AnthropicAPI(30).complete(MODEL, "I", "{}", SCHEMA)
-        self.assertIs(type(failure.exception), ProviderError)
+        self.assertIs(type(failure.exception), AnswerTooLong)
         self.assertIn("batch_chars", str(failure.exception))
 
 

@@ -21,7 +21,7 @@ from ai_translator.config import Model
 from ai_translator.posix_job import run_posix_supervised
 from ai_translator.provider import (
     Antigravity, AuthenticationError, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, ProviderRefusal,
-    TransientProviderError, _ResponseDeadline, _api_open, _run_cli,
+    TransientProviderError, UsageLimit, _ResponseDeadline, _api_open, _run_cli,
 )
 from ai_translator.windows_job import main as windows_supervisor, run_supervised, taskkill_command
 
@@ -185,7 +185,7 @@ class ProviderContracts(TestCase):
         ) as run:
             for subtype, expected, message in (
                 ("error_max_structured_output_retries", InvalidStructuredOutput, "структурированный ответ"),
-                ("error_during_execution", ProviderError, "Достигнут лимит Claude Code"),
+                ("error_during_execution", UsageLimit, "Достигнут лимит Claude Code"),
             ):
                 envelope = {"type": "result", "subtype": subtype, "is_error": True,
                             "errors": ["quota exhausted: private detail"]}
@@ -256,7 +256,7 @@ class ProviderContracts(TestCase):
         ) as run:
             backend = Antigravity(25)
             for envelope, code, exception, message in (
-                ({"status": "ERROR", "error": "quota exhausted"}, 1, ProviderError, "Достигнут лимит"),
+                ({"status": "ERROR", "error": "quota exhausted"}, 1, UsageLimit, "Достигнут лимит"),
                 ({"status": "SUCCESS", "finished_reason": "print_timeout",
                   "structured_output": {"incomplete": True}}, 0, ProviderError, "Истекло время ожидания"),
                 ({"status": "ERROR", "finished_reason": "interrupted"}, 1, ProviderError, "прервал выполнение"),

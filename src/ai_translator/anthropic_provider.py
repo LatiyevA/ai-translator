@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import Model
 from .provider import (
-    CANCELLED, PROXY_AUTH_MESSAGE, AuthenticationError, InvalidStructuredOutput, ProviderCancelled, ProviderError,
+    CANCELLED, PROXY_AUTH_MESSAGE, AnswerTooLong, AuthenticationError, InvalidStructuredOutput, ProviderCancelled, ProviderError,
     ProviderRefusal, TransientProviderError, Usage, _decode, check_cancelled, proxy_auth_required,
     redact_proxy_credentials, retry_after_seconds,
 )
@@ -422,10 +422,10 @@ class AnthropicAPI:
         if message.stop_reason == "refusal":
             raise ProviderRefusal("Claude API отклонил запрос.")
         if message.stop_reason == "max_tokens":
-            raise ProviderError("Ответ Claude API обрезан по лимиту длины.")
+            raise AnswerTooLong("Ответ Claude API обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
         if message.stop_reason == "model_context_window_exceeded":
             # A correction would resend an even longer request, so the batch size is the thing to change.
-            raise ProviderError("Ответ Claude API обрезан: запрос не помещается в контекст модели. "
+            raise AnswerTooLong("Ответ Claude API обрезан: запрос не помещается в контекст модели. "
                                 "Уменьшите batch_chars в профиле.")
         content = list(message.content)
         # After a mid-stream refusal the partial output stays before the fallback block; only the text the
