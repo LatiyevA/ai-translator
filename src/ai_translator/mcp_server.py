@@ -941,7 +941,8 @@ def build_server(translator: Translator | None = None):
                   max_calls: Annotated[int | None, Field(
                       description="Максимум новых запросов за запуск. Обязателен для openai-api и anthropic-api.")] = None,
                   output: Annotated[str | None, Field(description="Абсолютный путь результата. По умолчанию рядом с "
-                                                                  "книгой: книга.ru.epub, книга.sample.ru.txt.")] = None,
+                                                                  "книгой: книга.ru.epub, книга.sample.ru.txt. "
+                                                                  "Перевод TXT можно сохранить в .epub, .fb2 или .fb2.zip.")] = None,
                   edit: bool = False, review: Review = "off", parallel: int | None = None, chapters: Chapters = None,
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: OptionalFile = None, save_glossary: OptionalFile = None, config: OptionalFile = None,

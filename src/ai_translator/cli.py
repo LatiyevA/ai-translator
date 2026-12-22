@@ -26,7 +26,7 @@ from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
 from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
-from .paths import book_suffix, default_output
+from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
@@ -548,8 +548,10 @@ def _run(args: argparse.Namespace) -> None:
     glossary_output = output if collect else getattr(args, "save_glossary", None)
     if preview and output.suffix.lower() != ".txt":
         raise UsageError("Выходной файл пробы должен иметь формат TXT.")
-    if not collect and not preview and book_suffix(output) != book_suffix(args.input):
-        raise UsageError(f"Выходной файл должен иметь тот же формат, что и исходный: {book_suffix(args.input)}.")
+    formats = output_suffixes(args.input)
+    if not collect and not preview and book_suffix(output) not in formats:
+        raise UsageError(f"Выходной файл должен иметь тот же формат, что и исходный: {formats[0]}." if len(formats) == 1
+                         else f"Перевод TXT сохраняется в одном из форматов: {', '.join(formats)}.")
     if glossary_output is not None and glossary_output.suffix.lower() != ".json":
         raise UsageError("Выходной глоссарий должен иметь расширение .json.")
 
@@ -593,7 +595,7 @@ def _run(args: argparse.Namespace) -> None:
             report("notice", "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан.",
                    error_stream=True, outputs=[])
             return
-        write_outputs([(output, book.write)], overwrite)
+        write_outputs([(output, book.writer(output, args.input))], overwrite)
         printing["saved"] = True
         rest = "" if reader.finished == batch_count else " Остальной текст оставлен на китайском."
         report("partial", f"Готовых пакетов: {reader.finished} из {batch_count}.{rest}", error_stream=True,
@@ -696,7 +698,7 @@ def _run(args: argparse.Namespace) -> None:
                 comparison + ("\n" if comparison else ""), encoding="utf-8"
             )))
         elif not collect:
-            writers.append((output, book.write))
+            writers.append((output, book.writer(output, args.input)))
         if glossary_output is not None:
             # A term collected from a TXT line with a control character inside would make the file unreadable.
             glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},

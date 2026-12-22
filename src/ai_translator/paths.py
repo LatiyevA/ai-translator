@@ -27,7 +27,15 @@ def book_suffix(path: Path) -> str:
     return ".fb2.zip" if path.name.lower().endswith(".fb2.zip") else path.suffix.lower()
 
 
-def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ...] | None = None) -> Path:
+def output_suffixes(source: Path) -> tuple[str, ...]:
+    """The formats a translation of the book can be saved in, the book's own first."""
+    own = book_suffix(source)
+    return (own, ".epub", ".fb2", ".fb2.zip") if own == ".txt" else (own,)
+
+
+def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ...] | None = None,
+                   book_format: str | None = None) -> Path:
+    """The file beside the book; ``book_format`` is an extension from ``output_suffixes`` for a translation."""
     selection = ""
     if isinstance(chapter, tuple):
         numbers = ",".join(map(str, chapter))
@@ -38,7 +46,7 @@ def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ..
     # A zipped FB2 keeps both extensions after the language: book.ru.fb2.zip.
     compound = source.name.lower().endswith(".fb2.zip")
     stem = source.name[:-len(".fb2.zip")] if compound else source.stem
-    extension = ".fb2.zip" if compound else source.suffix.lower()
+    extension = book_format or book_suffix(source)
     suffix = {
         "translate": f".ru{extension}",
         "partial": f".part.ru{extension}",
