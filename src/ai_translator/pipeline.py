@@ -1293,8 +1293,20 @@ def _renders(rendering: str, translation: str) -> bool:
     stems = []
     for word in rendering.split():
         cut = 2 if len(word) > 5 else 1 if len(word) > 3 else 0
-        stems.append(re.escape(word[:len(word) - cut]) + r"\w{0,4}")
+        stem = word[:len(word) - cut]
+        if stem not in translation:
+            return False
+        stems.append(re.escape(stem) + r"\w{0,4}")
     return re.search(r"(?<!\w)" + r"\s+".join(stems) + r"(?!\w)", translation) is not None
+
+
+def _renders_short(rendering: str, translation: str) -> bool:
+    """A word that loses its last vowel when declined: отца for отец, Павла for Павел."""
+    match = re.fullmatch(r"(\w{2,})[еёо]([бвгджзклмнпрстфхцчшщ])", rendering)
+    if match is None:
+        return False
+    stem = match[1] + match[2]
+    return stem in translation and re.search(rf"(?<!\w){re.escape(stem)}\w{{1,3}}(?!\w)", translation) is not None
 
 
 LATIN_NAME_LINKS = frozenset(("a", "an", "and", "at", "de", "for", "in", "la", "of", "on", "the", "to"))
@@ -1489,12 +1501,52 @@ def _translations(
     return [result[index] for index in range(1, len(group) + 1)]
 
 
+# A rendering missing from fewer batches than this may be a pronoun or a synonym in its place.
+RARELY_USED = 3
+
+
 class Proofreading:
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
         self.parts = 0
         self.checked = 0
         self.findings = 0
+        # Glossary term: batches of the original that hold it, batches whose translation lacks its rendering, the
+        # first such block.
+        self.term_use: dict[str, tuple[int, int, Piece | None]] = {}
+
+    def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Count the batches where the translation uses the rendering that the glossary gives for a term.
+
+        A name may become a pronoun, so one batch without it means nothing; ``unused_terms`` looks at the book.
+        Required terms are checked in every answer and need no counting.
+        """
+        relevant = {term: ru for term, ru in _relevant(glossary, source).items()
+                    if len(term) > 1 and HAN.search(term)}
+        if not relevant:
+            return
+        # The longest term wins: 青云门 is not a mention of 青云.
+        pattern = re.compile("|".join(map(re.escape, sorted(relevant, key=lambda term: (-len(term), term)))))
+        first: dict[str, Piece] = {}
+        for piece, text in zip(group, source):
+            for term in pattern.findall(text):
+                first.setdefault(term, piece)
+        translation = _normalize_form("\n".join(piece.unit.visible_text(text) for piece, text in zip(group, result)))
+        for term, piece in first.items():
+            rendering = relevant[term]
+            if isinstance(rendering, dict) or not (form := _normalize_form(rendering)):
+                continue
+            seen, missing, place = self.term_use.get(term, (0, 0, None))
+            used = _renders(form, translation) or _renders_short(form, translation)
+            self.term_use[term] = (seen + 1, missing + (not used), place if used else place or piece)
+
+    def unused_terms(self, glossary: Glossary) -> None:
+        """Report the terms whose rendering is absent from at least half of the batches that call for it."""
+        for term, (seen, missing, piece) in self.term_use.items():
+            if piece is not None and missing >= RARELY_USED and missing * 2 >= seen:
+                self.decision(piece, "translate", "glossary_unused",
+                              f"Термин {term} в глоссарии переведён как «{glossary[term]}», но в переводе этой формы "
+                              f"нет в {missing} из {seen} пакетов с этим термином. Здесь первый из них.")
 
     def decision(self, piece: Piece, stage: str, status: str, reason: str) -> None:
         assert piece.address is not None, "Адреса вычитки задаются при разбиении."
@@ -1976,6 +2028,7 @@ def translate(
                                       f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
             proofreading.parts += len(group)
             proofreading.checked += len(record.checked)
+            proofreading.terms(group, record.source, record.result, glossary)
             for key, stage, reason in record.notes:
                 proofreading.decision(group[key - 1], stage, "unverified", reason)
             for key, piece in enumerate(group, 1):
