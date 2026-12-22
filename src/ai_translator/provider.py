@@ -979,6 +979,9 @@ class ClaudeCode:
             raise ProviderError("Claude Code не подтвердил успешное завершение запроса.")
         response = envelope.get("structured_output")
         if response is None:
+            if isinstance(envelope.get("result"), str) and envelope["result"].strip():
+                # The model answered in plain words instead of the requested form; a correction usually helps.
+                raise InvalidStructuredOutput("Ответ дан обычным текстом. Верни объект по схеме.")
             raise ProviderError("Claude Code не вернул структурированный ответ.")
         if not isinstance(response, dict):
             raise InvalidStructuredOutput("Структурированный ответ Claude Code должен быть объектом JSON.")
