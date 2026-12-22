@@ -1896,6 +1896,40 @@ def _remove_keeping_tail(node: etree._Element) -> None:
     parent.remove(node)
 
 
+def _ensure_body(tree: etree._ElementTree) -> bool:
+    """Give a chapter written without <body>, or with <body> as its root, the usual <html><body> shape.
+
+    HTML readers show such chapters, so their text is translated like any other instead of being skipped.
+    """
+    root = tree.getroot()
+    namespace = etree.QName(root).namespace
+
+    def tag(local: str) -> str:
+        return f"{{{namespace}}}{local}" if namespace else local
+
+    if _name(root) == "body":
+        html = etree.Element(tag("html"), nsmap=root.nsmap)
+        tree._setroot(html)
+        html.append(root)
+        return True
+    if _name(root) != "html" or root.find("./{*}body") is not None:
+        return False
+    head = root.find("./{*}head")
+    loose = (head.tail if head is not None else root.text) or ""
+    children = [child for child in root if child is not head]
+    if not loose.strip() and not any(isinstance(child.tag, str) for child in children):
+        return False
+    if head is not None:
+        head.tail = None
+    else:
+        root.text = None
+    body = etree.SubElement(root, tag("body"))
+    body.text = loose or None
+    for child in children:
+        body.append(child)
+    return True
+
+
 def _strip_ruby_annotations(root: etree._Element) -> None:
     """Drop pinyin and other ruby annotations over Chinese text: the base text is replaced by Russian."""
     annotations = {"rt", "rp", "rtc"}
@@ -2114,6 +2148,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if xhtml:
                 xhtml_documents.add(name)
                 _strip_ruby_annotations(tree.getroot())
+                if _ensure_body(tree):
+                    rewritten.add(name)
             if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot()):
                 rewritten.add(name)
             resources[name] = (identifier, media_type, tree)

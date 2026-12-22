@@ -53,3 +53,22 @@ class EpubReadingTests(TestCase):
         book.write(self.directory / "out.epub")
         with zipfile.ZipFile(self.directory / "out.epub") as archive:
             self.assertIn(b'xmlns:epub="http://www.idpf.org/2007/ops"', archive.read("OEBPS/nav.xhtml"))
+
+    def test_chapters_without_a_body_element_are_translated(self):
+        replace_entry(self.path, "OEBPS/c2.xhtml", '<?xml version="1.0" encoding="utf-8"?>'
+                      '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>章</title></head>'
+                      '<div><p>没有正文元素。</p></div></html>')
+        replace_entry(self.path, "OEBPS/c3.xhtml", '<?xml version="1.0" encoding="utf-8"?>'
+                      '<body xmlns="http://www.w3.org/1999/xhtml"><h2>归来</h2><p>根是正文。</p></body>')
+        units = [unit.source for section in read_book(self.path).sections for unit in section]
+        self.assertIn("没有正文元素。", units)
+        self.assertIn("根是正文。", units)
+        book = read_book(self.path)
+        books.translate_all(book)
+        book.write(self.directory / "out.epub")
+        with zipfile.ZipFile(self.directory / "out.epub") as archive:
+            for name in ("OEBPS/c2.xhtml", "OEBPS/c3.xhtml"):
+                written = archive.read(name).decode()
+                self.assertIn("<body>", written)
+                self.assertIn("<html", written)
+                self.assertFalse(books.has_han(written.split("<body>", 1)[1]), written)
