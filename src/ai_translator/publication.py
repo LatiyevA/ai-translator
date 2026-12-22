@@ -110,6 +110,12 @@ def _same_path(first: Path, second: Path) -> bool:
 def validate_job_paths(reads: list[Path], state: Path | None, outputs: list[Path], force: bool | set[Path]) -> None:
     """Check file identities without opening the cache or modifying recovery files."""
     if state is not None:
+        try:
+            state.stat()
+        except OSError as exc:
+            # A symlink loop; Python 3.13 resolves it silently, and SQLite would only say it cannot open the file.
+            if exc.errno == errno.ELOOP:
+                raise
         if state.exists() and not state.is_file():
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
         if any(_same_path(state, path) for path in reads):
