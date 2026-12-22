@@ -1451,6 +1451,19 @@ def _normalize_form(text: str) -> str:
 TRANSLATOR_NOTE = re.compile(r"(?<!\w)прим(?:\.|ечани[ея])\s*(?:пер(?:\.|ев)|ред(?:\.|ак))", re.IGNORECASE)
 
 
+# Speech in the original, “走吧。” or 「走吧。」, and the marks that show it in Russian.
+_SPEECH = re.compile(r"^[“「『\"]|[：:]\s*[“「『]")
+_SPEECH_MARKS = re.compile("[«„“”\"—–]|(?:^|\n)\\s*-")
+
+
+def _doubts(source: str, translation: str) -> Iterator[str]:
+    """What a reader should compare with the original: speech or a question that seems to be gone."""
+    if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation):
+        yield "В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит."
+    if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation:
+        yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
+
+
 def _tidy(text: str, source: str, spellings: list[str]) -> str:
     """The text as it goes into the book. Requests keep the model's own text, so no stored answer loses its key."""
     text = text.strip()
@@ -1596,6 +1609,8 @@ def _translations(
             raise InvalidAnswer(f"Блок {identifier} слишком короткий. Проверь, что переведена вся сцена.")
         if check_numbers and (doubt := number_doubt(src, raw)):
             unchecked.append((identifier, doubt))
+        if check_numbers and han_source:
+            unchecked.extend((identifier, reason) for reason in _doubts(src, raw))
         if check_numbers and "注" not in src and TRANSLATOR_NOTE.search(raw):
             unchecked.append((identifier, "Модель добавила примечание, которого нет в оригинале. Решите, нужно ли оно."))
         if len(han_source) >= 8 and letters >= 20:
