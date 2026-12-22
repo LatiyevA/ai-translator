@@ -1900,6 +1900,7 @@ class Window(QMainWindow):
         self.inspect_files = self._plan_file_versions() if action == "inspect" else None
         self.worker_success = ""
         self.worker_error = ""
+        self.worker_finished = 0
         self.cancel_requested = False
         # Saving the finished part neither counts requests nor changes the limit kept in the cache.
         self.job_state = state if action != "partial" else None
@@ -2047,6 +2048,8 @@ class Window(QMainWindow):
             self.status.setText(window_words(message))
         elif kind in ("error", "cancelled", "budget", "authentication", "usage_error"):
             self.worker_error = window_words(message)
+            # The batches that «Сохранить готовую часть» would put into the book.
+            self.worker_finished = event["finished"] if type(event.get("finished")) is int else 0
             if kind == "budget" and (field := BUDGET_FIELDS.get(str(event.get("option")))):
                 self.worker_error += f" Лимит задаётся в поле «{field}»."
             elif event.get("option") == "--wait-for-limit":
@@ -2433,11 +2436,6 @@ class Window(QMainWindow):
         elif self.cancel_requested:
             self.status.setText("Остановлено. Повторный запуск использует готовые пакеты из кеша."
                                 if self.job_action in OPERATIONS and self.job_action not in CACHED_ACTIONS else "Остановлено.")
-            if self.job_action == "translate" and any(
-                    stage == "Перевод" and reached[0] > 1 for (stage, _), reached in self.progress_stages.items()):
-                # The second batch has begun, so there is a finished one to read.
-                self.status.setText(f"{self.status.text()} Переведённое можно прочитать: "
-                                    f"выберите действие «{OPERATIONS['partial']}».")
         else:
             if self.worker_error:
                 self.status.setText(self.worker_error)
@@ -2448,6 +2446,11 @@ class Window(QMainWindow):
                                     "Переводчик аварийно завершился. См. журнал.")
             else:
                 self.status.setText(f"Переводчик завершился с кодом {code}. См. журнал.")
+        # A worker that was killed says nothing, but once the second batch has begun, the first one is ready.
+        if not success and self.job_matches_source and self.job_action == "translate" and (self.worker_finished or any(
+                stage == "Перевод" and reached[0] > 1 for (stage, _), reached in self.progress_stages.items())):
+            self.status.setText(f"{self.status.text()} Переведённое можно прочитать: "
+                                f"выберите действие «{OPERATIONS['partial']}».")
         if self.job_matches_source:
             try:
                 self._finish_summary(success)

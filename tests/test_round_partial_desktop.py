@@ -71,6 +71,16 @@ class PartialBookTests(TestCase):
         self.assertEqual(self.window.preferences.value("lastRun"), before)
         self.assertEqual(self.window._history(), [])
 
+    def test_a_run_stopped_by_an_error_points_at_its_finished_part(self):
+        for finished in (0, 4):
+            with self.subTest(finished=finished):
+                error = {"event": "error", "message": "x", **({"finished": finished} if finished else {})}
+                code = f"print({json.dumps(error)!r}, flush=True)\nraise SystemExit(1)\n"
+                with patch("ai_translator.desktop.worker_command", _worker(code)):
+                    self.window.start("translate")
+                    self._until(lambda: self.window.process is None)
+                self.assertEqual("«Сохранить готовую часть»" in self.window.status.text(), bool(finished))
+
     def test_nothing_ready_is_not_called_a_book_without_chinese(self):
         self._choose()
         message = "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан."
