@@ -631,6 +631,9 @@ class Requests:
             *, keep_rejection: bool = False, announce: Callable[[], None] | None = None) -> Any:
         """Return the validated answer. With ``keep_rejection`` a final rejection is stored and raised again later.
 
+        After it the glossary and the translation go on another way, without the terms or in smaller parts, which
+        a refusal by the provider does not call for and a request to retry kept drafts does not concern.
+
         ``announce`` reports the stage as started: once the answer comes from the cache, or once a request has
         passed the limits, so a stage that a limit stopped never shows as started.
         """
@@ -641,6 +644,7 @@ class Requests:
                 call()
 
         self.last_rejection = None
+        editorial = stage in ("edit", "review")
         model = self.settings.models[stage]
         instructions = f"{GUIDANCE}\n\n{prompt}"
         data = _json(payload)
@@ -682,7 +686,7 @@ class Requests:
                 kept = self.db.execute("SELECT reason, mac FROM kept_drafts WHERE key = ?", (key,)).fetchone()
                 # A retry keeps the stored outcome until a new answer passes or is rejected again,
                 # so an interrupted retry still leaves later runs able to replay the draft.
-                if kept and sealed("kept", key, kept[0], kept[1]) and not self.retry_kept_drafts:
+                if kept and sealed("kept", key, kept[0], kept[1]) and not (editorial and self.retry_kept_drafts):
                     started()
                     raise RejectedAnswer(kept[0])
             if self.inspect_cache:
@@ -743,7 +747,7 @@ class Requests:
                     raise
                 retries = self._pause(stage, retries, exc)
             except ProviderRefusal as exc:
-                if not keep_rejection:
+                if not (keep_rejection and editorial):
                     raise
                 # A refused edit or review keeps the checked draft, as a twice rejected answer does,
                 # and later runs replay that outcome instead of sending the same request again.
@@ -1573,9 +1577,12 @@ def _join_parts(parts: list[str]) -> str:
 
 def _batch_location(groups: list[Group], position: int) -> str:
     """The same batch fails on every run, so a rejection says which one it is."""
-    opening = " ".join(groups[position][0].unit.visible_text(groups[position][0].text).split())
-    excerpt = opening[:40] + ("…" if len(opening) > 40 else "")
-    return f"Пакет {position + 1} из {len(groups)}, начало: «{excerpt}»."
+    return f"Пакет {position + 1} из {len(groups)}, начало: «{_excerpt(groups[position][0])}»."
+
+
+def _excerpt(piece: Piece) -> str:
+    opening = " ".join(piece.unit.visible_text(piece.text).split())
+    return opening[:40] + ("…" if len(opening) > 40 else "")
 
 
 def _translate_group(
@@ -1605,23 +1612,7 @@ def _translate_group(
             if remaining <= 0:
                 break
     source = [piece.unit.visible_text(piece.text) for piece in group]
-    relevant = _relevant(glossary, source)
-    strict = {term: entry for term, entry in relevant.items() if isinstance(entry, dict)}
-    context: dict[str, Any] = {
-        "fandom": requests.settings.fandom,
-        "style": requests.settings.style,
-        "blocks": _blocks(group),
-        "glossary": {term: entry["ru"] if isinstance(entry, dict) else entry
-                     for term, entry in relevant.items()},
-        "preceding": draft_tails.get(section, ""),
-        "following": " ".join(following),
-    }
-    instructions = ""
-    if any("positioned_labels" in block for block in context["blocks"]):
-        instructions += (
-            "\nКаждая пара positioned_labels задаёт границы отдельной подписи SVG. "
-            "Сохрани непустой перевод каждой подписи в её границах. null означает край блока."
-        )
+    preceding_source = ""
     if source_context:
         context_parts = []
         remaining = requests.settings.preceding_chars
@@ -1635,12 +1626,38 @@ def _translate_group(
                         break
             if remaining <= 0:
                 break
-        if context_parts:
-            context["preceding_source"] = "\n".join(reversed(context_parts))
+        preceding_source = "\n".join(reversed(context_parts))
+
+    def request_context(first: int, last: int, preceding: str, following: str,
+                        preceding_source: str) -> tuple[dict[str, Any], str, dict[str, GlossaryEntry]]:
+        """The payload, the added instructions and the strict terms for the blocks from first to last."""
+        relevant = _relevant(glossary, source[first:last])
+        strict = {term: entry for term, entry in relevant.items() if isinstance(entry, dict)}
+        context: dict[str, Any] = {
+            "fandom": requests.settings.fandom,
+            "style": requests.settings.style,
+            "blocks": _blocks(group[first:last]),
+            "glossary": {term: entry["ru"] if isinstance(entry, dict) else entry
+                         for term, entry in relevant.items()},
+            "preceding": preceding,
+            "following": following,
+        }
+        instructions = ""
+        if any("positioned_labels" in block for block in context["blocks"]):
+            instructions += (
+                "\nКаждая пара positioned_labels задаёт границы отдельной подписи SVG. "
+                "Сохрани непустой перевод каждой подписи в её границах. null означает край блока."
+            )
+        if preceding_source:
+            context["preceding_source"] = preceding_source
             instructions += "\nПоле preceding_source содержит предшествующий китайский контекст. Не переводи его."
-    if strict:
-        context["required_terms"] = strict
-        instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
+        if strict:
+            context["required_terms"] = strict
+            instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
+        return context, instructions, strict
+
+    context, instructions, strict = request_context(0, len(group), draft_tails.get(section, ""), " ".join(following),
+                                                    preceding_source)
 
     # Each stage checks the whole text it would publish, so the notes of the last accepted stage describe the book.
     published: tuple[str, list[tuple[int, str]]] = ("translate", [])
@@ -1655,10 +1672,58 @@ def _translate_group(
         published = (stage, list(stage_notes))
         stage_notes.clear()
 
-    draft_text = requests.run("translate", TRANSLATE_PROMPT + instructions, context, TRANSLATION_SCHEMA, validate,
-                              announce=lambda: report("Перевод"))
+    def translate_part(first: int, last: int, announce: Callable[[], None] | None = None) -> list[str]:
+        """Translate the blocks from first to last; a part whose answer fails twice is translated in halves.
+
+        A long batch can fail as a whole, for example when its answer is cut at the model's output limit, while
+        smaller requests pass. The failed outcome is stored, so later runs go straight to the halves.
+        """
+        part = group[first:last]
+        payload, added, required = context, instructions, strict
+        if len(part) < len(group):
+            tail = dict(draft_tails)
+            _remember_context(tail, group[:first], translated, requests.settings.preceding_chars)
+            ahead = [_context_text(piece) for piece in group[last:]
+                     if piece.context_section == part[-1].context_section] + following
+            payload, added, required = request_context(
+                first, last, tail.get(part[0].context_section, ""),
+                " ".join(ahead)[:requests.settings.following_chars], "" if first else preceding_source)
+        notes: list[tuple[int, str]] = []
+
+        def check(response: dict) -> list[str]:
+            notes.clear()
+            return _translations(response, part, payload["glossary"], required, notes)
+
+        try:
+            texts = requests.run("translate", TRANSLATE_PROMPT + added, payload, TRANSLATION_SCHEMA, check,
+                                 keep_rejection=len(part) > 1, announce=announce)
+        except RejectedAnswer as exc:
+            if len(part) == 1:
+                # The caller names the batch by its opening; here the paragraph that failed is known exactly.
+                raise RejectedAnswer(f"{exc} Абзац: «{_excerpt(part[0])}»." if len(group) > 1 else str(exc)) from exc
+            if proofreading is not None:
+                rejections.append(("translate", f"{exc} Блоки {first + 1}–{last} пакета переведены по частям."))
+            parted.append((first, last))
+            middle = (first + last + 1) // 2
+            return [text for start, stop in ((first, middle), (middle, last)) for text in translate_part(start, stop)]
+        translated.extend(texts)
+        stage_notes.extend((first + key, reason) for key, reason in notes)
+        note_rejection("translate")
+        return texts
+
+    translated: list[str] = []
+    parted: list[tuple[int, int]] = []
+    draft_text = translate_part(0, len(group), announce=lambda: report("Перевод"))
+    if len(group) > 1 and parted:
+        # Each part passed on its own. What only the whole batch shows, such as one translation for two different
+        # paragraphs, is left to proofreading: the model has given the same answer to separate requests.
+        found = list(stage_notes)
+        try:
+            validate({"translations": [{"id": key, "text": text} for key, text in enumerate(draft_text, 1)]})
+        except InvalidAnswer as exc:
+            found.append((1, f"Пакет переведён по частям и не проходит общую проверку: {exc}"))
+        stage_notes[:] = found
     keep_notes("translate")
-    note_rejection("translate")
     _remember_context(draft_tails, group, draft_text, requests.settings.preceding_chars)
     result = draft_text
     edited_text = None
