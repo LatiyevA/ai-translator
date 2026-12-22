@@ -108,6 +108,16 @@ class FixTests(TestCase):
                 self.assertIn(message, output)
         self.assertEqual((self.translated(), self.backend.requests), (before, paid))
 
+    def test_the_original_names_a_paragraph_too(self):
+        self.run_cli()
+        for phrase in ("他走了，头也…", "头也不回。"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(self.run_cli("--fix", phrase, "--force")[0], 0)
+                self.assertEqual(self.translated()[4], "Она ушла, даже не обернувшись.")
+        self.assertEqual(self.run_cli("--unfix", "头也不回", "--force")[0], 0)
+        self.assertEqual(self.translated()[4], "Он ушёл, не оглянувшись.")
+        self.assertEqual(self.run_cli("--fix", "他走了", "--force")[0], 1)
+
     def test_a_whole_paragraph_is_chosen_over_one_that_contains_it(self):
         TEXTS["天亮了，雪还在下。"], kept = "Рассвело. Он ушёл, не оглянувшись. И снег шёл.", TEXTS["天亮了，雪还在下。"]
         self.addCleanup(TEXTS.__setitem__, "天亮了，雪还在下。", kept)

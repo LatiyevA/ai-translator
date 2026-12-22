@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from .formats import ANCHOR, Book, Unit, _mirror_key, _mirrored
+from .formats import ANCHOR, HAN, Book, Unit, _mirror_key, _mirrored
 from .pipeline import (
     TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _blocks, _context_text, _normalize_form, _relevant, _tidy,
     _translations, changed_by_tidying,
@@ -67,14 +67,19 @@ class Fixes:
         return text if fixed is None else fixed
 
     def find(self, phrase: str) -> tuple[Unit, bool]:
-        """The only paragraph with the phrase, and whether the phrase is only in what a fix has replaced already."""
+        """The only paragraph with the phrase, and whether the phrase is only in what a fix has replaced already.
+
+        A Chinese phrase, as the proofreading report quotes it, is looked for in the original.
+        """
         wanted = _searched(phrase)
         if not wanted:
             raise ValueError("Укажите фразу из перевода.")
-        for replaced in (False, True):
+        original = HAN.search(phrase) is not None
+        for replaced in (False,) if original else (False, True):
             found = [(paragraph.unit, text) for paragraph in self.paragraphs.values()
                      if (not replaced or paragraph.own != paragraph.text)
-                     and wanted in (text := _searched(paragraph.unit.visible_text(paragraph.own if replaced else paragraph.text)))]
+                     and wanted in (text := _searched(paragraph.unit.visible_text(
+                         paragraph.unit.source if original else paragraph.own if replaced else paragraph.text)))]
             if len(found) > 1:
                 found = [(unit, text) for unit, text in found if text == wanted] or found
             if len(found) > 1 and len(titles := {_title(unit) for unit, _ in found}) == 1 and None not in titles:

@@ -296,7 +296,7 @@ class Window(QMainWindow):
         self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.fix_phrase = QLineEdit()
         self.fix_phrase.setAccessibleName("Фраза из абзаца")
-        self.fix_phrase.setPlaceholderText("Скопируйте из готовой книги")
+        self.fix_phrase.setPlaceholderText("Скопируйте из готовой книги или оригинала")
         form.addRow("Фраза из абзаца", self.fix_phrase)
         self.fix_remark = QLineEdit()
         self.fix_remark.setAccessibleName("Замечание")
@@ -513,6 +513,7 @@ class Window(QMainWindow):
         self.results.addTab(self.run_summary, "Итог")
         self.review_summary = ProofreadingView()
         self.review_summary.save.clicked.connect(self._save_review)
+        self.review_summary.fix.clicked.connect(self._fix_reviewed)
         self.results.addTab(self.review_summary, "Вычитка")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
@@ -1484,6 +1485,19 @@ class Window(QMainWindow):
             self.status.setText("Выберите действие для текущей книги.")
         else:
             self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
+
+    def _fix_reviewed(self) -> None:
+        """Prepare the fix of a paragraph from the proofreading report; the user adds a remark and starts it."""
+        excerpt = self.review_summary.excerpt()
+        if self.process is not None or not excerpt:
+            return
+        self.operation.setCurrentIndex(self.operation.findData("fix"))
+        self.fix_undo.setChecked(False)
+        self.fix_phrase.setText(excerpt)
+        self.fix_remark.clear()
+        self.options.setCurrentIndex(0)
+        self.fix_remark.setFocus()
+        self.status.setText("Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
 
     def _formats_offered(self) -> bool:
         """Whether the current action writes a book that may have another format than its original."""

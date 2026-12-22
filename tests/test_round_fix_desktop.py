@@ -58,6 +58,20 @@ class FixInTheWindowTests(TestCase):
         self.assertIn("--unfix=-- не оглянувшись", args)
         self.assertFalse([value for value in args if value.startswith(("--remark", "--fix"))])
 
+    def test_a_line_of_the_proofreading_report_prepares_the_fix(self):
+        from ai_translator.desktop_panels import ProofreadingRows
+        window = self.window
+        self.assertFalse(window.review_summary.fix.isEnabled())
+        rows = ProofreadingRows()
+        rows.append("1/1/1 · Глава 1 · перевод · Причина · 天亮了。")
+        rows.append("1/4/1 · Глава 1 · редактура · Причина · 他走了，头也…")
+        window.review_summary.set_report({"message": "", "parts": 1, "checked": 1, "source": "", "revision": ""}, rows)
+        cursor = window.review_summary.rows.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        window.review_summary.rows.setTextCursor(cursor)
+        window.review_summary.fix.click()
+        self.assertEqual((window.operation.currentData(), window.fix_phrase.text()), ("fix", "他走了，头也…"))
+
     def test_without_a_phrase_nothing_starts(self):
         self.choose()
         self.window.fix_phrase.setText("  ")
