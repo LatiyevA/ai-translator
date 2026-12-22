@@ -2,6 +2,7 @@
 
 import html
 import re
+import unicodedata
 
 from .formats import ANCHOR, HAN
 
@@ -20,6 +21,41 @@ _TAG = re.compile(r"</?(?:p|b|i|u|em|strong|span|div|h[1-6])>", re.IGNORECASE)
 _STRONG = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", re.DOTALL)
 _EMPHASIS = re.compile(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])")
 _HEADING = re.compile(r"#{1,6} +(?=\S)")
+
+
+# Latin letters printed exactly like Russian ones. A model may put one inside a Russian word: the C in «Cтарик».
+_LOOKALIKES = str.maketrans("ABCEHKMOPTXYaceopxy", "АВСЕНКМОРТХУасеорху")
+_MIXED_WORD = re.compile(r"(?=[А-Яа-яЁё]*[A-Za-z])(?=[A-Za-z]*[А-Яа-яЁё])[A-Za-zА-Яа-яЁё]+")
+_SEPARATE_LETTER = re.compile(r"(?<![\w-])[ABCKOYacoy](?= [а-яё])")
+_LATIN = re.compile("[A-Za-z]")
+
+
+def russian_words(text: str) -> str:
+    """The words that mix Russian letters with Latin ones of the same look, written in Russian letters alone.
+
+    The reader sees no difference, but a search, a hyphenation or a comparison with the glossary does.
+    A word with any other Latin letter, such as «VIPы», stays.
+    """
+    if _LATIN.search(text) is None:
+        return text
+
+    def russian(match: re.Match[str]) -> str:
+        word = match[0].translate(_LOOKALIKES)
+        return match[0] if _LATIN.search(word) else word
+
+    return _MIXED_WORD.sub(russian, text)
+
+
+def russian_letters(text: str, source: str) -> str:
+    """russian_words, and the one-letter words too, «c другом», if the original has no Latin letters of its own."""
+    if _LATIN.search(text) is None or not _CYRILLIC.search(text):
+        return text
+    text = russian_words(text)
+    if _LATIN.search(unicodedata.normalize("NFKC", source)):
+        return text
+    return _SEPARATE_LETTER.sub(
+        lambda match: match[0].translate(_LOOKALIKES) if not _LATIN.search(text[:match.start()].rstrip()[-1:]) else match[0],
+        text)
 
 
 def without_formatting(text: str, source: str) -> str:
