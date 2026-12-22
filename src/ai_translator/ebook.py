@@ -24,10 +24,17 @@ CONTENTS_LIST = 3
 LONGEST_LABEL = 80
 LONGEST_HEADING = 160
 _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
-_NAMED = re.compile(r"(?:书名|書名|小说名|作品)?\s*[:：]?\s*《([^《》]{1,60})》\s*(?:\S{0,6})?")
-_AUTHOR = re.compile(r"(?:.*[\s》])?(?:作者|文)\s*[:：/／]\s*\S.{0,40}")
-_AUTHOR_NAME = re.compile(r"(?:^|.*[\s»”\".,;])(?:автор|авторство|текст)\s*[:：—–-]\s*(\S.*)", re.IGNORECASE)
+_NAMED = re.compile(r"(?:书名|書名|小说名|作品)?\s*[:：]?\s*《([^《》]{1,60})》\s*"
+                    r"(?:[（(【\[][^()（）]{0,20}[)）】\]]|\S{0,6})?")
+# 书名：雪夜 and 【书名】：雪夜.
+_LABELLED = re.compile(r"[【\[]?(?:书名|書名|小说名|小說名)[】\]]?\s*[:：]\s*\S.{0,60}")
+_AUTHOR = re.compile(r"(?:.*[\s》])?[【\[]?(?:作者|文)[】\]]?\s*[:：/／]\s*\S.{0,40}")
+_AUTHOR_NAME = re.compile(r"(?:^|.*[\s»”\".,;\[【])(?:автор|авторство|текст)[\]】]?\s*[:：—–-]\s*(\S.*)", re.IGNORECASE)
+_VALUE = re.compile(r"[^:：—–]{1,40}[:：—–]\s*(\S.*)")
 _QUOTED = re.compile("«(.+)»|“(.+)”|\"(.+)\"")
+# The longest line above 作者：… that is taken for the title of the book.
+_TITLE_LINE = 30
+_SENTENCE = re.compile("[。！？!?；;…:：，,]|https?|www", re.IGNORECASE)
 _STYLE = """body { margin: 0 5%; }
 h1, h2 { text-align: center; margin: 2em 0 1em; line-height: 1.3; page-break-after: avoid; break-after: avoid; }
 p { margin: 0; text-indent: 1.5em; line-height: 1.4; }
@@ -70,18 +77,29 @@ def _shortened(text: str, limit: int) -> str:
 def _credits(lines: Iterable[Line]) -> tuple[str, str]:
     """The Russian title and author from the lines before the first chapter: 《雪夜》 and 作者：林某."""
     title = author = ""
+    earlier: tuple[str, str] | None = None
     for line in lines:
         if line is None:
             continue
         source, text = line[0].strip(), _clean(line[1])
+        if not source or not text:
+            continue
         named = _NAMED.match(source)
         credit = _AUTHOR_NAME.match(text) if _AUTHOR.fullmatch(source) else None
         if credit is not None and not author:
             author = credit[1].strip(" .»")
-        if named is not None and not title and (credit is not None or named.end() == len(source)):
+        if title:
+            pass
+        elif named is not None and (credit is not None or named.end() == len(source)):
             head = text[:credit.start(1)] if credit is not None else text
             if quoted := _QUOTED.search(head):
                 title = next(filter(None, quoted.groups())).strip()
+        elif _LABELLED.fullmatch(source) and (value := _VALUE.fullmatch(text)):
+            title = value[1].strip(" «»“”\"")
+        elif credit is not None and earlier is not None and len(earlier[0]) <= _TITLE_LINE and not _SENTENCE.search(earlier[0]):
+            # The usual head of a web novel: its title alone on a line, then the author.
+            title = earlier[1].strip(" «»“”\"")
+        earlier = source, text
     return title, author
 
 
