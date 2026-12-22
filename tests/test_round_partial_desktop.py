@@ -1,0 +1,99 @@
+"""The window saves the finished part of a book from the cache."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+from unittest import TestCase, skipIf
+from unittest.mock import patch
+
+import test_fixes_desktop as base
+from test_fixes_desktop import QApplication, _worker
+
+
+@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
+class PartialBookTests(TestCase):
+    setUpClass = base.DesktopFixTests.__dict__["setUpClass"]
+    setUp = base.DesktopFixTests.setUp
+    _open_window = base.DesktopFixTests._open_window
+    _close_window = base.DesktopFixTests._close_window
+    _until = base.DesktopFixTests._until
+
+    def _choose(self):
+        self.window.operation.setCurrentIndex(self.window.operation.findData("partial"))
+
+    def _run(self, events, action="partial"):
+        code = "".join(f"print(json.dumps({event!r}, ensure_ascii=False), flush=True)\n" for event in events)
+        with patch("ai_translator.desktop.worker_command", _worker(code.replace("'", '"'))) as command:
+            self.window.start(action)
+            self._until(lambda: self.window.process is None)
+        return command
+
+    def test_only_the_options_that_find_the_cached_answers_are_sent(self):
+        self._choose()
+        window = self.window
+        window.edit.setChecked(True)
+        window.retry_kept_drafts.setChecked(True)
+        window.proofreading.setChecked(True)
+        window.wait_for_limit.setChecked(True)
+        window.save_glossary.setText(str(self.directory / "terms.json"))
+        window.total_budget_mode.setCurrentIndex(1)
+        output = self.directory / "part.txt"
+        args = window._arguments("partial", self.directory / "settings.toml", self.source, output, [str(output)])
+        self.assertEqual(args[2], "translate")
+        self.assertIn("--partial", args)
+        self.assertIn("--edit", args)
+        self.assertIn(f"--output={output}", args)
+        self.assertIn(f"--replace-existing={output}", args)
+        for unwanted in ("--proofreading", "--wait-for-limit", "--max-calls", "--max-total-calls", "--retry-kept-drafts"):
+            self.assertNotIn(unwanted, args)
+        self.assertFalse([value for value in args if value.startswith("--save-glossary")])
+        self.assertEqual(window.output.placeholderText(), str(self.source.with_suffix(".part.ru.txt")))
+        self.assertFalse(window.proofreading.isEnabled() or window.save_glossary.isEnabled()
+                         or window.retry_kept_drafts.isEnabled())
+
+    def test_the_estimate_is_the_one_of_the_translation(self):
+        self._choose()
+        args = self.window._arguments("inspect", self.directory / "settings.toml", self.source, None, [])
+        self.assertEqual(args[args.index("--for") + 1], "translate")
+
+    def test_the_result_opens_and_the_last_translation_stays_restorable(self):
+        self._choose()
+        output = self.source.with_suffix(".part.ru.txt")
+        before = self.window.preferences.value("lastRun")
+        message = "Готовых пакетов: 3 из 8. Остальной текст оставлен на китайском."
+        self._run([{"event": "partial", "message": message, "finished": 3, "batches": 8},
+                   {"event": "output", "path": str(output), "role": "result", "message": str(output)}])
+        summary = self.window.run_summary.toPlainText()
+        self.assertIn("Сохранить готовую часть", summary)
+        self.assertIn(message, summary)
+        self.assertIn(str(output), summary)
+        self.assertTrue(self.window.open_result.isEnabled())
+        self.assertEqual(self.window.preferences.value("lastRun"), before)
+        self.assertEqual(self.window._history(), [])
+
+    def test_nothing_ready_is_not_called_a_book_without_chinese(self):
+        self._choose()
+        message = "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан."
+        self._run([{"event": "notice", "message": message, "outputs": []}])
+        self.assertEqual(self.window.status.text(), "Готовой части пока нет.")
+        self.assertIn(message, self.window.run_summary.toPlainText())
+
+    def test_the_real_worker_reads_the_command(self):
+        self._choose()
+        self.window.start("partial")
+        self._until(lambda: self.window.process is None, timeout=30)
+        self.assertEqual(self.window.status.text(), "Готовой части пока нет.")
+        self.assertFalse(self.source.with_suffix(".part.ru.txt").exists())
+
+    def test_a_stopped_translation_points_to_the_finished_part(self):
+        code = ("print(json.dumps({'event': 'progress', 'message': 'Перевод 2/9', 'stage': 'Перевод', "
+                "'current': 2, 'total': 9}), flush=True)\ntime.sleep(60)\n")
+        with patch("ai_translator.desktop.worker_command", _worker(code)):
+            self.window.start("translate")
+            self._until(lambda: self.window.last_progress is not None)
+            self.window.cancel()
+            self._until(lambda: self.window.process is None, timeout=20)
+        self.assertIn("«Сохранить готовую часть»", self.window.status.text())
+
+
+if __name__ == "__main__":
+    from unittest import main
+    main()
