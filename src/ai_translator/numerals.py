@@ -87,6 +87,14 @@ def _plain_number(target: str) -> int | None:
     return int(target) if target.isdecimal() else None
 
 
+# A number in digits, possibly with Russian thousands spaces: 10 000.
+GROUPED = r"[0-9]{1,3}(?: [0-9]{3})+|[0-9]+"
+
+
+def _grouped(text: str) -> int | None:
+    return int(text.replace(" ", "")) if re.fullmatch(GROUPED, text) else None
+
+
 def _numbers(target: str) -> list[int]:
     return [int(value) for value in re.findall(r"[0-9]+", target)]
 
@@ -196,8 +204,8 @@ def _estimate(source: str) -> tuple[int, int] | None:
 def _compare(source: str, target: str) -> bool | None:
     """True or False when the source is a recognized numeric form, None when it is not."""
     if estimate := _estimate(source):
-        found = re.fullmatch(r"([0-9]+)(?: ?(?:-|–|—|или) ?|, ?)([0-9]+)", target)
-        if found and (int(found[1]), int(found[2])) == estimate:
+        found = re.fullmatch(rf"({GROUPED})(?: ?(?:-|–|—|или) ?|, ?)({GROUPED})", target)
+        if found and (_grouped(found[1]), _grouped(found[2])) == estimate:
             return True
         # "Пара", "несколько" or a slip such as 12 are left to proofreading.
         return None
@@ -223,12 +231,15 @@ def _compare(source: str, target: str) -> bool | None:
         fraction = "".join(DIGITS.get(character, character) for character in match["fraction"] or "")
         return int(found[1]) == _integer(match["whole"], shorthand=True) and (found[2] or "") == fraction
     if match := RANGE.fullmatch(source):
-        found = re.fullmatch(r"([0-9]+) ?(?:-|–|—|\.\.\.|…) ?([0-9]+)", target)
+        found = re.fullmatch(rf"({GROUPED}) ?(?:-|–|—|\.\.\.|…) ?({GROUPED})", target)
         expected = [_integer(match["first"], shorthand=True), _integer(match["last"], shorthand=True)]
-        return found is not None and [int(found[1]), int(found[2])] == expected
+        return found is not None and [_grouped(found[1]), _grouped(found[2])] == expected
     if ENUMERATION.fullmatch(source):
         expected = [_integer(item, shorthand=True) for item in re.findall(NUMBER, source)]
-        return bool(re.fullmatch(r"[0-9]+(?:(?:, ?|; ?| )[0-9]+)+", target)) and _numbers(target) == expected
+        if not re.fullmatch(r"[0-9]+(?:(?:, ?|; ?| )[0-9]+)+", target):
+            return False
+        # A space both separates list items and groups thousands (1 000, 2 000), so either reading may match.
+        return _numbers(target) == expected or [_grouped(item) for item in re.split(r"[,;] ?", target)] == expected
     if match := DECIMAL.fullmatch(source):
         found = re.fullmatch(r"([0-9]{1,3}(?: [0-9]{3})+|[0-9]+)[,.]([0-9]+)", target)
         fraction = "".join(DIGITS.get(character, character) for character in match["fraction"])
