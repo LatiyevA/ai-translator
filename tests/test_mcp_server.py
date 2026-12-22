@@ -48,7 +48,13 @@ FAKE_CLI = textwrap.dedent('''
         for index in range(3):
             emit("progress", f"перевод {index + 1}/3", stage="перевод", current=index + 1, total=3)
         if "--sample-pairs" in args:
-            emit("sample_pair", "", original="雨", translation="Дождь")
+            for index in range(int(args[args.index("--batches") + 1]) if "--batches" in args else 1):
+                emit("sample_pair", "", original="雨", translation="Дождь", **({"index": index} if index else {}))
+        if "--proofreading" in args:
+            emit("proofreading", "Вычитка: замечаний 1", findings=1)
+            emit("proofreading_item", "1/2/1 · Редактура · причина", revision="abc", section=1, block=2, part=1,
+                 stage="edit", reason="причина")
+        emit("arguments", " ".join(args[:-1]))
         if "-o" in args:
             target = args[args.index("-o") + 1]
             with open(target, "w", encoding="utf-8", newline="\\n") as stream:
@@ -226,6 +232,34 @@ class BackgroundJobs(TestCase):
         started = self.translator.start_job("sample", self.book("rain.txt"), "claude-code", chapters=["2"])
         status = wait(self.translator, started["job_id"])
         self.assertEqual(status["sample_pairs"], [{"original": "雨", "translation": "Дождь"}])
+
+    def test_long_samples_come_in_pages(self):
+        job = self.translator.start_job("sample", self.book("rain.txt"), "codex", batches=120)["job_id"]
+        first = wait(self.translator, job)
+        self.assertEqual((first["sample_pairs_total"], len(first["sample_pairs"]), first["next_rows_since"]), (120, 50, 50))
+        last = self.translator.job_status(job, rows_since=100)
+        self.assertEqual([pair["index"] for pair in last["sample_pairs"]], list(range(100, 120)))
+        self.assertNotIn("next_rows_since", last)
+
+    def test_proofreading_drafts_and_the_total_limit_reach_the_cli(self):
+        status = wait(self.translator, self.translator.start_job(
+            "translate", self.book("rain.txt"), "codex", edit=True, proofreading=True, retry_kept_drafts=True,
+            max_total_calls=-1)["job_id"])
+        self.assertEqual(status["proofreading"], {"findings": 1})
+        self.assertEqual(status["proofreading_items"], [
+            {"section": 1, "block": 2, "part": 1, "stage": "edit", "reason": "причина"}])
+        command = next(entry["message"] for entry in status["messages"] if entry["event"] == "arguments")
+        for flag in ("--proofreading", "--retry-kept-drafts", "--max-total-calls -1"):
+            self.assertIn(flag, command)
+        self.assertNotIn("proofreading_item", {entry["event"] for entry in status["messages"]})
+
+    def test_new_parameters_are_checked_first(self):
+        book = self.book("rain.txt")
+        for wrong, words in (({"proofreading": True, "action": "sample"}, "proofreading"),
+                             ({"retry_kept_drafts": True}, "edit=true"), ({"max_total_calls": -2}, "max_total_calls")):
+            with self.subTest(wrong), self.assertRaisesRegex(ServerError, words):
+                self.translator.start_job(**{"action": "translate", "book": book, "provider": "codex", **wrong})
+        self.assertEqual(self.translator.jobs, {})
 
     def test_failed_job_keeps_the_cli_message(self):
         status = wait(self.translator, self.translator.start_job("translate", self.book("fail.txt"), "codex")["job_id"])

@@ -39,7 +39,7 @@ REVIEW_MODES = ("off", "changes", "repair")
 QUICK_TIMEOUT = 180
 MESSAGE_LIMIT = 500
 MESSAGE_PAGE = 50
-SAMPLE_PAIR_PAGE = 50
+ROW_PAGE = 50
 TEXT_LIMIT = 20_000
 STOP_GRACE = 10.0
 FINISHED_JOB_LIMIT = 50
@@ -203,6 +203,12 @@ def _review_arguments(review: str, edit: bool) -> list[str]:
     return {"off": [], "changes": ["--review-edits"], "repair": ["--repair-review"]}[review]
 
 
+def _retry_arguments(retry_kept_drafts: bool, edit: bool) -> list[str]:
+    if retry_kept_drafts and not edit:
+        raise ServerError("retry_kept_drafts работает только вместе с редактурой: задайте edit=true.")
+    return ["--retry-kept-drafts"] if retry_kept_drafts else []
+
+
 def _common(arguments: list[str], *, provider: str | None, config: str | None, glossary: str | None,
             state: str | None, encoding: str | None, txt_map: str | None) -> None:
     _check_provider(provider)
@@ -241,6 +247,7 @@ class Job:
     latest: dict[str, dict[str, Any]] = field(default_factory=dict)
     outputs: list[dict[str, Any]] = field(default_factory=list)
     sample_pairs: list[dict[str, Any]] = field(default_factory=list)
+    findings: list[dict[str, Any]] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
     stderr: deque = field(default_factory=lambda: deque(maxlen=40))
     events: list[dict[str, Any]] = field(default_factory=list)
@@ -251,7 +258,8 @@ class Job:
         kind = event["event"]
         with self.lock:
             message = event.get("message")
-            if isinstance(message, str) and message and kind != "sample_pair":
+            # A proofreading row comes back whole in its own list, so it does not push out the job's messages.
+            if isinstance(message, str) and message and kind not in ("sample_pair", "proofreading_item"):
                 self.messages.append({"index": self.next_index, "event": kind, "message": message})
                 self.next_index += 1
             if kind in _LATEST_EVENTS:
@@ -260,6 +268,8 @@ class Job:
                 self.outputs.append(_fields(event))
             elif kind == "sample_pair":
                 self.sample_pairs.append(_fields(event))
+            elif kind == "proofreading_item":
+                self.findings.append({key: value for key, value in _fields(event).items() if key != "revision"})
             elif kind == "notice" and isinstance(message, str):
                 self.notices.append(message)
             if kind in _FAILURE_EVENTS:
@@ -315,7 +325,8 @@ class Translator:
                  review: str = "off", parallel: int | None = None, chapters: list[int | str] | None = None,
                  batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                  glossary: str | None = None, config: str | None = None, state: str | None = None,
-                 encoding: str | None = None, txt_map: str | None = None) -> dict[str, Any]:
+                 encoding: str | None = None, txt_map: str | None = None,
+                 retry_kept_drafts: bool = False) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         _check_parallel(parallel)
@@ -326,6 +337,7 @@ class Translator:
             if edit:
                 arguments.append("--edit")
             arguments += _review_arguments(review, edit)
+            arguments += _retry_arguments(retry_kept_drafts, edit)
         if not auto_glossary:
             arguments.append("--no-auto-glossary")
         if parallel is not None:
@@ -374,11 +386,16 @@ class Translator:
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: str | None = None, save_glossary: str | None = None, config: str | None = None,
                   state: str | None = None, encoding: str | None = None, txt_map: str | None = None,
-                  max_calls: int | None = None, overwrite: bool = False) -> dict[str, Any]:
+                  max_calls: int | None = None, overwrite: bool = False, retry_kept_drafts: bool = False,
+                  proofreading: bool = False, max_total_calls: int | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         self._check_limit(provider, max_calls)
         _check_parallel(parallel)
+        if max_total_calls is not None and (type(max_total_calls) is not int or max_total_calls < -1):
+            raise ServerError("max_total_calls должен быть целым числом не меньше 0, а -1 снимает общий лимит.")
+        if proofreading and action != "translate":
+            raise ServerError("Сводка вычитки (proofreading) есть только у перевода книги (action=translate).")
         source = existing_file(book, "книга")
         arguments = [action, "--json-events"]
         _common(arguments, provider=provider, config=config, glossary=glossary, state=state, encoding=encoding,
@@ -387,8 +404,11 @@ class Translator:
             if edit:
                 arguments.append("--edit")
             arguments += _review_arguments(review, edit)
+            arguments += _retry_arguments(retry_kept_drafts, edit)
             if not auto_glossary:
                 arguments.append("--no-auto-glossary")
+            if proofreading:
+                arguments.append("--proofreading")
         elif edit or review != "off":
             raise ServerError("Сбор глоссария не делает редактуру: уберите edit и review.")
         if parallel is not None:
@@ -411,6 +431,8 @@ class Translator:
         _optional_path(arguments, "-o", output, "выходной файл")
         if max_calls is not None:
             arguments += ["--max-calls", str(max_calls)]
+        if max_total_calls is not None:
+            arguments += ["--max-total-calls", str(max_total_calls)]
         if overwrite:
             arguments.append("--force")
         arguments += ["--", str(source)]
@@ -537,7 +559,7 @@ class Translator:
                               "сервера задания нужно запустить снова, кеш продолжит с места остановки.")
         return job
 
-    def job_status(self, job_id: str, since: int = 0) -> dict[str, Any]:
+    def job_status(self, job_id: str, since: int = 0, rows_since: int = 0) -> dict[str, Any]:
         job = self._job(job_id)
         with job.lock:
             end = job.finished or time.time()
@@ -563,9 +585,12 @@ class Translator:
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":
                 status["text"] = job.text
-            if job.action == "sample" and job.sample_pairs:
-                status["sample_pairs_total"] = len(job.sample_pairs)
-                status["sample_pairs"] = job.sample_pairs[:SAMPLE_PAIR_PAGE]
+            for name, rows in (("sample_pairs", job.sample_pairs), ("proofreading_items", job.findings)):
+                if rows:
+                    first = max(0, rows_since)
+                    status[f"{name}_total"] = len(rows)
+                    status[name] = rows[first:first + ROW_PAGE]
+                    status["next_rows_since"] = first + ROW_PAGE if first + ROW_PAGE < len(rows) else None
         return {key: value for key, value in status.items() if value is not None}
 
     def list_jobs(self) -> dict[str, Any]:
@@ -767,6 +792,9 @@ def build_server(translator: Translator | None = None):
     Chapters = Annotated[list[int | str] | None, Field(
         description="Главы для пробы: номера или идентификаторы N@ревизия из list_chapters.")]
 
+    RetryDrafts = Annotated[bool, Field(description=(
+        "Снова запросить редактуру пакетов, для которых сохранён черновик (kept_drafts в статусе). Нужен edit=true."))]
+
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def check_provider(provider: Provider) -> dict[str, Any]:
         """Проверить вход у провайдера без перевода (ai-translator doctor)."""
@@ -783,12 +811,14 @@ def build_server(translator: Translator | None = None):
                  review: Review = "off", parallel: int | None = None, chapters: Chapters = None,
                  batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                  glossary: OptionalFile = None, config: OptionalFile = None, state: OptionalFile = None,
-                 encoding: str | None = None, txt_map: OptionalFile = None) -> dict[str, Any]:
+                 encoding: str | None = None, txt_map: OptionalFile = None,
+                 retry_kept_drafts: RetryDrafts = False) -> dict[str, Any]:
         """Посчитать запросы к модели по этапам и ответы в кеше, не обращаясь к модели (ai-translator inspect).
 
         Показывает число запросов, а не деньги: токены провайдер сообщает только после запуска."""
         return guarded(lambda: tools.estimate(book, action, provider, edit, review, parallel, chapters, batches,
-                                              start_batch, auto_glossary, glossary, config, state, encoding, txt_map))
+                                              start_batch, auto_glossary, glossary, config, state, encoding, txt_map,
+                                              retry_kept_drafts))
 
     PassageText = Annotated[str, Field(description=f"Китайский текст, до {TEXT_LIMIT} знаков.")]
 
@@ -810,6 +840,12 @@ def build_server(translator: Translator | None = None):
                   glossary: OptionalFile = None, save_glossary: OptionalFile = None, config: OptionalFile = None,
                   state: OptionalFile = None, encoding: str | None = None, txt_map: OptionalFile = None,
                   overwrite: Annotated[bool, Field(description="Разрешить замену существующих файлов результата.")] = False,
+                  retry_kept_drafts: RetryDrafts = False,
+                  proofreading: Annotated[bool, Field(description=(
+                      "Собрать адресную сводку вычитки перевода; строки приходят в proofreading_items статуса."))] = False,
+                  max_total_calls: Annotated[int | None, Field(description=(
+                      "Общий лимит запросов для этого кеша, сохраняется между запусками; -1 снимает его. Меняйте только "
+                      "по решению пользователя."))] = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -817,7 +853,8 @@ def build_server(translator: Translator | None = None):
         ключу API, поэтому сначала покажите пользователю план из estimate."""
         return guarded(lambda: tools.start_job(action, book, provider, output, edit, review, parallel, chapters,
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
-                                               state, encoding, txt_map, max_calls, overwrite))
+                                               state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
+                                               proofreading, max_total_calls))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,
@@ -830,9 +867,12 @@ def build_server(translator: Translator | None = None):
 
     @server.tool(annotations=read_only)
     def job_status(job_id: str, since: Annotated[int, Field(
-            description="Показать сообщения начиная с этого номера (next_since прошлого ответа).")] = 0) -> dict[str, Any]:
+            description="Показать сообщения начиная с этого номера (next_since прошлого ответа).")] = 0,
+                   rows_since: Annotated[int, Field(description=(
+                       "Показать пары пробы и строки вычитки начиная с этой (next_rows_since прошлого ответа)."))] = 0,
+                   ) -> dict[str, Any]:
         """Состояние фонового задания: running, done, failed или cancelled, прогресс, файлы результата, сообщения."""
-        return guarded(lambda: tools.job_status(job_id, since))
+        return guarded(lambda: tools.job_status(job_id, since, rows_since))
 
     @server.tool(annotations=read_only)
     def list_jobs() -> dict[str, Any]:
