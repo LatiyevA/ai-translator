@@ -810,6 +810,18 @@ def _run(args: argparse.Namespace) -> None:
                            f"({usage.cached_input} из кеша провайдера), {usage.output} на выходе.",
                            error_stream=True, input_tokens=usage.input, output_tokens=usage.output,
                            cached_input_tokens=usage.cached_input)
+        if preview and requests.calls and not requests.hits and requests.backend is not None:
+            # Measured on this very book, so it says more than any general rule. Answers from the cache cost
+            # nothing and would make the book look cheaper than it is.
+            usage = requests.backend.usage
+            whole = sum(len(HAN.findall(unit.source)) for section in book.sections for unit in section)
+            tried = sum(len(HAN.findall(piece.text)) for group in groups[offset:offset + limit] for piece in group)
+            if usage.input and usage.output and 0 < tried < whole:
+                tokens = [round(amount * whole / tried) for amount in (usage.input, usage.output)]
+                report("projection", f"Вся книга при тех же параметрах: примерно {_rounded(tokens[0])} токенов на входе и "
+                       f"{_rounded(tokens[1])} на выходе. Проба охватила {max(1, round(100 * tried / whole))} % текста.",
+                       error_stream=True, input_tokens=tokens[0], output_tokens=tokens[1], sample_characters=tried,
+                       book_characters=whole)
         if requests.kept_drafts:
             # Only translate has --proofreading, so a sample does not point to it.
             stage_note = ("Адреса этих пакетов есть в сводке вычитки. " if proofreading is not None else
@@ -1124,6 +1136,15 @@ def main(argv: list[str] | None = None) -> int:
         for number, handler in previous_handlers.items():
             signal.signal(number, handler)  # type: ignore[arg-type]
     return 0
+
+
+def _rounded(amount: int) -> str:
+    """Two digits are all that an estimate is good for: 1,9 млн, 840 тыс., 3,2 тыс."""
+    amount = round(amount, 2 - len(str(amount)))
+    for size, name in ((1_000_000, "млн"), (1_000, "тыс.")):
+        if amount >= size:
+            return f"{amount / size:g} {name}".replace(".", ",", 1) if amount % size else f"{amount // size} {name}"
+    return str(amount)
 
 
 def _pause_text(delay: float) -> str:

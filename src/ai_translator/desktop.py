@@ -2034,7 +2034,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "language", "repeated", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
-                    "requests", "usage", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
                     "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         self._append_log(message, kind == "progress")
@@ -2261,7 +2261,7 @@ class Window(QMainWindow):
                 if success:
                     self.status.setText(f"{self.status.text()} Редактура или сверка не удалась в части пакетов, "
                                         "подробности во вкладке «Итог».")
-            rows.extend(events[kind]["message"] for kind in ("requests", "usage") if kind in events)
+            rows.extend(events[kind]["message"] for kind in ("requests", "usage", "projection") if kind in events)
             if "request_budget" in events:
                 budget = events["request_budget"]
                 ceiling = budget["ceiling"]
