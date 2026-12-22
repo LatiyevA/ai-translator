@@ -721,8 +721,8 @@ def _run(args: argparse.Namespace) -> None:
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
         if fixes.applied:
-            report("fixes", f"Абзацев, исправленных по вашей просьбе: {fixes.applied}.", error_stream=True,
-                   paragraphs=fixes.applied)
+            report("fixes", f"Абзацев, исправленных по вашей просьбе: {len(fixes.applied)}.", error_stream=True,
+                   paragraphs=len(fixes.applied))
         if requests.left:
             shown = ", ".join(f"«{excerpt}»" for excerpt in requests.left[:LEFT_SHOWN])
             more = f" и ещё {len(requests.left) - LEFT_SHOWN}" if len(requests.left) > LEFT_SHOWN else ""

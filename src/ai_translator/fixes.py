@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from .formats import ANCHOR, Book, Unit
+from .formats import ANCHOR, Book, Unit, _mirror_key, _mirrored
 from .pipeline import (
     TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _blocks, _context_text, _normalize_form, _relevant, _tidy,
     _translations, changed_by_tidying,
@@ -22,6 +22,7 @@ FIX_PROMPT = """Читатель недоволен русским перево�
 Метки вида ⟦A1⟧ — границы разметки. Сохрани их число, вид и порядок. Каждая пара в link_labels указывает границы
 непустой подписи ссылки. null означает край блока."""
 SHOWN = 3
+_SENTENCE_END = tuple("。！？!?…”」』")
 
 
 @dataclass
@@ -41,7 +42,8 @@ class Fixes:
             self.stored = {key: body for key, body, mark in db.execute("SELECT key, body, mac FROM fixes")
                            if sealed("fix", key, body, mark)}
         self.track = track
-        self.applied = 0
+        # The originals of the fixed paragraphs; a title counts once, although the tables of contents repeat it.
+        self.applied: set[str] = set()
         self.paragraphs: dict[int, _Paragraph] = {}
         self._keys: dict[int, str] = {}
         if self.stored or track:
@@ -59,7 +61,7 @@ class Fixes:
         if fixed is None or ANCHOR.findall(fixed) != ANCHOR.findall(unit.source):
             fixed = None
         else:
-            self.applied += 1
+            self.applied.add(_title(unit) or unit.source)
         if self.track:
             self.paragraphs[id(unit)] = _Paragraph(unit, text, text if fixed is None else fixed)
         return text if fixed is None else fixed
@@ -75,6 +77,11 @@ class Fixes:
                      and wanted in (text := _searched(paragraph.unit.visible_text(paragraph.own if replaced else paragraph.text)))]
             if len(found) > 1:
                 found = [(unit, text) for unit, text in found if text == wanted] or found
+            if len(found) > 1 and len(titles := {_title(unit) for unit, _ in found}) == 1 and None not in titles:
+                # One title above the chapter, in the tables of contents and in the page's own header.
+                found = [max(found, key=lambda item: (len(item[0].markup_markers), self._in_the_text(item[0])))]
+            if len(found) > 1 and len({text for _, text in found}) == 1 and found[0][1] == wanted:
+                raise ValueError(f"Абзацев с этим самым текстом в книге несколько: {len(found)}. По фразе их не различить.")
             if len(found) > 1:
                 places = "; ".join(f"«{_excerpt(self.text(unit))}»" for unit, _ in found[:SHOWN])
                 more = f" и ещё {len(found) - SHOWN}" if len(found) > SHOWN else ""
@@ -84,6 +91,9 @@ class Fixes:
                 return found[0][0], replaced
         raise ValueError("Фраза не найдена в готовом переводе. Скопируйте её из книги без изменений, из одного абзаца. "
                          "Параметры запуска должны быть теми же, что при переводе.")
+
+    def _in_the_text(self, unit: Unit) -> bool:
+        return any(unit is other for section in self.book.narrative_sections for other in self.book.sections[section])
 
     def text(self, unit: Unit) -> str:
         return unit.visible_text(self.paragraphs[id(unit)].text)
@@ -104,8 +114,8 @@ class Fixes:
         payload: dict[str, Any] = {
             "fandom": settings.fandom, "style": settings.style, "blocks": _blocks([piece]),
             "glossary": {term: entry["ru"] if isinstance(entry, dict) else entry for term, entry in relevant.items()},
-            "before": self._around(units[:place][::-1], settings.preceding_chars, last=True),
-            "after": self._around(units[place + 1:], settings.following_chars, last=False),
+            "before": self._around(units[:place][::-1], settings.preceding_chars, _title(unit), last=True),
+            "after": self._around(units[place + 1:], settings.following_chars, _title(unit), last=False),
             "draft": self.paragraphs[id(unit)].text, "remark": " ".join(remark.split()),
         }
         instructions = FIX_PROMPT
@@ -119,27 +129,43 @@ class Fixes:
                              lambda response: _translations(response, [piece], payload["glossary"], strict), renew=True)
         return _tidy(text, unit.visible_text(unit.source), changed_by_tidying(own_terms))
 
-    def _around(self, units: list[Unit], limit: int, *, last: bool) -> str:
+    def _around(self, units: list[Unit], limit: int, title: str | None, *, last: bool) -> str:
         """The finished text next to the paragraph, up to the limit; ``units`` start with the nearest one."""
         texts: list[str] = []
         for unit in units:
             if limit <= 0 or id(unit) not in self.paragraphs:
                 break
+            if _title(unit) is not None and _title(unit) == title:
+                continue
             text = _context_text(Piece(unit, self.paragraphs[id(unit)].text, True, True, 0, 0))
             texts.append(text[-limit:] if last else text[:limit])
             limit -= len(text) + 1
         return "\n".join(reversed(texts) if last else texts)
 
     def save(self, db: sqlite3.Connection, unit: Unit, text: str | None) -> None:
-        """Store the new text of the paragraph, or with None return it to the model's own."""
-        key = self._keys[id(unit)]
+        """Store the new text of the paragraph, or with None return it to the model's own.
+
+        A title is changed wherever the book repeats it.
+        """
+        title = _title(unit)
+        targets = [unit] if title is None else [
+            paragraph.unit for paragraph in self.paragraphs.values() if _title(paragraph.unit) == title]
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS fixes (key TEXT PRIMARY KEY, body TEXT NOT NULL, mac TEXT NOT NULL)")
-            if text is None:
-                db.execute("DELETE FROM fixes WHERE key = ?", (key,))
-            else:
-                db.execute("INSERT OR REPLACE INTO fixes VALUES (?, ?, ?)", (key, text, seal("fix", key, text)))
-        unit.replace(self.own(unit) if text is None else text)
+            for target in targets:
+                key = self._keys[id(target)]
+                if text is None:
+                    db.execute("DELETE FROM fixes WHERE key = ?", (key,))
+                    target.replace(self.own(target))
+                elif (value := _mirrored(text, unit, target)) is not None:
+                    db.execute("INSERT OR REPLACE INTO fixes VALUES (?, ?, ?)", (key, value, seal("fix", key, value)))
+                    target.replace(value)
+
+
+def _title(unit: Unit) -> str | None:
+    """The original of a title, by which its copies are found; None for a paragraph of the text."""
+    source = _mirror_key(unit)
+    return None if source is None or len(source) > 60 or source.endswith(_SENTENCE_END) else source
 
 
 def _searched(text: str) -> str:

@@ -100,7 +100,7 @@ class FixTests(TestCase):
     def test_an_unclear_phrase_changes_nothing(self):
         self.run_cli()
         before, paid = self.translated(), self.backend.requests
-        for phrase, message in (("ушёл", "в нескольких абзацах"), ("Он ушёл.", "в нескольких абзацах"),
+        for phrase, message in (("ушёл", "в нескольких абзацах"), ("Он ушёл.", "По фразе их не различить"),
                                 ("дракон", "не найдена"), ("—", "Укажите фразу")):
             with self.subTest(phrase=phrase):
                 code, output = self.run_cli("--fix", phrase, "--force")
@@ -114,6 +114,32 @@ class FixTests(TestCase):
         self.run_cli()
         self.assertEqual(self.run_cli("--fix", "Он ушёл, не оглянувшись.", "--force")[0], 0)
         self.assertEqual(self.translated()[4], "Она ушла, даже не обернувшись.")
+
+    def test_a_title_changes_wherever_an_epub_repeats_it(self):
+        from datetime import datetime, timezone
+        from zipfile import ZipFile
+
+        from ai_translator.ebook import novel, write_epub
+        book = novel([("第一章 雪", "第一章 雪"), ("她笑了，说：“走吧。”", "她笑了，说：“走吧。”")], {0: (2, "")}, "天亮了，雪还在下。",
+                     datetime.now(timezone.utc))
+        self.book = self.folder / "книга.epub"
+        write_epub(book, self.book)
+        self.assertEqual(self.run_cli()[0], 0)
+        self.backend.answer = "Глава первая. Метель"
+        code, output = self.run_cli("--fix", "Глава 1. Снег", "--force")
+        self.assertEqual((code, len(self.backend.fixes)), (0, 1), output)
+        self.assertEqual(self.backend.fixes[0]["after"], "— Идём, — засмеялась она.")
+
+        def titles():
+            with ZipFile(self.folder / "книга.ru.epub") as archive:
+                return [archive.read(name).decode().count("Метель") for name in
+                        ("OEBPS/nav.xhtml", "OEBPS/toc.ncx", "OEBPS/part00001.xhtml")]
+        self.assertEqual(titles(), [1, 1, 2])
+        code, output = self.run_cli("--force")
+        self.assertEqual(titles(), [1, 1, 2])
+        self.assertIn("по вашей просьбе: 1.", output)
+        self.assertEqual(self.run_cli("--unfix", "Метель", "--force")[0], 0)
+        self.assertEqual(titles(), [0, 0, 0])
 
     def test_an_unfinished_book_and_wrong_options_are_refused(self):
         code, output = self.run_cli("--fix", "ушёл")
