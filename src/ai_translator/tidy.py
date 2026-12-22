@@ -1,5 +1,6 @@
-"""Russian marks for the Chinese punctuation that a model leaves in its translation."""
+"""Small repairs of an accepted translation: marks and formatting that the model brought and the book does not have."""
 
+import html
 import re
 
 from .formats import ANCHOR, HAN
@@ -11,6 +12,32 @@ _CYRILLIC = re.compile("[А-Яа-яЁё]")
 _MARKS = rf"(?:{ANCHOR.pattern})*"
 _BEFORE = re.compile(rf"([^⟦⟧]){_MARKS}$")
 _AFTER = re.compile(rf"{_MARKS}([^⟦⟧])")
+
+
+_ENTITY = re.compile(r"&(?:[a-zA-Z]{2,8}|#[0-9]{1,6}|#x[0-9a-fA-F]{1,5});")
+_LINE_TAG = re.compile(r"<br ?/?>", re.IGNORECASE)
+_TAG = re.compile(r"</?(?:p|b|i|u|em|strong|span|div|h[1-6])>", re.IGNORECASE)
+_STRONG = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", re.DOTALL)
+_EMPHASIS = re.compile(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])")
+_HEADING = re.compile(r"#{1,6} +(?=\S)")
+
+
+def without_formatting(text: str, source: str) -> str:
+    """Drop Markdown, HTML tags and entities, and an escaped line break, unless the original uses the same signs.
+
+    The book has its own formatting, so these would be printed as they are: «**Он ушёл.**».
+    """
+    if "\\n" in text and "\\" not in source:
+        text = text.replace("\\n", "\n")
+    if "<" in text and "<" not in source:
+        text = _TAG.sub("", _LINE_TAG.sub("\n", text))
+    if "&" in text and "&" not in source:
+        text = _ENTITY.sub(lambda match: html.unescape(match[0]), text)
+    if "*" not in source and "__" not in source:
+        text = _EMPHASIS.sub(r"\1", _STRONG.sub(r"\2", text))
+    if text.startswith("#") and not source.lstrip().startswith(("#", "＃")):
+        text = _HEADING.sub("", text, count=1) if _HEADING.match(text) else text
+    return text
 
 
 def _word(character: str) -> bool:
