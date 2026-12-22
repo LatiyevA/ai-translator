@@ -31,7 +31,7 @@ from .pipeline import (
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
-from .provider import AuthenticationError, ProviderError
+from .provider import AuthenticationError, ProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
 
@@ -825,7 +825,11 @@ def main(argv: list[str] | None = None) -> int:
         failure("error", f"Ошибка: {_cache_error(exc, getattr(args, 'cache_file', None))}")
         return 1
     except (ValueError, LookupError, EOFError) as exc:
-        failure("error", f"Ошибка: {exc}")
+        message = f"Ошибка: {exc}"
+        if isinstance(exc, UsageLimit) and args.command in ("translate", "sample", "glossary"):
+            message += (" Готовые ответы сохранены в кеше: после сброса лимита запустите снова, и работа продолжится "
+                        "с места остановки.")
+        failure("error", message)
         return 1
     except Exception as exc:
         if isinstance(exc, RuntimeError) and str(exc).startswith(_SYMLINK_LOOP):

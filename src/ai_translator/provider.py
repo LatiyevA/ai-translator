@@ -49,6 +49,10 @@ class ProviderRefusal(ProviderError):
     pass
 
 
+class UsageLimit(ProviderError):
+    """The subscription's usage limit is spent; the run can go on once it resets."""
+
+
 class AnswerTooLong(ProviderError):
     """The answer was cut at the model's length limit, so the same request would only be cut and billed again."""
 
@@ -512,7 +516,38 @@ _CLAUDE_SIGNED_OUT = re.compile(
 _CODEX_SIGNED_OUT = re.compile(r"\b401\b|unauthorized|sign in again|log in again|log out|refresh token")
 
 
+# What the subscription CLIs say about a spent limit: "You've hit your usage limit", "5-hour limit reached".
+_LIMIT_REACHED = re.compile(r"quota|rate limit|usage limit|too many requests|limit reached|hit your (?:[\w-]+ ){0,3}limit")
+# When it resets: "limit reached|1766415600", "try again in 2 hours 13 minutes", "resets 3pm (Europe/Moscow)". Only a
+# time is taken from the message, since the rest of it may quote the request.
+_RESET_MOMENT = re.compile(r"limit reached\|(\d{10})\b", re.IGNORECASE)
+_RESET_DELAY = re.compile(r"(?:try again|resets?)(?: in| after)?((?:[ ,]+(?:and )?\d{1,4} ?(?:days?|hours?|hrs?|minutes?|mins?|[dhm])\b)+)",
+                          re.IGNORECASE)
+_RESET_CLOCK = re.compile(r"(?:try again|resets?)(?: at| on)? +((?:[a-z]{3,9}\.? \d{1,2}(?:st|nd|rd|th)?,?(?: \d{4},?)?(?: at)? )?"
+                          r"(?:\d{1,2}(?::\d{2})? ?[ap]m|\d{1,2}:\d{2})\b(?: \([\w/+-]{2,40}\))?)", re.IGNORECASE)
+_DELAY_UNITS = {"d": "дн", "h": "ч", "m": "мин"}
+
+
+def _usage_limit(name: str, detail: str) -> UsageLimit:
+    """Says which limit is spent and, when the CLI tells it, when the limit resets."""
+    detail = " ".join(detail.split())
+    when = ""
+    if moment := _RESET_MOMENT.search(detail):
+        try:
+            when = datetime.fromtimestamp(int(moment[1])).strftime(" Он сбросится %d.%m в %H:%M.")
+        except (OSError, OverflowError, ValueError):
+            pass
+    elif delay := _RESET_DELAY.search(detail):
+        parts = re.findall(r"(\d+) ?([dhm])", delay[1].casefold())
+        when = f" Он сбросится через {' '.join(f'{int(amount)} {_DELAY_UNITS[unit]}' for amount, unit in parts)}."
+    elif clock := _RESET_CLOCK.search(detail):
+        when = f" Время сброса по данным сервиса: {clock[1]}."
+    return UsageLimit(f"Достигнут лимит {name}.{when}")
+
+
 def _codex_failure(detail: str, default: str = "Codex завершился без результата.") -> ProviderError:
+    if _LIMIT_REACHED.search(detail.casefold()):
+        return _usage_limit("Codex", detail)
     message = _codex_failure_text(detail, default)
     if message == _CODEX_SIGN_IN:
         return AuthenticationError(message)
@@ -521,8 +556,6 @@ def _codex_failure(detail: str, default: str = "Codex завершился бе�
 
 def _codex_failure_text(detail: str, default: str) -> str:
     detail = detail.casefold()
-    if any(phrase in detail for phrase in ("quota", "rate limit", "usage limit", "too many requests")):
-        return "Достигнут лимит Codex."
     # An expired ChatGPT sign-in shows up only when a request is sent: codex login status reads the local file.
     if _CODEX_SIGNED_OUT.search(detail):
         return _CODEX_SIGN_IN
@@ -764,8 +797,8 @@ class Antigravity:
             raise ProviderError("Antigravity прервал выполнение запроса.")
         if any(phrase in diagnostic for phrase in ("provided but not defined", "unknown flag", "unknown option")):
             raise ProviderError("Обновите Antigravity CLI до версии с поддержкой настроек запуска и JSONL.")
-        if any(phrase in diagnostic for phrase in ("quota", "rate limit", "out of credits", "resource_exhausted")):
-            raise ProviderError("Достигнут лимит Antigravity.")
+        if _LIMIT_REACHED.search(diagnostic) or "out of credits" in diagnostic or "resource_exhausted" in diagnostic:
+            raise _usage_limit("Antigravity", diagnostic)
         if "model" in diagnostic and any(phrase in diagnostic for phrase in ("not found", "not available", "unknown")):
             raise ProviderError("Выбранная модель недоступна в Antigravity.")
         raise ProviderError("Antigravity завершился без результата.")
@@ -916,11 +949,12 @@ class ClaudeCode:
         details = [stderr, envelope.get("result"), envelope.get("error"), errors]
         if isinstance(errors, list):
             details.extend(errors)
-        diagnostic = " ".join(detail for detail in details if isinstance(detail, str)).casefold()
+        message = " ".join(detail for detail in details if isinstance(detail, str))
+        diagnostic = message.casefold()
         if "output token maximum" in diagnostic or "prompt is too long" in diagnostic:
             return AnswerTooLong("Ответ Claude Code обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
-        if any(phrase in diagnostic for phrase in ("quota", "rate limit", "usage limit", "too many requests")):
-            return ProviderError("Достигнут лимит Claude Code.")
+        if _LIMIT_REACHED.search(diagnostic):
+            return _usage_limit("Claude Code", message)
         if _CLAUDE_SIGNED_OUT.search(diagnostic):
             # claude auth status reads only the local login, so an expired token shows up at the first request.
             return AuthenticationError("Войдите в Claude Code через аккаунт Claude командой claude auth login.")
