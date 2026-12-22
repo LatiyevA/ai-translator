@@ -1781,9 +1781,26 @@ def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
     return frozenset(breaks)
 
 
-def _located_group(requests: Requests, groups: list[Group], position: int, *args, **options) -> "_GroupResult":
+def book_positions(book_groups: list[Group], groups: list[Group]) -> list[int] | None:
+    """Where the batches of the selected chapters stand among the batches of the whole book.
+
+    None when some batch of the selection is not a batch of the book, so its requests would differ anyway.
+    """
+    def identity(group: Group) -> tuple:
+        return tuple((id(piece.unit), piece.first, piece.text) for piece in group)
+
+    places = {identity(group): position for position, group in enumerate(book_groups)}
+    positions = [places.get(identity(group)) for group in groups]
+    return None if None in positions else [position for position in positions if position is not None]
+
+
+def _located_group(requests: Requests, groups: list[Group], position: int, *args,
+                   surroundings: tuple[list[Group], list[int]] | None = None, **options) -> "_GroupResult":
+    book_groups, place = (groups, position) if surroundings is None else (surroundings[0], surroundings[1][position])
+    if place == 0:
+        options["source_context"] = False
     try:
-        return _translate_group(requests, groups, position, *args, **options)
+        return _translate_group(requests, book_groups, place, *args, **options)
     except (RejectedAnswer, ProviderRefusal) as exc:
         message = f"{exc} {_batch_location(groups, position)}"
         raise (type(exc)(message) if requests.leave_failed else ParagraphFailed(message)) from exc
@@ -2045,8 +2062,12 @@ def translate(
     limit: int | None = None, start: int = 0,
     review_edits: bool = False, repair_review: bool = False, proofreading: Proofreading | None = None,
     breaks: frozenset[int] = frozenset(), workers: int = 1,
+    surroundings: tuple[list[Group], list[int]] | None = None,
 ) -> None:
     """Translate groups[start:start + limit].
+
+    ``surroundings`` gives the batches of the whole book and the place of every group among them, so that a sample
+    of a chapter sees the text around it and sends the same requests as the translation of the book.
 
     ``breaks`` lists batch positions that start an independent lane: the lane opens with the preceding
     Chinese text instead of the previous Russian translation, so lanes can run on ``workers`` threads.
@@ -2060,7 +2081,8 @@ def translate(
         if not lanes or position in breaks:
             lanes.append([])
         lanes[-1].append(position)
-    options: dict[str, Any] = {"review_edits": review_edits, "repair_review": repair_review, "proofreading": proofreading}
+    options: dict[str, Any] = {"review_edits": review_edits, "repair_review": repair_review, "proofreading": proofreading,
+                               "surroundings": surroundings}
 
     def publish(position: int, record: _GroupResult) -> None:
         group = groups[position]
@@ -2122,7 +2144,7 @@ def translate(
                         progress(stage, step, total)
                     publish(position, _located_group(
                         requests, groups, position, glossary, edit, report, tails,
-                        source_context=position == lane[0] and position > 0, **options,
+                        source_context=position == lane[0], **options,
                     ))
             except CacheMiss as miss:
                 if not requests.inspect_cache or len(lanes) == 1:
@@ -2155,7 +2177,7 @@ def translate(
             try:
                 results[position] = _located_group(
                     requests, groups, position, glossary, edit, report, tails,
-                    source_context=position == lane[0] and position > 0, **options,
+                    source_context=position == lane[0], **options,
                 )
             except _LaneStopped:
                 return

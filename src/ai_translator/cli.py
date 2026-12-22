@@ -28,7 +28,7 @@ from .formats import HAN, chapter_revision, chapter_selection, read_book, read_c
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
+    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -379,7 +379,14 @@ def _run(args: argparse.Namespace) -> None:
                            else "В книге одна глава. Перевод идёт последовательно." if book.chapters
                            else "Границы глав не найдены. Перевод идёт последовательно.")
                 report("parallel", message, error_stream=True, lanes=lanes, workers=workers)
-            translate(requests, work_groups, lookup, args.edit, progress,
+            surroundings = None
+            if chapter is not None and settings.parallel > 1:
+                # Chapters translate independently here, so with the text around it a sampled chapter sends the
+                # requests of the whole book, and the translation takes the sample's answers from the cache.
+                book_groups = list(batches(book, settings.batch_chars, tuple(spellings), split_chapters=True))
+                if (places := book_positions(book_groups, work_groups)) is not None:
+                    surroundings = book_groups, places
+            translate(requests, work_groups, lookup, args.edit, progress, surroundings=surroundings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
                       breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel)
