@@ -24,7 +24,7 @@ from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
-from .formats import chapter_revision, chapter_selection, read_book, read_chapters
+from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -384,8 +384,12 @@ def _run(args: argparse.Namespace) -> None:
             # A wrong guess shows up at once as garbage in the opening lines, before any paid request.
             opening = " / ".join(unit.source[:40] for unit in book.sections[0][:2])
             encoding_note = f" Кодировка TXT: {book.encoding}." + (f" Начало: {opening}" if opening else "")
-        report("inspection", f"Блоков с китайским текстом: {units}. {group_label}: {len(groups)}.{encoding_note}",
-               units=units, batches=len(groups), operation=operation, selected_batches=initial_count,
+        # The amount of text says more about the cost than the number of requests does.
+        characters = sum(len(HAN.findall(piece.text)) for group in (groups[offset:offset + limit] if preview else groups)
+                         for piece in group)
+        amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
+        report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(groups)}.{encoding_note}",
+               units=units, characters=characters, batches=len(groups), operation=operation, selected_batches=initial_count,
                chapters=list(numbers), encoding=book.encoding)
         if preview and initial_count:
             start, stop = offset + 1, offset + initial_count
@@ -837,13 +841,15 @@ def main(argv: list[str] | None = None) -> int:
         failure("error", f"Ошибка: {_cache_error(exc, getattr(args, 'cache_file', None))}")
         return 1
     except (ValueError, LookupError, EOFError) as exc:
-        message = f"Ошибка: {exc}"
+        message, option = f"Ошибка: {exc}", {}
         if isinstance(exc, UsageLimit) and args.command in ("translate", "sample", "glossary"):
             message += (" Готовые ответы сохранены в кеше: после сброса лимита запустите снова, и работа продолжится "
                         "с места остановки.")
-            if exc.resets_at is not None and not args.wait_for_limit and not args.json_events:
-                message += " С параметром --wait-for-limit перевод дождётся сброса сам."
-        failure("error", message)
+            if exc.resets_at is not None and not args.wait_for_limit:
+                option = {"option": "--wait-for-limit"}
+                if not args.json_events:
+                    message += " С параметром --wait-for-limit перевод дождётся сброса сам."
+        failure("error", message, **option)
         return 1
     except Exception as exc:
         if isinstance(exc, RuntimeError) and str(exc).startswith(_SYMLINK_LOOP):
