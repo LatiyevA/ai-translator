@@ -87,3 +87,10 @@ class DesktopResultTests(TestCase):
             self._until(lambda: self.window.process is None)
         self.assertIn("Редактура или сверка не удалась в части пакетов", self.window.status.text())
         self.assertIn("не удалась: 2.", self.window.run_summary.toPlainText())
+
+    def test_the_summary_tells_about_batches_without_terms(self):
+        code = 'print(json.dumps({"event": "glossary_skipped", "message": "x"}), flush=True)\n'
+        with patch("ai_translator.desktop.worker_command", _worker(code)):
+            self.window.start("translate")
+            self._until(lambda: self.window.process is None)
+        self.assertIn("Термины части пакетов собрать не удалось", self.window.run_summary.toPlainText())

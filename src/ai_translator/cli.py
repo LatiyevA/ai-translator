@@ -340,7 +340,9 @@ def _run(args: argparse.Namespace) -> None:
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else work_groups
             terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading,
-                            translating=operation != "glossary", book_groups=work_groups, first=offset if preview else 0)
+                            translating=operation != "glossary", book_groups=work_groups, first=offset if preview else 0,
+                            skipped=None if requests.inspect_cache else lambda message: report(
+                                "glossary_skipped", message, error_stream=True))
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
                 if operation == "translate":

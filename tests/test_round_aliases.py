@@ -93,6 +93,9 @@ class RoughTensTests(TestCase):
 
 
 class SplitGlossary:
+    """Gives two renderings of one name in every batch that holds it, which no correction repairs."""
+    asked: list[str] = []
+
     def __init__(self, timeout):
         self.usage = Usage()
 
@@ -100,32 +103,62 @@ class SplitGlossary:
         pass
 
     def complete(self, model, instructions, data, schema):
+        blocks = json.loads(data)["blocks"]
         if "entries" in schema["properties"]:
-            return {"entries": [{"zh": "哈利", "ru": "Гарри"}, {"zh": "哈利", "ru": "Харри"}]}
-        raise AssertionError("Перевод не должен начаться.")
+            self.asked.append(blocks[0]["text"])
+            if any("哈利" in block["text"] for block in blocks):
+                return {"entries": [{"zh": "哈利", "ru": "Гарри"}, {"zh": "哈利", "ru": "Харри"}]}
+            return {"entries": [{"zh": "赫敏", "ru": "Гермиона"}]}
+        return {"translations": [{"id": block["id"], "text": "Гермиона улыбнулась."} for block in blocks]}
 
 
 class GlossaryBatchTests(TestCase):
-    def run_command(self, *arguments):
-        with TemporaryDirectory() as folder:
-            book = Path(folder) / "book.txt"
-            book.write_text("第一章\n哈利推开门。\n\n第二章\n赫敏笑了。\n", encoding="utf-8")
-            stderr = io.StringIO()
-            with patch.object(pipeline, "provider_backend", lambda name, timeout: SplitGlossary(timeout)), \
-                    redirect_stdout(io.StringIO()), redirect_stderr(stderr):
-                status = cli([*arguments, str(book)])
-        self.assertEqual(status, 1)
-        return stderr.getvalue()
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.book = Path(self.folder.name) / "book.txt"
+        SplitGlossary.asked = []
 
-    def test_a_glossary_batch_that_fails_twice_is_named_with_a_way_out(self):
-        message = self.run_command("translate")
-        self.assertIn("указаны разные переводы", message)
-        self.assertRegex(message, r"Пакет 1 из \d+, начало: «")
+    def run_command(self, *lines, arguments=("translate",)):
+        # A paragraph this long fills a batch of its own.
+        self.book.write_text("\n".join(line + "。" * 390 for line in lines) + "\n", encoding="utf-8")
+        config = Path(self.folder.name) / "config.toml"
+        config.write_text("batch_chars = 400\n", encoding="utf-8")
+        stderr = io.StringIO()
+        with patch.object(pipeline, "provider_backend", lambda name, timeout: SplitGlossary(timeout)), \
+                redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            status = cli([*arguments, "--config", str(config), "--force", str(self.book)])
+        return status, stderr.getvalue()
+
+    def test_a_batch_without_terms_does_not_stop_the_translation(self):
+        lines = ("哈利推开门", "赫敏笑了", "哈利坐下了", "赫敏站起来了")
+        terms = Path(self.folder.name) / "terms.json"
+        status, message = self.run_command(*lines, arguments=("translate", "--save-glossary", str(terms)))
+        self.assertEqual(status, 0, message)
+        self.assertEqual(message.count("Термины не собраны. Этап «глоссарий»: Для '哈利' указаны разные переводы"), 2)
+        self.assertRegex(message, r"Пакет 1 из 4, начало: «哈利推开门")
+        self.assertIn("вручную", message)
+        self.assertEqual(json.loads(terms.read_text(encoding="utf-8")), {"赫敏": "Гермиона"})
+        # The outcome is stored: a repeat asks for nothing.
+        SplitGlossary.asked = []
+        self.assertEqual(self.run_command(*lines)[0], 0)
+        self.assertEqual(SplitGlossary.asked, [])
+
+    def test_several_batches_in_a_row_stop_the_run_with_a_way_out(self):
+        lines = [f"哈利{verb}了" for verb in "来走坐站笑哭"]
+        status, message = self.run_command(*lines)
+        self.assertEqual((status, len(SplitGlossary.asked)), (1, 6), message)
+        self.assertIn("в 3 пакетах подряд", message)
+        self.assertRegex(message, r"Пакет 3 из 6, начало: «")
         self.assertIn("без автоматического сбора терминов", message)
+        # The next run asks the last of them once more, not all three.
+        SplitGlossary.asked = []
+        self.run_command(*lines)
+        self.assertEqual(len(SplitGlossary.asked), 2)
 
     def test_the_glossary_command_suggests_only_adding_the_terms_by_hand(self):
-        message = self.run_command("glossary")
-        self.assertRegex(message, r"Пакет 1 из \d+, начало: «")
+        status, message = self.run_command("哈利来了", "哈利走了", "哈利笑了", arguments=("glossary",))
+        self.assertEqual(status, 1)
         self.assertIn("вручную", message)
         self.assertNotIn("без автоматического сбора терминов", message)
 

@@ -1391,6 +1391,8 @@ class Proofreading:
 
 
 # The terms can be added by hand, so a batch the model keeps getting wrong need not stop the translation.
+# After this many batches in a row without terms the model is not up to the task, and the run stops.
+SKIPPED_IN_A_ROW = 3
 GLOSSARY_BY_HAND = "Термины этого пакета можно внести в глоссарий вручную."
 GLOSSARY_WAY_OUT = ("Термины этого пакета можно внести в глоссарий вручную или запустить перевод "
                     "без автоматического сбора терминов, с параметром --no-auto-glossary.")
@@ -1398,14 +1400,20 @@ GLOSSARY_WAY_OUT = ("Термины этого пакета можно внес�
 
 def extract(requests: Requests, groups: list[Group], glossary: Glossary, progress: Progress,
             *, proofreading: Proofreading | None = None, translating: bool = False,
-            book_groups: list[Group] | None = None, first: int = 0) -> Glossary:
+            book_groups: list[Group] | None = None, first: int = 0,
+            skipped: Callable[[str], None] | None = None) -> Glossary:
     """``translating`` is set when the terms are gathered before a translation, which can also run without them.
 
     When ``groups`` is a slice of the book's batches, ``book_groups`` and ``first`` place it, so a rejection names
     the batch by the same number as the translation does.
+
+    A batch whose terms are rejected twice adds none, and ``skipped`` is told why: the terms only help the
+    translation, so they do not stop it. The outcome is stored, so later runs replay it. Several such batches in
+    a row do stop the run, before the rest of the book is paid for in vain; the last of them is asked again next time.
     """
     glossary = glossary.copy()
     known = expand_glossary(glossary)
+    failed = 0
     for index, group in enumerate(groups, 1):
         source = [piece.unit.visible_text(piece.text) for piece in group]
         relevant = _relevant(known, source)
@@ -1415,9 +1423,21 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
                 "blocks": _blocks(group),
                 "glossary": relevant,
             }, GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant),
+                keep_rejection=failed + 1 < SKIPPED_IN_A_ROW,
                 announce=lambda: progress("Глоссарий", index, len(groups)))
-        except (RejectedAnswer, ProviderRefusal) as exc:
-            raise type(exc)(f"{exc} {_batch_location(book_groups or groups, first + index - 1)} {GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
+        except RejectedAnswer as exc:
+            failed += 1
+            location = _batch_location(book_groups or groups, first + index - 1)
+            if failed >= SKIPPED_IN_A_ROW:
+                raise RejectedAnswer(f"Термины не собраны в {failed} пакетах подряд. {exc} {location} "
+                                     f"{GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
+            if skipped is not None:
+                skipped(f"Термины не собраны. {exc} {location} {GLOSSARY_BY_HAND}")
+            continue
+        except ProviderRefusal as exc:
+            raise ProviderRefusal(f"{exc} {_batch_location(book_groups or groups, first + index - 1)} "
+                                  f"{GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
+        failed = 0
         if proofreading is not None:
             proofreading.rejection(requests, group, "glossary")
         glossary.update(entries)

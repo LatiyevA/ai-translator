@@ -1839,7 +1839,8 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
-                    "requests", "usage", "output", "notice", "proofreading", "kept_drafts"}:
+                    "requests", "usage", "output", "notice", "proofreading", "kept_drafts",
+                    "glossary_skipped"}:
             self.job_events.setdefault(kind, event)
         self._append_log(message, kind == "progress")
         if kind == "progress":
@@ -2030,6 +2031,9 @@ class Window(QMainWindow):
             if "notice" in events and success:
                 self.status.setText("Китайский текст не найден.")
             rows.append(self.status.text())
+            if "glossary_skipped" in events:
+                rows.append("Термины части пакетов собрать не удалось: пакеты названы во вкладке «Журнал». "
+                            "Недостающие термины можно внести в глоссарий вручную.")
             if "kept_drafts" in events:
                 # The command line names its option; the window names its own checkbox instead.
                 rows.append(f"Пакетов, где редактура или сверка не удалась: "
