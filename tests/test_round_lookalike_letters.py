@@ -1,6 +1,7 @@
 """Round 142: Latin letters that look like Russian ones inside a Russian text."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import unicodedata
 from unittest import TestCase
 
 from ai_translator.pipeline import _entries, _normalize_form, _RequiredTerms, _tidy
@@ -26,6 +27,11 @@ class LookalikeTests(TestCase):
                              ("Плейлист Mister a других", "歌单"), ("точка x на оси", "点")):
             with self.subTest(text=text):
                 self.assertEqual(russian_letters(text, source), text)
+
+    def test_letters_with_a_separate_mark_are_joined(self):
+        for word in ("Чужой", "ЁЛКА", "ещё и Йод"):
+            self.assertEqual(_tidy(unicodedata.normalize("NFD", word), "他", []), word)
+        self.assertEqual(russian_letters("за\u0301мок", "他"), "за\u0301мок")
 
     def test_the_published_text_is_repaired(self):
         self.assertEqual(_tidy("⟦A1⟧Oна⟦A2⟧ ушла c ним", "她和他走了", []), "⟦A1⟧Она⟦A2⟧ ушла с ним")

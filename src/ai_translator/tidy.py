@@ -28,6 +28,8 @@ _LOOKALIKES = str.maketrans("ABCEHKMOPTXYaceopxy", "АВСЕНКМОРТХУас
 _MIXED_WORD = re.compile(r"(?=[А-Яа-яЁё]*[A-Za-z])(?=[A-Za-z]*[А-Яа-яЁё])[A-Za-zА-Яа-яЁё]+")
 _SEPARATE_LETTER = re.compile(r"(?<![\w-])[ABCKOYacoy](?= [а-яё])")
 _LATIN = re.compile("[A-Za-z]")
+# «й» and «ё» written as a letter and a mark above it.
+_APART = re.compile("[Ии]\u0306|[Ее]\u0308")
 
 
 def russian_words(text: str) -> str:
@@ -47,7 +49,11 @@ def russian_words(text: str) -> str:
 
 
 def russian_letters(text: str, source: str) -> str:
-    """russian_words, and the one-letter words too, «c другом», if the original has no Latin letters of its own."""
+    """russian_words, and the one-letter words too, «c другом», if the original has no Latin letters of its own.
+
+    «й» and «ё» in two characters are joined, since a search for the usual letters misses them as well.
+    """
+    text = _APART.sub(lambda match: unicodedata.normalize("NFC", match[0]), text)
     if _LATIN.search(text) is None or not _CYRILLIC.search(text):
         return text
     text = russian_words(text)
