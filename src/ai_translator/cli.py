@@ -29,7 +29,7 @@ from .formats import HAN, chapter_revision, chapter_selection, read_book, read_c
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -413,6 +413,10 @@ def _run(args: argparse.Namespace) -> None:
         # The amount of text says more about the cost than the number of requests does.
         characters = sum(len(HAN.findall(piece.text)) for group in (groups[offset:offset + limit] if preview else groups)
                          for piece in group)
+        kana = sum(len(KANA_HANGUL.findall(piece.text)) for group in groups[:20] for piece in group)
+        if kana * 3 > sum(len(HAN.findall(piece.text)) for group in groups[:20] for piece in group):
+            report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
+                   "перевод с другого языка будет ненадёжным.", error_stream=True)
         amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
         report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(groups)}.{encoding_note}",
                units=units, characters=characters, batches=len(groups), operation=operation, selected_batches=initial_count,

@@ -17,7 +17,7 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .errors import describe
-from .formats import StaleTxtMap, chapter_revision, read_txt_document, txt_auto_title
+from .formats import StaleTxtMap, chapter_revision, read_txt_document, txt_auto_title, unsupported_format
 from .paths import book_suffix, default_output
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -1556,7 +1556,9 @@ class Window(QMainWindow):
                 self.source.setFocus()
                 return
         event.ignore()
-        self.status.setText("Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
+        files = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
+                            else "Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else "translate" if action == "partial" else action
@@ -1903,7 +1905,7 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "sample_range", "plan", "cache_replay", "request_budget",
+        if kind in {"inspection", "language", "sample_range", "plan", "cache_replay", "request_budget",
                     "requests", "usage", "output", "notice", "partial", "proofreading", "kept_drafts",
                     "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
@@ -2081,6 +2083,8 @@ class Window(QMainWindow):
                 rows.append("Кеш покрывает только часть запуска. Для продолжения нужны новые запросы.")
         if "sample_range" in events:
             rows.extend(("", events["sample_range"]["message"]))
+        if "language" in events:
+            rows.insert(1, events["language"]["message"])
         self.plan_text = "\n".join(rows)
         self.plan_inputs = self.inspect_files
         self.plan_summary.setPlainText(self.plan_text)

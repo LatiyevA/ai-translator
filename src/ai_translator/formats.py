@@ -2326,11 +2326,29 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
     return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts))
 
 
+# What to do with a book in another format; the names are those of the files readers actually have.
+_EBOOKS = {".mobi", ".azw", ".azw3", ".pdf", ".doc", ".docx", ".rtf", ".odt", ".djvu", ".lit", ".chm", ".umd"}
+_PLAIN_TEXT = {".md", ".text", ".log", ".srt", ".html", ".htm", ".xhtml", ""}
+
+
+def unsupported_format(path: Path) -> str:
+    message = "Поддерживаются файлы TXT, EPUB, FB2 и FB2.ZIP."
+    suffix = path.suffix.lower()
+    if suffix in _EBOOKS:
+        return f"{message} Преобразуйте {suffix[1:].upper()} в EPUB, например программой Calibre."
+    if suffix in _PLAIN_TEXT:
+        return f"{message} Обычный текст сохраните с расширением .txt."
+    if suffix in (".zip", ".rar", ".7z"):
+        return f"{message} Распакуйте архив и выберите книгу из него."
+    return message
+
+
 def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = False,
               txt_map: Path | None = None) -> Book:
     suffix = ".fb2.zip" if path.name.lower().endswith(".fb2.zip") else path.suffix.lower()
     if suffix in (".txt", ".fb2", ".epub", ".fb2.zip") and not path.is_file():
-        raise ValueError(f"Нужен обычный файл книги: {path}")
+        raise ValueError(f"Нужен обычный файл книги: {path}" if path.exists() or path.is_symlink()
+                         else f"Файл книги не найден: {path}")
     if suffix == ".txt":
         return _txt(path, encoding, with_chapters=with_chapters, txt_map=txt_map)
     if txt_map is not None:
@@ -2343,4 +2361,4 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
         return _fb2_zip(path, with_chapters=with_chapters)
     if suffix == ".epub":
         return _epub(path, with_chapters=with_chapters)
-    raise ValueError("Поддерживаются файлы TXT, EPUB, FB2 и FB2.ZIP.")
+    raise ValueError(unsupported_format(path))
