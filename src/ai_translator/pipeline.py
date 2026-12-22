@@ -701,18 +701,23 @@ class Requests:
         while True:
             # A cancelled run starts no new request; answers already received are kept.
             check_cancelled()
+            if self.stopping is not None and self.stopping.is_set():
+                # Another lane failed: this lane sends no new paid request, whatever stage it is at.
+                raise _LaneStopped
             if self.backend is None:
                 with self.lock:
                     self._check_budget()
                 self._connect(stage)
             with self.lock:
                 self._check_budget()
+                # Progress is shown before the reservation: a closed window or pipe fails here with no
+                # attempt counted for a request that was never sent.
+                started()
                 # Reserve a call before sending it so a killed worker cannot free an uncertain attempt.
                 with self.db:
                     self.db.execute("UPDATE request_budget SET attempts = attempts + 1 WHERE id = 1")
                 self.calls += 1
                 self.total_calls += 1
-            started()
             try:
                 task, request = instructions, data
                 if correction is not None:

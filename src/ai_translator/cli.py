@@ -704,6 +704,9 @@ def _install_termination_handlers() -> dict[int, object]:
         if number is None:
             continue
         try:
+            if signal.getsignal(number) == signal.SIG_IGN:
+                # nohup asked for the run to outlive the terminal.
+                continue
             previous[number] = signal.signal(number, terminate)
         except (OSError, ValueError):
             pass

@@ -27,6 +27,12 @@ _BACKUP_DIGEST = re.compile(r"(?:file|link):[0-9a-f]{64}")
 _MAX_METADATA = 4 * 1024 * 1024
 
 
+# A lock held by another process; EDEADLK is what msvcrt reports after its retries.
+BUSY_LOCK_ERRORS = frozenset(code for code in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES,
+                                               getattr(errno, "EDEADLK", None), getattr(errno, "EDEADLOCK", None))
+                             if code is not None)
+
+
 @contextmanager
 def exclusive_lock(path: Path, message: str):
     """Hold an exclusive lock file and remove it afterwards, so that no empty lock files pile up by the book."""
@@ -42,7 +48,11 @@ def exclusive_lock(path: Path, message: str):
                     import fcntl
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
-                raise ValueError(message) from exc
+                if exc.errno in BUSY_LOCK_ERRORS:
+                    raise ValueError(message) from exc
+                # ENOLCK and the like: a network folder without a lock service, not another run.
+                raise ValueError(f"В папке {path.parent} не работают блокировки файлов, например на сетевом диске. "
+                                 "Укажите кеш на локальном диске параметром --state.") from exc
             # A previous holder may have removed the name after this process opened it: lock the current file.
             try:
                 current: os.stat_result | None = os.stat(path)
