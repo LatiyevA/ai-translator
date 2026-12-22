@@ -2225,6 +2225,7 @@ def _translate_groups(
     review_edits: bool = False, repair_review: bool = False, proofreading: Proofreading | None = None,
     breaks: frozenset[int] = frozenset(), workers: int = 1,
     surroundings: tuple[list[Group], list[int]] | None = None, notes: dict[str, str] | None = None,
+    own_terms: Glossary | None = None,
 ) -> None:
     """Translate groups[start:start + limit].
 
@@ -2236,8 +2237,9 @@ def _translate_groups(
     Request payloads depend only on ``breaks``, never on ``workers``, so the cache is shared across both.
     """
     unit_parts = []
-    # A glossary form with marks the repairs would change, such as "Дракон", is published as the user wrote it.
-    spellings = [form for entry in glossary.values()
+    # A form of the user's glossary with marks the repairs would change, such as "Дракон", is published as written.
+    # A form that the model collected is no wish of the user's: its marks are repaired with the rest.
+    spellings = [form for entry in (glossary if own_terms is None else own_terms).values()
                  for form in ([entry] if isinstance(entry, str) else [entry["ru"], *entry["forms"]])
                  if form.strip() and _tidy(form, "", []) != form.strip()]
     total = len(groups) - start if limit is None else min(limit, len(groups) - start)

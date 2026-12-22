@@ -392,7 +392,7 @@ def _run(args: argparse.Namespace) -> None:
                 if (places := book_positions(book_groups, work_groups)) is not None:
                     surroundings = book_groups, places
             translate(requests, work_groups, lookup, args.edit, progress, surroundings=surroundings,
-                      notes=glossary_notes(terms),
+                      notes=glossary_notes(terms), own_terms=spellings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
                       breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel)

@@ -52,6 +52,7 @@ FORMATTED = (
 class Backend:
     answers: dict = {}
     asked: list = []
+    terms: list = []
 
     def __init__(self, *_args):
         self.usage = Usage()
@@ -62,6 +63,8 @@ class Backend:
     def complete(self, model, instructions, data, schema):
         payload = json.loads(data)
         self.asked.append(payload)
+        if "entries" in schema["properties"]:
+            return {"entries": self.terms}
         return {"translations": [{"id": block["id"], "text": self.answers[block["text"]]} for block in payload["blocks"]]}
 
 
@@ -149,6 +152,20 @@ class DashTests(TestCase):
                 self.assertEqual(russian_dashes(text, "他走了。"), expected)
         self.assertEqual(russian_dashes("- Яблоки", "- 苹果"), "- Яблоки")
         self.assertEqual(translate("“走吧。”他说。", '- Пойдём, - сказал он.'), ["— Пойдём, — сказал он."])
+
+
+class CollectedTermTests(TestCase):
+    def test_marks_of_a_collected_term_are_repaired_too(self):
+        source, text = "他读了红楼梦。", "Он прочёл 《Сон》， и заплакал."
+        with TemporaryDirectory() as directory:
+            book = Path(directory).resolve() / "book.txt"
+            book.write_text(source + "\n", encoding="utf-8")
+            output = io.StringIO()
+            with patch.object(pipeline, "provider_backend", Backend), patch.object(Backend, "answers", {source: text}), \
+                    patch.object(Backend, "terms", [{"zh": "红楼梦", "ru": "《Сон》"}]), \
+                    redirect_stdout(output), redirect_stderr(output):
+                self.assertEqual(cli(["translate", str(book)]), 0, output.getvalue())
+            self.assertEqual(book.with_suffix(".ru.txt").read_text(encoding="utf-8").strip(), "Он прочёл «Сон», и заплакал.")
 
 
 class TranslatorNoteTests(TestCase):
