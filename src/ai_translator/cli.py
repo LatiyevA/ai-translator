@@ -846,8 +846,11 @@ def main(argv: list[str] | None = None) -> int:
 
 def _cache_error(exc: sqlite3.Error, path: Path | None) -> str:
     text = sqlite_error(exc)
-    if path is None or not any(phrase in str(exc) for phrase in ("malformed", "not a database")):
+    if path is None:
         return text
+    if not any(phrase in str(exc) for phrase in ("malformed", "not a database")):
+        # The cache beside the book is a hidden file the user never chose, so its name says what to fix.
+        return f"{text}: {path}"
     return f"{text}: {path}. Если удалить этот файл, ответы, полученные раньше, придётся запросить заново."
 
 

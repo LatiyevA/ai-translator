@@ -71,3 +71,14 @@ class SavedBookTests(TestCase):
             self.assertTrue(printed["saved"])
             self.assertEqual(code, 0)
             self.assertTrue(output.exists())
+
+
+class CacheErrorTests(TestCase):
+    def test_every_cache_error_names_the_cache_file(self):
+        import sqlite3
+
+        path = Path("/books/.book.txt.ai-translator.sqlite3")
+        for text in ("attempt to write a readonly database", "database or disk is full", "disk I/O error"):
+            with self.subTest(text=text):
+                self.assertIn(str(path), cli._cache_error(sqlite3.OperationalError(text), path))
+        self.assertIn("запросить заново", cli._cache_error(sqlite3.DatabaseError("file is not a database"), path))
