@@ -94,6 +94,10 @@ REVIEW_PROMPT = """Сверь русский черновик draft и отре�
 ошибку черновика, выбери edited. Учитывай соседние блоки при выборе, чтобы не смешать
 нестыкующиеся реплики и версии событий. Сохраняй стиль и соответствия из glossary."""
 
+TERM_NOTES = """
+Поле term_notes поясняет термины: кто это, пол, возраст, характер или манера речи. Учитывай пояснения при выборе
+рода, обращений и тона реплик. В текст их не переноси."""
+
 REPAIR_PROMPT = """Сверь русский черновик draft и отредактированный текст edited с китайским оригиналом blocks.
 Для каждого блока сначала прочитай китайский текст сам по себе. Установи, кто совершает
 действие, кто о нём знает и к чему относится отрицание. Затем сверяй обе русские версии,
@@ -166,8 +170,12 @@ class GlossaryEntry(TypedDict):
     forms: list[str]
     aliases: NotRequired[list[str]]
     strict: NotRequired[bool]
+    # Who or what the term is: the sex, age or manner of speech of a character. The model sees it, no check uses it.
+    note: NotRequired[str]
 
 
+MAX_NOTE = 300
+GLOSSARY_FIELDS = {"ru", "forms", "aliases", "strict", "note"}
 Glossary = dict[str, str | GlossaryEntry]
 
 
@@ -237,7 +245,7 @@ def parse_glossary(content: str) -> Glossary:
         aliases = []
         if _valid_term(value):
             entry = value.strip()
-        elif (isinstance(value, dict) and value.keys() <= {"ru", "forms", "aliases", "strict"}
+        elif (isinstance(value, dict) and value.keys() <= GLOSSARY_FIELDS
               and _valid_term(value.get("ru"))):
             forms = _glossary_list(key, "forms", value.get("forms", []))
             aliases = _glossary_list(key, "aliases", value.get("aliases", []))
@@ -246,16 +254,22 @@ def parse_glossary(content: str) -> Glossary:
                 raise ValueError(f"Для {key!r} задайте strict значением true или false.")
             if forms and not strict:
                 raise ValueError(f"Формы для {key!r} требуют проверки strict.")
+            note = value.get("note", "")
+            if not isinstance(note, str) or INVALID_TEXT.search(note) or len(note) > MAX_NOTE:
+                raise ValueError(f"Для {key!r} поле note должно быть строкой до {MAX_NOTE} знаков.")
+            note = " ".join(note.split())
             entry = value["ru"].strip()
-            if strict or aliases:
+            if strict or aliases or note:
                 entry = {"ru": entry, "forms": forms}
                 if aliases:
                     entry["aliases"] = aliases
                 if not strict:
                     entry["strict"] = False
-        elif isinstance(value, dict) and (unknown := sorted(set(value) - {"ru", "forms", "aliases", "strict"})):
+                if note:
+                    entry["note"] = note
+        elif isinstance(value, dict) and (unknown := sorted(set(value) - GLOSSARY_FIELDS)):
             raise ValueError(f"Неизвестное поле {unknown[0]!r} у {key!r} в глоссарии. Допустимы поля ru, forms, "
-                             "aliases и strict.")
+                             "aliases, strict и note.")
         elif isinstance(value, dict):
             raise ValueError(f"Для {key!r} укажите в поле ru непустую строку перевода.")
         else:
@@ -297,6 +311,12 @@ def expand_glossary(glossary: Glossary) -> Glossary:
         for spelling in (term, *entry.get("aliases", [])):
             expanded[spelling] = value
     return expanded
+
+
+def glossary_notes(glossary: Glossary) -> dict[str, str]:
+    """Spelling → the note of its entry."""
+    return {spelling: entry["note"] for term, entry in glossary.items() if isinstance(entry, dict) and "note" in entry
+            for spelling in (term, *entry.get("aliases", []))}
 
 
 class InvalidAnswer(ValueError):
@@ -1839,6 +1859,7 @@ def _translate_group(
     requests: Requests, groups: list[Group], position: int, glossary: Glossary, edit: bool,
     report: Callable[[str], None], tails: tuple[dict[int, str], dict[int, str]], *, source_context: bool,
     review_edits: bool, repair_review: bool, proofreading: Proofreading | None,
+    term_notes: dict[str, str] | None = None,
 ) -> _GroupResult:
     draft_tails, edit_tails = tails
     group = groups[position]
@@ -1901,6 +1922,9 @@ def _translate_group(
         if preceding_source:
             context["preceding_source"] = preceding_source
             instructions += "\nПоле preceding_source содержит предшествующий китайский контекст. Не переводи его."
+        if term_notes and (explained := {term: term_notes[term] for term in relevant if term in term_notes}):
+            context["term_notes"] = explained
+            instructions += TERM_NOTES
         if strict:
             context["required_terms"] = strict
             instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
@@ -1938,11 +1962,11 @@ def _translate_group(
             payload, added, required = request_context(
                 first, last, tail.get(part[0].context_section, ""),
                 " ".join(ahead)[:requests.settings.following_chars], "" if first else preceding_source)
-        notes: list[tuple[int, str]] = []
+        found_notes: list[tuple[int, str]] = []
 
         def check(response: dict) -> list[str]:
-            notes.clear()
-            return _translations(response, part, payload["glossary"], required, notes, proofreading is not None)
+            found_notes.clear()
+            return _translations(response, part, payload["glossary"], required, found_notes, proofreading is not None)
 
         try:
             texts = requests.run("translate", TRANSLATE_PROMPT + added, payload, TRANSLATION_SCHEMA, check,
@@ -1965,7 +1989,7 @@ def _translate_group(
             return [text for start, stop in ((first, middle), (middle, last)) for text in translate_part(start, stop)]
         requests.paragraph_translated()
         translated.extend(texts)
-        stage_notes.extend((first + key, reason) for key, reason in notes)
+        stage_notes.extend((first + key, reason) for key, reason in found_notes)
         note_rejection("translate")
         return texts
 
@@ -2056,8 +2080,8 @@ def _translate_group(
         # After a review a block is the draft's or the edit's text, so the note names the stage that wrote it.
         unchecked.setdefault(key, (versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage,
                                    reason))
-    notes = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
-    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, notes, kept_draft, left)
+    unverified = [(key, stage, reason) for key, (stage, reason) in sorted(unchecked.items())]
+    return _GroupResult(source, draft_text, edited_text, result, choices, checked, rejections, unverified, kept_draft, left)
 
 
 def translate(
@@ -2066,7 +2090,7 @@ def translate(
     limit: int | None = None, start: int = 0,
     review_edits: bool = False, repair_review: bool = False, proofreading: Proofreading | None = None,
     breaks: frozenset[int] = frozenset(), workers: int = 1,
-    surroundings: tuple[list[Group], list[int]] | None = None,
+    surroundings: tuple[list[Group], list[int]] | None = None, notes: dict[str, str] | None = None,
 ) -> None:
     """Translate groups[start:start + limit].
 
@@ -2086,7 +2110,7 @@ def translate(
             lanes.append([])
         lanes[-1].append(position)
     options: dict[str, Any] = {"review_edits": review_edits, "repair_review": repair_review, "proofreading": proofreading,
-                               "surroundings": surroundings}
+                               "surroundings": surroundings, "term_notes": notes}
 
     def publish(position: int, record: _GroupResult) -> None:
         group = groups[position]

@@ -983,7 +983,7 @@ def build_server(translator: Translator | None = None):
     def update_glossary(path: Annotated[str, Field(description="Абсолютный путь к JSON-глоссарию; создаётся, если его нет.")],
                         set: Annotated[dict[str, Any] | None, Field(description=(
                             "Записи для добавления или замены: «китайский» → «русский» или объект с полями ru, forms, "
-                            "aliases, strict."))] = None,
+                            "aliases, strict и note — пояснение для модели: кто это, пол, манера речи."))] = None,
                         remove: Annotated[list[str] | None, Field(description="Термины для удаления.")] = None,
                         ) -> dict[str, Any]:
         """Добавить, заменить или удалить записи глоссария. Файл сохраняется, только если весь глоссарий корректен."""
