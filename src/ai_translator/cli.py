@@ -29,12 +29,12 @@ from .formats import HAN, chapter_revision, chapter_selection, read_book, read_c
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .fixes import Fixes
+from .fixes import Fixes, Wish, read_wishes
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
-from .provider import AuthenticationError, ProviderError, UsageLimit
+from .provider import AuthenticationError, ProviderError, ProviderRefusal, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
 
@@ -191,6 +191,8 @@ def _parser() -> argparse.ArgumentParser:
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
                                   "Новый текст запоминается для следующих запусков.")
+            fix.add_argument("--fix-file", type=Path, metavar="ФАЙЛ",
+                             help="Исправить несколько абзацев: в каждой строке «фраза => замечание» или «фраза := свой текст».")
             fix.add_argument("--unfix", metavar="ФРАЗА", help="Вернуть абзацу с этой фразой прежний перевод.")
             sub.add_argument("--remark", metavar="ТЕКСТ", help="Что исправить в абзаце. Требуется --fix.")
             sub.add_argument("--fix-text", metavar="ТЕКСТ",
@@ -310,8 +312,11 @@ def _run(args: argparse.Namespace) -> None:
     if fix_text is not None and (fix is None or remark is not None):
         raise UsageError("--fix-text применяется вместе с --fix и без --remark.")
     partial = getattr(args, "partial", False)
-    if partial and (fix is not None or unfix is not None):
-        raise UsageError("--partial нельзя сочетать с --fix и --unfix.")
+    fix_file = getattr(args, "fix_file", None)
+    if partial and (fix, unfix, fix_file) != (None, None, None):
+        raise UsageError("--partial нельзя сочетать с --fix, --fix-file и --unfix.")
+    wishes = (read_wishes(fix_file) if fix_file is not None else [Wish(fix, remark or "", fix_text)] if fix is not None
+              else [Wish(unfix, undo=True)] if unfix is not None else [])
     with_chapters = list_chapters or bool(numbers)
     needs_revision = with_chapters or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
@@ -566,10 +571,10 @@ def _run(args: argparse.Namespace) -> None:
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
-    fixing = fix is not None or unfix is not None
+    fixing = bool(wishes)
     if (partial or fixing) and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
                                 or args.tighten_total_calls is not None):
-        raise UsageError(f"{'--partial' if partial else '--fix' if fix is not None else '--unfix'} берёт готовый перевод из "
+        raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix'} берёт готовый перевод из "
                          "кеша: уберите --proofreading, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number)
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
@@ -588,7 +593,7 @@ def _run(args: argparse.Namespace) -> None:
     if glossary_output is not None and glossary_output.suffix.lower() != ".json":
         raise UsageError("Выходной глоссарий должен иметь расширение .json.")
 
-    reads = [path for path in (args.input, args.config, args.glossary, args.txt_map, chapter_file) if path is not None]
+    reads = [path for path in (args.input, args.config, args.glossary, args.txt_map, chapter_file, fix_file) if path is not None]
     outputs = [output]
     if not collect and glossary_output is not None:
         outputs.append(glossary_output)
@@ -617,11 +622,11 @@ def _run(args: argparse.Namespace) -> None:
         report("limit_wait", f"{error} Жду до {until:%d.%m %H:%M} и продолжу. Готовые ответы сохранены в кеше.",
                error_stream=True, stage=stage, until=until.astimezone().isoformat(timespec="seconds"))
 
-    def fix_paragraph(state_path: Path, fixes: Fixes, terms) -> None:
+    def fix_paragraph(state_path: Path, fixes: Fixes, terms, wish: Wish) -> None:
         """Ask for the paragraph again, or return it to the model's own translation, and remember the outcome."""
-        unit, replaced = fixes.find(fix or unfix or "")
+        unit, replaced = fixes.find(wish.phrase)
         before = fixes.text(unit)
-        if fix is None:
+        if wish.undo:
             if fixes.own(unit) == fixes.paragraphs[id(unit)].text:
                 raise ValueError("Этот абзац не исправлялся, возвращать нечего.")
         elif replaced:
@@ -629,23 +634,46 @@ def _run(args: argparse.Namespace) -> None:
             report("fix", f"Этот абзац уже исправлен: «{before}» Чтобы изменить его снова, укажите фразу из нового текста.",
                    error_stream=True, original=unit.visible_text(unit.source), before=before, after=before)
             return
-        written = fixes.written(unit, fix_text) if fix_text is not None else None
+        text = fixes.written(unit, wish.text) if wish.text is not None else None
         with open_state(state_path) as db:
-            requests = Requests(db, settings, args.max_calls, on_retry=retry, on_limit=wait if args.wait_for_limit else None)
-            text = written
-            if fix is not None and written is None:
-                stage = "edit" if args.edit else "translate"
-                progress("Исправление", 1, 1)
+            if text is None and not wish.undo:
+                progress("Исправление", wishes.index(wish) + 1, len(wishes))
+                # The limit of the run counts the requests for all its paragraphs.
+                left = None if args.max_calls is None else max(0, args.max_calls - fix_requests["calls"])
+                requests = Requests(db, settings, left, on_retry=retry, on_limit=wait if args.wait_for_limit else None)
                 try:
-                    text = fixes.ask(requests, stage, unit, remark or "", expand_glossary(terms), glossary_notes(terms), spellings)
+                    text = fixes.ask(requests, "edit" if args.edit else "translate", unit, wish.remark,
+                                     expand_glossary(terms), glossary_notes(terms), spellings)
                 finally:
-                    report("requests", f"Запросов к модели: {requests.calls}. Ответов из кеша: {requests.hits}.",
-                           error_stream=True, calls=requests.calls, cache_hits=requests.hits)
+                    fix_requests["calls"] += requests.calls
             fixes.save(db, unit, text)
-        after = unit.visible_text(fixes.own(unit) if text is None else text)
-        note = " Модель оставила абзац без изменений: уточните замечание." if after == before and written is None else ""
+        after = fixes.text(unit)
+        note = " Модель оставила абзац без изменений: уточните замечание." if after == before and wish.text is None else ""
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
                original=unit.visible_text(unit.source), before=before, after=after)
+
+    fix_requests = {"calls": 0}
+
+    def fix_paragraphs(state_path: Path, fixes: Fixes, terms) -> None:
+        failed = 0
+        try:
+            for wish in wishes:
+                try:
+                    fix_paragraph(state_path, fixes, terms, wish)
+                except (ValueError, RejectedAnswer, ProviderRefusal) as exc:
+                    # One wrong phrase in a list does not hold up the others; a spent limit does.
+                    if len(wishes) == 1 or isinstance(exc, ProviderError) and not isinstance(exc, (RejectedAnswer, ProviderRefusal)):
+                        raise
+                    failed += 1
+                    report("fix_failed", f"Не исправлено «{wish.phrase[:60]}»: {exc}", error_stream=True, phrase=wish.phrase)
+        finally:
+            calls = fix_requests["calls"]
+            report("requests", f"Запросов к модели: {calls}. Ответов из кеша: 0.", error_stream=True, calls=calls, cache_hits=0)
+        if failed == len(wishes):
+            raise ValueError("Ни один абзац из списка не исправлен, книга осталась прежней.")
+        if len(wishes) > 1:
+            report("fixes", f"Исправлено абзацев: {len(wishes) - failed} из {len(wishes)}.", error_stream=True,
+                   paragraphs=len(wishes) - failed)
 
     if partial or fixing:
         # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
@@ -673,7 +701,7 @@ def _run(args: argparse.Namespace) -> None:
             if fixes is None:
                 raise ValueError(f"Перевод книги с этими параметрами не закончен: готово пакетов {reader.finished} из "
                                  f"{batch_count}. Сначала завершите его, затем исправляйте абзацы.")
-            fix_paragraph(writable, fixes, terms)
+            fix_paragraphs(writable, fixes, terms)
         write_outputs([(output, book.writer(output, args.input))], overwrite)
         printing["saved"] = True
         if partial:

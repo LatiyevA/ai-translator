@@ -147,7 +147,7 @@ _PARAMETERS = {
     "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
     "--skip-site-lines": "skip_site_lines=true",
     "--fresh-context": "fresh_context=true", "--fix": "fix", "--unfix": "unfix", "--remark": "remark",
-    "--fix-text": "fix_text",
+    "--fix-text": "fix_text", "--fix-file": "fix_file",
     "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
     "--wait-for-limit": "wait_for_limit=true",
 }
@@ -312,7 +312,7 @@ class Job:
                 self.sample_pairs.append(_fields(event))
             elif kind == "proofreading_item":
                 self.findings.append({key: value for key, value in _fields(event).items() if key != "revision"})
-            elif kind in ("notice", "glossary_skipped") and isinstance(message, str):
+            elif kind in ("notice", "glossary_skipped", "fix_failed") and isinstance(message, str):
                 self.notices.append(message)
             if kind in _FAILURE_EVENTS:
                 self.events.append(event)
@@ -464,10 +464,10 @@ class Translator:
                   proofreading: bool = False, max_total_calls: int | None = None,
                   wait_for_limit: bool = False, leave_failed: bool = False, character_notes: bool = False,
                   fresh_context: bool = False, skip_site_lines: bool = False, fix: str | None = None, unfix: str | None = None,
-                  remark: str | None = None, fix_text: str | None = None) -> dict[str, Any]:
+                  remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
-        if action != "translate" and (fix, unfix, remark, fix_text) != (None,) * 4:
+        if action != "translate" and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
             raise ServerError("Абзац исправляется в готовом переводе книги: задайте action=translate.")
         self._check_limit(provider, max_calls)
         _check_parallel(parallel)
@@ -512,6 +512,7 @@ class Translator:
         arguments += [f"{flag}={value}" for flag, value in (("--fix", fix), ("--unfix", unfix), ("--remark", remark),
                                                            ("--fix-text", fix_text))
                       if value is not None]
+        _optional_path(arguments, "--fix-file", fix_file, "файл исправлений")
         _optional_path(arguments, "-o", output, "выходной файл")
         if max_calls is not None:
             arguments += ["--max-calls", str(max_calls)]
@@ -978,6 +979,9 @@ def build_server(translator: Translator | None = None):
                   remark: Annotated[str | None, Field(description="Замечание к абзацу из fix: что исправить.")] = None,
                   fix_text: Annotated[str | None, Field(description=(
                       "Готовый текст абзаца из fix вместо нового перевода; модель не вызывается."))] = None,
+                  fix_file: Annotated[OptionalFile, Field(description=(
+                      "Файл UTF-8 с исправлениями нескольких абзацев: в строке «фраза => замечание» или "
+                      "«фраза := свой текст»."))] = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -987,7 +991,7 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text))
+                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,

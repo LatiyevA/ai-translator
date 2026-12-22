@@ -129,6 +129,37 @@ class FixTests(TestCase):
         self.assertEqual(self.run_cli("--fix", "x", "--fix-text", "y", "--remark", "z")[0], 2)
         self.assertEqual(self.translated()[4], "Он ушёл и не обернулся.")
 
+    def test_a_list_of_paragraphs(self):
+        self.run_cli()
+        paid = self.backend.requests
+        wishes = self.folder / "замечания.txt"
+        wishes.write_text("# глава 1\nне оглянувшись => Это женщина.\n\nдракон\nРассвело, а снег := Светало; шёл снег.\n",
+                          encoding="utf-8")
+        code, output = self.run_cli("--fix-file", str(wishes), "--force")
+        self.assertEqual((code, self.backend.requests), (0, paid + 1), output)
+        self.assertEqual(self.translated()[2:5], ["Светало; шёл снег.", "— Идём, — засмеялась она.", "Она ушла, даже не обернувшись."])
+        for part in ("Не исправлено «дракон»", "Исправлено абзацев: 2 из 3.", "Запросов к модели: 1."):
+            self.assertIn(part, output)
+        # The same list again asks for nothing: the paragraphs are fixed already.
+        self.assertEqual(self.run_cli("--fix-file", str(wishes), "--force")[0], 0)
+        self.assertEqual(self.backend.requests, paid + 1)
+        for content, message in (("дракон\nтигр\n", "Ни один абзац"), ("# пусто\n", "нет ни одной фразы"), ("=> x\n", "строка 1")):
+            with self.subTest(content=content):
+                wishes.write_text(content, encoding="utf-8")
+                code, output = self.run_cli("--fix-file", str(wishes), "--force")
+                self.assertEqual(code, 1)
+                self.assertIn(message, output)
+
+    def test_the_limit_counts_the_whole_list(self):
+        self.run_cli()
+        wishes = self.folder / "замечания.txt"
+        wishes.write_text("не оглянувшись\nРассвело\n", encoding="utf-8")
+        code, output = self.run_cli("--fix-file", str(wishes), "--max-calls", "1", "--force")
+        self.assertEqual((code, len(self.backend.fixes)), (3, 1), output)
+        self.backend.answer = "Светало, шёл снег."
+        self.assertEqual(self.run_cli("--fix-file", str(wishes), "--max-calls", "1", "--force")[0], 0)
+        self.assertEqual(self.translated()[2:5:2], ["Светало, шёл снег.", "Она ушла, даже не обернувшись."])
+
     def test_markup_stays_beside_the_same_words(self):
         for marked, text, expected in (
             ("Он ⟦A1⟧быстро⟦A2⟧ ушёл.", "Он очень быстро ушёл домой.", "Он очень ⟦A1⟧быстро⟦A2⟧ ушёл домой."),
