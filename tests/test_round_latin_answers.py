@@ -57,3 +57,13 @@ class QuotedAndDeclinedTests(TestCase):
             _translations(answer("Царь вошёл в зал.", "Он поклонился ему."), [piece("王走进了大厅。"),
                                                                          piece("他向王鞠躬。")],
                           glossary=glossary, strict=strict)
+
+    def test_quoted_dialogue_left_in_chinese_is_refused(self):
+        with self.assertRaisesRegex(InvalidAnswer, "китайские иероглифы"):
+            _translations(answer("Он сказал: «我们走吧»."), [piece("他说：“我们走吧。”")])
+
+    def test_a_gloss_in_brackets_and_a_mixed_title_may_keep_characters(self):
+        for source, text in (("他读了道德经。", "Он прочёл «Дао дэ цзин» (道德经)."),
+                             ("他读了道德经。", "Он прочёл «Дао дэ цзин 道德经».")):
+            with self.subTest(text=text):
+                self.assertEqual(_translations(answer(text), [piece(source)]), [text])

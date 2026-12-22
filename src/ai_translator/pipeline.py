@@ -1162,6 +1162,17 @@ def _renders(rendering: str, translation: str) -> bool:
     return re.search(r"(?<!\w)" + r"\s+".join(stems) + r"(?!\w)", translation) is not None
 
 
+def _explained(match: re.Match[str]) -> str:
+    """Drop a span that may keep written characters: a gloss in brackets, a quoted character or a mixed title.
+
+    Quoted dialogue left in Chinese, «我们走吧», stays and counts as untranslated text.
+    """
+    span = match[0]
+    if span[0] in "(（" or len(HAN.findall(span)) <= 2 or CYRILLIC.search(span):
+        return ""
+    return span
+
+
 def _missing_required_term(source: str, translation: str, strict: dict[str, GlossaryEntry]) -> str | None:
     return _RequiredTerms(strict).missing(source, translation) if strict else None
 
@@ -1245,7 +1256,7 @@ def _translations(
             raise InvalidAnswer(f"Блок {identifier} остался на китайском.")
         if KANA_HANGUL.search(raw) and not KANA_HANGUL.search(src):
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
-        if han_source and HAN.search(QUOTED.sub("", checked)):
+        if han_source and HAN.search(QUOTED.sub(_explained, checked)):
             raise InvalidAnswer(f"В блоке {identifier} остались китайские иероглифы. Переведи их на русский.")
         # Full-width ＧＡＭＥ ＯＶＥＲ in the original is Latin text too.
         latin_source = unicodedata.normalize("NFKC", src)
