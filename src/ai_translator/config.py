@@ -40,6 +40,8 @@ class Settings:
     following_chars: int = 400
     # The automatic glossary also says who a character is: the sex, age and manner of speech.
     character_notes: bool = False
+    # Lines that a download site added to a TXT, such as its address, are left out of the book.
+    skip_site_lines: bool = False
 
 
 class ProfileSyntaxError(ValueError):
@@ -106,7 +108,7 @@ def parse_config(content: str, provider: str | None = None) -> Settings:
     except tomllib.TOMLDecodeError as exc:
         raise ProfileSyntaxError(f"Не удалось прочитать профиль: {toml_error(exc)}.", toml_error(exc)) from None
     known = {"provider", "batch_chars", "timeout", "fandom", "style", "parallel", "preceding_chars", "following_chars",
-             "character_notes"}
+             "character_notes", "skip_site_lines"}
     if unknown := data.keys() - {*known, *STAGES}:
         raise ValueError(f"Неизвестные настройки: {', '.join(sorted(unknown))}")
 
@@ -147,8 +149,9 @@ def parse_config(content: str, provider: str | None = None) -> Settings:
         if type(value) is not int or not 0 <= value <= MAX_CONTEXT_CHARS:
             raise ValueError(f"{name} должен быть целым числом от 0 до {MAX_CONTEXT_CHARS}.")
         context[name] = value
-    character_notes = data.get("character_notes", False)
-    if type(character_notes) is not bool:
-        raise ValueError("character_notes должен быть true или false.")
+    switches = {name: data.get(name, False) for name in ("character_notes", "skip_site_lines")}
+    for name, value in switches.items():
+        if type(value) is not bool:
+            raise ValueError(f"{name} должен быть true или false.")
     return Settings(provider, models, batch_chars, timeout, fandom, style, parallel, **context,
-                    character_notes=character_notes)
+                    character_notes=switches["character_notes"], skip_site_lines=switches["skip_site_lines"])

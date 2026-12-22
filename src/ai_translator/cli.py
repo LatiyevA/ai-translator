@@ -53,6 +53,7 @@ class _Terminated(KeyboardInterrupt):
 
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
+SITE_LINES_SHOWN = 3
 
 _PROVIDER_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity"}
 
@@ -137,6 +138,8 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Входной JSON с утверждёнными соответствиями.")
         sub.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
+        sub.add_argument("--skip-site-lines", action="store_true",
+                         help="Убрать из TXT строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
         sub.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
             sub.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
@@ -325,9 +328,11 @@ def _run(args: argparse.Namespace) -> None:
             settings = replace(settings, parallel=parallel)
         if getattr(args, "character_notes", False):
             settings = replace(settings, character_notes=True)
+        if getattr(args, "skip_site_lines", False):
+            settings = replace(settings, skip_site_lines=True)
         # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
         book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1 or proofreading_enabled,
-                         txt_map=args.txt_map)
+                         txt_map=args.txt_map, skip_site_lines=settings.skip_site_lines)
     if revision is not None and revision != chapter_revision(args.input, args.encoding, args.txt_map):
         raise ValueError("Книга или карта TXT изменилась при чтении. Повторите выбор главы.")
     if list_chapters:
@@ -440,6 +445,12 @@ def _run(args: argparse.Namespace) -> None:
                    f"начинается «{opening}». Если это лишняя копия главы, удалите её, чтобы не переводить дважды.",
                    error_stream=True, passages=len(passages), characters=amounts,
                    openings=[text for text, _ in passages[:LEFT_SHOWN]])
+        if not preview and book.site_lines and not settings.skip_site_lines:
+            examples = list(dict.fromkeys(book.site_lines))[:SITE_LINES_SHOWN]
+            quoted = ", ".join(f"«{text[:40]}»" for text in examples)
+            report("site_lines", f"Строк, похожих на вставки сайта: {len(book.site_lines)}. Например: {quoted}. Чтобы не "
+                   "переводить их и убрать из книги, добавьте --skip-site-lines.", error_stream=True,
+                   lines=len(book.site_lines), examples=examples)
         kana = sum(len(KANA_HANGUL.findall(piece.text)) for group in groups[:20] for piece in group)
         if kana * 3 > sum(len(HAN.findall(piece.text)) for group in groups[:20] for piece in group):
             report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
