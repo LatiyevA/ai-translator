@@ -484,6 +484,7 @@ class Window(QMainWindow):
         self.run_summary.setAccessibleName("Итог запуска")
         self.results.addTab(self.run_summary, "Итог")
         self.review_summary = ProofreadingView()
+        self.review_summary.save.clicked.connect(self._save_review)
         self.results.addTab(self.review_summary, "Вычитка")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
@@ -1207,6 +1208,34 @@ class Window(QMainWindow):
             self.status.setText(f"Не удалось сохранить настройки. {describe(exc)}")
             return
         self.status.setText(f"Профиль сохранён · {path.name}")
+
+    def _save_review(self):
+        source = self.source.text().strip()
+        suggested = Path(source).with_suffix(".proofreading.txt") if source else Path("proofreading.txt")
+        filename, _ = QFileDialog.getSaveFileName(self, "Сохранить сводку вычитки", str(suggested), "Текст (*.txt)",
+                                                  options=QFileDialog.Option.DontConfirmOverwrite)
+        rows = self.review_summary.items
+        if not filename or rows is None:
+            return
+        path = Path(filename)
+        if not path.suffix:
+            path = path.with_suffix(".txt")
+
+        def write(target: Path) -> None:
+            with target.open("w", encoding="utf-8") as file:
+                file.write(self.review_summary.summary.text() + "\n\n")
+                rows.write(file)
+        try:
+            protected = [*self._protected_inputs(), *([self.last_output] if self.last_output else [])]
+            validate_job_paths(protected, None, [path], force=True)
+            force = path.exists() or path.is_symlink()
+            if force and not dialogs._confirm_replace(self, "Заменить сводку?", str(path)):
+                return
+            write_outputs([(path, write)], force=force)
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Не удалось сохранить сводку. {describe(exc)}")
+            return
+        self.status.setText(f"Сводка вычитки сохранена · {path.name}")
 
     def _map_path(self):
         value = self.txt_map.text().strip()

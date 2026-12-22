@@ -10,6 +10,7 @@ import threading
 import traceback
 import zipfile
 import zlib
+from bisect import bisect_right
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from pathlib import Path
@@ -302,7 +303,7 @@ def _run(args: argparse.Namespace) -> None:
         if parallel is not None:
             settings = replace(settings, parallel=parallel)
         # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
-        book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1,
+        book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1 or proofreading_enabled,
                          txt_map=args.txt_map)
     if revision is not None and revision != chapter_revision(args.input, args.encoding, args.txt_map):
         raise ValueError("Книга или карта TXT изменилась при чтении. Повторите выбор главы.")
@@ -709,8 +710,17 @@ def _run(args: argparse.Namespace) -> None:
                    parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
                    review_mode="repair" if repair_review else "changes" if review_edits else "off")
             assert spool is not None
+            starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
+                            for section, start, end in entry.spans)
             for row in _book_order(spool):
                 address = f"{row['section']}/{row['block']}/{row['part']}"
+                # The block numbers count only Chinese text, so the chapter is the quickest way to the place.
+                place = bisect_right(starts, (row["section"] - 1, row["block"] - 1, sys.maxsize)) - 1
+                if place >= 0 and starts[place][0] == row["section"] - 1 and row["block"] - 1 < starts[place][2]:
+                    number = starts[place][3]
+                    title = " ".join(book.chapters[number - 1].title.split())
+                    row.update(chapter=number, chapter_title=title)
+                    address += f" · {title[:60]}"
                 reason = " ".join(row["reason"].split())
                 report("proofreading_item",
                        f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {row['original_excerpt']}",
