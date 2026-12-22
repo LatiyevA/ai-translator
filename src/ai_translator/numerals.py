@@ -300,7 +300,10 @@ def looks_numeric(text: str) -> bool:
 SCALED_NUMBER = re.compile(r"[0-9] ?(?:тыс|сот|млн|миллион|млрд|миллиард|трлн|триллион|десят)", re.IGNORECASE)
 STATED_DECIMAL = re.compile(r"([0-9]+)[,.]([0-9]+)")
 # 第十二章 风起: a numbered heading followed by its title.
-NUMBERED_HEADING = re.compile(rf"第(?P<number>{NUMBER})[章节回卷部集篇幕]\s*(?P<title>[^。！？；…!?;]{{1,30}})")
+# 第二节课 and 第三集电视剧 are a lesson and an episode in a sentence: after 节, 回, 部 or 集 a heading needs a space
+# or a colon before its title.
+NUMBERED_HEADING = re.compile(rf"第(?P<number>{NUMBER})(?:[章卷篇幕]\s*|[节回部集](?:\s+|[:：·]\s*))"
+                              rf"(?P<title>[^。！？；…!?;]{{1,30}})")
 STATED_NUMBER = re.compile(r"[0-9]{1,3}(?: [0-9]{3})+|[0-9]+")
 
 
@@ -384,6 +387,15 @@ def numeric_contradiction(source: str, translation: str) -> bool:
         allowed = {_integer(match["number"], shorthand=True)}
         for item in re.findall(NUMBER, match["title"]):
             allowed |= _values(item) or set()
+            if (len(item) > 2 and item[0] in DIGITS and item[1] in DIGITS and item[2:]
+                    and _integer(item[2:]) == int(DIGITS[item[0]]) * int(DIGITS[item[1]])):
+                # 七七四十九天 is the multiplication rhyme «семью семь — сорок девять»: the product is the number.
+                allowed.add(_integer(item[2:]))
+        for moment in DATE_TIME.finditer(match["title"]):
+            # 九八年的夏天 may be «лето 1998 года», and 晚上八点 «20:00».
+            if moment["year"]:
+                allowed.update(_years(moment["year"]))
+            allowed.update(_clock(moment.groupdict()))
         return stated[0] not in allowed
     if (match := DECIMAL.fullmatch(source)) and (found := STATED_DECIMAL.search(target)):
         # 三点五 is 3,5: the two parts of a decimal are checked together, so 3,3 is not taken for it.

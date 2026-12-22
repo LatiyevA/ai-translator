@@ -19,3 +19,20 @@ class TaelTests(TestCase):
         for source, text in (("五百两！", "502 ляна!"), ("五百两", "520")):
             with self.subTest(text=text), self.assertRaisesRegex(InvalidAnswer, "Число"):
                 _translations(answer(text), [piece(source)])
+
+
+class HeadingNumberTests(TestCase):
+    def test_years_times_and_rhymes_in_a_chapter_title(self):
+        for source, text in (("第一章 九八年的夏天", "Глава первая. Лето 1998 года"),
+                             ("第三章 晚上八点", "Глава третья. 20:00"),
+                             ("第三章 七七四十九天", "Глава третья. 49 дней"),
+                             ("第二节课下午三点开始。", "Второй урок начинается в 15:00."),
+                             ("第一节课上了半小时。", "Первый урок длился 30 минут.")):
+            with self.subTest(source=source):
+                self.assertEqual(_translations(answer(text), [piece(source)]), [text])
+
+    def test_a_wrong_chapter_number_is_still_refused(self):
+        for source, text in (("第十二章 风起", "Глава 13. Поднялся ветер"),
+                             ("第二节 开始", "Раздел 3. Начало"), ("第一章 九八年的夏天", "Глава 2. Лето 1998 года")):
+            with self.subTest(source=source), self.assertRaisesRegex(InvalidAnswer, "Число"):
+                _translations(answer(text), [piece(source)])
