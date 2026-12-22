@@ -1209,8 +1209,11 @@ def _txt_titles(lines: list[str], segments: dict[int, int], anchors: dict[int, s
 
 
 def _txt_headings(lines: list[str], segments: dict[int, int], anchors: dict[int, str] | None) -> dict[int, tuple[int, str]]:
-    """The heading lines with their levels, 1 for a volume and 2 for a chapter, and the titles given by the user's map."""
-    found = {}
+    """The heading lines with their levels, 1 for the outermost, and the titles given by the user's map.
+
+    Volumes have level 1 and chapters 2, or 2 and 3 in a book whose parts are divided into volumes.
+    """
+    found: dict[int, tuple[str, str]] = {}
     inside = 0
     for index, line in enumerate(lines):
         if index in segments:
@@ -1219,13 +1222,33 @@ def _txt_headings(lines: list[str], segments: dict[int, int], anchors: dict[int,
             continue
         if anchors is None:
             if txt_auto_title(line) is not None:
-                found[index] = (1 if TXT_VOLUME.match(line.strip()) else 2, "")
+                found[index] = _volume_kind(line), ""
         elif (title := anchors.get(index + 1)) is not None:
             place = next((later for later in range(index, len(lines)) if lines[later].strip()), None)
             if place is not None:
                 own = txt_auto_title(lines[place]) is not None or HAN.search(title) is not None
-                found[place] = (1 if TXT_VOLUME.match(lines[place].strip()) else 2, "" if own else title)
-    return found
+                found[place] = _volume_kind(lines[place]), "" if own else title
+    kinds = [found[place][0] for place in sorted(found)]
+    outer = _outer_kind(kinds)
+    levels = {outer: 1, "": 3 if outer else 2}
+    return {place: (levels.get(kind, 2 if outer else 1), title) for place, (kind, title) in found.items()}
+
+
+def _volume_kind(line: str) -> str:
+    """部 for 第一部, 卷 for 第二卷 and 上卷, and nothing for a chapter."""
+    match = TXT_VOLUME.match(line.strip())
+    return next((character for character in reversed(match[0]) if character in "卷部集篇"), "") if match else ""
+
+
+def _outer_kind(kinds: list[str]) -> str:
+    """部 in a book where 第一部 opens with 第一卷. ``kinds`` lists its headings in order, nothing for a chapter."""
+    volumes = [kind for kind in kinds if kind]
+    if len(set(volumes)) != 2:
+        return ""
+    outer = volumes[0]
+    inner = next(kind for kind in volumes if kind != outer)
+    before = kinds[kinds.index(inner) - 1]
+    return outer if before == outer and volumes.count(outer) <= volumes.count(inner) else ""
 
 
 def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None) -> tuple[Chapter, ...]:
