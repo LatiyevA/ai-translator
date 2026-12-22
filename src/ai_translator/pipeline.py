@@ -1019,6 +1019,11 @@ def _relevant(glossary: Glossary, source: list[str]) -> Glossary:
     return {key: value for key, value in glossary.items() if key in joined}
 
 
+def _hidden_characters(text: str) -> bool:
+    return bool(INVALID_TEXT.search(text)) or any(
+        unicodedata.category(char) in ("Cc", "Cf") or char in "\u2028\u2029" for char in text)
+
+
 def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, str]:
     if not isinstance(response, dict) or not isinstance(response.get("entries"), list):
         raise InvalidAnswer("В ответе отсутствует список entries.")
@@ -1028,13 +1033,17 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
         if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("zh", "ru")):
             raise InvalidAnswer("Все записи глоссария должны содержать строки zh и ru.")
         zh, ru = entry["zh"].strip(), entry["ru"].strip()
+        if _hidden_characters(zh):
+            # A form feed or a zero-width space copied from a TXT line would be sent with every later request.
+            continue
         if zh in known or not (zh and ru and HAN.search(zh) and not INVALID_TEXT.search(ru)
                 and any(zh in text for text in source)):
             continue
         if not any(char.isalpha() for char in ru):
             # "—" or "..." is no translation, and as an approved rendering it would let the term through untranslated.
             continue
-        if required.missing(zh, ru) is not None:
+        # 王子 «принц» holds the one-character name 王 but is a word of its own, so it does not ask for «Ван».
+        if required.missing(zh, ru, words={zh: ru}) is not None:
             continue
         letters = [char for char in ru if char.isalpha()]
         if letters and all(HAN.fullmatch(char) for char in letters):
@@ -1080,7 +1089,7 @@ class _RequiredTerms:
         for match in self.pattern.finditer(source):
             term, start = match[0], match.start()
             if len(term) == 1 and words and any(
-                    _normalize_form(words[word]) and _normalize_form(words[word]) in rendered
+                    _normalize_form(words[word]) and _renders(_normalize_form(words[word]), rendered)
                     and any(source.startswith(word, start - offset) for offset in range(len(word))
                             if word[offset] == term and start >= offset)
                     for word in longer if term in word):
@@ -1100,8 +1109,9 @@ class _RequiredTerms:
             pattern = self.forms[term] = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)")
         return bool(pattern.search(_normalize_form(translation)))
 
-    def missing(self, source: str, translation: str) -> str | None:
-        return next((term for term in self.occurrences(source) if not self.present(term, translation)), None)
+    def missing(self, source: str, translation: str, *, words: dict[str, str] | None = None) -> str | None:
+        found = self.occurrences(source, words=words, translation=translation)
+        return next((term for term in found if not self.present(term, translation)), None)
 
 
 # Particles that shade a sentence without changing what it says: 轻轻地点头 and 轻轻点头 both read "тихо кивнул".
@@ -1149,6 +1159,28 @@ class _SameSource:
         first, second = (_DOUBLED_VERB.sub(r"\1\1", text) for text in (first, second))
         operations = difflib.SequenceMatcher(None, first, second, autojunk=False).get_opcodes()
         return all(ignorable(*operation) for operation in operations)
+
+
+def _renders(rendering: str, translation: str) -> bool:
+    """The translation uses the word's rendering, in any case: королева, королеву and королеве alike."""
+    if rendering in translation:
+        return True
+    stems = []
+    for word in rendering.split():
+        cut = 2 if len(word) > 5 else 1 if len(word) > 3 else 0
+        stems.append(re.escape(word[:len(word) - cut]) + r"\w{0,4}")
+    return re.search(r"(?<!\w)" + r"\s+".join(stems) + r"(?!\w)", translation) is not None
+
+
+def _explained(match: re.Match[str]) -> str:
+    """Drop a span that may keep written characters: a gloss in brackets, a quoted character or a mixed title.
+
+    Quoted dialogue left in Chinese, «我们走吧», stays and counts as untranslated text.
+    """
+    span = match[0]
+    if span[0] in "(（" or len(HAN.findall(span)) <= 2 or CYRILLIC.search(span):
+        return ""
+    return span
 
 
 def _missing_required_term(source: str, translation: str, strict: dict[str, GlossaryEntry]) -> str | None:
@@ -1204,11 +1236,14 @@ def _translations(
                     raise InvalidAnswer(f"Пропущен текст {description} в блоке {identifier}.")
         raw = piece.unit.visible_text(text).strip()
         src = piece.unit.visible_text(original).strip()
+        # Markup markers vanish from the visible text with no space, so Гарри⟦A1⟧Поттер would read ГарриПоттер.
+        spaced = " ".join(piece.unit.visible_text(ANCHOR.sub(
+            lambda match: match[0] + " " if match[0] in piece.unit.markup_markers else match[0], text)).split())
         approved = glossary or {}
         for term, count in required.occurrences(src, words=approved, translation=raw).items():
-            if count > 1 and not required.present(term, raw):
+            if count > 1 and not required.present(term, raw) and not required.present(term, spaced):
                 raise InvalidAnswer(f"В блоке {identifier} пропущена форма {required.strict[term]['ru']!r} для {term!r}.")
-            term_blocks.setdefault(names.setdefault(required.requirement(term), term), []).append(raw)
+            term_blocks.setdefault(names.setdefault(required.requirement(term), term), []).extend((raw, spaced))
         if src in approved and raw == approved[src]:
             result[identifier] = text.strip()
             continue
@@ -1219,20 +1254,24 @@ def _translations(
         for term, rendering in approved.items():
             if term in src and (HAN.search(rendering) or LATIN.search(rendering)):
                 checked = checked.replace(rendering, "", src.count(term))
-        han_result = HAN.findall(checked)
+        # A written character quoted in a wordplay, «日» плюс «月» даёт «明», is not text left untranslated.
+        unquoted = QUOTED.sub(lambda match: "" if len(HAN.findall(match[0])) <= 2 else match[0], checked)
+        han_result = HAN.findall(unquoted)
         russian_letters = CYRILLIC.findall(checked)
         latin_letters = LATIN.findall(checked)
         retained = sum((Counter(han_source) & Counter(han_result)).values()) if han_result else 0
         if (han_source and han_source == "".join(han_result) and not russian_letters
                 or retained >= 8 and retained * 2 >= len(han_source)
-                or any(fragment in han_source for fragment in LONG_HAN_RUN.findall(checked))):
+                or any(fragment in han_source for fragment in LONG_HAN_RUN.findall(unquoted))):
             raise InvalidAnswer(f"Блок {identifier} остался на китайском.")
         if KANA_HANGUL.search(raw) and not KANA_HANGUL.search(src):
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
-        if han_source and HAN.search(QUOTED.sub("", checked)):
+        if han_source and HAN.search(QUOTED.sub(_explained, checked)):
             raise InvalidAnswer(f"В блоке {identifier} остались китайские иероглифы. Переведи их на русский.")
-        if (han_source and not russian_letters and len(latin_letters) - len(LATIN.findall(src)) >= 4
-                and len(LATIN_WORD.findall(checked)) - len(LATIN_WORD.findall(src)) >= 2):
+        # Full-width ＧＡＭＥ ＯＶＥＲ in the original is Latin text too.
+        latin_source = unicodedata.normalize("NFKC", src)
+        if (han_source and not russian_letters and len(latin_letters) - len(LATIN.findall(latin_source)) >= 4
+                and len(LATIN_WORD.findall(checked)) - len(LATIN_WORD.findall(latin_source)) >= 2):
             # "He left." for 他走了: a short answer in English has no Russian letters at all.
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
         verdict = numeric_verdict(src, raw) if han_source else None
@@ -1253,8 +1292,10 @@ def _translations(
             raise InvalidAnswer(f"Число, дата или время в блоке {identifier} не соответствуют оригиналу.")
         if han_source and not any(char.isalpha() for char in raw):
             raise InvalidAnswer(f"В блоке {identifier} нужны переведённые слова.")
-        # Latin text already in the original, such as an English quote, may stay as it is.
-        added_latin = len(latin_letters) - len(LATIN.findall(src))
+        # Latin text already in the original, such as an English quote, may stay as it is, and so may names and
+        # titles kept in Latin letters in a Russian sentence: Microsoft Office, The New York Times.
+        added_latin = (sum(len(word) for word in LATIN_WORD.findall(checked) if not word[0].isupper())
+                       - len(LATIN.findall(latin_source)))
         # A long run of one exclamation, such as 啊啊啊啊啊啊啊啊啊啊啊啊, may become a short "А-а-а!".
         if (len(han_source) >= 12 and len(set(han_source)) >= 4 and len(russian_letters) < 4
                 or len(han_source) >= 5 and added_latin >= 12

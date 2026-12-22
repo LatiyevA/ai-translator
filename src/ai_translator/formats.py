@@ -62,7 +62,7 @@ TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
 CHAPTER_CATALOG_VERSION = 8
-FORMAT_CATALOG_VERSIONS = {".fb2": 11, ".zip": 11, ".epub": 12}
+FORMAT_CATALOG_VERSIONS = {".fb2": 12, ".zip": 12, ".epub": 13}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
 BLOCKS = frozenset("""
@@ -70,6 +70,13 @@ BLOCKS = frozenset("""
     figure footer h1 h2 h3 h4 h5 h6 header li main nav ol p poem pre section
     stanza subtitle table tbody td text-author tfoot th thead title tr ul v
 """.split())
+# Blocks of one format only: <cite> is a quotation block in FB2 but a title inside a sentence in XHTML.
+FB2_BLOCKS = BLOCKS | frozenset(("annotation", "cite", "date"))
+XHTML_BLOCKS = BLOCKS | frozenset("""
+    center details dialog dir fieldset form hgroup legend menu search summary
+""".split())
+# A <cite> inside a heading is a title in a sentence, so it gets no space of its own.
+TITLE_BREAKS = XHTML_BLOCKS | frozenset(("annotation", "br", "date", "hr"))
 XHTML_OPAQUE = frozenset("""
     audio canvas iframe math rt rp script style svg video
 """.split())
@@ -398,6 +405,26 @@ def _xhtml_numeric_entities(data: bytes) -> bytes:
     return XHTML_NAMED_ENTITY_BYTES.sub(numeric, data)
 
 
+UNDEFINED_PREFIX = etree.ErrorTypes.NS_ERR_UNDEFINED_NAMESPACE
+UNDECLARED_ENTITY = etree.ErrorTypes.ERR_UNDECLARED_ENTITY
+KNOWN_PREFIXES = {b"epub": b"http://www.idpf.org/2007/ops", b"mbp": b"urn:x-ai-translator:mbp",
+                  b"xlink": b"http://www.w3.org/1999/xlink", b"opf": b"http://www.idpf.org/2007/opf"}
+ROOT_START_TAG = re.compile(rb"<(?![?!])[A-Za-z_][^\s/>]*")
+
+
+def _declare_prefixes(data: bytes) -> bytes:
+    """Declare the well-known prefixes a document uses without declaring them, on its root element."""
+    match = ROOT_START_TAG.search(data)
+    if match is None or data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data
+    end = data.find(b">", match.end())
+    start_tag = data[match.start():end]
+    declarations = b"".join(
+        b' xmlns:%s="%s"' % (prefix, uri) for prefix, uri in KNOWN_PREFIXES.items()
+        if re.search(rb"[<\s]" + prefix + rb":", data) and b"xmlns:" + prefix + b"=" not in start_tag)
+    return data[:match.end()] + declarations + data[match.end():] if declarations and end > 0 else data
+
+
 def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str | None = None,
          html_entities: bool = False) -> etree._ElementTree:
     data = _decode_declared(data)
@@ -412,20 +439,29 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
         return etree.parse(BytesIO(content), parser)
 
     try:
-        try:
-            tree = parse(data)
-        except etree.XMLSyntaxError as exc:
-            # <!DOCTYPE html> declares no entities, yet EPUB tools often write &nbsp; and the like,
-            # also in the NCX and the package document. FB2 converters copy them from HTML sources too.
-            if not (xhtml or name is not None or html_entities) or "not defined" not in str(exc):
-                raise
+        tree = None
+        while tree is None:
             try:
-                converted = _xhtml_numeric_entities(data)
-            except UnicodeDecodeError:
-                raise exc from None
-            if converted == data:
-                raise
-            tree = parse(converted)
+                tree = parse(data)
+            except etree.XMLSyntaxError as exc:
+                if not (xhtml or name is not None or html_entities):
+                    raise
+                kinds = {error.type for error in exc.error_log}
+                converted = data
+                if UNDEFINED_PREFIX in kinds and (xhtml or name is not None):
+                    # Kindle and Sigil books write epub:type or mbp:pagebreak without declaring the prefix, and
+                    # HTML readers open them all the same.
+                    converted = _declare_prefixes(converted)
+                if UNDECLARED_ENTITY in kinds:
+                    # <!DOCTYPE html> declares no entities, yet EPUB tools often write &nbsp; and the like,
+                    # also in the NCX and the package document. FB2 converters copy them from HTML sources too.
+                    try:
+                        converted = _xhtml_numeric_entities(converted)
+                    except UnicodeDecodeError:
+                        raise exc from None
+                if converted == data:
+                    raise
+                data = converted
     except etree.XMLSyntaxError as exc:
         if name is None:
             raise
@@ -495,7 +531,7 @@ def _element_title(node: etree._Element | None) -> str:
 
     def walk(element: etree._Element) -> None:
         if isinstance(element.tag, str):
-            apart = element is not node and (_name(element) == "br" or _name(element) in BLOCKS)
+            apart = element is not node and (_name(element) in TITLE_BREAKS)
             if apart:
                 parts.append(" ")
             parts.append(element.text or "")
@@ -563,6 +599,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
     slots: list[tuple[etree._Element, str]] = []
     deferred: list[etree._Element | Unit] = []
     skipped = XML_EMPTY | XHTML_OPAQUE | XHTML_VOID if xhtml else XML_EMPTY
+    blocks = XHTML_BLOCKS if xhtml else FB2_BLOCKS
 
     def flush() -> None:
         values = [getattr(node, field) or "" for node, field in slots]
@@ -622,7 +659,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
 
     def visit(node: etree._Element) -> None:
         if excluded and node in excluded:
-            if _name(node) in BLOCKS:
+            if _name(node) in blocks:
                 flush()
             return
         inline = xhtml and (_name(node) in XHTML_INLINE or node.tag == SVG + "svg")
@@ -650,6 +687,9 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                     _language(node)
                     deferred.append(Unit(value, partial(node.set, attribute)))
         if name in skipped:
+            if xhtml and name == "hr":
+                # A rule between two lines of a <div> parts them, as a paragraph break would.
+                flush()
             return
         _language(node)
         if xhtml and name == "li" and any(
@@ -668,7 +708,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                     slots.append((child, "tail"))
                     flush()
             return
-        is_block = name in BLOCKS or node.tag == SVG + "desc"
+        is_block = name in blocks or node.tag == SVG + "desc"
         if is_block:
             flush()
         slots.append((node, "text"))
@@ -1561,7 +1601,8 @@ def _epub_chapter_targets(links, reading: dict[str, etree._Element]):
                 if _name(root) == "body" and (html := root.getparent()) is not None:
                     if identifier := html.get("id") or html.get(XML_ID):
                         identifiers[name].setdefault(identifier, root)
-            target = identifiers[name].get(fragment)
+            # Converters often drop the id a contents entry points to; readers then open the top of the file.
+            target = identifiers[name].get(fragment, root)
         if target is not None:
             target = _epub_block_target(root, target, label, headings.setdefault(name, _HeadingIndex(root)))
             targets.setdefault(name, {}).setdefault(target, label or fragment[:180] or posixpath.basename(name))
@@ -1855,6 +1896,40 @@ def _remove_keeping_tail(node: etree._Element) -> None:
     parent.remove(node)
 
 
+def _ensure_body(tree: etree._ElementTree) -> bool:
+    """Give a chapter written without <body>, or with <body> as its root, the usual <html><body> shape.
+
+    HTML readers show such chapters, so their text is translated like any other instead of being skipped.
+    """
+    root = tree.getroot()
+    namespace = etree.QName(root).namespace
+
+    def tag(local: str) -> str:
+        return f"{{{namespace}}}{local}" if namespace else local
+
+    if _name(root) == "body":
+        html = etree.Element(tag("html"), nsmap=root.nsmap)
+        tree._setroot(html)
+        html.append(root)
+        return True
+    if _name(root) != "html" or root.find("./{*}body") is not None:
+        return False
+    head = root.find("./{*}head")
+    loose = (head.tail if head is not None else root.text) or ""
+    children = [child for child in root if child is not head]
+    if not loose.strip() and not any(isinstance(child.tag, str) for child in children):
+        return False
+    if head is not None:
+        head.tail = None
+    else:
+        root.text = None
+    body = etree.SubElement(root, tag("body"))
+    body.text = loose or None
+    for child in children:
+        body.append(child)
+    return True
+
+
 def _strip_ruby_annotations(root: etree._Element) -> None:
     """Drop pinyin and other ruby annotations over Chinese text: the base text is replaced by Russian."""
     annotations = {"rt", "rp", "rtc"}
@@ -2073,6 +2148,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if xhtml:
                 xhtml_documents.add(name)
                 _strip_ruby_annotations(tree.getroot())
+                if _ensure_body(tree):
+                    rewritten.add(name)
             if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot()):
                 rewritten.add(name)
             resources[name] = (identifier, media_type, tree)

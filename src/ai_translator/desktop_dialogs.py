@@ -315,9 +315,10 @@ class GlossaryDialog(EnterSafeDialog):
             data = {}
         if context:
             term, spelling, published, _ = context
-            edit_term = next((key for key, entry in data.items() if
-                              key == spelling or isinstance(entry, dict) and spelling in entry.get("aliases", ())),
-                             term)
+            # The sample may name the term by any of its spellings; the file's entry that shares one of them is the
+            # entry to edit, so no second row with the same spelling is added.
+            wanted = {spelling} | self._spellings(term, published)
+            edit_term = next((key for key, entry in data.items() if self._spellings(key, entry) & wanted), term)
             data.setdefault(edit_term, published)
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Оригинал", "Варианты оригинала", "Перевод", "Допустимые формы", "Проверять"])

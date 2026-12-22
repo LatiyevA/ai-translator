@@ -104,6 +104,8 @@ DEFAULT_TIMEOUT = 300
 WORKER_FLAG = "--worker"
 # Seconds per batch below which a progress step came from the cache rather than from a request.
 FAST_STEP = 0.25
+# Steps that set the pace of the time-left estimate.
+PACE_WINDOW = 8
 _TRANSLATORS: list = []
 STAGE_LABELS = ("Глоссарий", "Перевод", "Редактура", "Сверка")
 EXTRA_MODELS = {
@@ -1882,16 +1884,20 @@ class Window(QMainWindow):
         entry = self.progress_stages.get(key)
         if entry is None or current <= entry[0]:
             entry = (current, now, [])
-        previous, previous_at, paces = entry
+        previous, previous_at, samples = entry
         if current > previous:
-            pace = (now - previous_at) / (current - previous)
-            # Batches read from the cache arrive at once after a resume; only steps that did work set the pace,
-            # and only the latest few, so the estimate follows the current speed.
-            if pace >= FAST_STEP:
-                paces = [*paces, pace][-5:]
-        self.progress_stages[key] = (current, now, paces)
+            if samples:
+                # Parallel lanes report steps at the same moment; those steps did work too, so they stay in.
+                samples = [*samples, (now, current)][-PACE_WINDOW:]
+            elif (now - previous_at) / (current - previous) >= FAST_STEP:
+                # Batches read from the cache arrive at once after a resume; the pace starts with a step that
+                # did work, and later only the latest steps count, so the estimate follows the current speed.
+                samples = [(previous_at, previous), (now, current)]
+        self.progress_stages[key] = (current, now, samples)
+        # The stages of parallel lanes share a total; the bar shows the furthest step instead of moving back.
+        floor = self.progress.value() if self.progress.maximum() == total and self.progress.minimum() == 0 else -1
         self.progress.setRange(0, total)
-        self.progress.setValue(current - 1)
+        self.progress.setValue(max(floor, current - 1))
         self.last_progress = (current, total, message, key)
         self._refresh_progress_label()
         self.progress.setTextVisible(True)
@@ -1903,10 +1909,11 @@ class Window(QMainWindow):
         now = monotonic()
         label = message.replace("%", "%%")
         label += f" · {duration_text(now - self.job_started)}"
-        _, step_at, paces = self.progress_stages.get(key, (current, now, []))
-        if paces:
+        _, step_at, samples = self.progress_stages.get(key, (current, now, []))
+        if len(samples) >= 2 and samples[-1][1] > samples[0][1]:
+            pace = (samples[-1][0] - samples[0][0]) / (samples[-1][1] - samples[0][1])
             # The estimate counts down from the last finished step.
-            remaining = max(0.0, sum(paces) / len(paces) * (total - current + 1) - (now - step_at))
+            remaining = max(0.0, pace * (total - current + 1) - (now - step_at))
             label += f" · осталось ≈ {duration_text(remaining)}"
         self.progress.setFormat(label)
 
@@ -2109,6 +2116,17 @@ class Window(QMainWindow):
         timer.timeout.connect(lambda: interrupt(signal.SIGKILL if os.name == "posix" else signal.SIGTERM))
         timer.start(3500)
 
+    def abandon_worker(self) -> None:
+        """End a worker that is still running when the app quits, with its provider processes."""
+        process = self.process
+        if process is None or process.state() == QProcess.ProcessState.NotRunning:
+            return
+        if self.worker_group is not None:
+            self._signal_process_group(self.worker_group, signal.SIGKILL)
+        else:
+            process.kill()
+        process.waitForFinished(2000)
+
     def _remember_worker_group(self) -> None:
         self.worker_group = self.process.processId() or None
         if self.worker_group is not None and self.cancel_requested:
@@ -2219,6 +2237,13 @@ class Window(QMainWindow):
             self.status.setText(f"Откройте файл вручную · {self.last_output}")
 
     def closeEvent(self, event):
+        if self.process is not None and self.cancel_requested:
+            # The work is already stopping: the window closes once it has stopped, with nothing more to ask.
+            event.ignore()
+            self.close_when_finished = True
+            if self.job_matches_source:
+                self.status.setText("Остановка… Окно закроется, когда работа остановится.")
+            return
         if self.process is not None:
             # A pending «yes» from an earlier question must not close the window while this one is still open.
             self.close_when_finished = False
@@ -2271,8 +2296,26 @@ def main(argv: list[str] | None = None) -> int:
     app.setDesktopFileName("ai-translator-desktop")
     install_qt_translations(app)
     # Ctrl+C in the terminal that started the app closes it instead of being swallowed by the Qt event loop.
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
     window = Window()
+
+    def interrupt(signum, frame):
+        # Ctrl+C in the terminal that started the app stops the worker the way the Stop button does, then closes;
+        # the worker runs in its own session, so the terminal's signal never reaches it. A second Ctrl+C ends it.
+        if window.process is None:
+            app.quit()
+        elif window.cancel_requested:
+            window.abandon_worker()
+            app.quit()
+        else:
+            window.close_when_finished = True
+            window.cancel()
+
+    signal.signal(signal.SIGINT, interrupt)
+    # Python runs signal handlers only between bytecodes; a short timer lets it in while Qt waits for events.
+    heartbeat = QTimer()
+    heartbeat.timeout.connect(lambda: None)
+    heartbeat.start(200)
+    app.aboutToQuit.connect(window.abandon_worker)
     if args.book is not None:
         window.source.setText(args.book)
     window.show()

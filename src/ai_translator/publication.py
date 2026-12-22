@@ -387,6 +387,8 @@ def _artifact_identity(path: Path, *, allow_symlink: bool = False) -> list[int] 
 
 def _recover(paths: list[Path]) -> None:
     paths = [output_path(path) for path in paths]
+    for path in paths:
+        _remove_placeholder(path)
     markers = [marker for path in paths if _identity(marker := _marker(path)) is not None]
     if not markers:
         return
@@ -453,7 +455,8 @@ def _recover(paths: list[Path]) -> None:
 
 def recover_outputs(paths: list[Path]) -> None:
     # Avoid creating sidecars when there is nothing to recover.
-    if any(_identity(_marker(output_path(path))) is not None for path in paths):
+    if any(_identity(_marker(output_path(path))) is not None or _holds_placeholder(output_path(path))
+           for path in paths):
         with _locked(paths):
             _recover(paths)
 
@@ -486,9 +489,36 @@ def _rename_noreplace(source: Path, destination: Path) -> bool:
     raise OSError(code, os.strerror(code), str(destination))
 
 
+def _placeholder(path: Path) -> bytes:
+    """What a claimed output name holds until its content moves in, so that a later run knows it as unfinished."""
+    return b"ai-translator: unfinished output " + _temporary_prefix(path).encode("ascii") + b"\n"
+
+
+def _holds_placeholder(path: Path) -> bool:
+    expected = _placeholder(path)
+    try:
+        info = path.lstat()
+        return stat.S_ISREG(info.st_mode) and info.st_size == len(expected) and path.read_bytes() == expected
+    except OSError:
+        return False
+
+
+def _remove_placeholder(path: Path) -> None:
+    """Remove a claimed name left by a run killed before the content moved in, which would block the rerun."""
+    if _holds_placeholder(path):
+        with suppress(OSError):
+            path.unlink()
+
+
 def _reserve_and_replace(source: Path, destination: Path) -> None:
     # Claim the name first, so that an existing file is never replaced, then move the content over the claim.
-    os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
+    # O_BINARY: on Windows a descriptor opened without it writes the placeholder's newline as CRLF.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(destination, flags, 0o600)
+    try:
+        os.write(descriptor, _placeholder(destination))
+    finally:
+        os.close(descriptor)
     try:
         os.replace(source, destination)
     except BaseException:
