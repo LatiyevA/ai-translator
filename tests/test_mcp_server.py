@@ -11,9 +11,11 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf
+from unittest.mock import patch
 
 from ai_translator.config import DEFAULT_MODELS
 from ai_translator.mcp_server import PROVIDERS, ServerError, Translator, failure_message, parse_events
+from ai_translator.seal import KEY_FILE_ENV
 
 try:
     import mcp  # noqa: F401
@@ -49,7 +51,7 @@ FAKE_CLI = textwrap.dedent('''
             emit("sample_pair", "", original="雨", translation="Дождь")
         if "-o" in args:
             target = args[args.index("-o") + 1]
-            with open(target, "w", encoding="utf-8") as stream:
+            with open(target, "w", encoding="utf-8", newline="\\n") as stream:
                 stream.write("Дождь за окном.\\n")
             emit("output", target, path=target, role="book")
         emit("usage", "Токены", input_tokens=10, output_tokens=5, cached_input_tokens=0)
@@ -264,6 +266,86 @@ class BackgroundJobs(TestCase):
             self.translator.job_status("nope")
 
 
+# The real command line with a stand-in model, which answers every request at once.
+STAND_IN_MODEL = textwrap.dedent('''
+    import json, sys
+    sys.path.insert(0, sys.argv.pop(1))
+    from ai_translator import cli, pipeline
+    from ai_translator.provider import Usage
+
+    class Backend:
+        def __init__(self):
+            self.usage = Usage()
+        def check(self):
+            pass
+        def complete(self, model, instructions, data, schema):
+            blocks = json.loads(data)["blocks"]
+            return {"translations": [{"id": block["id"], "text": "За окном шёл дождь."} for block in blocks]}
+
+    pipeline.provider_backend = lambda name, timeout: Backend()
+    sys.exit(cli.main(sys.argv[1:]))
+''')
+
+
+class Passages(TestCase):
+    TEXT = "窗外下着雨。"
+
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        stand_in = Path(self.folder.name, "stand_in.py")
+        stand_in.write_text(STAND_IN_MODEL, encoding="utf-8")
+        source = str(Path(__file__).resolve().parents[1] / "src")
+        key = patch.dict(os.environ, {KEY_FILE_ENV: str(Path(self.folder.name, "keys", "cache-key"))})
+        key.start()
+        self.addCleanup(key.stop)
+        self.passages = Path(self.folder.name, "keys", "passages")
+        self.translator = Translator(command=lambda arguments: [sys.executable, str(stand_in), source, *arguments])
+        self.addCleanup(self.translator.shutdown, 5)
+
+    def test_a_stopped_passage_goes_on_from_its_answers(self):
+        before = self.translator.estimate_text(self.TEXT, "openai-api", edit=True)
+        self.assertEqual((before["action"], before["cache"]["cached_answers"]), ("text", 0))
+        self.assertFalse(self.passages.exists())
+        # One request pays for the translation; the limit stops the run before the edit.
+        stopped = self.translator.translate_text(self.TEXT, "openai-api", edit=True, max_calls=1)
+        self.assertEqual(wait(self.translator, stopped["job_id"])["state"], "failed")
+        self.assertEqual(len(list(self.passages.iterdir())), 1)
+        between = self.translator.estimate_text(self.TEXT, "openai-api", edit=True)
+        self.assertEqual(between["cache"]["cached_answers"], 1)
+        finished = wait(self.translator, self.translator.translate_text(
+            self.TEXT, "openai-api", edit=True, max_calls=1)["job_id"])
+        self.assertEqual(finished["state"], "done", finished)
+        self.assertEqual(finished["text"], "За окном шёл дождь.")
+        self.assertEqual(list(self.passages.iterdir()), [])
+
+    def test_line_ends_of_a_passage_are_kept(self):
+        started = self.translator.translate_text("窗外下着雨。\r\n窗外下着雨。\r\n", "codex")
+        self.assertEqual(wait(self.translator, started["job_id"])["text"], "За окном шёл дождь.\r\nЗа окном шёл дождь.\r\n")
+
+    def test_passages_nobody_came_back_to_are_removed(self):
+        for name, days in (("old", 40), ("recent", 5)):
+            folder = self.passages / name
+            folder.mkdir(parents=True)
+            text = folder / "passage.txt"
+            text.write_text("雨", encoding="utf-8")
+            moment = time.time() - days * 24 * 60 * 60
+            for path in (text, folder):
+                os.utime(path, (moment, moment))
+        wait(self.translator, self.translator.translate_text(self.TEXT, "codex")["job_id"])
+        self.assertEqual([path.name for path in self.passages.iterdir()], ["recent"])
+
+    def test_a_folder_that_cannot_be_made_is_a_server_error(self):
+        self.passages.parent.mkdir()
+        self.passages.write_text("файл", encoding="utf-8")
+        with self.assertRaisesRegex(ServerError, "сохранить отрывок"):
+            self.translator.translate_text(self.TEXT, "codex")
+
+    def test_broken_characters_are_refused(self):
+        with self.assertRaisesRegex(ServerError, "суррогат"):
+            self.translator.translate_text("雨\ud800", "codex")
+
+
 @skipIf(not HAS_MCP, "нет дополнения mcp")
 class Wiring(TestCase):
     def test_tools_are_listed_and_errors_keep_their_text(self):
@@ -284,8 +366,8 @@ class Wiring(TestCase):
                     return tools, chapters, relative, paid
 
         tools, chapters, relative, paid = asyncio.run(scenario())
-        self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "start_job", "translate_text",
-                                      "job_status", "list_jobs", "cancel_job", "read_glossary", "update_glossary"})
+        self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "estimate_text", "start_job",
+                                      "translate_text", "job_status", "list_jobs", "cancel_job", "read_glossary", "update_glossary"})
         self.assertEqual(tools["start_job"].input_schema["properties"]["provider"]["enum"], list(PROVIDERS))
         self.assertTrue(tools["estimate"].annotations.read_only_hint)
         self.assertFalse(chapters.is_error)
