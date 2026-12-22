@@ -156,6 +156,42 @@ class GlossaryFiles(TestCase):
         self.assertEqual(sorted(path.name for path in Path(self.folder.name).iterdir()), ["canon.json"])
 
 
+    def test_parallel_updates_keep_every_term(self):
+        import threading
+
+        terms = [chr(0x4E00 + index) + "人" for index in range(24)]
+        threads = [threading.Thread(target=Translator.update_glossary, args=(str(self.path), {term: f"Имя{index}"}))
+                   for index, term in enumerate(terms)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(Translator.read_glossary(str(self.path))["entries"]), sorted(terms))
+
+    def test_duplicates_are_refused_and_the_mode_and_link_are_kept(self):
+        self.path.write_text('{"哈利": "Гарри", "哈利": "Хари"}', encoding="utf-8")
+        with self.assertRaisesRegex(ServerError, "повторяется"):
+            Translator.update_glossary(str(self.path), {"罗恩": "Рон"})
+        self.path.write_text('{"哈利": "Гарри"}', encoding="utf-8")
+        os.chmod(self.path, 0o644)
+        link = Path(self.folder.name, "link.json")
+        try:
+            link.symlink_to(self.path)
+        except OSError:
+            link = self.path
+        Translator.update_glossary(str(link), {"罗恩": "Рон"})
+        self.assertEqual(len(json.loads(self.path.read_text(encoding="utf-8"))), 2)
+        if os.name == "posix":
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
+            self.assertTrue(link.is_symlink())
+
+    def test_a_folder_is_named_in_the_error(self):
+        folder = Path(self.folder.name, "dir.json")
+        folder.mkdir()
+        with self.assertRaisesRegex(ServerError, "папка"):
+            Translator.update_glossary(str(folder), {"罗恩": "Рон"})
+
+
 class BackgroundJobs(TestCase):
     def setUp(self):
         self.folder = TemporaryDirectory()

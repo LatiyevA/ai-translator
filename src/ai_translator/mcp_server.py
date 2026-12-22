@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,9 @@ _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelle
 # Events whose latest copy is enough to tell the client where a job stands.
 _LATEST_EVENTS = ("progress", "usage", "request_budget", "request_budget_update", "requests", "parallel", "settings",
                   "plan", "inspection", "cache_replay", "kept_drafts", "proofreading", "sample_range")
+
+
+_GLOSSARY_LOCKS: dict[str, threading.Lock] = {}
 
 
 class ServerError(ValueError):
@@ -590,46 +594,80 @@ class Translator:
             raise ServerError(f"Глоссарий {file} должен быть в кодировке UTF-8.") from None
         except ValueError as exc:
             raise ServerError(str(exc)) from None
+        except OSError as exc:
+            from .errors import os_error
+            raise ServerError(f"Не удалось прочитать глоссарий: {os_error(exc)}") from None
         return {"path": str(file), "count": len(raw), "entries": raw}
 
     @staticmethod
     def update_glossary(path: str, set_entries: dict[str, Any] | None = None,
                         remove: list[str] | None = None) -> dict[str, Any]:
+        from .errors import os_error
         from .pipeline import parse_glossary
+        from .publication import _locked
 
         file = _absolute(path, "глоссарий")
         if not set_entries and not remove:
             raise ServerError("Передайте записи в set или термины в remove.")
+        if file.is_dir():
+            raise ServerError(f"Нужен путь к файлу глоссария, а указана папка: {file}")
+        # A glossary reached through a link is changed where it lives, and the link stays.
+        target = file.resolve() if file.is_symlink() else file
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Calls of this server wait for each other; the translator's own lock file also keeps out a running job,
+            # so no edit is lost.
+            with _GLOSSARY_LOCKS.setdefault(str(target.resolve()), threading.Lock()), _locked([target]):
+                return Translator._change_glossary(target, file, set_entries or {}, remove or [], parse_glossary)
+        except OSError as exc:
+            raise ServerError(f"Глоссарий не сохранён: {os_error(exc)}") from None
+        except ValueError as exc:
+            raise ServerError(str(exc)) from None
+
+    @staticmethod
+    def _change_glossary(target: Path, shown: Path, set_entries: dict[str, Any], remove: list[str],
+                         parse_glossary: Callable[[str], Any]) -> dict[str, Any]:
+        def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ServerError(f"В глоссарии {shown} повторяется ключ {key!r}. Исправьте файл вручную.")
+                result[key] = value
+            return result
+
         current: dict[str, Any] = {}
-        if file.exists():
+        mode = 0o644
+        if target.exists():
+            mode = stat.S_IMODE(target.stat().st_mode)
             try:
-                current = json.loads(file.read_text(encoding="utf-8-sig"))
+                current = json.loads(target.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
             except UnicodeDecodeError:
-                raise ServerError(f"Глоссарий {file} должен быть в кодировке UTF-8.") from None
+                raise ServerError(f"Глоссарий {shown} должен быть в кодировке UTF-8.") from None
             except ValueError as exc:
-                raise ServerError(f"Не удалось прочитать глоссарий {file}: {exc}") from None
+                raise ServerError(f"Не удалось прочитать глоссарий {shown}: {exc}") from None
             if not isinstance(current, dict):
-                raise ServerError(f"Глоссарий {file} должен быть объектом JSON.")
-        missing = [term for term in remove or [] if term not in current]
+                raise ServerError(f"Глоссарий {shown} должен быть объектом JSON.")
+        missing = [term for term in remove if term not in current]
         if missing:
             raise ServerError(f"В глоссарии нет терминов: {', '.join(missing)}.")
-        updated = {term: value for term, value in current.items() if term not in (remove or [])}
-        updated.update(set_entries or {})
+        updated = {term: value for term, value in current.items() if term not in remove}
+        updated.update(set_entries)
         content = json.dumps(updated, ensure_ascii=False, indent=2) + "\n"
         try:
             parse_glossary(content)
         except ValueError as exc:
             raise ServerError(f"Глоссарий не сохранён: {exc}") from None
-        file.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(prefix=f".{file.name}.", dir=file.parent)
+        handle, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
                 stream.write(content)
-            os.replace(temporary, file)
+            # mkstemp makes the file private; the glossary keeps the permissions it had.
+            os.chmod(temporary, mode)
+            os.replace(temporary, target)
         except BaseException:
             Path(temporary).unlink(missing_ok=True)
             raise
-        return {"path": str(file), "count": len(updated), "set": sorted(set_entries or {}), "removed": sorted(remove or [])}
+        return {"path": str(shown), "count": len(updated), "set": sorted(set_entries), "removed": sorted(remove)}
 
 
 INSTRUCTIONS = """\
