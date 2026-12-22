@@ -19,7 +19,7 @@ PERIODS = {"凌晨": "night", "半夜": "late", "夜里": "late", "早上": "", 
 DATE_TIME = re.compile(
     rf"(?:(?P<year>{NUMBER})年)?(?:(?P<month>{NUMBER})月)?(?:(?P<day>{NUMBER})[日号])?"
     rf"(?:(?P<period>{'|'.join(PERIODS)})?(?P<hour>{NUMBER})(?:点钟?|时)"
-    rf"(?:(?P<quarter>[一二三1-3])刻|(?P<minute>{NUMBER})分?|(?P<half>半))?(?:(?P<second>{NUMBER})秒)?)?"
+    rf"(?:(?P<quarter>[一二三1-3])刻|(?P<minute>{NUMBER})分?|(?P<half>半)|整)?(?:(?P<second>{NUMBER})秒)?)?"
 )
 # 第三章 · 第二回 · 第一: an ordinal stands alone as its number.
 ORDINAL = re.compile(rf"第(?P<number>{NUMBER})[章节回卷部集篇页课幕场条名次天个]?")
@@ -68,6 +68,8 @@ def _integer(text: str, *, shorthand: bool = False) -> int:
 TRADITIONAL = str.maketrans({
     "點": "点", "時": "时", "號": "号", "鐘": "钟", "兩": "两", "貳": "贰", "參": "叁", "陸": "陆", "萬": "万",
     "億": "亿", "節": "节", "裡": "里", "個": "个", "頁": "页", "課": "课", "場": "场", "條": "条", "與": "与",
+    # A circle printed for zero in years such as 二○二○年, and common variant forms.
+    "○": "〇", "◯": "〇", "淩": "凌", "叄": "叁",
 })
 
 
@@ -176,8 +178,8 @@ def _date_time(source: str, target: str) -> bool | None:
 
 
 ROUGH_DIGIT = "[" + "".join(character for character in DIGITS if character not in "零〇") + "]"
-ROUGH_AMOUNT = re.compile(rf"(?:(?P<lead>{ROUGH_DIGIT})?(?P<base>[十拾百佰]))?(?P<first>{ROUGH_DIGIT})"
-                          rf"(?P<second>{ROUGH_DIGIT})(?P<unit>[十拾百佰千仟万亿]?)")
+ROUGH_AMOUNT = re.compile(rf"(?:(?P<lead>{ROUGH_DIGIT})?(?P<base>[十拾百佰千仟]))?(?P<first>{ROUGH_DIGIT})"
+                          rf"(?P<second>{ROUGH_DIGIT})(?P<unit>[十拾百佰千仟万亿]?)(?P<large>[万亿]?)")
 
 
 def _estimate(source: str) -> tuple[int, int] | None:
@@ -187,17 +189,22 @@ def _estimate(source: str) -> tuple[int, int] | None:
     is the base they count from (十七八 is 17–18, 二十七八 is 27–28, 一百七八 is 170–180).
     """
     match = ROUGH_AMOUNT.fullmatch(source)
-    if match is None or match["base"] and match["unit"]:
+    if match is None or match["large"] and not match["unit"] or match["unit"] in ("万", "亿") and match["large"]:
         return None
     first, second = int(DIGITS[match["first"]]), int(DIGITS[match["second"]])
     if not (second == first + 1 or (first, second) == (3, 5)):
         return None
+    large = UNITS.get(match["large"], 1)
     if match["base"]:
         unit = UNITS[match["base"]]
         base = (int(DIGITS[match["lead"]]) if match["lead"] else 1) * unit
-        step = unit // 10
-        return base + first * step, base + second * step
-    scale = UNITS.get(match["unit"], 1)
+        # 一百二三十 is 120–130: a smaller unit after the digits says what they count; without one, the next
+        # place down does (一百七八 is 170–180, 一千五六 is 1500–1600).
+        step = UNITS[match["unit"]] if match["unit"] else unit // 10
+        if step >= unit:
+            return None
+        return (base + first * step) * large, (base + second * step) * large
+    scale = UNITS.get(match["unit"], 1) * large
     return first * scale, second * scale
 
 
@@ -303,7 +310,8 @@ def _values(source: str) -> set[int] | None:
     if _estimate(source):
         return None
     if re.fullmatch(NUMBER, source):
-        values = {_integer(source), _integer(source, shorthand=True)}
+        # 一百二 is only ever 120: 102 would be written 一百零二.
+        values = {_integer(source, shorthand=True)}
         if all(character in DIGITS or character.isdecimal() for character in source):
             values.update(int(DIGITS.get(character, character)) for character in source)
         return values

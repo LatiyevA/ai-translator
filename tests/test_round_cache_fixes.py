@@ -74,3 +74,34 @@ class LongParagraphTests(TestCase):
         parts = list(_split(text, 2400))
         self.assertEqual("".join(parts), text)
         self.assertTrue(any(part.startswith("12345") for part in parts) or any(part.endswith("12345") for part in parts))
+
+
+class StricterNumberTests(TestCase):
+    def test_rough_amounts_with_a_base_and_a_unit(self):
+        from ai_translator.numerals import numeric_verdict
+
+        for source, target in (("一百二三十", "120–130"), ("一千五六", "1500–1600"), ("三四十万", "300 000–400 000"),
+                               ("两三千万", "20 000 000–30 000 000")):
+            with self.subTest(source=source):
+                self.assertTrue(numeric_verdict(source, target))
+        # A single joined number is no longer taken for the amount; proofreading gets it.
+        self.assertIsNone(numeric_verdict("一百二三十", "330"))
+        self.assertIsNone(numeric_verdict("一千五六", "1056"))
+
+    def test_variant_characters_and_a_full_hour(self):
+        from ai_translator.numerals import numeric_verdict
+
+        self.assertTrue(numeric_verdict("二○二○年", "2020"))
+        self.assertFalse(numeric_verdict("二○二○年", "2030"))
+        self.assertTrue(numeric_verdict("淩晨三點", "03:00"))
+        self.assertTrue(numeric_verdict("叄", "3"))
+        self.assertTrue(numeric_verdict("十二点整。", "12:00."))
+        self.assertFalse(numeric_verdict("十二点整", "13:00"))
+
+    def test_spoken_shorthand_has_only_its_spoken_value(self):
+        from ai_translator.numerals import numeric_contradiction
+
+        self.assertTrue(numeric_contradiction("一百二", "102 юаня"))
+        self.assertFalse(numeric_contradiction("一百二", "120 юаней"))
+        self.assertTrue(numeric_contradiction("两万五", "20 005 юаней"))
+        self.assertFalse(numeric_contradiction("一百零二", "102 юаня"))
