@@ -372,12 +372,15 @@ MONTH_STEMS = ("январ", "феврал", "март", "апрел", "ма", "
 
 def _month_contradiction(source: str, target: str) -> bool:
     """三月十五日 written as "15 апреля": the month named in words is another one than in the original."""
-    match = DATE_TIME.fullmatch(source)
-    if not source or match is None or not match["month"]:
+    # In a sentence too: 三月十五日那天，下着雨 is not «15 апреля шёл дождь». A month needs its day or year
+    # beside it, so that 三月 read alone as a count is not taken for a date.
+    months = {_integer(match["month"]) for match in DATE_TIME.finditer(source)
+              if match["month"] and (match["day"] or match["year"] or match[0] == source)}
+    if not months:
         return False
     named = {MONTH_STEMS.index(word if word in MONTH_STEMS else "ма") + 1
              for word in (found.lower() for found in MONTH_NAME.findall(target))}
-    return bool(named) and named != {_integer(match["month"])}
+    return bool(named) and not named <= months
 
 
 def numeric_contradiction(source: str, translation: str) -> bool:

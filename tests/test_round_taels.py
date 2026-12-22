@@ -58,3 +58,12 @@ class NumberFormTests(TestCase):
         for source, text in (("一号", "№ 2"), ("十点一刻", "10.30"), ("晚上十二点", "12:00")):
             with self.subTest(source=source, text=text), self.assertRaisesRegex(InvalidAnswer, "Число"):
                 _translations(answer(text), [piece(source)])
+
+    def test_a_wrong_month_in_a_sentence_is_refused(self):
+        with self.assertRaisesRegex(InvalidAnswer, "Число"):
+            _translations(answer("15 апреля шёл дождь."), [piece("三月十五日那天，下着雨。")])
+        for text in ("15 марта шёл дождь.", "В тот день, пятнадцатого марта, шёл дождь."):
+            with self.subTest(text=text):
+                self.assertEqual(_translations(answer(text), [piece("三月十五日那天，下着雨。")]), [text])
+        text = "С марта по май он ждал."
+        self.assertEqual(_translations(answer(text), [piece("从三月到五月他一直在等。")]), [text])
