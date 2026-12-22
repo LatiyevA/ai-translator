@@ -112,7 +112,11 @@ def proxy_auth_required(exc: BaseException) -> bool:
 
 
 class TransientProviderError(ProviderError):
-    """The provider rejected the request before processing it, so resending cannot double-bill it."""
+    """A failure that waiting may cure, where resending cannot bill the user twice.
+
+    A paid API raises it only for a request it refused unprocessed. A subscription CLI raises it for a lost
+    network or an overloaded service too, since its requests are not paid for one by one.
+    """
 
     def __init__(self, message: str, retry_after: float | None = None):
         super().__init__(message)
@@ -526,6 +530,26 @@ _CODEX_SIGNED_OUT = re.compile(r"\b401\b|unauthorized|sign in again|log in again
 
 # What the subscription CLIs say about a spent limit: "You've hit your usage limit", "5-hour limit reached".
 _LIMIT_REACHED = re.compile(r"quota|rate limit|usage limit|too many requests|limit reached|hit your (?:[\w-]+ ){0,3}limit")
+# How the subscription CLIs report trouble that passes by itself: a lost network and an overloaded service.
+_CLI_NETWORK = re.compile(
+    r"\b(?:econnreset|econnrefused|enotfound|etimedout|eai_again|enetunreach|enetdown|ehostunreach|epipe)\b"
+    r"|fetch failed|socket hang up|connection (?:error|reset|refused|closed|aborted|lost)|network (?:error|is unreachable)"
+    r"|(?:unable|failed) to connect to|stream disconnected|error sending request|dns error|no such host"
+    r"|failed to lookup address|temporary failure in name resolution|connection was closed")
+_CLI_OVERLOAD = re.compile(
+    r"overloaded|at capacity|high demand|internal server error|service (?:is )?(?:temporarily )?unavailable|bad gateway"
+    r"|(?:api error:?|status(?: code)?:?|http(?: error)?:?|\(code) (?:500|502|503|529)\b|model is experiencing")
+
+
+def _passing_trouble(name: str, diagnostic: str) -> TransientProviderError | None:
+    """The failure to retry after a pause, if the lower-cased words of a subscription CLI describe one."""
+    if _CLI_OVERLOAD.search(diagnostic):
+        return TransientProviderError(f"Сервис {name} временно перегружен или не отвечает.")
+    if _CLI_NETWORK.search(diagnostic):
+        return TransientProviderError(f"{name} потерял связь с сервисом. Проверьте подключение к сети.")
+    return None
+
+
 # When it resets: "limit reached|1766415600", "try again in 2 hours 13 minutes", "resets 3pm (Europe/Moscow)". Only a
 # time is taken from the message, since the rest of it may quote the request.
 _RESET_MOMENT = re.compile(r"limit reached\|(\d{10})\b", re.IGNORECASE)
@@ -592,6 +616,8 @@ def _codex_failure(detail: str, default: str = "Codex завершился бе�
     message = _codex_failure_text(detail, default)
     if message == _CODEX_SIGN_IN:
         return AuthenticationError(message)
+    if message == default and (trouble := _passing_trouble("Codex", detail.casefold())):
+        return trouble
     return ProviderError(message)
 
 
@@ -842,6 +868,8 @@ class Antigravity:
             raise _usage_limit("Antigravity", diagnostic)
         if "model" in diagnostic and any(phrase in diagnostic for phrase in ("not found", "not available", "unknown")):
             raise ProviderError("Выбранная модель недоступна в Antigravity.")
+        if trouble := _passing_trouble("Antigravity", diagnostic):
+            raise trouble
         raise ProviderError("Antigravity завершился без результата.")
 
     def check(self) -> bool:
@@ -1002,6 +1030,8 @@ class ClaudeCode:
         if _CLAUDE_SIGNED_OUT.search(diagnostic):
             # claude auth status reads only the local login, so an expired token shows up at the first request.
             return AuthenticationError("Войдите в Claude Code через аккаунт Claude командой claude auth login.")
+        if trouble := _passing_trouble("Claude Code", diagnostic):
+            return trouble
         return ProviderError("Claude Code завершился с ошибкой. Проверьте вход, модель и лимиты подписки.")
 
 
