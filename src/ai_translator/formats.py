@@ -43,6 +43,7 @@ SVG_TEXT_POSITION = frozenset(("x", "y", "dx", "dy", "rotate"))
 TXT_NUMBER = "〇零一二三四五六七八九十百千万两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟0-9０-９"
 # Separators that may follow a chapter number: punctuation, brackets, dots and dashes used by Chinese typesetters.
 TXT_SEPARATOR = r"\s:：、.．·・•—–―－\-~～_＿|｜,，(（\[【《〈「『〔)）\]】》〉」』〕"
+TXT_SEPARATOR_CHARACTERS = " \t\u3000:：、.．·・•—–―－-~～_＿|｜,，"
 # Some typesetters put spaces around the number: 第 1 章.
 TXT_HEADING = re.compile(rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?=$|[{TXT_SEPARATOR}])")
 # In a short line a numbered heading may run straight into its title: 第七章风起云涌. A particle or pronoun
@@ -799,6 +800,13 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
             return encoding, content
         candidates.append((share, encoding, content))
     if not candidates:
+        damaged = _damaged_gb18030(data)
+        if damaged is not None:
+            position, count = damaged
+            raise ValueError(
+                f"TXT похож на GB18030, но повреждён: недопустимые байты на позиции {position} "
+                f"(повреждённых мест: {count}). Скачайте книгу заново или исправьте эти места."
+            )
         raise ValueError(
             f"Не удалось определить кодировку TXT: это не UTF-8 (байт {utf8_error.start}), не GB18030 и не Big5. "
             "Укажите её параметром --encoding."
@@ -811,6 +819,21 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
             f"(не меньше {share:.0%}). Укажите кодировку параметром --encoding, например --encoding=big5hkscs."
         )
     return encoding, content
+
+
+def _damaged_gb18030(data: bytes) -> tuple[int, int] | None:
+    """The first bad byte and the number of bad places of a GB18030 text with a few damaged spots, or None."""
+    text = data.decode("gb18030", errors="replace")
+    count = text.count("\ufffd")
+    if not count or count > max(3, len(text) // 2000) or _private_use_share(text) > MAX_PRIVATE_USE_SHARE:
+        return None
+    if not HAN.search(text):
+        return None
+    try:
+        data.decode("gb18030")
+    except UnicodeDecodeError as error:
+        return error.start, count
+    return None
 
 
 # Both UTF-8 spellings drop a byte order mark here, and GB2312 and GBK files are read as GB18030.
@@ -935,20 +958,26 @@ def txt_auto_title(line: str) -> str | None:
 
 
 def txt_number_gaps(anchors: dict[int, str]) -> list[tuple[int, int, int]]:
-    """Report jumps between consecutive recognizable headings of the same kind."""
+    """Report jumps between recognizable headings of the same kind.
+
+    Each kind keeps its own last number, so a volume line between chapters does not hide a missing chapter, and
+    第一卷 第五章 is read as chapter five of volume one.
+    """
     gaps = []
-    prior_kind, prior_number = None, 0
+    last: dict[str, int] = {}
     for line, title in sorted(anchors.items()):
-        match = _numbered_heading(title.strip())
-        if match is None:
-            prior_kind = None
-            continue
-        digits, kind = match.groups()
-        number = _integer(digits.translate(str.maketrans("兩貳參陸", "两贰叁陆")))
-        kind = kind.replace("節", "节")
-        if kind == prior_kind and number > prior_number + 1:
-            gaps.append((line, prior_number, number))
-        prior_kind, prior_number = kind, number
+        core = title.strip()
+        for _ in range(4):
+            match = _numbered_heading(core)
+            if match is None:
+                break
+            digits, kind = match.groups()
+            number = _integer(digits.translate(str.maketrans("兩貳參陸", "两贰叁陆")))
+            kind = kind.replace("節", "节")
+            if kind in last and number > last[kind] + 1:
+                gaps.append((line, last[kind], number))
+            last[kind] = number
+            core = core[match.end():].lstrip(TXT_SEPARATOR_CHARACTERS)
     return gaps
 
 
