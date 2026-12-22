@@ -134,6 +134,8 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
         sub.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
         sub.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Входной JSON с утверждёнными соответствиями.")
+        sub.add_argument("--character-notes", action="store_true",
+                         help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
         sub.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
             sub.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
@@ -302,6 +304,8 @@ def _run(args: argparse.Namespace) -> None:
         settings = load_config(args.config, getattr(args, "provider", None))
         if parallel is not None:
             settings = replace(settings, parallel=parallel)
+        if getattr(args, "character_notes", False):
+            settings = replace(settings, character_notes=True)
         # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
         book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1 or proofreading_enabled,
                          txt_map=args.txt_map)

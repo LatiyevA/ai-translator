@@ -50,6 +50,12 @@ GLOSSARY_PROMPT = """Составь дополнение к глоссарию �
 Не добавляй общеупотребительные слова. Уже известные соответствия в glossary повторять
 или исправлять нельзя. Если дополнений нет, верни пустой список entries."""
 
+# Added to GLOSSARY_PROMPT only on request, so the answers collected without it stay valid.
+CHARACTER_PROMPT = """
+Для имени или прозвища персонажа напиши в note по-русски, кто это: пол, если он ясен из текста, примерный возраст,
+положение и манеру речи, не больше 12 слов. Пиши только то, что следует из blocks или известного фэндома.
+Если пол не ясен, не упоминай его. Для остальных терминов верни пустую строку note."""
+
 TRANSLATE_PROMPT = """Создай литературный перевод blocks с китайского на русский.
 Пиши как автор русской прозы. Свободно перестраивай фразы, ритм, синтаксис и образность,
 заменяй кальки и идиомы на естественные русские обороты. Сохраняй ход сцены, отношения,
@@ -193,6 +199,7 @@ def _list_schema(key: str, fields: dict) -> dict:
 
 
 GLOSSARY_SCHEMA = _list_schema("entries", {"zh": STRING, "ru": STRING})
+CHARACTER_SCHEMA = _list_schema("entries", {"zh": STRING, "ru": STRING, "note": STRING})
 TRANSLATION_SCHEMA = _list_schema("translations", {"id": {"type": "integer"}, "text": STRING})
 REVIEW_SCHEMA = _list_schema("choices", {
     "id": {"type": "integer"}, "version": {"type": "string", "enum": ["draft", "edited"]},
@@ -1188,10 +1195,11 @@ def _hidden_characters(text: str) -> bool:
         unicodedata.category(char) in ("Cc", "Cf") or char in "\u2028\u2029" for char in text)
 
 
-def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, str]:
+def _entries(response: dict, source: list[str], known: Glossary) -> Glossary:
     if not isinstance(response, dict) or not isinstance(response.get("entries"), list):
         raise InvalidAnswer("В ответе отсутствует список entries.")
     result: dict[str, str] = {}
+    notes: dict[str, str] = {}
     untranslated: str | None = None
     required = _RequiredTerms({term: entry for term, entry in known.items() if isinstance(entry, dict)})
     for entry in response["entries"]:
@@ -1219,9 +1227,15 @@ def _entries(response: dict, source: list[str], known: Glossary) -> dict[str, st
             continue
         if _normalize_form(result.setdefault(zh, ru)) != _normalize_form(ru):
             raise InvalidAnswer(f"Для {zh!r} указаны разные переводы. Выбери один по контексту.")
+        note = entry.get("note")
+        if isinstance(note, str) and (note := " ".join(note.split())) and not INVALID_TEXT.search(note):
+            # The note only helps, so an unusable one is dropped and a long one is cut at a word.
+            if CYRILLIC.search(note):
+                notes.setdefault(zh, note if len(note) <= MAX_NOTE else note[:MAX_NOTE].rsplit(" ", 1)[0])
     if untranslated is not None and not result:
         raise InvalidAnswer(f"Запись {untranslated!r} осталась без русского соответствия.")
-    return result
+    return {zh: {"ru": ru, "forms": [], "strict": False, "note": notes[zh]} if zh in notes else ru
+            for zh, ru in result.items()}
 
 
 def _latin_letter(character: str) -> bool:
@@ -1639,16 +1653,17 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
     """
     glossary = glossary.copy()
     known = expand_glossary(glossary)
+    described = requests.settings.character_notes
     failed = 0
     for index, group in enumerate(groups, 1):
         source = [piece.unit.visible_text(piece.text) for piece in group]
         relevant = _relevant(known, source)
         try:
-            entries = requests.run("glossary", GLOSSARY_PROMPT, {
+            entries = requests.run("glossary", GLOSSARY_PROMPT + (CHARACTER_PROMPT if described else ""), {
                 "fandom": requests.settings.fandom,
                 "blocks": _blocks(group),
                 "glossary": relevant,
-            }, GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant),
+            }, CHARACTER_SCHEMA if described else GLOSSARY_SCHEMA, lambda response: _entries(response, source, relevant),
                 keep_rejection=failed + 1 < SKIPPED_IN_A_ROW,
                 announce=lambda: progress("Глоссарий", index, len(groups)))
         except (RejectedAnswer, AnswerTooLong) as exc:
@@ -1667,7 +1682,7 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
         if proofreading is not None:
             proofreading.rejection(requests, group, "glossary")
         glossary.update(entries)
-        known.update(entries)
+        known.update(expand_glossary(entries))
     return glossary
 
 
