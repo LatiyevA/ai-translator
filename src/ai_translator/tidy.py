@@ -136,6 +136,36 @@ def russian_dashes(text: str, source: str) -> str:
     return _HYPHEN.sub(dash, text)
 
 
+_INVISIBLE = "\u200b\u00ad\u2060\ufeff"
+_SPACES = "[ \u00a0]"
+# «Идём !» and «Он ушёл , а», but not a smile, « :)», an extension, « .txt», or « …и вот».
+_SPACE_BEFORE = re.compile(rf"(?<=[\w»“)!?…]){_SPACES}+(?=,(?!\d)|[!?](?!\w)|;(?![\w)(])|[.:](?![.\w)(]| ?[0-9]))")
+_SPACE_INSIDE = re.compile(rf"(?<=[«„]){_SPACES}+|{_SPACES}+(?=[»“])|(?<=\(){_SPACES}+(?=[А-Яа-яЁё])|(?<=[А-Яа-яЁё.!?…]){_SPACES}+(?=\))")
+# «Он ушёл,а она», «Что?Нет» and «Он ушёл.Она».
+_SPACE_AFTER = re.compile("(?<=[а-яё»)])[,;:](?=[А-Яа-яЁё«„])|(?<=[а-яё»)])[!?](?=[А-Яа-яЁё«„])|(?<=[а-яё]{2})\\.(?=[А-ЯЁ][а-яё ])")
+_OPENING_DASH = re.compile(rf"((?:\A|\n)(?:{ANCHOR.pattern}|{_SPACES})*)(?:[–—](?=[^\W\d_]|[«„…])|-(?=[А-ЯЁ«]))")
+_AUTHOR_DASH = re.compile(rf"(?<=[,.!?…»]){_SPACES}?(?:[–—]|(?<=,)-(?=[ а-яё]))(?:{_SPACES}?(?=[А-Яа-яЁё«„]))")
+_CLOSE_DASH = re.compile("(?<=[а-яё])—(?=[а-яё])")
+
+
+def russian_spacing(text: str, source: str) -> str:
+    """«— Идём , —сказал он !?» with the spaces and marks of a printed book: «— Идём, — сказал он?!»."""
+    if not _CYRILLIC.search(text):
+        return text
+    for character in _INVISIBLE:
+        if character in text and character not in source:
+            text = text.replace(character, "")
+    text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
+    text = _SPACE_AFTER.sub(lambda match: match[0] + " ", text)
+    if not any(mark in source for mark in "-–"):
+        text = _OPENING_DASH.sub(r"\1— ", text)
+        text = _CLOSE_DASH.sub(" — ", _AUTHOR_DASH.sub(" — ", text))
+    if "  " in text and not re.search(r"\S(?:  |\t|\u3000)", source):
+        text = re.sub(r"(?<=\S) {2,}(?=\S)", " ", text)
+    text = re.sub(r"(?<![!?])!\?(?![!?])", "?!", text)
+    return re.sub(r"(?<![.!?])\.{3,}", "…", text)
+
+
 def _word(character: str) -> bool:
     return character.isalnum()
 
@@ -244,3 +274,37 @@ def uniform_yo(texts: list[str], kept: list[str]) -> list[str]:
         return "".join(("Ё" if old.isupper() else "ё") if new == "ё" else old for old, new in zip(word, found))
 
     return [_RUSSIAN_WORD.sub(written, text) for text in texts]
+
+
+# “走吧。” is speech, “英雄” is a word in quotation marks.
+_SPOKEN = re.compile("[“「\"][^”」\"]*[。！？…，、～—.!?,~][”」\"]")
+# «Идём». · «Идём!» — позвал он. The words before the dash have no quotation of their own.
+_QUOTED_LINE = re.compile(r"«([^«»\n⟦⟧]*(?:[^«»\n⟦⟧\s.,]|\.\.))»([.,]?)(?:( — )([а-яё][^«»\n⟦⟧]*))?")
+_THOUGHT = re.compile(r"дума|мысл|про себя|в уме|написа|прочита|гласи", re.IGNORECASE)
+# So many lines of dialogue with a dash, and this many times more than in quotation marks, show how the book has them.
+_DIALOGUE_ENOUGH, _DIALOGUE_MORE = 10, 3
+
+
+def uniform_dialogue(texts: list[str], sources: list[str]) -> list[str]:
+    """«Идём», — позвал он in a book whose dialogue has dashes becomes — Идём, — позвал он.
+
+    Only a paragraph that is one line of speech in the original too is changed. Thoughts keep their quotation marks.
+    """
+    spoken = [index for index, source in enumerate(sources) if _SPOKEN.match(source.strip())]
+    dashes = sum(1 for index in spoken if texts[index].startswith("— "))
+    quoted = [index for index in spoken if texts[index].startswith("«")]
+    if not quoted or dashes < _DIALOGUE_ENOUGH or dashes < len(quoted) * _DIALOGUE_MORE:
+        return texts
+    changed = list(texts)
+    for index in quoted:
+        match = _QUOTED_LINE.fullmatch(texts[index])
+        # «Идём, — сказал он. — Быстрее» has the author inside and stays as it is.
+        if match is None or re.search("[,.!?…] — ", match[1]) or match[4] and _THOUGHT.search(match[4]):
+            continue
+        words, mark, joint, author = match.groups()
+        ended = words[-1] in ".!?…"
+        if author is None:
+            changed[index] = f"— {words}{'' if ended else '.'}"
+        elif ended or mark == ",":
+            changed[index] = f"— {words}{'' if ended else ','}{joint}{author}"
+    return changed

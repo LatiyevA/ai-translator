@@ -36,7 +36,7 @@ _QUOTED = re.compile("«(.+)»|“(.+)”|\"(.+)\"")
 _TITLE_LINE = 30
 _SENTENCE = re.compile("[。！？!?；;…:：，,]|https?|www", re.IGNORECASE)
 _STYLE = """body { margin: 0 5%; }
-h1, h2 { text-align: center; margin: 2em 0 1em; line-height: 1.3; page-break-after: avoid; break-after: avoid; }
+h1, h2, h3 { text-align: center; margin: 2em 0 1em; line-height: 1.3; page-break-after: avoid; break-after: avoid; }
 p { margin: 0; text-indent: 1.5em; line-height: 1.4; }
 p.break { margin-top: 1.2em; }
 p.original { opacity: 0.65; margin-bottom: 0.4em; }
@@ -50,7 +50,7 @@ class Original(str):
 @dataclass
 class Section:
     title: str = ""
-    # 0 for the text before the first heading, 1 for a volume, 2 for a chapter.
+    # 0 for the text before the first heading, 1 for the outermost headings, more for those inside them.
     level: int = 0
     # An empty string stands for a break between scenes.
     paragraphs: list[str] = field(default_factory=list)
@@ -140,7 +140,7 @@ def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, mo
             run = []
         elif follows[index] not in headings:
             # The last heading of the run has a text of its own.
-            if len(run) > CONTENTS_LIST:
+            if len({lines[place][0].strip() for place in run}) > CONTENTS_LIST:  # type: ignore[index]
                 again = any(place > index and lines[place][0].strip() == lines[index][0].strip()  # type: ignore[index]
                             for place in headings)
                 for place in run if again else run[:-1]:
@@ -222,7 +222,7 @@ def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
             number += 1
             html, body = _page(book, section.title)
             if start == 0 and section.title:
-                _add(body, "h1" if section.level == 1 else "h2", section.title)
+                _add(body, f"h{max(1, section.level)}", section.title)
             separated = False
             for text in section.paragraphs[start:start + PARAGRAPHS_PER_FILE]:
                 if isinstance(text, Original):
@@ -238,21 +238,25 @@ def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
 def write_epub(book: Novel, output: Path) -> None:
     pages = list(_pages(book))
     entries = [(name, section) for name, section, _ in pages[1:] if section.title] or [(pages[0][0], pages[0][1])]
-    nested = any(section.level == 1 for _, section in entries)
     nav, body = _page(book, "Содержание")
     contents = _add(body, "nav", id="toc")
     contents.set(f"{{{OPS_NS}}}type", "toc")
     _add(contents, "h1", "Содержание")
     ncx = _tree("ncx", NCX_NS, version="2005-1")
     head = _add(ncx, "head")
-    for name, value in (("dtb:uid", f"urn:uuid:{book.identifier}"), ("dtb:depth", "2" if nested else "1"),
-                        ("dtb:totalPageCount", "0"), ("dtb:maxPageNumber", "0")):
+    _add(head, "meta", name="dtb:uid", content=f"urn:uuid:{book.identifier}")
+    depth = _add(head, "meta", name="dtb:depth")
+    for name, value in (("dtb:totalPageCount", "0"), ("dtb:maxPageNumber", "0")):
         _add(head, "meta", name=name, content=value)
     _add(_add(ncx, "docTitle"), "text", book.title)
-    tops = _add(contents, "ol"), _add(ncx, "navMap")
-    parents = tops
+    # The headings that the next one may lie in, from the outermost, under the two lists themselves.
+    parents = [(0, _add(contents, "ol"), _add(ncx, "navMap"))]
+    deepest = 1
     for order, (name, section) in enumerate(entries, 1):
-        items, points = tops if section.level != 2 else parents
+        while len(parents) > 1 and parents[-1][0] >= section.level:
+            parents.pop()
+        deepest = max(deepest, len(parents))
+        _, items, points = parents[-1]
         if etree.QName(items).localname == "li":
             lists = items.find("{*}ol")
             items = lists if lists is not None else _add(items, "ol")
@@ -261,8 +265,8 @@ def write_epub(book: Novel, output: Path) -> None:
         point = _add(points, "navPoint", id=f"point{order}", playOrder=str(order))
         _add(_add(point, "navLabel"), "text", _label(section))
         _add(point, "content", src=name)
-        if section.level == 1:
-            parents = item, point
+        parents.append((section.level, item, point))
+    depth.set("content", str(deepest))
 
     package = _tree("package", EPUB_NS, version="3.0")
     package.set("unique-identifier", "book-id")
@@ -329,22 +333,20 @@ def _fb2(book: Novel) -> bytes:
                 line.set("{http://www.w3.org/XML/1998/namespace}lang", "zh")
         return node
 
-    volume: etree._Element | None = None
+    # The sections that the next one may lie in, from the outermost.
+    parents: list[tuple[int, etree._Element]] = [(0, body)]
     sections = book.sections or [Section()]
-    for index, part in enumerate(sections):
-        if part.level == 1:
-            holds = index + 1 < len(sections) and sections[index + 1].level == 2
-            # A section holds either text or other sections, so the text of a volume goes to a section of its own.
-            volume = section(body, part.title, [] if holds else part.paragraphs)
-            if holds and part.paragraphs:
-                section(volume, "", part.paragraphs)
-            if not holds:
-                if not part.paragraphs:
-                    _add(volume, "empty-line")
-                volume = None
-            continue
-        node = section(body if volume is None else volume, part.title, part.paragraphs)
-        if not part.paragraphs:
+    for part, following in zip(sections, [*sections[1:], Section()]):
+        while len(parents) > 1 and parents[-1][0] >= part.level:
+            parents.pop()
+        # A section holds either text or other sections, so the text of a volume goes to a section of its own.
+        holds = 0 < part.level < following.level
+        node = section(parents[-1][1], part.title, [] if holds else part.paragraphs)
+        if holds:
+            parents.append((part.level, node))
+            if part.paragraphs:
+                section(node, "", part.paragraphs)
+        elif not part.paragraphs:
             _add(node, "empty-line")
     return _bytes(root)
 

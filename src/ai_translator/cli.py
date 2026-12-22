@@ -33,9 +33,9 @@ from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .fixes import Fixes, Wish, read_wishes
+from .fixes import Fixes, Wish, read_wishes, write_wishes
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
-from .provider import AuthenticationError, ProviderError, ProviderRefusal, UsageLimit
+from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
 
@@ -183,6 +183,8 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--list-chapters", action="store_true", help="Показать только список глав без чтения кеша.")
             sub.add_argument("--sample-boundaries", action="store_true",
                              help="Показать только границы пробы без чтения кеша.")
+            sub.add_argument("--save-fixes", type=Path, metavar="ФАЙЛ",
+                             help="Сохранить исправленные абзацы списком для --fix-file, например для другого компьютера.")
             continue
         if command == "translate":
             sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
@@ -298,6 +300,11 @@ def _run(args: argparse.Namespace) -> None:
     boundaries_only = getattr(args, "sample_boundaries", False)
     if boundaries_only and (not preview or list_chapters):
         raise UsageError("--sample-boundaries применяется к inspect --for sample без --list-chapters.")
+    save_fixes = getattr(args, "save_fixes", None)
+    if save_fixes is not None and (list_chapters or boundaries_only):
+        raise UsageError("--save-fixes нельзя сочетать с --list-chapters и --sample-boundaries.")
+    if save_fixes is not None and save_fixes.suffix.lower() != ".txt":
+        raise UsageError("--save-fixes ждёт путь к файлу с расширением .txt.")
     expected_revision = getattr(args, "chapter_revision", None)
     chapter_flag = "--chapter-file" if chapter_file is not None else "--chapter"
     if references or chapter_file is not None:
@@ -396,6 +403,23 @@ def _run(args: argparse.Namespace) -> None:
         state = state_for_reading(state)
         if state.exists() and not state.is_file():
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
+        if save_fixes is not None:
+            args.cache_file = state
+            entries = []
+            if state.is_file():
+                with open_state_readonly(state) as source:
+                    entries = Fixes(source, book).entries()
+            if not entries:
+                report("notice", "В кеше этой книги нет исправленных абзацев. Файл не создан.", error_stream=True, outputs=[])
+                return
+            if save_fixes.exists():
+                raise ValueError(f"Файл уже существует: {save_fixes}. Укажите другое имя.")
+            validate_job_paths([path for path in (args.input, args.txt_map) if path is not None], state, [save_fixes], False)
+            write_outputs([(save_fixes, lambda path: write_wishes(path, entries))], False)
+            report("fixes", f"Сохранено исправленных абзацев: {len(entries)}. Файл подходит для --fix-file.",
+                   error_stream=True, paragraphs=len(entries))
+            report("output", str(save_fixes), path=str(save_fixes.resolve()), role="fixes")
+            return
     # Kept for the error message: a hidden cache beside the book is a file the user never chose.
     args.cache_file = state
     offset = args.start_batch - 1 if preview and args.start_batch is not None else 0
@@ -810,6 +834,18 @@ def _run(args: argparse.Namespace) -> None:
                            f"({usage.cached_input} из кеша провайдера), {usage.output} на выходе.",
                            error_stream=True, input_tokens=usage.input, output_tokens=usage.output,
                            cached_input_tokens=usage.cached_input)
+        if preview and requests.calls and not requests.hits and requests.backend is not None:
+            # Measured on this very book, so it says more than any general rule. Answers from the cache cost
+            # nothing and would make the book look cheaper than it is.
+            usage = requests.backend.usage
+            whole = sum(len(HAN.findall(unit.source)) for section in book.sections for unit in section)
+            tried = sum(len(HAN.findall(piece.text)) for group in groups[offset:offset + limit] for piece in group)
+            if usage.input and usage.output and 0 < tried < whole:
+                tokens = [round(amount * whole / tried) for amount in (usage.input, usage.output)]
+                report("projection", f"Вся книга при тех же параметрах: примерно {_rounded(tokens[0])} токенов на входе и "
+                       f"{_rounded(tokens[1])} на выходе. Проба охватила {max(1, round(100 * tried / whole))} % текста.",
+                       error_stream=True, input_tokens=tokens[0], output_tokens=tokens[1], sample_characters=tried,
+                       book_characters=whole)
         if requests.kept_drafts:
             # Only translate has --proofreading, so a sample does not point to it.
             stage_note = ("Адреса этих пакетов есть в сводке вычитки. " if proofreading is not None else
@@ -1101,6 +1137,11 @@ def main(argv: list[str] | None = None) -> int:
                 option = {"option": "--wait-for-limit"}
                 if not args.json_events:
                     message += " С параметром --wait-for-limit перевод дождётся сброса сам."
+        if isinstance(exc, TransientProviderError) and getattr(args, "wait_for_limit", None) is False:
+            message += " Готовые ответы сохранены в кеше: запустите снова, и работа продолжится с места остановки."
+            option = {"option": "--wait-for-limit"}
+            if not args.json_events:
+                message += " С параметром --wait-for-limit перевод будет ждать связи до двух часов."
         if isinstance(exc, ParagraphFailed):
             option = {"option": "--leave-failed"}
             if not args.json_events:
@@ -1124,6 +1165,15 @@ def main(argv: list[str] | None = None) -> int:
         for number, handler in previous_handlers.items():
             signal.signal(number, handler)  # type: ignore[arg-type]
     return 0
+
+
+def _rounded(amount: int) -> str:
+    """Two digits are all that an estimate is good for: 1,9 млн, 840 тыс., 3,2 тыс."""
+    amount = round(amount, 2 - len(str(amount)))
+    for size, name in ((1_000_000, "млн"), (1_000, "тыс.")):
+        if amount >= size:
+            return f"{amount / size:g} {name}".replace(".", ",", 1) if amount % size else f"{amount // size} {name}"
+    return str(amount)
 
 
 def _pause_text(delay: float) -> str:

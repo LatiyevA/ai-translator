@@ -51,7 +51,7 @@ MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. �
 
 _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelled")
 # Events whose latest copy is enough to tell the client where a job stands.
-_LATEST_EVENTS = ("progress", "usage", "request_budget", "request_budget_update", "requests", "parallel", "settings",
+_LATEST_EVENTS = ("progress", "usage", "projection", "request_budget", "request_budget_update", "requests", "parallel", "settings",
                   "plan", "inspection", "cache_replay", "new_requests", "kept_drafts", "fix", "fixes", "left_untranslated", "proofreading", "sample_range",
                   "limit_wait")
 
@@ -675,7 +675,7 @@ class Translator:
                 status["error"] = job.error
             if job.notices:
                 status["notices"] = job.notices[-10:]
-            for kind in ("fix", "fixes", "kept_drafts", "left_untranslated", "proofreading", "plan", "limit_wait"):
+            for kind in ("projection", "fix", "fixes", "kept_drafts", "left_untranslated", "proofreading", "plan", "limit_wait"):
                 if kind in job.latest and (kind != "limit_wait" or job.state == "running"):
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":

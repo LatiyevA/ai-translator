@@ -60,6 +60,16 @@ def read_wishes(path: Path) -> list[Wish]:
     return wishes
 
 
+def write_wishes(path: Path, entries: list[tuple[str, str]]) -> None:
+    """The original of every fixed paragraph and its text, as ``read_wishes`` takes them."""
+    lines = ["# Исправленные абзацы: оригинал := текст книги. Файл для --fix-file."]
+    for source, text in entries:
+        # The search for a phrase ignores such marks, so a line loses nothing without them.
+        phrase = _typed(re.sub("=>|:=", " ", source)).lstrip("# ")
+        lines.append(f"{phrase} := {_typed(text)}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 @dataclass
 class _Paragraph:
     unit: Unit
@@ -101,6 +111,17 @@ class Fixes:
             self.paragraphs[id(unit)] = _Paragraph(unit, text, text if fixed is None else fixed)
         return text if fixed is None else fixed
 
+    def entries(self) -> list[tuple[str, str]]:
+        """The original and the text of every fixed paragraph in the order of the book, a repeated title once."""
+        entries: dict[str, tuple[str, str]] = {}
+        for section in self.book.sections:
+            for unit in section:
+                key = self._keys.get(id(unit), "")
+                if (fixed := self.stored.get(key)) is not None:
+                    entries.setdefault(_title(unit) or key, (ANCHOR.sub("", unit.visible_text(unit.source)),
+                                                                   ANCHOR.sub("", unit.visible_text(fixed))))
+        return list(entries.values())
+
     def without_terms(self, glossary: Glossary) -> list[str]:
         """The fixed paragraphs that lack a required form, for example of a name changed in the glossary since then."""
         required = _RequiredTerms({term: entry for term, entry in glossary.items() if isinstance(entry, dict)},
@@ -109,7 +130,8 @@ class Fixes:
         for section in self.book.sections:
             for unit in section:
                 fixed = self.stored.get(self._keys.get(id(unit), ""))
-                if fixed is not None and required.missing(unit.visible_text(unit.source), unit.visible_text(fixed)) is not None:
+                if fixed is not None and required.missing(ANCHOR.sub("", unit.visible_text(unit.source)),
+                                                                   ANCHOR.sub("", unit.visible_text(fixed))) is not None:
                     lacking.append(_excerpt(unit.visible_text(fixed)))
         return lacking
 

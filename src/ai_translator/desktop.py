@@ -2034,7 +2034,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "language", "repeated", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
-                    "requests", "usage", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
                     "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         self._append_log(message, kind == "progress")
@@ -2053,7 +2053,7 @@ class Window(QMainWindow):
             if kind == "budget" and (field := BUDGET_FIELDS.get(str(event.get("option")))):
                 self.worker_error += f" Лимит задаётся в поле «{field}»."
             elif event.get("option") == "--wait-for-limit":
-                self.worker_error += f" Чтобы перевод дождался сброса сам, отметьте «{self.wait_for_limit.text()}»."
+                self.worker_error += f" Чтобы перевод подождал и продолжил сам, отметьте «{self.wait_for_limit.text()}»."
             elif event.get("option") == "--leave-failed":
                 self.worker_error += f" Чтобы закончить книгу без этого абзаца, отметьте «{self.leave_failed.text()}»."
         elif kind == "authentication_ok":
@@ -2261,7 +2261,7 @@ class Window(QMainWindow):
                 if success:
                     self.status.setText(f"{self.status.text()} Редактура или сверка не удалась в части пакетов, "
                                         "подробности во вкладке «Итог».")
-            rows.extend(events[kind]["message"] for kind in ("requests", "usage") if kind in events)
+            rows.extend(events[kind]["message"] for kind in ("requests", "usage", "projection") if kind in events)
             if "request_budget" in events:
                 budget = events["request_budget"]
                 ceiling = budget["ceiling"]

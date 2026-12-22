@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from ai_translator import pipeline, provider
 from ai_translator.cli import main as cli
-from ai_translator.provider import AuthenticationError, ClaudeCode, ProviderError, Usage, UsageLimit, _codex_failure, _clock_moment
+from ai_translator.provider import AuthenticationError, ClaudeCode, ProviderError, TransientProviderError, Usage, UsageLimit, _codex_failure, _clock_moment
 
 
 class ResetTimeTests(TestCase):
@@ -127,3 +127,16 @@ class CommandTests(TestCase):
         self.assertEqual(self.run_book(Limited(0, said="Try again later."), "--wait-for-limit")[::2], (1, 0))
         status, text, slept = self.run_book(Limited(0), "--wait-for-limit", "--max-calls", "1")
         self.assertEqual((status, slept), (3, 0), text)
+
+    def test_a_lost_network_names_the_same_option(self):
+        class Offline(Limited):
+            def complete(self, *request):
+                raise TransientProviderError("Codex потерял связь с сервисом.")
+
+        status, text, slept = self.run_book(Offline(0))
+        self.assertEqual(status, 1)
+        self.assertIn("запустите снова, и работа продолжится с места остановки. С параметром --wait-for-limit", text)
+        status, text, longer = self.run_book(Offline(0), "--wait-for-limit")
+        self.assertEqual(status, 1)
+        self.assertGreater(longer, slept)
+        self.assertNotIn("--wait-for-limit", text)
