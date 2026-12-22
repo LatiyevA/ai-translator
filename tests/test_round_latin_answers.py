@@ -86,3 +86,37 @@ class GlossaryWordTests(TestCase):
         response = {"entries": [{"zh": "师\u200b父", "ru": "учитель"}, {"zh": "长\x0c老", "ru": "старейшина"},
                                 {"zh": "师父", "ru": "учитель"}]}
         self.assertEqual(_entries(response, source, {}), {"师父": "учитель"})
+
+
+class ShortLineTests(TestCase):
+    def test_a_short_line_returned_in_chinese_is_refused(self):
+        for source, text in (("“走吧。”", "«走吧.»"), ("“好！”", "«好!»"), ("“是你？”", "«是你?»"), ("走吧。", "«走吧»"),
+                             ("他说：“走吧。”", "(走吧)")):
+            with self.subTest(text=text), self.assertRaises(InvalidAnswer):
+                _translations(answer(text), [piece(source)])
+        self.assertEqual(_translations(answer("«Пошли.»"), [piece("“走吧。”")]), ["«Пошли.»"])
+
+    def test_a_name_kept_in_latin_letters_may_stand_alone(self):
+        for source, text in (("《加州旅馆》", "«Hotel California»"), ("《纽约时报》", "«The New York Times»"),
+                             ("微软办公软件", "Microsoft Office")):
+            with self.subTest(text=text):
+                self.assertEqual(_translations(answer(text), [piece(source)]), [text])
+        for source, text in (("他走了。", "He left."), ("我不知道你在说什么。", "I Do Not Know What You Say")):
+            with self.subTest(text=text), self.assertRaises(InvalidAnswer):
+                _translations(answer(text), [piece(source)])
+        with self.assertRaises(InvalidAnswer):
+            _translations(answer("«I do not know»"), [piece("他说：“我不知道。”")])
+
+
+class ShortNameTests(TestCase):
+    def test_a_short_name_is_not_found_in_a_common_word(self):
+        strict = {"李": {"ru": "Ли", "forms": []}}
+        group = [piece("李和王是朋友。"), piece("李走了。")]
+        with self.assertRaisesRegex(InvalidAnswer, "пропущена форма"):
+            _translations(answer("Он и Ван дружат.", "Неизвестно, ушёл ли он."), group, strict=strict)
+        texts = ["Ли и Ван дружат.", "ЛИ УШЁЛ."]
+        self.assertEqual(_translations(answer(*texts), group, strict=strict), texts)
+        moon = {"龙儿": {"ru": "Лун", "forms": ["Луну", "Луна"]}}
+        with self.assertRaisesRegex(InvalidAnswer, "пропущена форма"):
+            _translations(answer("Она подняла голову и посмотрела на луну."), [piece("龙儿抬头看着月亮。")],
+                          strict=moon)

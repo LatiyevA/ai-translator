@@ -39,6 +39,9 @@ NUMERIC_HAN = set(DIGITS) | set(UNITS) | set(TENS) | set("年月日号点时分�
 
 def _integer(text: str, *, shorthand: bool = False) -> int:
     text = "".join(TENS.get(character, character) for character in text)
+    if len(text) > 1 and text[-1] == "两" and text[-2] in UNITS:
+        # After a unit, 两 is the tael, not a digit: 五百两 is «500 лянов» and 十两 «10 лянов».
+        text = text[:-1]
     if not any(character in UNITS for character in text):
         return int("".join(DIGITS.get(character, character) for character in text))
     result = group = 0
@@ -148,10 +151,19 @@ def _date_time(source: str, target: str) -> bool | None:
         ("day",): (("day", r"\."),),
         (): (("", r"\."),),
     }
+    if parts["hour"] and _estimate(parts["hour"]):
+        # 下午三四点 is "at three or four": the rough hour is left to proofreading.
+        return None
     fields = tuple(key for key in ("year", "month", "day") if parts[key])
+    if fields == ("day",) and not parts["hour"] and (number := re.fullmatch(r"(?:№|No\.?) ?([0-9]+)", target)):
+        # 一号 may be a number as well as a day: «№ 1».
+        return int(number[1]) == _integer(parts["day"])
     date_formats = date_patterns.get(fields, ())
     time = _clock(parts)
     times: list[list[int]] = [time] if time else [[]]
+    if time and time[0] == 0:
+        # Midnight may be written 24:00 as well as 0:00.
+        times.append([24, *time[1:]])
     for date_format, separator in date_formats:
         ordering = re.findall(r"[a-z]+", date_format)
         dates: list[list[int]] = [[]]
@@ -164,7 +176,8 @@ def _date_time(source: str, target: str) -> bool | None:
             if len(time) == 3:
                 time_pattern = r"[0-9]{1,2}:[0-9]{2}:[0-9]{2}"
             elif time:
-                time_pattern = r"[0-9]{1,2}(?::[0-9]{2})?" if time[1] == 0 else r"[0-9]{1,2}:[0-9]{2}"
+                # 10.15 is a Russian way to write 10:15 too.
+                time_pattern = r"[0-9]{1,2}(?:[:.][0-9]{2})?" if time[1] == 0 else r"[0-9]{1,2}[:.][0-9]{2}"
             else:
                 time_pattern = ""
             pattern = date_pattern + (r"(?:,? +|T)" if date and time else "") + time_pattern
@@ -297,7 +310,10 @@ def looks_numeric(text: str) -> bool:
 SCALED_NUMBER = re.compile(r"[0-9] ?(?:тыс|сот|млн|миллион|млрд|миллиард|трлн|триллион|десят)", re.IGNORECASE)
 STATED_DECIMAL = re.compile(r"([0-9]+)[,.]([0-9]+)")
 # 第十二章 风起: a numbered heading followed by its title.
-NUMBERED_HEADING = re.compile(rf"第(?P<number>{NUMBER})[章节回卷部集篇幕]\s*(?P<title>[^。！？；…!?;]{{1,30}})")
+# 第二节课 and 第三集电视剧 are a lesson and an episode in a sentence: after 节, 回, 部 or 集 a heading needs a space
+# or a colon before its title.
+NUMBERED_HEADING = re.compile(rf"第(?P<number>{NUMBER})(?:[章卷篇幕]\s*|[节回部集](?:\s+|[:：·]\s*))"
+                              rf"(?P<title>[^。！？；…!?;]{{1,30}})")
 STATED_NUMBER = re.compile(r"[0-9]{1,3}(?: [0-9]{3})+|[0-9]+")
 
 
@@ -333,6 +349,11 @@ def _values(source: str) -> set[int] | None:
         values = set()
     if match := DATE_TIME.fullmatch(source):
         parts = match.groupdict()
+        if parts["hour"] and (rough := _estimate(parts["hour"])):
+            # 下午三四点: either hour, on either clock.
+            hours = set(range(rough[0], rough[1] + 1))
+            values.update(hours | {hour + 12 for hour in hours if hour < 12})
+            return values
         values.update(_integer(parts[key]) for key in ("month", "day") if parts[key])
         if parts["year"]:
             values.update(_years(parts["year"]))
@@ -351,12 +372,15 @@ MONTH_STEMS = ("январ", "феврал", "март", "апрел", "ма", "
 
 def _month_contradiction(source: str, target: str) -> bool:
     """三月十五日 written as "15 апреля": the month named in words is another one than in the original."""
-    match = DATE_TIME.fullmatch(source)
-    if not source or match is None or not match["month"]:
+    # In a sentence too: 三月十五日那天，下着雨 is not «15 апреля шёл дождь». A month needs its day or year
+    # beside it, so that 三月 read alone as a count is not taken for a date.
+    months = {_integer(match["month"]) for match in DATE_TIME.finditer(source)
+              if match["month"] and (match["day"] or match["year"] or match[0] == source)}
+    if not months:
         return False
     named = {MONTH_STEMS.index(word if word in MONTH_STEMS else "ма") + 1
              for word in (found.lower() for found in MONTH_NAME.findall(target))}
-    return bool(named) and named != {_integer(match["month"])}
+    return bool(named) and not named <= months
 
 
 def numeric_contradiction(source: str, translation: str) -> bool:
@@ -381,6 +405,15 @@ def numeric_contradiction(source: str, translation: str) -> bool:
         allowed = {_integer(match["number"], shorthand=True)}
         for item in re.findall(NUMBER, match["title"]):
             allowed |= _values(item) or set()
+            if (len(item) > 2 and item[0] in DIGITS and item[1] in DIGITS and item[2:]
+                    and _integer(item[2:]) == int(DIGITS[item[0]]) * int(DIGITS[item[1]])):
+                # 七七四十九天 is the multiplication rhyme «семью семь — сорок девять»: the product is the number.
+                allowed.add(_integer(item[2:]))
+        for moment in DATE_TIME.finditer(match["title"]):
+            # 九八年的夏天 may be «лето 1998 года», and 晚上八点 «20:00».
+            if moment["year"]:
+                allowed.update(_years(moment["year"]))
+            allowed.update(_clock(moment.groupdict()))
         return stated[0] not in allowed
     if (match := DECIMAL.fullmatch(source)) and (found := STATED_DECIMAL.search(target)):
         # 三点五 is 3,5: the two parts of a decimal are checked together, so 3,3 is not taken for it.

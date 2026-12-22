@@ -1105,9 +1105,13 @@ class _RequiredTerms:
     def present(self, term: str, translation: str) -> bool:
         if (pattern := self.forms.get(term)) is None:
             entry = self.strict[term]
-            alternatives = "|".join(re.escape(_normalize_form(form)) for form in (entry["ru"], *entry["forms"]))
-            pattern = self.forms[term] = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)")
-        return bool(pattern.search(_normalize_form(translation)))
+            forms = [_cased_form(form) for form in (entry["ru"], *entry["forms"]) if form.strip()]
+            # A short capitalised name such as Ли or Луну is told from the words ли and луну by its capital.
+            short = [form for form in forms if _short_name(form)]
+            pieces = [re.escape(form[0]) + "(?i:" + re.escape(form[1:]) + ")" for form in short]
+            pieces += ["(?i:" + re.escape(form) + ")" for form in forms if form not in short]
+            pattern = self.forms[term] = re.compile(rf"(?<!\w)(?:{'|'.join(pieces) or '(?!)'})(?!\w)")
+        return bool(pattern.search(_cased_form(translation)))
 
     def missing(self, source: str, translation: str, *, words: dict[str, str] | None = None) -> str | None:
         found = self.occurrences(source, words=words, translation=translation)
@@ -1120,6 +1124,9 @@ PARTICLES = frozenset("的地得啊呀呢吧嘛么哦哟啦咯")
 SPEECH_VERBS = frozenset("说說知问問笑喊叫答骂罵叹嘆想")
 SPELLING_MARKS = 0xE000
 _DOUBLED_VERB = re.compile(r"(\w)了\1")
+
+
+SAME_SOURCE_TEXT = re.compile(f"{HAN.pattern}|[0-9A-Za-z]")
 
 
 class _SameSource:
@@ -1139,7 +1146,8 @@ class _SameSource:
         self.pattern = re.compile("|".join(map(re.escape, terms))) if terms else None
 
     def canonical(self, source: str) -> str:
-        han = "".join(HAN.findall(source))
+        # Digits and Latin letters count too: 灵石100块 and 灵石500块 are two different rewards.
+        han = "".join(SAME_SOURCE_TEXT.findall(unicodedata.normalize("NFKC", source)))
         return self.pattern.sub(lambda match: self.marks[match[0]], han) if self.pattern is not None else han
 
     @staticmethod
@@ -1172,6 +1180,18 @@ def _renders(rendering: str, translation: str) -> bool:
     return re.search(r"(?<!\w)" + r"\s+".join(stems) + r"(?!\w)", translation) is not None
 
 
+LATIN_NAME_LINKS = frozenset(("a", "an", "and", "at", "de", "for", "in", "la", "of", "on", "the", "to"))
+
+
+def _latin_name(text: str) -> bool:
+    """Whether the Latin text is only a short name or title, every word capitalised: «Hotel California»."""
+    words = LATIN_WORD.findall(text)
+    if not words or re.search(r"[a-z][.!?]", text):
+        return False
+    return len(words) <= 4 and words[0][0].isupper() and all(
+        word[0].isupper() or word.casefold() in LATIN_NAME_LINKS for word in words)
+
+
 def _explained(match: re.Match[str]) -> str:
     """Drop a span that may keep written characters: a gloss in brackets, a quoted character or a mixed title.
 
@@ -1190,6 +1210,16 @@ def _missing_required_term(source: str, translation: str, strict: dict[str, Glos
 # Typography that a model may use for the same name: О’Нил for О'Нил, Жан‑Поль with a non-breaking hyphen.
 _FORM_SPELLINGS = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "`": "'", "´": "'",
                                  "\u2010": "-", "\u2011": "-", "\u00ad": None})
+
+
+def _cased_form(text: str) -> str:
+    """A spelling as compared, keeping capitals: _normalize_form without the case folding."""
+    return " ".join(unicodedata.normalize("NFC", text).translate(_FORM_SPELLINGS)
+                    .replace("ё", "е").replace("Ё", "Е").split())
+
+
+def _short_name(form: str) -> bool:
+    return " " not in form and len(form) <= 4 and form[0].isupper() and not form.isupper()
 
 
 def _normalize_form(text: str) -> str:
@@ -1255,7 +1285,10 @@ def _translations(
             if term in src and (HAN.search(rendering) or LATIN.search(rendering)):
                 checked = checked.replace(rendering, "", src.count(term))
         # A written character quoted in a wordplay, «日» плюс «月» даёт «明», is not text left untranslated.
-        unquoted = QUOTED.sub(lambda match: "" if len(HAN.findall(match[0])) <= 2 else match[0], checked)
+        # An answer with no Russian at all, «走吧» for “走吧。”, is the line left in Chinese, quotes or not.
+        russian = CYRILLIC.search(checked) is not None
+        unquoted = (QUOTED.sub(lambda match: "" if len(HAN.findall(match[0])) <= 2 else match[0], checked)
+                    if russian else checked)
         han_result = HAN.findall(unquoted)
         russian_letters = CYRILLIC.findall(checked)
         latin_letters = LATIN.findall(checked)
@@ -1266,11 +1299,14 @@ def _translations(
             raise InvalidAnswer(f"Блок {identifier} остался на китайском.")
         if KANA_HANGUL.search(raw) and not KANA_HANGUL.search(src):
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
-        if han_source and HAN.search(QUOTED.sub(_explained, checked)):
+        if han_source and HAN.search(QUOTED.sub(_explained, checked) if russian else checked):
             raise InvalidAnswer(f"В блоке {identifier} остались китайские иероглифы. Переведи их на русский.")
         # Full-width ＧＡＭＥ ＯＶＥＲ in the original is Latin text too.
         latin_source = unicodedata.normalize("NFKC", src)
-        if (han_source and not russian_letters and len(latin_letters) - len(LATIN.findall(latin_source)) >= 4
+        # A sign, a song or a newspaper may be a name kept in Latin letters alone: «Hotel California».
+        latin_name = not russian_letters and len(han_source) <= 12 and _latin_name(checked)
+        if (han_source and not russian_letters and not latin_name
+                and len(latin_letters) - len(LATIN.findall(latin_source)) >= 4
                 and len(LATIN_WORD.findall(checked)) - len(LATIN_WORD.findall(latin_source)) >= 2):
             # "He left." for 他走了: a short answer in English has no Russian letters at all.
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
@@ -1301,7 +1337,7 @@ def _translations(
                 or len(han_source) >= 5 and added_latin >= 12
                 and len(russian_letters) < added_latin
                 # Kept Latin text alone does not translate the Chinese around it.
-                or len(han_source) >= 5 and latin_letters and not russian_letters):
+                or len(han_source) >= 5 and latin_letters and not russian_letters and not latin_name):
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
         letters = sum(char.isalpha() for char in raw)
         # A full Russian rendering takes about three letters per Chinese character. Under one letter per
