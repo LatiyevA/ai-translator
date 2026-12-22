@@ -102,7 +102,7 @@ class FixTests(TestCase):
         self.run_cli()
         before, paid = self.translated(), self.backend.requests
         for phrase, message in (("ушёл", "в нескольких абзацах"), ("Он ушёл.", "По фразе их не различить"),
-                                ("дракон", "не найдена"), ("—", "Укажите фразу")):
+                                ("дракон", "не найдена")):
             with self.subTest(phrase=phrase):
                 code, output = self.run_cli("--fix", phrase, "--force")
                 self.assertEqual(code, 1)
@@ -212,9 +212,9 @@ class FixTests(TestCase):
 
     def test_an_unfinished_book_and_wrong_options_are_refused(self):
         code, output = self.run_cli("--fix", "ушёл")
-        self.assertEqual((code, self.backend.requests), (0, 0))
-        self.assertIn("нет готовых пакетов", output)
-        for arguments in (["--remark", "x"], ["--partial", "--fix", "x"], ["--fix", "x", "--proofreading"]):
+        self.assertEqual((code, self.backend.requests), (1, 0))
+        self.assertIn("нет перевода этой книги", output)
+        for arguments in (["--remark", "x"], ["--partial", "--fix", "x"], ["--fix", "x", "--proofreading"], ["--fix", "—"], ["--unfix", ""]):
             with self.subTest(arguments=arguments):
                 self.assertEqual(self.run_cli(*arguments)[0], 2)
 

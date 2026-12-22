@@ -312,6 +312,9 @@ def _run(args: argparse.Namespace) -> None:
     if fix_text is not None and (fix is None or remark is not None):
         raise UsageError("--fix-text применяется вместе с --fix и без --remark.")
     partial = getattr(args, "partial", False)
+    for option, value in (("--fix", fix), ("--unfix", unfix)):
+        if value is not None and not any(map(str.isalnum, value)):
+            raise UsageError(f"{option} ждёт фразу из абзаца.")
     fix_file = getattr(args, "fix_file", None)
     if partial and (fix, unfix, fix_file) != (None, None, None):
         raise UsageError("--partial нельзя сочетать с --fix, --fix-file и --unfix.")
@@ -693,6 +696,9 @@ def _run(args: argparse.Namespace) -> None:
                                   leave_failed=args.leave_failed)
                 with suppress(CacheMiss):
                     terms, _, fixes = process_book(reader, lambda *_: None, count_batches, track=fixing)
+        if fixing and (reader is None or not reader.finished):
+            raise ValueError("В кеше нет перевода этой книги с такими параметрами запуска, исправлять нечего. Сначала "
+                             "переведите книгу или повторите параметры, с которыми она переводилась.")
         if reader is None or not reader.finished:
             report("notice", "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан.",
                    error_stream=True, outputs=[])
