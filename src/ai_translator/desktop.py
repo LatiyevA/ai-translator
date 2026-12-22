@@ -296,6 +296,9 @@ class Window(QMainWindow):
         for extension in output_suffixes(Path("book.txt")):
             self.book_format.addItem(extension[1:].upper(), extension)
         form.addRow("Формат", self.book_format)
+        self.bilingual = QCheckBox("Китайский оригинал под каждым абзацем")
+        self.bilingual.setToolTip("Двуязычная книга собирается из готового перевода без новых запросов.")
+        form.addRow(self.bilingual)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.fix_phrase = QLineEdit()
         self.fix_phrase.setAccessibleName("Фраза из абзаца")
@@ -590,6 +593,7 @@ class Window(QMainWindow):
         self.provider.currentIndexChanged.connect(self._provider_changed)
         self.output.textChanged.connect(self._show_output_format)
         self.book_format.activated.connect(self._format_chosen)
+        self.bilingual.toggled.connect(self._update_form)
         self.source.textChanged.connect(self._update_form)
         self.operation.currentIndexChanged.connect(self._update_form)
         self.chapter.currentIndexChanged.connect(self._update_form)
@@ -956,7 +960,7 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
-            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed,
+            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual,
         }
 
     def _history(self):
@@ -1153,7 +1157,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False}
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1533,7 +1537,8 @@ class Window(QMainWindow):
         book_format = (self.book_format.currentData()
                        if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
         # The corrected paragraph goes into the translated book itself.
-        return default_output(source, "translate" if action == "fix" else action, chapter=chapter, book_format=book_format)
+        return default_output(source, "translate" if action == "fix" else action, chapter=chapter, book_format=book_format,
+                              bilingual=self.bilingual.isChecked())
 
     def _show_output_format(self, text: str) -> None:
         """A typed path names the format itself."""
@@ -1597,6 +1602,7 @@ class Window(QMainWindow):
             self.output.setText(self.output_paths.get(selection, ""))
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
+        self.form.setRowVisible(self.bilingual, operation in BOOK_ACTIONS)
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo):
             self.form.setRowVisible(control, operation == "fix")
         self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
@@ -1686,6 +1692,8 @@ class Window(QMainWindow):
                     args.append("--repair-review" if self.repair_review.isChecked() else "--review-edits")
                 if self.retry_kept_drafts.isChecked() and selection not in CACHED_ACTIONS:
                     args.append("--retry-kept-drafts")
+        if action in BOOK_ACTIONS and self.bilingual.isChecked():
+            args.append("--bilingual")
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":
