@@ -101,3 +101,16 @@ class ReadOnlyFolderTests(TestCase):
             with self.assertRaisesRegex(ValueError, "--state"):
                 with pipeline_module.open_state(state):
                     pass
+
+
+class MessageWordsTests(TestCase):
+    def test_the_way_out_names_the_option_and_the_window_field(self):
+        import errno
+
+        from ai_translator.desktop import window_words
+        from ai_translator.errors import os_error
+        from ai_translator.pipeline import GLOSSARY_WAY_OUT
+
+        self.assertIn("--no-auto-glossary", GLOSSARY_WAY_OUT)
+        self.assertIn("«Собирать термины автоматически»", window_words(GLOSSARY_WAY_OUT))
+        self.assertNotIn("File too large", os_error(OSError(errno.EFBIG, "File too large", "book.ru.epub")))

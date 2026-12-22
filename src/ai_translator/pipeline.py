@@ -1389,7 +1389,7 @@ class Proofreading:
 # The terms can be added by hand, so a batch the model keeps getting wrong need not stop the translation.
 GLOSSARY_BY_HAND = "Термины этого пакета можно внести в глоссарий вручную."
 GLOSSARY_WAY_OUT = ("Термины этого пакета можно внести в глоссарий вручную или запустить перевод "
-                    "без автоматического сбора терминов.")
+                    "без автоматического сбора терминов, с параметром --no-auto-glossary.")
 
 
 def extract(requests: Requests, groups: list[Group], glossary: Glossary, progress: Progress,
