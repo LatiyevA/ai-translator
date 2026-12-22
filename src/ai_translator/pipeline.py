@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from itertools import accumulate
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from time import monotonic
+from time import monotonic, time
 from typing import Any, NotRequired, TypedDict
 
 from .config import Settings
@@ -28,7 +28,7 @@ from .numerals import looks_numeric, numeric_contradiction, numeric_source, nume
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
     CANCELLED, AnswerTooLong, Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, ProviderRefusal,
-    TransientProviderError,
+    TransientProviderError, UsageLimit,
     cancellable_sleep, check_cancelled,
 )
 from .provider import cancellable_sleep as _default_sleep
@@ -139,6 +139,10 @@ STRING = {"type": "string"}
 # Pauses before resending a request the provider rejected without processing (rate limit, outage).
 RETRY_DELAYS = (5.0, 20.0, 60.0)
 MAX_RETRY_AFTER = 120.0
+# A limit resets a little later than announced, and a wait is never shorter than this either.
+LIMIT_MARGIN = 60.0
+# Waits in a row without one accepted answer in between: the limit does not really reset.
+LIMIT_WAITS = 3
 
 
 class _LaneStopped(Exception):
@@ -465,9 +469,13 @@ class Requests:
         report_rejections: bool = False, retry_kept_drafts: bool = False,
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
         retry_delays: tuple[float, ...] = RETRY_DELAYS, sleep: Callable[[float], None] | None = None,
+        on_limit: Callable[[str, float, ProviderError], None] | None = None,
     ):
         self.db = connection
         self.on_retry = on_retry
+        # Set when the run is to wait for a spent subscription limit to reset; called with the end of the wait.
+        self.on_limit = on_limit
+        self._limit_end = 0.0
         self.retry_delays = retry_delays
         # The default pause ends at once when the run is cancelled.
         self.sleep = sleep or cancellable_sleep
@@ -610,6 +618,23 @@ class Requests:
             raise _LaneStopped from exc
         return retries
 
+    def _wait_for_reset(self, stage: str, exc: UsageLimit) -> None:
+        """Waits until a spent limit resets. The end is a clock time, so a computer that slept wakes on time."""
+        assert exc.resets_at is not None and self.on_limit is not None
+        end = max(exc.resets_at, time()) + LIMIT_MARGIN
+        with self.lock:
+            # Parallel chapters meet the same limit one after another: one message is enough.
+            announced, self._limit_end = end <= self._limit_end + LIMIT_MARGIN, max(end, self._limit_end)
+        if not announced:
+            self.on_limit(stage, end, exc)
+        while (left := end - time()) > 0:
+            if self.stopping is not None and self.stopping.is_set():
+                raise _LaneStopped from exc
+            if self.sleep is not _default_sleep:
+                self.sleep(left)
+                return
+            self.sleep(min(left, 0.5))
+
     def _forget_correction(self, key: str) -> None:
         self.db.execute("DELETE FROM corrections WHERE key = ?", (key,))
         self.db.execute("DELETE FROM correction_seals WHERE key = ?", (key,))
@@ -701,7 +726,7 @@ class Requests:
                     self._forget_correction(key)
                 pending = None
         correction = pending[0] if pending else None
-        retries = 0
+        retries = waits = 0
         # Each pass spends one attempt. An invalid answer gets one correction request, and a request
         # the provider rejected without processing is resent after a pause up to len(retry_delays) times.
         while True:
@@ -746,6 +771,13 @@ class Requests:
                 if retries >= len(self.retry_delays):
                     raise
                 retries = self._pause(stage, retries, exc)
+            except UsageLimit as exc:
+                if self.on_limit is None or exc.resets_at is None or waits >= LIMIT_WAITS:
+                    raise
+                with self.lock:
+                    self._check_budget()
+                waits += 1
+                self._wait_for_reset(stage, exc)
             except AnswerTooLong as exc:
                 if not keep_rejection:
                     raise

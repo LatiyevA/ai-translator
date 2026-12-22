@@ -10,7 +10,7 @@ import ssl
 import subprocess
 import tomllib
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from io import StringIO
@@ -18,7 +18,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import BoundedSemaphore, Event, Lock, Thread
-from time import monotonic
+from time import monotonic, time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -26,6 +26,7 @@ from urllib.request import (
     HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener, getproxies, proxy_bypass,
 )
 from urllib.request import _parse_proxy  # type: ignore[attr-defined]  # what ProxyHandler itself uses
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import Model
 from .errors import toml_error
@@ -50,7 +51,14 @@ class ProviderRefusal(ProviderError):
 
 
 class UsageLimit(ProviderError):
-    """The subscription's usage limit is spent; the run can go on once it resets."""
+    """The subscription's usage limit is spent; the run can go on once it resets.
+
+    ``resets_at`` is the moment of the reset in seconds since the epoch, when the provider named it.
+    """
+
+    def __init__(self, message: str, resets_at: float | None = None):
+        super().__init__(message)
+        self.resets_at = resets_at
 
 
 class AnswerTooLong(ProviderError):
@@ -525,24 +533,57 @@ _RESET_DELAY = re.compile(r"(?:try again|resets?)(?: in| after)?((?:[ ,]+(?:and 
                           re.IGNORECASE)
 _RESET_CLOCK = re.compile(r"(?:try again|resets?)(?: at| on)? +((?:[a-z]{3,9}\.? \d{1,2}(?:st|nd|rd|th)?,?(?: \d{4},?)?(?: at)? )?"
                           r"(?:\d{1,2}(?::\d{2})? ?[ap]m|\d{1,2}:\d{2})\b(?: \([\w/+-]{2,40}\))?)", re.IGNORECASE)
-_DELAY_UNITS = {"d": "дн", "h": "ч", "m": "мин"}
+_DELAY_UNITS = {"d": ("дн", 86400), "h": ("ч", 3600), "m": ("мин", 60)}
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_CLOCK = re.compile(r"(?:([a-z]{3})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}),?)?(?: at)? )?"
+                    r"(\d{1,2})(?::(\d{2}))? ?([ap]m)?(?: \(([\w/+-]+)\))?")
+
+
+def _clock_moment(text: str, now: float) -> float | None:
+    """The next moment a clock time such as "3pm (Europe/Moscow)" or "Dec 23, 2026 5:00 AM" stands for."""
+    match = _CLOCK.fullmatch(text.casefold())
+    if match is None:
+        return None
+    month, day, year, hour, minute, half, zone = match.groups()
+    try:
+        # The zone's name keeps its case in the original text; without a zone the CLI means the computer's own.
+        place = ZoneInfo(text[match.start(7):match.end(7)]) if zone else None
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        place = None  # Windows has no zone data of its own.
+    today = datetime.fromtimestamp(now, place)
+    hours = int(hour) % 12 + (12 if half == "pm" else 0) if half else int(hour)
+    try:
+        moment = today.replace(hour=hours, minute=int(minute or 0), second=0, microsecond=0)
+        if month:
+            moment = moment.replace(year=int(year or today.year), month=_MONTHS.index(month) + 1, day=int(day))
+            if not year and moment < today - timedelta(days=1):
+                moment = moment.replace(year=today.year + 1)
+        elif moment <= today:
+            moment += timedelta(days=1)
+        return moment.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _usage_limit(name: str, detail: str) -> UsageLimit:
     """Says which limit is spent and, when the CLI tells it, when the limit resets."""
     detail = " ".join(detail.split())
-    when = ""
+    when, resets_at, now = "", None, time()
     if moment := _RESET_MOMENT.search(detail):
         try:
-            when = datetime.fromtimestamp(int(moment[1])).strftime(" Он сбросится %d.%m в %H:%M.")
+            reset = datetime.fromtimestamp(int(moment[1]))
+            when = f" Он сбросится {reset:%d.%m} в {reset:%H:%M}."
+            resets_at = float(moment[1])
         except (OSError, OverflowError, ValueError):
             pass
     elif delay := _RESET_DELAY.search(detail):
         parts = re.findall(r"(\d+) ?([dhm])", delay[1].casefold())
-        when = f" Он сбросится через {' '.join(f'{int(amount)} {_DELAY_UNITS[unit]}' for amount, unit in parts)}."
+        when = f" Он сбросится через {' '.join(f'{int(amount)} {_DELAY_UNITS[unit][0]}' for amount, unit in parts)}."
+        resets_at = now + sum(int(amount) * _DELAY_UNITS[unit][1] for amount, unit in parts)
     elif clock := _RESET_CLOCK.search(detail):
         when = f" Время сброса по данным сервиса: {clock[1]}."
-    return UsageLimit(f"Достигнут лимит {name}.{when}")
+        resets_at = _clock_moment(clock[1], now)
+    return UsageLimit(f"Достигнут лимит {name}.{when}", resets_at)
 
 
 def _codex_failure(detail: str, default: str = "Codex завершился без результата.") -> ProviderError:

@@ -11,6 +11,7 @@ import traceback
 import zipfile
 import zlib
 from contextlib import ExitStack, closing
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Iterator, NoReturn
@@ -169,6 +170,8 @@ def _parser() -> argparse.ArgumentParser:
         if command == "translate":
             sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
         sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
+        sub.add_argument("--wait-for-limit", action="store_true",
+                         help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время.")
         sub.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
         total = sub.add_mutually_exclusive_group()
         total.add_argument("--max-total-calls", type=int, metavar="ЧИСЛО", help="Сохранить общий лимит в SQLite. -1 снимает лимит.")
@@ -541,7 +544,12 @@ def _run(args: argparse.Namespace) -> None:
                    f"(попытка {attempt}).",
                    error_stream=True, stage=stage, attempt=attempt, delay=delay)
 
-        requests = Requests(db, settings, args.max_calls, max_total_calls=args.max_total_calls,
+        def wait(stage: str, end: float, error: ProviderError) -> None:
+            until = datetime.fromtimestamp(end)
+            report("limit_wait", f"{error} Жду до {until:%d.%m %H:%M} и продолжу. Готовые ответы сохранены в кеше.",
+                   error_stream=True, stage=stage, until=until.astimezone().isoformat(timespec="seconds"))
+
+        requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
                             tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
                             retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry)
         initial_attempts = requests.total_calls
@@ -829,6 +837,8 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(exc, UsageLimit) and args.command in ("translate", "sample", "glossary"):
             message += (" Готовые ответы сохранены в кеше: после сброса лимита запустите снова, и работа продолжится "
                         "с места остановки.")
+            if exc.resets_at is not None and not args.wait_for_limit and not args.json_events:
+                message += " С параметром --wait-for-limit перевод дождётся сброса сам."
         failure("error", message)
         return 1
     except Exception as exc:

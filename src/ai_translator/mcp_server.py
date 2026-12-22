@@ -52,7 +52,7 @@ MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. �
 _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelled")
 # Events whose latest copy is enough to tell the client where a job stands.
 _LATEST_EVENTS = ("progress", "usage", "request_budget", "request_budget_update", "requests", "parallel", "settings",
-                  "plan", "inspection", "cache_replay", "kept_drafts", "proofreading", "sample_range")
+                  "plan", "inspection", "cache_replay", "kept_drafts", "proofreading", "sample_range", "limit_wait")
 
 
 _GLOSSARY_LOCKS: dict[str, threading.Lock] = {}
@@ -144,6 +144,7 @@ _PARAMETERS = {
     "--proofreading": "proofreading=true", "--provider": "provider", "--repair-review": "review=repair",
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
     "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
+    "--wait-for-limit": "wait_for_limit=true",
 }
 # A flag inside a path or a longer flag is left as it is.
 _FLAG = re.compile(r"(?<![\w/\\.-])(?:" + "|".join(sorted(map(re.escape, _PARAMETERS), key=len, reverse=True)) + r")(?![\w/\\-])")
@@ -285,6 +286,8 @@ class Job:
                 shown = client_words(message) if kind in (*_FAILURE_EVENTS, "kept_drafts") else message
                 self.messages.append({"index": self.next_index, "event": kind, "message": shown})
                 self.next_index += 1
+            if kind == "progress":
+                self.latest.pop("limit_wait", None)
             if kind in _LATEST_EVENTS:
                 self.latest[kind] = _fields(event)
             elif kind == "output":
@@ -410,7 +413,8 @@ class Translator:
                   glossary: str | None = None, save_glossary: str | None = None, config: str | None = None,
                   state: str | None = None, encoding: str | None = None, txt_map: str | None = None,
                   max_calls: int | None = None, overwrite: bool = False, retry_kept_drafts: bool = False,
-                  proofreading: bool = False, max_total_calls: int | None = None) -> dict[str, Any]:
+                  proofreading: bool = False, max_total_calls: int | None = None,
+                  wait_for_limit: bool = False) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         self._check_limit(provider, max_calls)
@@ -456,6 +460,8 @@ class Translator:
             arguments += ["--max-calls", str(max_calls)]
         if max_total_calls is not None:
             arguments += ["--max-total-calls", str(max_total_calls)]
+        if wait_for_limit:
+            arguments.append("--wait-for-limit")
         if overwrite:
             arguments.append("--force")
         arguments += ["--", str(source)]
@@ -463,7 +469,7 @@ class Translator:
 
     def translate_text(self, text: str, provider: str, edit: bool = False, review: str = "off",
                        glossary: str | None = None, config: str | None = None, auto_glossary: bool = False,
-                       max_calls: int | None = None) -> dict[str, Any]:
+                       max_calls: int | None = None, wait_for_limit: bool = False) -> dict[str, Any]:
         _check_text(text)
         self._check_limit(provider, max_calls, "estimate_text")
         folder = _passage_folder(text)
@@ -486,6 +492,8 @@ class Translator:
             arguments.append("--no-auto-glossary")
         if max_calls is not None:
             arguments += ["--max-calls", str(max_calls)]
+        if wait_for_limit:
+            arguments.append("--wait-for-limit")
         arguments += ["--force", "-o", str(target), "--", str(source)]
         return self._launch("text", source, provider, arguments, temp_dir=folder, text_output=target)
 
@@ -603,8 +611,8 @@ class Translator:
                 status["error"] = job.error
             if job.notices:
                 status["notices"] = job.notices[-10:]
-            for kind in ("kept_drafts", "proofreading", "plan"):
-                if kind in job.latest:
+            for kind in ("kept_drafts", "proofreading", "plan", "limit_wait"):
+                if kind in job.latest and (kind != "limit_wait" or job.state == "running"):
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":
                 status["text"] = job.text
@@ -845,6 +853,8 @@ def build_server(translator: Translator | None = None):
                                               start_batch, auto_glossary, glossary, config, state, encoding, txt_map,
                                               retry_kept_drafts))
 
+    WaitForLimit = Annotated[bool, Field(description=(
+        "Дождаться сброса лимита подписки и продолжить, а не останавливаться. Время ожидания видно в limit_wait статуса."))]
     PassageText = Annotated[str, Field(description=f"Китайский текст, до {TEXT_LIMIT} знаков.")]
 
     @server.tool(annotations=read_only)
@@ -871,6 +881,7 @@ def build_server(translator: Translator | None = None):
                   max_total_calls: Annotated[int | None, Field(description=(
                       "Общий лимит запросов для этого кеша, сохраняется между запусками; -1 снимает его. Меняйте только "
                       "по решению пользователя."))] = None,
+                  wait_for_limit: WaitForLimit = False,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -879,16 +890,16 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.start_job(action, book, provider, output, edit, review, parallel, chapters,
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
-                                               proofreading, max_total_calls))
+                                               proofreading, max_total_calls, wait_for_limit))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,
                        review: Review = "off",
                        glossary: OptionalFile = None, config: OptionalFile = None,
-                       auto_glossary: bool = False) -> dict[str, Any]:
+                       auto_glossary: bool = False, wait_for_limit: WaitForLimit = False) -> dict[str, Any]:
         """Перевести отрывок текста в фоне. Перевод появится в поле text ответа job_status."""
         return guarded(lambda: tools.translate_text(text, provider, edit, review, glossary, config, auto_glossary,
-                                                    max_calls))
+                                                    max_calls, wait_for_limit))
 
     @server.tool(annotations=read_only)
     def job_status(job_id: str, since: Annotated[int, Field(
