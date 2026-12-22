@@ -33,6 +33,7 @@ from .provider import (
 )
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
+from .punctuation import russian_punctuation
 from .sentence_numbers import number_doubt
 from . import seal as seal_key
 from .seal import seal, sealed
@@ -1511,14 +1512,14 @@ def _translations(
             raise InvalidAnswer(f"В блоке {identifier} ожидается связный русский текст.")
         verdict = numeric_verdict(src, raw) if han_source else None
         if verdict:
-            result[identifier] = text.strip()
+            result[identifier] = russian_punctuation(text.strip())
             continue
         if han_source and (looks_numeric(raw) or any(char.isdecimal() for char in raw)
                            and not any(char.isalpha() for char in raw)):
             if verdict is None and numeric_source(src):
                 # The original is a numeric form the checker cannot read, so the value is left to proofreading.
                 unchecked.append((identifier, "Число, дата или время не проверены автоматически. Сверьте с оригиналом."))
-                result[identifier] = text.strip()
+                result[identifier] = russian_punctuation(text.strip())
                 continue
             if verdict is False or looks_numeric(raw):
                 raise InvalidAnswer(f"Число, дата или время в блоке {identifier} не соответствуют оригиналу.")
@@ -1549,7 +1550,7 @@ def _translations(
             unchecked.append((identifier, doubt))
         if len(han_source) >= 8 and letters >= 20:
             prose[identifier] = (sources.canonical(src), " ".join(raw.casefold().split()))
-        result[identifier] = text.strip()
+        result[identifier] = russian_punctuation(text.strip())
     # Two different paragraphs with the same long translation: one of them was replaced by its neighbour.
     seen: dict[str, tuple[int, str]] = {}
     for identifier, (han_source, rendering) in sorted(prose.items()):
