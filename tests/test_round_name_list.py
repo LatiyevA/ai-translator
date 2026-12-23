@@ -76,9 +76,9 @@ class NameListTests(TestCase):
 
     def text(self, path):
         if path.suffix == ".fb2":
-            return path.read_text(encoding="utf-8")
+            return path.read_text(encoding="utf-8").replace("\u00a0", " ")
         with zipfile.ZipFile(path) as archive:
-            return "".join(archive.read(name).decode() for name in archive.namelist())
+            return "".join(archive.read(name).decode() for name in archive.namelist()).replace("\u00a0", " ")
 
     def test_a_book_without_such_names_stays_as_it_is(self):
         book = self.folder / "book.txt"

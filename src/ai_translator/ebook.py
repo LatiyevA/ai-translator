@@ -230,6 +230,15 @@ def _label(section: Section) -> str:
     return _shortened(section.title, LONGEST_LABEL)
 
 
+_DASH_INSIDE = re.compile(r"(?<=\S) (?=— )")
+_DASH_OPENING = re.compile(r"^((?:⟦[^⟦⟧]*⟧)*—) ", re.MULTILINE)
+
+
+def typeset(text: str) -> str:
+    """A paragraph with no-break spaces where a line must not break: a line that starts with a dash reads as speech."""
+    return _DASH_OPENING.sub("\\1\u00a0", _DASH_INSIDE.sub("\u00a0", text))
+
+
 def _page(book: Novel, title: str) -> tuple[etree._Element, etree._Element]:
     html = _tree("html", XHTML_NS, {"epub": OPS_NS}, lang="ru")
     html.set("{http://www.w3.org/XML/1998/namespace}lang", "ru")
@@ -262,7 +271,7 @@ def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
                 if isinstance(text, Original):
                     _add(body, "p", text, lang="zh", **{"class": "original"})
                 elif text:
-                    _add(body, "p", text, **({"class": "break"} if separated else {}))
+                    _add(body, "p", typeset(text), **({"class": "break"} if separated else {}))
                 separated = not text
             if len(body) == 0:
                 continue
@@ -371,7 +380,8 @@ def _fb2(book: Novel) -> bytes:
         if title:
             _add(_add(node, "title"), "p", title)
         for text in paragraphs:
-            line = _add(node, "p" if text else "empty-line", text or None)
+            plain = isinstance(text, Original)
+            line = _add(node, "p" if text else "empty-line", (text if plain else typeset(text)) or None)
             if isinstance(text, Original):
                 line.set("{http://www.w3.org/XML/1998/namespace}lang", "zh")
         return node
