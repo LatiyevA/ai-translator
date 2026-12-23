@@ -1511,6 +1511,10 @@ def broken_off(source: str, translation: str) -> bool:
             and (ending.isalpha() or ending in tuple(",—–-:;")))
 
 
+# 你们 and the like are several people, who are «вы» beside a «ты» to one of them.
+_SEVERAL = re.compile("你们|妳们|你們|您|诸|諸|各位|大家|俩|倆|二位|两位|兩位|几位|幾位|你和|你与|你跟|你家|贵")
+
+
 def _doubts(source: str, translation: str) -> Iterator[str]:
     """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
     if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation) and not _RETOLD_SPEECH.search(translation):
@@ -1520,6 +1524,9 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
     if "您" in source and "你" not in source and (familiar := _FAMILIAR.search(translation)) and not _POLITE.search(translation):
         yield f"В оригинале вежливое 您, а в переводе «{familiar[0].lower()}». Проверьте, на «вы» ли говорят герои."
+    if source.count("“") <= 1 and "你" in source and not _SEVERAL.search(source) and (familiar := _FAMILIAR.search(translation)) \
+            and (polite := _POLITE.search(translation)):
+        yield f"В одной реплике и «{familiar[0].lower()}», и «{polite[0].lower()}», а в оригинале обращаются к одному человеку."
     if broken_off(source, translation):
         yield BROKEN_OFF
     if translation.count("«") != translation.count("»") \

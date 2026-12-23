@@ -188,7 +188,7 @@ class Renames:
     def stored(cls, db: sqlite3.Connection) -> "Renames":
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'renames'").fetchone():
             return cls()
-        pairs = {}
+        pairs: dict[str, str] = {}
         for old, new, mark in db.execute("SELECT old, new, mac FROM renames"):
             # A later version may refuse what this one accepted, and that is no reason to stop a translation.
             with suppress(ValueError):
