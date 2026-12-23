@@ -42,6 +42,7 @@ from .sentence_numbers import number_doubt
 from . import seal as seal_key
 from .seal import seal, sealed
 from .term_table import table_entries, text_rows, workbook_rows
+from .spelling import russian_spelling
 from .tidy import printed_numbers, russian_dashes, russian_hyphens, russian_letters, russian_punctuation, russian_quotes, russian_spacing, russian_words, uniform_dialogue, uniform_yo, without_formatting
 
 if TYPE_CHECKING:
@@ -1557,7 +1558,7 @@ def _tidy(text: str, source: str, spellings: list[str]) -> str:
         return text
     tidied = russian_punctuation(russian_letters(without_formatting(text, source), source))
     tidied = russian_spacing(russian_dashes(russian_hyphens(russian_quotes(tidied)), source), source)
-    tidied = printed_numbers(tidied).strip()
+    tidied = printed_numbers(russian_spelling(tidied, source)).strip()
     # The repairs must not touch the markup markers or leave the block empty.
     return tidied if tidied and ANCHOR.findall(tidied) == ANCHOR.findall(text) else text
 
