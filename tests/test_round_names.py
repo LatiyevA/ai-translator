@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
-from ai_translator.names import name_doubts
+from ai_translator.names import misspelled, name_doubts
 from ai_translator.provider import Usage
 
 
@@ -57,3 +57,45 @@ class CommandLineTests(TestCase):
                 self.assertEqual(cli(["translate", str(book)]) or 0, 0, output.getvalue())
                 self.assertEqual(cli(["inspect", str(book)]) or 0, 0)
         self.assertEqual(output.getvalue().count("Проверьте имена, которые собрала модель: 王五 «Ван У», но 王六 «Вань Лю»."), 1)
+
+
+class MisspelledTests(TestCase):
+    NAMES = ("Чжан Вэй", "Ли Мэй", "Ли Мин", "Ли Мэн", "Циньюнь", "Сяо Янь", "Чу Фэн", "Синий Клинок", "Облако")
+
+    def test_a_name_one_letter_apart_is_found(self):
+        for name, text, written in (("Чжан Вэй", "Но Чжань Вэй ушёл.", "Чжань Вэй"), ("Чжан Вэй", "Чжаню Вэю сказали", "Чжаню Вэю"),
+                                    ("Ли Мин", "Ли Минь ушла", "Ли Минь"), ("Циньюнь", "Старик Цинюнь", "Цинюнь"),
+                                    ("Циньюнь", "с Циньюном", "Циньюном"), ("Сяо Янь", "Сяо Ян", "Сяо Ян"), ("Чу Фэн", "Чжу Фэн", "Чжу Фэн")):
+            with self.subTest(text=text):
+                self.assertEqual(misspelled(name, text, self.NAMES), written)
+
+    def test_forms_of_the_name_and_other_names_are_left_alone(self):
+        for name, text in (("Чжан Вэй", "К Чжану Вэю подошли"), ("Ли Мин", "Ли Мэн и он"), ("Ли Мин", "с Ли Мином"), ("Циньюнь", "Циньюня"),
+                           ("Сяо Янь", "с Сяо Янем"), ("Ли Мэй", "к Ли Мэй"), ("Чжан Вэй", "Ван Вэй"), ("Синий Клинок", "Синего Клинка"),
+                           ("Облако", "Облаков"), ("Чжан Вэй", "Чжан Вэй и Чжань Вэй"), ("Чжан Вэй", "Он ушёл")):
+            with self.subTest(text=text):
+                self.assertIsNone(misspelled(name, text, self.NAMES))
+
+    def test_the_report_names_the_paragraph(self):
+        lines = {"张伟走了。": "Чжань Вэй ушёл.", "张伟笑了。": "Чжан Вэй улыбнулся.", "他来了。": "Чжань Вэй пришёл."}
+
+        class Backend:
+            usage = Usage()
+
+            def check(self):
+                pass
+
+            def complete(self, model, instructions, data, schema):
+                return {"translations": [{"id": block["id"], "text": lines[block["text"]]} for block in json.loads(data)["blocks"]]}
+
+        with TemporaryDirectory() as directory:
+            book, terms = Path(directory, "book.txt"), Path(directory, "terms.json")
+            book.write_text("\n".join(lines), encoding="utf-8")
+            terms.write_text(json.dumps({"张伟": "Чжан Вэй"}), encoding="utf-8")
+            output = io.StringIO()
+            with patch.object(pipeline, "provider_backend", lambda *_: Backend()), redirect_stdout(output), redirect_stderr(io.StringIO()):
+                self.assertEqual(cli(["translate", "--no-auto-glossary", "--proofreading", "--json-events",
+                                      "--glossary", str(terms), str(book)]) or 0, 0, output.getvalue()[-900:])
+        row, = (event for event in map(json.loads, output.getvalue().splitlines()) if event.get("status") == "name_misspelled")
+        self.assertEqual((row["block"], row["attention"], row["remark"]), (1, True, "Имя 张伟 пишется «Чжан Вэй»."))
+        self.assertIn("Вместо «Чжан Вэй» (张伟) в переводе «Чжань Вэй».", row["reason"])

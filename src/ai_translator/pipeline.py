@@ -28,6 +28,7 @@ from .errors import describe, json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
 from .gender import GenderUse, noted_gender
 from .headings import parse_heading, uniform_headings
+from .names import misspelled
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
@@ -1648,7 +1649,7 @@ TOO_SHORT, TOO_LONG = 0.6, 1.7
 
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
-    ATTENTION = frozenset(("unverified", "glossary_unused", "length_unusual", "gender_changes", "left_untranslated", "draft_kept"))
+    ATTENTION = frozenset(("unverified", "glossary_unused", "length_unusual", "gender_changes", "name_misspelled", "left_untranslated", "draft_kept"))
 
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
@@ -1687,6 +1688,25 @@ class Proofreading:
             seen, missing, place = self.term_use.get(term, (0, 0, None))
             used = _renders(form, translation) or _renders_short(form, translation)
             self.term_use[term] = (seen + 1, missing + (not used), place if used else place or piece)
+
+    def spellings(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Report the paragraphs that call a character one letter differently from the glossary."""
+        relevant = {term: ru for term, ru in _relevant(glossary, source).items() if isinstance(ru, str) and len(term) > 1}
+        if not relevant:
+            return
+        pattern = re.compile("|".join(map(re.escape, sorted(relevant, key=lambda term: (-len(term), term)))))
+        for piece, text, translation in zip(group, source, result):
+            if not (terms := dict.fromkeys(pattern.findall(text))):
+                continue
+            translation = piece.unit.visible_text(translation)
+            for term in terms:
+                name = relevant[term]
+                assert isinstance(name, str)
+                others = (other for entry in glossary.values() if (other := entry if isinstance(entry, str) else entry["ru"]) != name)
+                if (written := misspelled(name, translation, others)) is not None:
+                    self.decision(piece, "translate", "name_misspelled",
+                                  f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",
+                                  f"Имя {term} пишется «{name}».")
 
     def unused_terms(self, glossary: Glossary) -> None:
         """Report the terms whose rendering is absent from at least half of the batches that call for it."""
@@ -2395,6 +2415,7 @@ def _translate_groups(
             proofreading.parts += len(group)
             proofreading.checked += len(record.checked)
             proofreading.terms(group, record.source, record.result, glossary)
+            proofreading.spellings(group, record.source, record.result, glossary)
             proofreading.measure(group, record.source, record.result)
             proofreading.characters(group, record.result, glossary, notes)
             for key, stage, reason in record.notes:

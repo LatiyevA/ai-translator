@@ -1,7 +1,8 @@
 """Slips in the names of a collected glossary, which the model gathers batch by batch without seeing the whole."""
 
+import re
 from collections import Counter, defaultdict
-from collections.abc import Container, Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
@@ -61,3 +62,72 @@ def name_doubts(glossary: Mapping[str, str], approved: Container[str] = ()) -> l
             if SequenceMatcher(None, usual, word, autojunk=False).ratio() >= _ALIKE:
                 doubts.extend(NameDoubt(False, spellings[usual][0], entry) for entry in spellings[word])
     return [doubt for doubt in doubts if doubt.first[0] not in approved or doubt.second[0] not in approved]
+
+
+_CAPITALISED = re.compile(r"(?<!\w)[А-ЯЁ][а-яё]+(?:[ -][А-ЯЁ][а-яё]+)*(?!\w)")
+_WORDS = re.compile(r"[ -]")
+# Чжан, Циньюнь, Сяо: Chinese syllables in Cyrillic. «Синий Клинок» has endings of its own and is left alone.
+_SYLLABLES = re.compile(r"(?:(?:чж|цз|дз|[бпмфдтнлгкхчшжцсв])?[аоеэёуюяыи]{1,3}(?:нь|[нйр])?)+", re.IGNORECASE)
+# What the letters after the stem become when a name is declined, by the last letter of the name. A name in another
+# vowel, Ли or Сяо, never changes.
+_HARD, _SOFT, _SHORT_I = ((frozenset(forms.split()) | extra) for forms, extra in (
+    ("а у ом ем е ы и ов ам ами ах", {""}), ("ь я ю ем ём е и ью ей ям ями ях", set()), ("й я ю ем ём е и ев ям ями ях", set())))
+_CLASSES = {"ь": _SOFT, "й": _SHORT_I, "а": frozenset("а ы и е у ой ою ам ами ах".split()) | {""},
+            "я": frozenset("я и е ю ей ёй ею й ям ями ях".split()) | {"", "ь"}}
+_ENDINGS = _HARD | _SOFT | _SHORT_I
+# «Чжань» for «Чжан» and «Чжаном» for «Чжань»: the ending of the other kind shows another name.
+_HEARD_SOFT, _HEARD_HARD = frozenset(("ь", "я", "ю", "ём", "ью")), frozenset(("", "а", "у", "ом", "ы"))
+# A shorter word is one letter away from too many others.
+_LONE_WORD = 5
+
+
+def _stem(name: str) -> tuple[str, frozenset[str]]:
+    """The part of the name that stays and what may follow it."""
+    if len(name) > 2 and (forms := _CLASSES.get(name[-1])) is not None:
+        return name[:-1], forms
+    return name, _HARD if name[-1] not in "еиоуыэю" else frozenset(("",))
+
+
+def _declined(word: str, name: str) -> bool:
+    stem, forms = _stem(name)
+    return word.startswith(stem) and word[len(stem):] in forms
+
+
+def _one_letter_apart(first: str, second: str) -> bool:
+    if abs(len(first) - len(second)) > 1 or first == second:
+        return False
+    start = next((index for index, pair in enumerate(zip(first, second)) if pair[0] != pair[1]), min(len(first), len(second)))
+    if len(first) == len(second):
+        return first[start + 1:] == second[start + 1:]
+    longer, shorter = (first, second) if len(first) > len(second) else (second, first)
+    return longer[start + 1:] == shorter[start:]
+
+
+def _misheard(word: str, name: str) -> bool:
+    """«Чжаня» for «Чжан»: another first letter would make it another name."""
+    stem, forms = _stem(name)
+    if word.startswith(stem) and word[len(stem):] in (_HEARD_SOFT if forms is _HARD else _HEARD_HARD if forms is _SOFT else ()):
+        return True
+    return word[0] == name[0] and any(
+        word[cut:] in _ENDINGS and _one_letter_apart(word[:cut], known)
+        for known in {stem, name} for cut in range(max(2, len(word) - 3), len(word) + 1))
+
+
+def misspelled(name: str, text: str, others: Iterable[str]) -> str | None:
+    """What the text has in place of a name that it lacks: a spelling one letter apart that is no other name of the book."""
+    words = _WORDS.split(name.replace("ё", "е"))
+    if not all(word[:1].isupper() and _SYLLABLES.fullmatch(word) for word in words) or len(words) == 1 and len(name) < _LONE_WORD:
+        return None
+    written = None
+    for match in _CAPITALISED.finditer(text):
+        run = _WORDS.split(match[0].replace("ё", "е"))
+        for start in range(len(run) - len(words) + 1):
+            found = run[start:start + len(words)]
+            wrong = [(word, right) for word, right in zip(found, words) if not _declined(word, right)]
+            if not wrong:
+                return None
+            if written is None and len(wrong) == 1 and _misheard(*wrong[0]) and not any(
+                    len(known) == len(found) and all(map(_declined, found, known))
+                    for known in (_WORDS.split(other.replace("ё", "е")) for other in others)):
+                written = " ".join(found)
+    return written
