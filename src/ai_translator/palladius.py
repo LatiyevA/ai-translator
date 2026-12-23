@@ -39,7 +39,7 @@ _REPAIRS = (("нг", "н"), ("дж", "чж"), ("кс", "с"), ("щ", "с"), ("е
 _ALIKE = 0.5
 
 
-def _syllables(word: str) -> str | None:
+def transcription(word: str) -> str | None:
     """The word if it is written in syllables of the system, or what it becomes when an English spelling is undone."""
     if _VALID.fullmatch(word):
         return word
@@ -63,10 +63,10 @@ def usual_spelling(surname: str, name: str) -> str | None:
     expected = _SURNAMES.get(surname, lowered)
     if lowered != expected:
         # 欧阳锋 «Оуян Фэн» has a surname of two characters, and 白虎 «Белый Тигр» is translated.
-        if lowered.startswith(expected) and _VALID.fullmatch(lowered[len(expected):]) or _syllables(lowered) is None \
+        if lowered.startswith(expected) and _VALID.fullmatch(lowered[len(expected):]) or transcription(lowered) is None \
                 or SequenceMatcher(None, lowered, expected, autojunk=False).ratio() < _ALIKE:
             return None
-    parts = [_syllables(part) for part in given.casefold().split("-")]
+    parts = [transcription(part) for part in given.casefold().split("-")]
     if None in parts:
         # The given name is a word, «Чен Молодой», or a transcription of another kind.
         written = given

@@ -9,7 +9,7 @@ from typing import Generic, TypeVar
 
 from .formats import HAN
 from .numerals import _simplified
-from .palladius import usual_spelling
+from .palladius import transcription, usual_spelling
 
 Place = TypeVar("Place")
 
@@ -70,7 +70,9 @@ def name_doubts(glossary: Mapping[str, str], approved: Container[str] = ()) -> l
             doubts.append(NameDoubt(False, (term, ru), (term, usual_name), misspelled=True))
             if usual_name.split()[0].casefold() != person[1]:
                 continue
-        surnames[person[0]][person[1]].append((term, ru))
+        # 白龙 «Белый Дракон» beside 白小纯 «Бай Сяочунь» is a translation, not another spelling.
+        if transcription(person[1].replace("ё", "е")) is not None:
+            surnames[person[0]][person[1]].append((term, ru))
         earlier = people.setdefault(ru.casefold(), (term, ru))
         if _simplified(earlier[0]).translate(_TRADITIONAL) != plain:
             doubts.append(NameDoubt(True, earlier, (term, ru)))
