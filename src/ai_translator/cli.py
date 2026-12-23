@@ -989,6 +989,7 @@ def _run(args: argparse.Namespace) -> None:
                 spool.write(json.dumps({**row, **shown}, ensure_ascii=False) + "\n")
 
             proofreading = Proofreading(keep)
+            proofreading.respell = lambda text: respelled.apply(text, count=False)
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
         requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
@@ -1155,6 +1156,15 @@ def _run(args: argparse.Namespace) -> None:
                 report("gender_advice", f"Род этих героев меняется в нескольких местах: {', '.join(unsure[:NAME_DOUBTS_SHOWN])}{more}. Напишите "
                        "пол в поле note глоссария, и модель будет его знать. Пакеты с этими именами тогда переведутся заново.",
                        error_stream=True, characters=len(unsure))
+            pairs = []
+            for written, usual in proofreading.renamable()[:NAME_DOUBTS_SHOWN]:
+                # «Нэймэнгу» is one word, and «Внутренняя Монголия» two.
+                with suppress(ValueError):
+                    pairs.append(parse_rename(f"{written}={usual}"))
+            if pairs:
+                options = " ".join(f'--rename "{written}={usual}"' for written, usual in pairs)
+                report("rename_advice", f"Во всей готовой книге принятое написание без новых запросов ставит {options}.", error_stream=True,
+                       pairs=[[["", written], ["", usual]] for written, usual in pairs])
             assert spool is not None
             starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
                             for section, start, end in entry.spans)

@@ -319,7 +319,7 @@ class Job:
                 self.findings.append({key: value for key, value in _fields(event).items() if key != "revision"})
             elif kind in ("notice", "glossary_skipped", "fix_failed", "fixes_outdated", "series", "series_saved") and isinstance(message, str):
                 self.notices.append(message)
-            elif kind in ("glossary_doubts", "gender_advice") and isinstance(message, str):
+            elif kind in ("glossary_doubts", "gender_advice", "rename_advice") and isinstance(message, str):
                 self.notices.append(client_words(message))
             if kind in _FAILURE_EVENTS:
                 self.events.append(event)

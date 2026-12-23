@@ -270,6 +270,19 @@ class DesktopFixTests(TestCase):
         self.assertIn("стоит проверить:\nтом 1.fb2: 3\nтом 2.fb2: 3\nтом 4.fb2: 3\n", window.log.toPlainText())
         self.assertFalse(window.queue_label.isVisibleTo(window))
 
+    def test_ready_wishes_are_added_to_the_style(self):
+        window = self.window
+        guide = (Path(__file__).parents[1] / "docs" / "configuration.md").read_text(encoding="utf-8")
+        for name, wish in desktop.STYLES.items():
+            self.assertIn(f"| {name} | {wish} |", guide)
+        window.style_edit.setPlainText("Без сносок.")
+        first, second = window.style_examples.menu().actions()[:2]
+        for action in (first, second, first):
+            action.trigger()
+        wishes = list(desktop.STYLES.values())
+        self.assertEqual(window._style_text(), f"Без сносок.\n{wishes[0]}\n{wishes[1]}")
+        self.assertIn(wishes[1], window._profile_text())
+
     def test_several_books_chosen_in_the_dialog(self):
         window = self.window
         volumes, _ = self._volumes(2)
@@ -301,6 +314,24 @@ class DesktopFixTests(TestCase):
             self.assertIn("Очередь ждёт, книг в ней: 1", window.status.text())
         window.queue_clear.click()
         self.assertEqual(window.queue, [])
+
+    def test_the_queue_outlives_the_window(self):
+        volumes, mime = self._volumes(3)
+        self._drop(self.window.source, mime)
+        self._close_window()
+        volumes[1].unlink()
+        self.window = self._open_window()
+        self.assertEqual(self.window.queue, volumes[2:])
+        self.assertIn("в очереди книг: 1", self.window.status.text())
+        self.assertTrue(self.window.queue_label.isVisibleTo(self.window))
+        # A second window beside this one has a queue of its own.
+        other = self._open_window()
+        self.assertEqual(other.queue, [])
+        self._close_window(other)
+        self.window.queue_clear.click()
+        self._close_window()
+        self.window = self._open_window()
+        self.assertEqual(self.window.queue, [])
 
     def test_a_book_dropped_during_a_translation_waits_for_it(self):
         window = self.window

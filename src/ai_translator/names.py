@@ -210,6 +210,8 @@ class LearnedNames(Generic[Place]):
         # The surname and the given name as written → the originals and the places of their paragraphs.
         self.written: dict[tuple[str, str], list[tuple[str, Place]]] = defaultdict(list)
         self.sources: list[str] = []
+        # The names that the whole book has in an English spelling, «Чен Вей», and how Russian books write them.
+        self.unusual: list[tuple[str, str, str]] = []
 
     def read(self, text: str, source: str, place: Place) -> None:
         self.sources.append(source)
@@ -238,7 +240,13 @@ class LearnedNames(Generic[Place]):
         families: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for pair in names:
             families[pair[0]].append(pair)
-        forms = {pair: [other for other in families[pair[0]] if _declined(other[1], pair[1])] for pair in names}
+        # «Чена Вея» beside «Чен Вей» as well as «Чен Вея».
+        alike: dict[str, list[str]] = defaultdict(list)
+        for surname in families:
+            alike[surname[0]].append(surname)
+        surnames = {surname: [other for other in alike[surname[0]] if _declined(other, surname)] for surname in families}
+        forms = {pair: [other for surname in surnames[pair[0]] for other in families[surname] if _declined(other[1], pair[1])]
+                 for pair in names}
         amounts = {pair: sum(len(self.written[form]) for form in forms[pair]) for pair in names}
         # «Сюй Фэна» could be a name of its own, but beside «Сюй Фэн» it is one of its forms.
         taken: set[tuple[str, str]] = set()
@@ -255,11 +263,14 @@ class LearnedNames(Generic[Place]):
                           or _misheard(other[0], pair[0]) and _declined(other[1], pair[1])
                           and sum(len(self.written[one]) for one in families[other[0]]) < _SETTLED_NAME
                           and not any(ru.startswith(f"{other[0]} ") for ru in self.known))]
-            if not rarer:
+            foreign = any(transcription(part.casefold()) not in (None, part.casefold()) for part in pair)
+            if not rarer and not foreign:
                 continue
             term = self._characters([source for form in forms[pair] for source, _ in self.written[form]])
             if term is None or term in self.glossary:
                 continue
+            if foreign and (usual := usual_spelling(_simplified(term[0]).translate(_TRADITIONAL), name)) is not None:
+                self.unusual.append((term, name, usual))
             for other in rarer:
                 for source, place in self.written[other]:
                     if term in source:

@@ -55,3 +55,14 @@ class TitlesTests(TestCase):
         ):
             with self.subTest(name):
                 self.assertEqual(self.rows(*paragraphs, glossary=glossary), [])
+
+    def test_an_address_kept_in_one_place_and_translated_in_another(self):
+        usual = [("师兄来了。", "Шисюн пришёл."), ("大师兄笑了。", "Старший шисюн улыбнулся."), ("“师兄！”", "— Шисюн!"), ("他看见师兄。", "Он увидел шисюна.")]
+        row, = self.rows(*usual, ("師兄走了。", "Старший брат ушёл."))
+        self.assertEqual((row["block"], row["status"], row["reason"]),
+                         (5, "title_varies", "師兄 в книге обычно «шисюн» (4), а здесь «старший брат»."))
+        for paragraphs in ([*usual, ("师兄走了。", "Он ушёл.")], [*usual, ("师兄走了。", "Шисюн, старший брат по учению, ушёл.")],
+                           [*usual[:3], ("师兄走了。", "Старший брат ушёл.")], [*usual, *[("师兄走了。", "Старший брат ушёл.")] * 2],
+                           [*usual, ("他的哥哥走了。", "Его старший брат ушёл.")]):
+            with self.subTest(paragraphs[-1]):
+                self.assertEqual(self.rows(*paragraphs), [])

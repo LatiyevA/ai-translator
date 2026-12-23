@@ -92,7 +92,7 @@ def russian_quotes(text: str) -> str:
     A block whose quotation marks do not pair up stays as it is, as does a quotation with no Russian letters.
     """
     marks = list(_QUOTES.finditer(text))
-    if not any(match[0] in '“”"' for match in marks):
+    if not any(match[0] in '“”"' for match in marks) and not re.search("«[^»]*«", text):
         return text
     # Places of the open quotations, and the finished pairs with the number of quotations around each.
     waiting: list[int] = []
@@ -116,7 +116,8 @@ def russian_quotes(text: str) -> str:
     changed: dict[int, str] = {}
     for start, stop, depth in pairs:
         inside = any(first < start and stop < last for first, last in converted)
-        if (start, stop) in converted or inside and text[start] == "«":
+        # «Он сказал: «Иди»» is «Он сказал: „Иди“» in a printed book.
+        if (start, stop) in converted or text[start] == "«" and (inside or depth == 1 and text[stop] == "»"):
             changed[start], changed[stop] = ("„", "“") if depth else ("«", "»")
     return "".join(changed.get(place, character) for place, character in enumerate(text)) if changed else text
 
@@ -140,6 +141,8 @@ def russian_dashes(text: str, source: str) -> str:
 # may be an initial: «с С. Ли».
 _TWICE = re.compile(r"(?<![\w-])(в|во|на|с|со|к|ко|из|от|по|за|до|для|при|под|над|и)((?: \1)+)(?![\w-])", re.IGNORECASE)
 _DOTS = re.compile(r"(?:(?<![.!?])\.{3,}|…)[.…]*")
+# «Он ушёл..» is neither a stop nor an ellipsis; «и т. д..» is left to the reader.
+_TWO_DOTS = re.compile(r"(?<=[а-яё]{3})\.\.(?![.\w])")
 _INVISIBLE = "\u200b\u00ad\u2060\ufeff"
 _SPACES = "[ \u00a0]"
 # «Идём !» and «Он ушёл , а», but not a smile, « :)», an extension, « .txt», or « …и вот».
@@ -148,7 +151,7 @@ _SPACE_INSIDE = re.compile(rf"(?<=[«„]){_SPACES}+|{_SPACES}+(?=[»“])|(?<=\
 # «Он ушёл,а она», «Что?Нет» and «Он ушёл.Она».
 _SPACE_AFTER = re.compile("(?<=[а-яё»)])[,;:](?=[А-Яа-яЁё«„])|(?<=[а-яё»)])[!?](?=[А-Яа-яЁё«„])|(?<=[а-яё]{2})\\.(?=[А-ЯЁ][а-яё ])")
 _OPENING_DASH = re.compile(rf"((?:\A|\n)(?:{ANCHOR.pattern}|{_SPACES})*)(?:[–—](?=[^\W\d_]|[«„…])|-(?=[А-ЯЁ«]))")
-_AUTHOR_DASH = re.compile(rf"(?<=[,.!?…»]){_SPACES}?(?:[–—]|(?<=,)-(?=[ а-яё]))(?:{_SPACES}?(?=[А-Яа-яЁё«„]))")
+_AUTHOR_DASH = re.compile(rf"(?<=[,.!?…»:]){_SPACES}?(?:[–—]|(?<=,)-(?=[ а-яё]))(?:{_SPACES}?(?=[А-Яа-яЁё«„]))")
 _CLOSE_DASH = re.compile("(?<=[а-яё])—(?=[а-яё])")
 
 
@@ -169,7 +172,7 @@ def russian_spacing(text: str, source: str) -> str:
         if character in text and character not in source:
             text = text.replace(character, "")
     # First, so that «Он... !» loses the space as «Он… !» does.
-    text = _DOTS.sub("…", text)
+    text = _TWO_DOTS.sub("…", _DOTS.sub("…", text))
     text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
     text = _SPACE_AFTER.sub(lambda match: match[0] + " ", text)
     text = _TWICE.sub(lambda match: match[1] if match[2].islower() else match[0], text)
@@ -181,6 +184,43 @@ def russian_spacing(text: str, source: str) -> str:
     if "  " in text and not re.search(r"\S(?:  |\t|\u3000)", source):
         text = re.sub(r"(?<=\S) {2,}(?=\S)", " ", text)
     return re.sub(r"(?<![!?])!\?(?![!?])", "?!", _DOTS.sub("…", text))
+
+
+_PARTICLE = re.compile(r"(?<![\w-])((?:к|ч)(?:то|его|ого|ему|ому|ем|ём|ом)|как(?:ой|ая|ое|ие|ого|ую|им|их|ими|ом)?|где|куда|когда|откуда|почему|зачем|чей|чья|ч[ьъ][её]|чьи|сколько)"
+                       r"(?: - ?| -)(то|нибудь|либо)(?![\w-])", re.IGNORECASE)
+_PREPOSITION = re.compile(r"(?<![\w-])(из)(?: - ?| -)(за|под)(?![\w-])", re.IGNORECASE)
+_LAUGH = re.compile(r"(?<![\w-])([А-Яа-яЁё]{1,3})((?:(?: - ?| -)[а-яё]{1,3}){1,9})(?![\w-])")
+_SHOUT = re.compile(r"([!?])\1{3,}")
+_YEARS = re.compile(r"(?<![\w.-])(1[0-9]{3}|20[0-9]{2})-(1[0-9]{3}|20[0-9]{2})(?![\w-])")
+_MINUS = re.compile(r"(?<=[А-Яа-яЁё] )-(?=[0-9]{1,3}(?:[.,][0-9]+)?(?: ?°| градус))")
+_POINT = re.compile(r"(?<![\w.,])([0-9]{1,6})\.([0-9]{1,3})(?=[ \u00a0](?:метр|километр|сантиметр|миллиметр|грамм|килограмм|тонн|литр|градус|процент|"
+                    r"тысяч|миллион|миллиард|раза(?!\w)|балл|кв\.|км(?!\w)|кг(?!\w)|см(?!\w)|м(?!\w))| ?%)")
+# Only a round sum: other long numbers are often a telephone or an account.
+_THOUSANDS = re.compile(r"(?<![\w.,№#-])([1-9][0-9]{1,3}0{3,9})(?=[ \u00a0][а-яё])")
+
+
+def russian_hyphens(text: str) -> str:
+    """«кто -то», «из - за» and «ха - ха» written together. Goes before the dashes, which would part them for good."""
+    if " -" not in text:
+        return text
+
+    def laugh(match: re.Match[str]) -> str:
+        parts = [match[1], *re.findall("[а-яё]+", match[2])]
+        return "-".join(parts) if len({part.lower() for part in parts}) == 1 else match[0]
+
+    text = _PREPOSITION.sub(r"\1-\2", _PARTICLE.sub(r"\1-\2", text))
+    return _LAUGH.sub(laugh, text)
+
+
+def printed_numbers(text: str) -> str:
+    """Numbers and signs as Russian books print them: 1 000 000, 3,5 метра, −5 градусов, 1937–1945, «Стой!!!»."""
+    if not _CYRILLIC.search(text):
+        return text
+    text = _SHOUT.sub(lambda match: match[1] * 3, text)
+    if not re.search("[0-9]", text):
+        return text
+    text = _POINT.sub(r"\1,\2", _MINUS.sub("−", _YEARS.sub(r"\1–\2", text)))
+    return _THOUSANDS.sub(lambda match: f"{int(match[1]):,}".replace(",", "\u00a0"), text)
 
 
 def _word(character: str) -> bool:

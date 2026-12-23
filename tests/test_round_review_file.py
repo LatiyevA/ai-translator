@@ -107,6 +107,43 @@ class SaveReviewTests(TestCase):
         view.set_report(header, rows)
         self.assertEqual((view.only_doubts.isEnabled(), view.rows.toPlainText()), (False, "строка"))
 
+    def test_one_kind_of_places_at_a_time(self):
+        from ai_translator.desktop_panels import Doubt, ProofreadingRows
+        view = self.window.review_summary
+        header = {"message": "", "parts": 1, "checked": 1, "source": "book", "revision": "r"}
+        rows = ProofreadingRows()
+        doubts = {}
+        for number in range(240):
+            kind = "gender_changes" if number % 2 else "name_misspelled"
+            doubts[number] = Doubt(str(number), "", f"текст {number}", "原文", "замечание")
+            rows.append(f"строка {number}", doubt=True, mendable=doubts[number], kind=kind)
+        rows.append("строка об изменениях")
+        rows.append("прошло", doubt=True, mendable=doubts[0], kind="latin_left", settled=True)
+        self.assertFalse(view.kind.isVisibleTo(view))
+        view.set_report(header, rows)
+        self.assertTrue(view.kind.isVisibleTo(view))
+        self.assertEqual([view.kind.itemText(place) for place in range(view.kind.count())],
+                         ["Все виды · 240", "Род героя · 120", "Написание имени · 120"])
+        view.kind.setCurrentIndex(1)
+        self.assertEqual((view.page.maximum(), view.rows.toPlainText().splitlines()[:2]), (2, ["строка 1", "строка 3"]))
+        chosen = []
+
+        def listed(dialog):
+            chosen.extend(dialog.doubts)
+            return 0
+
+        with patch("ai_translator.desktop_dialogs.DoubtsDialog.exec", listed):
+            view.fix_all.click()
+        self.assertEqual(chosen, [doubts[number] for number in range(1, 240, 2)])
+        # Nothing of the kind is left, so the others are shown.
+        rows.settle({doubts[number].key for number in range(1, 240, 2)})
+        view.refresh()
+        self.assertFalse(view.kind.isVisibleTo(view))
+        self.assertEqual((view.chosen_kind(), view.rows.toPlainText().splitlines()[0]), ("", "строка 0"))
+        view.only_doubts.setChecked(False)
+        self.assertFalse(view.kind.isEnabled())
+        self.assertEqual(view.page.maximum(), 3)
+
 
 if __name__ == "__main__":
     from unittest import main

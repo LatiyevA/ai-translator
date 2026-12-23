@@ -42,7 +42,7 @@ try:
     from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextCursor
     from PySide6.QtWidgets import (
         QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-        QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+        QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
         QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
         QVBoxLayout, QWidget,
     )
@@ -70,6 +70,16 @@ except ImportError as exc:
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
 
 HISTORY_LIMIT = 20
+# Ready wishes for «Стиль», in words that the model follows; docs/configuration.md lists them for the profile.
+STYLES = {
+    "Классическая проза": "Плавная литературная речь, как в изданных переводах китайской классики: полные предложения, без современных словечек.",
+    "Уся и сянься": "Приподнятый тон старых легенд: сдержанный рассказ, учтивые обращения, без современных слов в речи героев.",
+    "Веб-новелла": "Живой быстрый рассказ: короткие фразы, разговорные диалоги, никакого канцелярита.",
+    "Современный роман": "Естественная современная речь: рассказ нейтрален, у каждого героя свой голос.",
+    "Для детей": "Простые ясные предложения и тёплый тон, без сложных слов и длинных оборотов.",
+    "Обращения по-китайски": "Обращения оставляй русскими буквами: шисюн, шицзе, шифу, гэгэ.",
+    "Обращения по-русски": "Обращения переводи: старший брат, старшая сестра, наставник, господин.",
+}
 # The books of the queue that the window names.
 QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
@@ -95,6 +105,8 @@ WINDOW_WORDS = (
     ("Исправить их можно в файле --save-glossary и передать его через --glossary",
      "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
     ("В готовой книге имя без новых запросов меняет --rename ", "В готовой книге имя без новых запросов меняет действие «Заменить имя»: "),
+    ("принятое написание без новых запросов ставит --rename ", "принятое написание без новых запросов ставит действие «Заменить имя»: "),
+    (" --rename \"", " и \""),
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
@@ -573,6 +585,15 @@ class Window(QMainWindow):
         self.style_edit.setMaximumHeight(105)
         model_form.addRow("Фэндом", self.fandom)
         model_form.addRow("Стиль", self.style_edit)
+        self.style_examples = QPushButton("Добавить готовое пожелание…")
+        menu = QMenu(self.style_examples)
+        menu.setToolTipsVisible(True)
+        for name, wish in STYLES.items():
+            action = menu.addAction(name)
+            action.setToolTip(wish)
+            action.triggered.connect(lambda _=False, wish=wish: self._add_style(wish))
+        self.style_examples.setMenu(menu)
+        model_form.addRow(self.style_examples)
         self.batch_size = self._spin(model_form, "Символов в пакете", 400, 12000, 2400)
         self.parallel = self._spin(model_form, "Глав одновременно", 1, MAX_PARALLEL, 1)
         # The text sent around each batch is part of every request, so a change means new answers, not cached ones.
@@ -728,6 +749,21 @@ class Window(QMainWindow):
         self._restore_layout(splitter)
         self._update_last_run()
         self._update_form()
+        self._restore_queue()
+
+    def _restore_queue(self) -> None:
+        """The books that still waited when the window was closed. Another window that is open does not see them."""
+        try:
+            stored = json.loads(self.preferences.value("queue", "[]"))
+        except (ValueError, TypeError):
+            stored = []
+        self.preferences.remove("queue")
+        if isinstance(stored, list):
+            self.queue = [Path(name) for name in stored if isinstance(name, str) and "\x00" not in name and Path(name).is_file()]
+        self._show_queue()
+        if self.queue:
+            self.status.setText(f"С прошлого раза в очереди книг: {len(self.queue)}. «Восстановить» вернёт книгу и настройки "
+                                "последнего запуска, а после неё пойдёт очередь.")
 
     def _stored_context(self) -> tuple[int, int]:
         return (self._stored_int("precedingChars", 700, 0, MAX_CONTEXT_CHARS),
@@ -1334,6 +1370,13 @@ class Window(QMainWindow):
         self.style_edit.setPlainText(text)
         self.imported_style = text
 
+    def _add_style(self, wish: str) -> None:
+        """Put a ready wish after the user's own words, once."""
+        text = self._style_text().rstrip()
+        if wish not in text:
+            self.style_edit.setPlainText(f"{text}\n{wish}" if text else wish)
+        self.style_edit.setFocus()
+
     def _style_text(self) -> str:
         if self.imported_style is not None:
             return self.imported_style
@@ -1450,9 +1493,10 @@ class Window(QMainWindow):
     def _fix_doubts(self):
         """Let the user choose among the doubtful places and translate the chosen ones again in one run."""
         source, rows = self.source.text().strip(), self.review_summary.items
-        if self.process is not None or rows is None or not rows.mendable:
+        doubts = rows.mendable_of(self.review_summary.chosen_kind()) if rows is not None else []
+        if self.process is not None or not doubts:
             return
-        dialog = dialogs.DoubtsDialog(list(rows.mendable.values()), self)
+        dialog = dialogs.DoubtsDialog(doubts, self)
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
@@ -2473,7 +2517,8 @@ class Window(QMainWindow):
                         self.destroyed.connect(self.pending_review.close)
                     mendable = _mendable(event)
                     self.pending_review.append(message, doubt=event.get("attention") is True, mendable=mendable,
-                                               settled=mendable is not None and mendable.key in self.settled_doubts)
+                                               settled=mendable is not None and mendable.key in self.settled_doubts,
+                                               kind=str(event.get("status", "")))
                 except OSError as exc:
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
@@ -2500,7 +2545,7 @@ class Window(QMainWindow):
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "kept_drafts",
-                    "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated", "series", "series_saved"}:
+                    "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
             # A list has many paragraphs; «Итог» shows what became of each, the failed ones first.
@@ -2728,6 +2773,9 @@ class Window(QMainWindow):
             if "proofreading" in events and success:
                 settled = self.pending_review.settled if self.pending_review is not None else 0
                 rows.append(events["proofreading"]["message"] + (f" Из них вы уже отметили как верные: {settled}." if settled else ""))
+            if "rename_advice" in events:
+                rows.append(window_words(events["rename_advice"]["message"]))
+                self._offer_rename(events["rename_advice"].get("pairs"))
             if "gender_advice" in events:
                 rows.append(window_words(events["gender_advice"]["message"]))
             if "left_untranslated" in events:
@@ -2988,6 +3036,8 @@ class Window(QMainWindow):
             # The worker finished on its own while the question was open: close now, as the reader asked.
         self._store_preferences()
         self._store_layout()
+        if self.queue:
+            self.preferences.setValue("queue", json.dumps(list(map(str, self.queue)), ensure_ascii=False))
         self.review_summary.set_report(None, None)
         event.accept()
 

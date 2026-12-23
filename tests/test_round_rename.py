@@ -163,3 +163,23 @@ class CommandLineTests(TestCase):
         self.assertIn("--rename: Имена", self.run_cli("--rename", "Чен=Маша", code=2)[0])
         self.assertIn("нельзя сочетать", self.run_cli("--rename", "Чен=Чэнь", "--partial", code=2)[0])
         self.assertEqual(self.lines()[0], "Чен Вей пришёл.")
+
+    def test_the_report_offers_the_usual_name_of_a_place(self):
+        texts = {"他去了北京。": "Он уехал в Бэйцзин.", "他在陕西。": "Он в Шаньси.", "内蒙古很远。": "До Нэймэнгу далеко."}
+        with patch.dict(TEXTS, texts):
+            self.book.write_text("\n".join(texts), encoding="utf-8")
+            text, _ = self.run_cli("--proofreading")
+            self.assertIn("ставит --rename \"Бэйцзин=Пекин\".", text)
+            self.assertIn("написание имени 3", text)
+            self.assertEqual(self.run_cli("--rename", "Бэйцзин=Пекин")[1], [])
+            self.assertEqual(self.lines()[0], "Он уехал в Пекин.")
+            text, payloads = self.run_cli("--proofreading")
+        self.assertEqual(payloads, [])
+        self.assertIn("написание имени 2", text)
+        self.assertNotIn("--rename", text)
+
+    def test_a_renamed_slip_is_not_reported_again(self):
+        self.glossary.write_text(json.dumps({"陈伟": "Чен Вэй"}, ensure_ascii=False), encoding="utf-8")
+        self.assertIn("написание имени", self.run_cli("--proofreading")[0])
+        self.run_cli("--rename", "Чен Вей=Чен Вэй")
+        self.assertNotIn("написание имени", self.run_cli("--proofreading")[0])
