@@ -16,9 +16,9 @@ class ChapterGapTests(TestCase):
         with TemporaryDirectory() as directory:
             book = Path(directory).resolve() / "book.txt"
             book.write_text("\n".join(f"{heading}\n{'走' * (index + 2)}了。" for index, heading in enumerate(headings)), encoding="utf-8")
-            output = io.StringIO()
-            with redirect_stdout(output), redirect_stderr(output):
-                self.assertEqual(cli(["inspect", "--json-events", str(book)]), 0, output.getvalue())
+            output, errors = io.StringIO(), io.StringIO()
+            with redirect_stdout(output), redirect_stderr(errors):
+                self.assertEqual(cli(["inspect", "--json-events", str(book)]), 0, errors.getvalue())
         return next((event for event in map(json.loads, output.getvalue().splitlines()) if event["event"] == "chapter_gaps"), None)
 
     def test_lost_chapters_are_named(self):

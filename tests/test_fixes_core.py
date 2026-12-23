@@ -152,7 +152,7 @@ class ValidationTests(TestCase):
         groups = [[piece("雨。")], [Piece(Unit(text, lambda value: None, markup_markers=markers), text, True, True, 0, 0)]]
         backend = Scripted(russian)
         with patch("ai_translator.pipeline.Codex", lambda timeout: backend):
-            requests = Requests(sqlite3.connect(":memory:", check_same_thread=False), parse_config(""))
+            requests = Requests(self.enterContext(closing(sqlite3.connect(":memory:", check_same_thread=False))), parse_config(""))
             _translate_group(requests, groups, 0, {}, False, lambda stage: None, ({}, {}), source_context=False,
                              review_edits=False, repair_review=False, proofreading=None)
         following = backend.requests[0][1]["following"]
@@ -167,7 +167,7 @@ class ValidationTests(TestCase):
         backend = Scripted(russian)
         with patch("ai_translator.pipeline.Codex", lambda timeout: backend):
             settings = parse_config("preceding_chars = 20\nfollowing_chars = 10")
-            requests = Requests(sqlite3.connect(":memory:", check_same_thread=False), settings)
+            requests = Requests(self.enterContext(closing(sqlite3.connect(":memory:", check_same_thread=False))), settings)
             translate(requests, groups, {}, False, lambda *args: None)
         payloads = [payload for _, payload in backend.requests]
         self.assertEqual(payloads[0]["following"], "门" * 10)
@@ -252,7 +252,7 @@ class CancellationTests(TestCase):
         self.addCleanup(signal.signal, signal.SIGINT, previous)
         with TemporaryDirectory() as directory, patch("ai_translator.pipeline.Codex", lambda timeout: backend):
             database = Path(directory) / "state.sqlite3"
-            with sqlite3.connect(database, check_same_thread=False) as connection:
+            with closing(sqlite3.connect(database, check_same_thread=False)) as connection:
                 requests = Requests(connection, parse_config(""))
                 helper = threading.Thread(target=interrupt)
                 helper.start()
@@ -645,6 +645,6 @@ class ProofreadingNoteTests(TestCase):
         group = [Piece(unit, "七八个", True, True, 0, 0, address=(1, 1, 1))]
         backend = Scripted(lambda payload: answer("7–8"))
         with patch("ai_translator.pipeline.Codex", lambda timeout: backend):
-            requests = Requests(sqlite3.connect(":memory:", check_same_thread=False), parse_config(""))
+            requests = Requests(self.enterContext(closing(sqlite3.connect(":memory:", check_same_thread=False))), parse_config(""))
             translate(requests, [group], {}, False, lambda *args: None, proofreading=proofreading)
         self.assertEqual([(row["stage"], row["status"]) for row in rows], [("translate", "unverified")])

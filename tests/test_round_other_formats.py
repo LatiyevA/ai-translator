@@ -22,7 +22,7 @@ class OtherFormatTests(TestCase):
         if content is not None:
             path.write_text(content, encoding="utf-8")
         output = io.StringIO()
-        with redirect_stdout(output), redirect_stderr(output):
+        with redirect_stdout(output), redirect_stderr(io.StringIO()):
             status = cli(["inspect", "--json-events", str(path)])
         return status, [json.loads(line) for line in output.getvalue().splitlines()]
 
