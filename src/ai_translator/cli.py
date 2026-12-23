@@ -155,7 +155,7 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_argument("--config", type=Path, metavar="ФАЙЛ", help="Файл параметров TOML.")
         sub.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
         sub.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
-        sub.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Входной JSON с утверждёнными соответствиями.")
+        sub.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий с утверждёнными соответствиями: JSON, таблица CSV или XLSX, строки «термин = перевод».")
         sub.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
         sub.add_argument("--skip-site-lines", action="store_true",

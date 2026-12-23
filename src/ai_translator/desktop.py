@@ -383,7 +383,7 @@ class Window(QMainWindow):
         self.provider_hint.setWordWrap(True)
         form.addRow(self.provider_hint)
         self.terms_heading = self._heading(form, "Имена и термины")
-        self.glossary = self._path_field(form, "Готовый глоссарий", "JSON (*.json)")
+        self.glossary = self._path_field(form, "Готовый глоссарий", "Глоссарий (*.json *.csv *.tsv *.txt *.xlsx)")
         self.edit_glossary = QPushButton("Редактировать глоссарий…")
         self.edit_glossary.clicked.connect(lambda: self._edit_glossary())
         form.addRow(self.edit_glossary)

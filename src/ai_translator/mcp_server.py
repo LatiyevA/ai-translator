@@ -851,11 +851,12 @@ class Translator:
 
     @staticmethod
     def read_glossary(path: str) -> dict[str, Any]:
-        from .pipeline import load_glossary
+        from .pipeline import glossary_file, load_glossary
 
         file = existing_file(path, "глоссарий")
         try:
-            raw = json.loads(file.read_text(encoding="utf-8-sig"))
+            entries = glossary_file(file)
+            raw = json.loads(entries) if isinstance(entries, str) else entries
             load_glossary(file)
         except UnicodeDecodeError:
             raise ServerError(f"Глоссарий {file} должен быть в кодировке UTF-8.") from None
@@ -878,6 +879,8 @@ class Translator:
             raise ServerError("Передайте записи в set или термины в remove.")
         if file.is_dir():
             raise ServerError(f"Нужен путь к файлу глоссария, а указана папка: {file}")
+        if file.suffix.lower() in (".csv", ".tsv", ".txt", ".xlsx"):
+            raise ServerError("Таблицу можно только прочитать. Возьмите её записи из read_glossary и сохраните их в новый файл .json.")
         # A glossary reached through a link is changed where it lives, and the link stays.
         target = file.resolve() if file.is_symlink() else file
         try:
@@ -1144,7 +1147,7 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.cancel_job(job_id))
 
     @server.tool(annotations=read_only)
-    def read_glossary(path: Annotated[str, Field(description="Абсолютный путь к JSON-глоссарию.")]) -> dict[str, Any]:
+    def read_glossary(path: Annotated[str, Field(description="Абсолютный путь к глоссарию: JSON, таблица CSV или XLSX.")]) -> dict[str, Any]:
         """Прочитать и проверить JSON-глоссарий."""
         return guarded(lambda: tools.read_glossary(path))
 
