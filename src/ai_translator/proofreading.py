@@ -11,6 +11,7 @@ from .excerpts import snippet
 from .formats import HAN, Unit
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .names import LearnedNames, Strangers, misspelled
+from .titles import Titles
 from .pipeline import (
     BROKEN_OFF, CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders,
     _renders_short, broken_off,
@@ -38,6 +39,11 @@ def _place(translation: str, word: str = "") -> str:
     return snippet(translation, start, start + len(word), 40 if word else 80)
 
 
+def _same_title(one: str, other: str) -> bool:
+    one, other = _normalize_form(one), _normalize_form(other)
+    return len(one.split()) == len(other.split()) and (_renders(one, other) or _renders(other, one))
+
+
 @dataclass
 class _Wishes:
     """What to mend in a paragraph: the remarks for the model and the kinds of the rows that the report has about it."""
@@ -54,6 +60,7 @@ class Proofreading:
     ATTENTION: dict[str, str] = {
         "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
         "gender_changes": "род героя", "name_misspelled": "написание имени", "name_unexpected": "чужое имя", "latin_left": "латиница",
+        "title_varies": "разные названия",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
 
     def __init__(self, emit: Callable[[dict], object]):
@@ -79,6 +86,7 @@ class Proofreading:
         self.names: LearnedNames[Piece] | None = None
         # The people whom the glossary lacks, as the book writes them.
         self.learned: dict[str, str] = {}
+        self.named: Titles[tuple[Piece, str]] = Titles(_same_title)
         # The original of the batch before, which may name the person whom this one calls «he».
         self.source_before = ""
         self.known_latin: set[str] | None = None
@@ -114,6 +122,7 @@ class Proofreading:
         self.characters(group, texts, glossary, notes)
         self.latin_words(group, record.source, texts, glossary)
         self.unexpected_names(group, record.source, texts, glossary)
+        self.bracketed(group, record.source, texts)
         for key, stage, reason in record.notes:
             piece = group[key - 1]
             place = _place(piece.unit.visible_text(texts[key - 1]))
@@ -144,6 +153,25 @@ class Proofreading:
         self.changed_genders()
         self.left_latin()
         self.uneven_names()
+        self.other_titles(glossary)
+
+    def bracketed(self, group: Group, source: list[str], result: list[str]) -> None:
+        for piece, original, text in zip(group, source, result):
+            translation = piece.unit.visible_text(text)
+            self.named.read(original, translation, (piece, translation))
+
+    def other_titles(self, glossary: Glossary) -> None:
+        """Report where the book gives another name to what it names in brackets: a book, a skill, a sign of the system."""
+        shown: Counter[str] = Counter()
+        for slip in self.named.others():
+            shown[slip.original] += 1
+            # The rendering of a term is looked at with the glossary.
+            if slip.original in glossary or shown[slip.original] > PLACES_SHOWN:
+                continue
+            piece, translation = slip.place
+            self.decision(piece, "translate", "title_varies",
+                          f"{slip.original} в книге обычно «{slip.usual}» ({slip.times}), а здесь «{slip.written}».",
+                          f"{slip.original} переводится «{slip.usual}».", _place(translation, slip.written))
 
     def uneven_names(self) -> None:
         """Report where the book writes a person whom the glossary lacks otherwise than it usually does."""

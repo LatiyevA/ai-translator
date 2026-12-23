@@ -42,6 +42,7 @@ from .pipeline import (
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .renaming import Renames, parse_rename
+from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
 from .joining import join_folder, joined_name
 from .ebook import read_cover
@@ -164,6 +165,8 @@ def _parser() -> argparse.ArgumentParser:
         book.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
         book.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
         names.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий с утверждёнными соответствиями: JSON, таблица CSV или XLSX, строки «термин = перевод».")
+        names.add_argument("--series", type=Path, metavar="ФАЙЛ", help="Общие имена томов одной серии в JSON: каждый переведённый том "
+                           "дополняет файл, следующий берёт имена из него. Для первого тома файла может не быть.")
         names.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
         book.add_argument("--skip-site-lines", action="store_true",
@@ -473,6 +476,21 @@ def _run(args: argparse.Namespace) -> None:
             raise ValueError(f"{chapter_flag} вне диапазона. Глав с китайским текстом: {len(book.chapters)}.")
         chapter = chapter_selection(book.chapters[number - 1] for number in numbers)
     glossary = load_glossary(args.glossary)
+    series_names = None
+    if args.series is not None:
+        if args.series.suffix.lower() != ".json" or args.series.is_dir() or not args.series.absolute().parent.is_dir():
+            raise UsageError(f"--series ждёт путь к файлу .json в существующей папке: {args.series}")
+        in_file = load_series(args.series)
+        args.cache_file = begun = state_for_reading(args.state or default_state_path(args.input))
+        # A link beside the book is refused below, so it is not followed here either.
+        series_names = None if args.state is None and begun.is_symlink() else begun_with(begun)
+        later = [] if series_names is None else [term for term in in_file if term not in series_names]
+        if series_names is None:
+            series_names = in_file
+        glossary = with_names(glossary, series_names.items())
+        if series_names or later:
+            newer = f" В файле есть и другие: {len(later)}. Эта книга начата без них, их возьмут следующие тома." if later else ""
+            report("series", f"Имён серии взято: {len(series_names)}.{newer}", error_stream=True, names=len(series_names), later=len(later))
     spellings = expand_glossary(glossary)
     groups = list(batches(book, settings.batch_chars, tuple(spellings), chapter=chapter,
                           separate_gaps=len(numbers) > 1, addresses=proofreading_enabled,
@@ -771,7 +789,7 @@ def _run(args: argparse.Namespace) -> None:
     if glossary_output is not None and glossary_output.suffix.lower() != ".json":
         raise UsageError("Выходной глоссарий должен иметь расширение .json.")
 
-    reads = [path for path in (args.input, args.config, args.glossary, args.txt_map, chapter_file, fix_file, cover) if path is not None]
+    reads = [path for path in (args.input, args.config, args.glossary, args.series, args.txt_map, chapter_file, fix_file, cover) if path is not None]
     outputs = [output]
     if not collect and glossary_output is not None:
         outputs.append(glossary_output)
@@ -933,6 +951,10 @@ def _run(args: argparse.Namespace) -> None:
             if renaming:
                 with open_state(writable) as db:
                     fixes.renames.save(db)
+                if args.series is not None and (corrected := rename_names(
+                        args.series, Renames({old: new for old, new in renaming if new}))):
+                    report("series_saved", f"Имён исправлено в файле серии: {corrected}. {args.series}", error_stream=True,
+                           path=str(args.series.resolve()), changed=corrected)
             else:
                 fix_paragraphs(writable, fixes, terms)
         if fixes is not None:
@@ -974,6 +996,8 @@ def _run(args: argparse.Namespace) -> None:
                             retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry,
                             fresh_context=getattr(args, "fresh_context", False),
                             leave_failed=getattr(args, "leave_failed", False))
+        if series_names is not None and args.command == "translate":
+            begin(db, series_names)
         initial_attempts = requests.total_calls
         if args.tighten_total_calls is not None:
             budget_message = "Применён наиболее строгий общий лимит."
@@ -1100,6 +1124,17 @@ def _run(args: argparse.Namespace) -> None:
                 versions = ({"draft": pair.draft, "edited": pair.edited, "review_choice": pair.review_choice}
                             if sample_versions else {})
                 report("sample_pair", "", original=pair.original, translation=pair.translation, **versions)
+        if args.series is not None and args.command == "translate":
+            try:
+                added = add_names(args.series, glossary, fixes.renames)
+            except (OSError, ValueError) as exc:
+                # The book is ready, and the names are still in its cache for the next run.
+                report("notice", f"Имена не добавлены в файл серии: {os_error(exc) if isinstance(exc, OSError) else exc} "
+                       "Запустите перевод ещё раз, новых запросов не будет.", error_stream=True)
+            else:
+                if added:
+                    report("series_saved", f"Новых имён в файле серии: {added}. {args.series}", error_stream=True,
+                           path=str(args.series.resolve()), added=added)
         for path in outputs:
             # The extra --save-glossary file is told apart from the result, which may be missing.
             role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "result"

@@ -36,6 +36,8 @@ from .provider import (
 )
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
+from .measures import measure_doubt
+from .opposites import opposite_doubt
 from .sentence_numbers import number_doubt
 from . import seal as seal_key
 from .seal import seal, sealed
@@ -487,6 +489,7 @@ _CACHE_COLUMNS = {
     "response_seals": ("key", "mac"), "correction_seals": ("key", "mac"), "kept_drafts": ("key", "reason", "mac"),
     "request_budget": ("id", "attempts", "ceiling"), "response_contexts": ("key", "answer"),
     "fixes": ("key", "body", "mac"), "renames": ("old", "new", "mac"),
+    "series_names": ("id", "body", "mac"),
 }
 
 
@@ -1532,6 +1535,10 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if translation.count("«") != translation.count("»") \
             and all(source.count(first) == source.count(last) for first, last in (("“", "”"), ("「", "」"), ("『", "』"))):
         yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
+    if (measured := measure_doubt(source, translation)) is not None:
+        yield measured
+    if (opposite := opposite_doubt(source, translation)) is not None:
+        yield opposite
     if (repeated := _said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
 

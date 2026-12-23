@@ -70,6 +70,8 @@ except ImportError as exc:
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
 
 HISTORY_LIMIT = 20
+# The books of the queue that the window names.
+QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
@@ -94,6 +96,7 @@ WINDOW_WORDS = (
      "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
     ("В готовой книге имя без новых запросов меняет --rename ", "В готовой книге имя без новых запросов меняет действие «Заменить имя»: "),
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
+    ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
@@ -261,6 +264,7 @@ class Window(QMainWindow):
         self.output_selection = None
         self.worker_success = ""
         self.worker_error = ""
+        self.worker_failure: dict | None = None
         self.stdout = b""
         self.plan_inputs = None
         self.plan_text = ""
@@ -294,9 +298,24 @@ class Window(QMainWindow):
         form.setSpacing(10)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
-        self.source = self._path_field(form, "Исходная книга", FORMATS)
+        self.source = self._path_field(form, "Исходная книга", FORMATS, choose=self._browse_books)
         self.source_browse = self.last_browse_button
-        self.source_browse.setToolTip("Выбрать книгу · Ctrl+O")
+        self.source_browse.setToolTip("Выбрать книгу · Ctrl+O. Можно выбрать или перетащить сразу несколько книг EPUB и FB2: они переведутся по очереди")
+        # The books that wait for this one, with the settings that the window has now.
+        self.queue: list[Path] = []
+        self.queue_done: list[tuple[str, bool]] = []
+        self.queue_limit: int | None = None
+        # The finished books of the queue and how many places in each are worth a look.
+        self.queue_doubts: dict[str, int] = {}
+        self.queue_label = QLabel("")
+        self.queue_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.queue_label.setWordWrap(True)
+        self.queue_label.setAccessibleName("Очередь книг")
+        self.queue_clear = QPushButton("Убрать очередь")
+        self.queue_clear.clicked.connect(self._clear_queue)
+        form.addRow("Затем", self.queue_clear)
+        # The names take the whole width: a wrapped label inside a row would be cut.
+        form.addRow(self.queue_label)
         self.restore_run = QPushButton("Восстановить")
         self.forget_run = QPushButton("Очистить")
         self.recent_runs = QPushButton("Недавние…")
@@ -416,6 +435,10 @@ class Window(QMainWindow):
         self.edit_glossary.clicked.connect(lambda: self._edit_glossary())
         form.addRow(self.edit_glossary)
         self.save_glossary = self._path_field(form, "Сохранить глоссарий", "JSON (*.json)", save=True)
+        self.series = self._path_field(form, "Имена серии", "JSON (*.json)", save=True)
+        self.series.setPlaceholderText("Один файл на все тома")
+        self.series.setToolTip("Общий файл имён для томов одной серии: каждый переведённый том дополняет его, а следующий "
+                               "берёт имена из него. Для первого тома назовите новый файл.")
         self.auto_glossary = QCheckBox("Собирать термины автоматически")
         self.auto_glossary.setChecked(True)
         form.addRow(self.auto_glossary)
@@ -683,7 +706,7 @@ class Window(QMainWindow):
             self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
             self.context_before.valueChanged, self.context_after.valueChanged,
-            self.glossary.textChanged,
+            self.glossary.textChanged, self.series.textChanged,
             self.auto_glossary.toggled, self.character_notes.toggled, self.skip_site_lines.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.retry_kept_drafts.toggled, self.leave_failed.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
@@ -805,7 +828,7 @@ class Window(QMainWindow):
         scroll.setWidget(page)
         self.options.addTab(scroll, label)
 
-    def _path_field(self, form, label, filters, *, save=False, suffix=None):
+    def _path_field(self, form, label, filters, *, save=False, suffix=None, choose=None):
         field = QLineEdit()
         field.setClearButtonEnabled(True)
         field.setAccessibleName(label)
@@ -842,7 +865,7 @@ class Window(QMainWindow):
                 self.preferences.setValue("lastDirectory", str(Path(filename).parent))
                 field.setText(filename)
 
-        button.clicked.connect(browse)
+        button.clicked.connect(choose or browse)
         self.last_browse_button = button
         self.last_browse_row = row = QHBoxLayout()
         row.addWidget(field, 1)
@@ -986,6 +1009,10 @@ class Window(QMainWindow):
     def _edit_glossary(self, context=None):
         context = context or None
         current = self.glossary.text().strip()
+        # A term of the sample is corrected for this book; the button opens whichever list the run reads.
+        of_series = not current and context is None and bool(self.series.text().strip())
+        if of_series:
+            current = self.series.text().strip()
         try:
             protected = self._protected_inputs()
             if current:
@@ -1000,9 +1027,10 @@ class Window(QMainWindow):
             return
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted and dialog.saved_path is not None:
-                self.glossary.setText(str(dialog.saved_path))
+                (self.series if of_series else self.glossary).setText(str(dialog.saved_path))
                 self._invalidate_plan()
-                self.status.setText(f"Глоссарий сохранён · {dialog.saved_path.name}")
+                self.status.setText(f"Имена серии сохранены · {dialog.saved_path.name}. Они действуют в книгах, которые ещё не начаты."
+                                    if of_series else f"Глоссарий сохранён · {dialog.saved_path.name}")
         finally:
             dialog.deleteLater()
 
@@ -1056,7 +1084,7 @@ class Window(QMainWindow):
 
     def _run_controls(self):
         return {
-            "glossary": self.glossary, "save_glossary": self.save_glossary, "encoding": self.encoding,
+            "glossary": self.glossary, "save_glossary": self.save_glossary, "series": self.series, "encoding": self.encoding,
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
@@ -1259,7 +1287,7 @@ class Window(QMainWindow):
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
                         "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": "",
-                        "spread": False}
+                        "spread": False, "series": ""}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1528,7 +1556,7 @@ class Window(QMainWindow):
             protected = self._protected_inputs()
             if old_map is not None and path.absolute() == old_map.absolute():
                 protected = [item for item in protected if item.absolute() != old_map.absolute()]
-            for control in (self.glossary, self.save_glossary, self.output):
+            for control in (self.glossary, self.save_glossary, self.series, self.output):
                 if value := control.text().strip():
                     protected.append(self._beside_book(value))
             validate_job_paths(protected, None, [path], force=True)
@@ -1790,9 +1818,10 @@ class Window(QMainWindow):
             self._clear_source_results()
             previous_source = self.output_selection[0]
             if previous_source:
-                self.glossary_paths[previous_source] = (self.glossary.text(), self.save_glossary.text())
+                self.glossary_paths[previous_source] = (self.glossary.text(), self.save_glossary.text(), self.series.text())
             if previous_source or source in self.glossary_paths:
-                glossary, export = self.glossary_paths.get(source, ("", ""))
+                glossary, export, series = self.glossary_paths.get(source, ("", "", ""))
+                self.series.setText(series)
                 self.glossary.setText(glossary)
                 self.save_glossary.setText(export)
             # A TXT encoding belongs to one book: keep it for that book and restore it when the reader returns.
@@ -1888,38 +1917,146 @@ class Window(QMainWindow):
         self.open_result.setEnabled(result_available and self.process is None)
         self.open_result.setToolTip(str(self.last_output) if result_available else "")
 
+    def _show_queue(self) -> None:
+        names = [path.name for path in self.queue]
+        more = f" и ещё {len(names) - QUEUE_SHOWN}" if len(names) > QUEUE_SHOWN else ""
+        self.queue_label.setText("\n".join(names[:QUEUE_SHOWN]) + more)
+        self.queue_label.setToolTip("\n".join(names))
+        self.queue_clear.setText(f"Убрать очередь · книг: {len(names)}")
+        for row in (self.queue_clear, self.queue_label):
+            self.form.setRowVisible(row, bool(names))
+
+    def _clear_queue(self) -> None:
+        self.queue.clear()
+        self._show_queue()
+
+    def _queue_books(self, books: list[Path]) -> None:
+        """Let the books be translated after this one, each once."""
+        known = {self.source.text().strip(), *map(str, self.queue)}
+        self.queue += [path for path in dict.fromkeys(books) if str(path) not in known]
+        self._show_queue()
+        advice = "" if self.series.text().strip() else " Если это тома одной серии, укажите файл в поле «Имена серии»."
+        self.status.setText(f"В очереди книг: {len(self.queue)}. Они переведутся по одной после этой, с теми же настройками.{advice}"
+                            if self.queue else "Эта книга уже выбрана.")
+
+    def _next_book(self) -> None:
+        """Start the translation of the next book of the queue that has none yet."""
+        glossary, series = self.glossary.text(), self.series.text()
+        while self.queue and self.process is None:
+            source = self.queue.pop(0)
+            self._show_queue()
+            if not source.is_file():
+                self.log.appendPlainText(f"Пропущена книга из очереди, файл не найден: {source}")
+                self.queue_done.append((source.name, False))
+                continue
+            self.source.setText(str(source))
+            # The volumes of one series share the names.
+            for field, value in ((self.glossary, glossary), (self.series, series)):
+                if value and not field.text().strip():
+                    field.setText(value)
+            typed = self.output.text().strip()
+            output = Path(typed) if typed else self._suggested_output(source, "translate", None)
+            if output.exists():
+                # A question about replacing the file would hold the queue all night.
+                self.log.appendPlainText(f"Пропущена книга из очереди, перевод уже есть: {output}")
+                self.queue_done.append((source.name, True))
+                continue
+            state = Path(self.cache.text().strip() or default_state_path(source))
+            budget = self._refresh_budget(state)
+            if self.queue_limit is not None and (budget is None or budget[1] is None):
+                # The limit is stored with each book, and the next one must not spend without it.
+                self.total_budget.setValue(self.queue_limit)
+                self.total_budget_mode.setCurrentIndex(1)
+            self.start("translate")
+            if self.process is None:
+                self.log.appendPlainText(f"Не удалось начать книгу из очереди: {source}. {self.status.text()}")
+                self.queue_done.append((source.name, False))
+        if self.process is None and self.queue_done:
+            ready = sum(done for _, done in self.queue_done)
+            failed = ", ".join(name for name, done in self.queue_done if not done)
+            self.status.setText(f"Очередь закончена. Готовых книг: {ready} из {len(self.queue_done)}."
+                                + (f" Не переведены: {failed}. Причины в журнале." if failed else ""))
+            if len(self.queue_doubts) > 1:
+                listed = "\n".join(f"{name}: {doubts}" for name, doubts in self.queue_doubts.items())
+                self.log.appendPlainText(f"Мест, которые стоит проверить:\n{listed}\nВычитку книги можно открыть снова: восстановите "
+                                         "её запуск в «Недавние…» и переведите ещё раз. Новых запросов не будет.")
+            self.queue_done, self.queue_doubts = [], {}
+
+    def _continue_queue(self, success: bool) -> None:
+        """After a translation go on with the queue, unless the reason of a failure would stop the next book too."""
+        if self.job_action != "translate" or not self.queue and not self.queue_done:
+            return
+        event = self.worker_failure
+        if self.cancel_requested or self.close_when_finished or event is not None and (
+                event.get("event") != "error" or event.get("option") == "--wait-for-limit"):
+            if self.queue:
+                self.status.setText(f"{self.status.text()} Очередь ждёт, книг в ней: {len(self.queue)}.")
+            return
+        self.queue_done.append((self.job_book, success))
+        if success and type(doubts := self.job_events.get("proofreading", {}).get("doubts")) is int:
+            self.queue_doubts[self.job_book] = doubts
+        if (budget := self.job_events.get("request_budget")) is not None:
+            self.queue_limit = budget.get("ceiling")
+        if not success:
+            self.log.appendPlainText(f"Книга не переведена: {self.job_book}. {self.worker_error}")
+        QTimer.singleShot(0, self, self._next_book)
+
     def dragEnterEvent(self, event):
         # Accept any local file so that a drop of an unsupported one can be explained instead of silently refused.
-        if self.process is None and any(url.isLocalFile() for url in event.mimeData().urls()):
+        if (self.process is None or self.job_action == "translate") and any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event):
-        if self.process is not None:
-            event.ignore()
-            return
         files = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
-        chapters = [path for path in files if path.suffix.lower() == ".txt" and path.is_file()]
-        if len(chapters) > 1 and len({path.parent for path in chapters}) == 1:
-            event.acceptProposedAction()
-            QTimer.singleShot(0, lambda: self._join_chapters(chapters))
-            return
-        for path in files:
-            if path.is_file() and is_book(path):
-                event.acceptProposedAction()
-                self.options.setCurrentIndex(0)
-                self.source.setText(str(path))
-                self.source.setFocus()
+        books = [path for path in files if path.is_file() and is_book(path)]
+        if self.process is not None:
+            if self.job_action != "translate" or not books:
+                event.ignore()
                 return
+            event.acceptProposedAction()
+            self._queue_books(books)
+            return
+        if books:
+            event.acceptProposedAction()
+            # The dialog about the name of a joined book must not hold the file manager in the middle of its drop.
+            if self._are_chapters(books):
+                QTimer.singleShot(0, lambda: self._join_chapters(books))
+            else:
+                self._choose_books(books)
+            return
         if files and files[0].is_dir():
             event.acceptProposedAction()
-            # The dialog about an existing file must not hold the file manager in the middle of its drop.
             QTimer.singleShot(0, lambda: self._join_folder(files[0].resolve()))
             return
         event.ignore()
         self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
                             else "Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
+
+    @staticmethod
+    def _are_chapters(books: list[Path]) -> bool:
+        """Several TXT files of one folder are the chapters of a book rather than books of their own."""
+        return len(books) > 1 and all(path.suffix.lower() == ".txt" for path in books) and len({path.parent for path in books}) == 1
+
+    def _choose_books(self, books: list[Path]) -> None:
+        """Take the first book and let the others wait for it."""
+        self.options.setCurrentIndex(0)
+        self.source.setText(str(books[0]))
+        self.source.setFocus()
+        if len(books) > 1:
+            self._queue_books(books[1:])
+
+    def _browse_books(self) -> None:
+        names, _ = QFileDialog.getOpenFileNames(self, "Исходная книга", self._browse_start(self.source), FORMATS)
+        if not names:
+            return
+        self.preferences.setValue("lastDirectory", str(Path(names[0]).parent))
+        books = [Path(name) for name in names]
+        if self._are_chapters(books):
+            self._join_chapters(books)
+        else:
+            self._choose_books(books)
 
     def _join_chapters(self, chapters: list[Path]) -> None:
         """Make one TXT of the dropped files. They may lie among other downloads, so the user names the book."""
@@ -1968,6 +2105,8 @@ class Window(QMainWindow):
             args.append(f"--state={self.cache.text().strip()}")
         if self.glossary.text().strip():
             args.append(f"--glossary={self.glossary.text().strip()}")
+        if self.series.text().strip():
+            args.append(f"--series={self.series.text().strip()}")
         if source.suffix.lower() == ".txt" and self.encoding.text().strip():
             args.append(f"--encoding={self.encoding.text().strip()}")
         selection = self.operation.currentData() if command == "inspect" else action
@@ -2074,7 +2213,7 @@ class Window(QMainWindow):
         if action != "doctor":
             # A bare name means a file beside the book, as the placeholders suggest, not in the app's own folder.
             base = source.absolute().parent
-            for field in (self.output, self.cache, self.glossary, self.save_glossary, self.txt_map, self.fix_file):
+            for field in (self.output, self.cache, self.glossary, self.save_glossary, self.series, self.txt_map, self.fix_file):
                 typed = field.text().strip()
                 if not typed:
                     continue
@@ -2141,6 +2280,8 @@ class Window(QMainWindow):
                 reads.append(txt_map)
             if glossary := self.glossary.text().strip():
                 reads.append(Path(glossary))
+            if series := self.series.text().strip():
+                reads.append(Path(series))
             if action == "fix" and (listed := self.fix_file.text().strip()):
                 reads.append(Path(listed))
             try:
@@ -2220,6 +2361,7 @@ class Window(QMainWindow):
         self.inspect_files = self._plan_file_versions() if action == "inspect" else None
         self.worker_success = ""
         self.worker_error = ""
+        self.worker_failure = None
         self.worker_finished = 0
         self.cancel_requested = False
         # Saving the finished part neither counts requests nor changes the limit kept in the cache.
@@ -2358,7 +2500,7 @@ class Window(QMainWindow):
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "kept_drafts",
-                    "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated"}:
+                    "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
             # A list has many paragraphs; «Итог» shows what became of each, the failed ones first.
@@ -2375,6 +2517,7 @@ class Window(QMainWindow):
             if kind == "limit_wait":
                 self._show_wait(event.get("until"))
         elif kind in ("error", "cancelled", "budget", "authentication", "usage_error"):
+            self.worker_failure = event
             self.worker_error = window_words(message)
             # The batches that «Сохранить готовую часть» would put into the book.
             self.worker_finished = event["finished"] if type(event.get("finished")) is int else 0
@@ -2450,7 +2593,7 @@ class Window(QMainWindow):
     def _plan_file_versions(self):
         source = Path(self.source.text().strip())
         files = [source]
-        for control in (self.glossary, self.txt_map):
+        for control in (self.glossary, self.series, self.txt_map):
             if value := control.text().strip():
                 files.append(Path(value))
         try:
@@ -2575,8 +2718,7 @@ class Window(QMainWindow):
             if "glossary_doubts" in events:
                 rows.append(window_words(events["glossary_doubts"]["message"]))
                 self._offer_rename(events["glossary_doubts"].get("pairs"))
-            if "renames" in events:
-                rows.append(events["renames"]["message"])
+            rows.extend(events[kind]["message"] for kind in ("series", "series_saved", "renames") if kind in events)
             if "fixes" in events:
                 rows.append(events["fixes"]["message"])
             if "fixes_outdated" in events:
@@ -2802,6 +2944,7 @@ class Window(QMainWindow):
                 self._finish_summary(success)
             except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
                 self.log.appendPlainText(f"Не удалось показать итог запуска: события переводчика неполные ({exc!r}).")
+        self._continue_queue(success)
         if self.close_when_finished:
             self.close_when_finished = False
             self.close()
