@@ -16,6 +16,7 @@ from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryFile
+from time import monotonic
 from typing import IO, Iterator, NoReturn
 
 from lxml import etree
@@ -27,6 +28,7 @@ from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
 from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .pace import Pace, rough_time
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -672,9 +674,17 @@ def _run(args: argparse.Namespace) -> None:
     validate_job_paths(reads, state, outputs, overwrite)
     check_publication(outputs, overwrite)
 
+    pace, pace_lock = Pace(), threading.Lock()
+
     def progress(stage: str, current: int, total: int) -> None:
-        report("progress", f"{stage} {current}/{total}", error_stream=True,
-               stage=stage, current=current, total=total)
+        now = monotonic()
+        with pace_lock:
+            pace.step(stage, current, total, now)
+            remaining = pace.remaining(stage, total, now)
+        # A window or an MCP client words the estimate itself.
+        left = f" · осталось {rough_time(remaining)}" if remaining is not None and not args.json_events else ""
+        report("progress", f"{stage} {current}/{total}{left}", error_stream=True, stage=stage, current=current, total=total,
+               **({} if remaining is None else {"remaining_seconds": round(remaining)}))
 
     assert state is not None, "Без кеша работает только проверка границ."
     def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:

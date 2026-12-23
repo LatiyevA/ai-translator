@@ -21,6 +21,7 @@ from .console import configure_output
 from .errors import describe
 from .fixes import saved_fixes, write_wishes
 from .formats import StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
+from .pace import Pace
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -113,10 +114,6 @@ def is_book(path: Path) -> bool:
 MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
 DEFAULT_TIMEOUT = 300
 WORKER_FLAG = "--worker"
-# Seconds per batch below which a progress step came from the cache rather than from a request.
-FAST_STEP = 0.25
-# Steps that set the pace of the time-left estimate.
-PACE_WINDOW = 8
 _TRANSLATORS: list = []
 STAGE_LABELS = ("Глоссарий", "Перевод", "Редактура", "Сверка")
 EXTRA_MODELS = {
@@ -209,7 +206,7 @@ class Window(QMainWindow):
         self.job_started = None
         self.last_progress = None
         self.checked_provider = None
-        self.progress_stages = {}
+        self.pace = Pace()
         self.inspect_files = None
         self.pending_glossary = {}
         self.collected_glossary = {}
@@ -1937,7 +1934,7 @@ class Window(QMainWindow):
         self.last_progress = None
         self.checked_provider = None
         self.elapsed_timer.start()
-        self.progress_stages.clear()
+        self.pace = Pace()
         self.close_when_finished = False
         self.pending_output = None
         self.pending_export = None
@@ -2140,41 +2137,23 @@ class Window(QMainWindow):
     def _show_progress(self, current: int, total: int, message: str, stage=None) -> None:
         """Show «Перевод 3/12» on the bar with the elapsed time and a rough estimate of the rest of the stage."""
         now = monotonic()
-        key = (stage, total)
-        # Parallel chapters interleave stages («Перевод 4/9», «Редактура 2/9»), so each stage keeps its own pace.
-        entry = self.progress_stages.get(key)
-        if entry is None or current <= entry[0]:
-            entry = (current, now, [])
-        previous, previous_at, samples = entry
-        if current > previous:
-            if samples:
-                # Parallel lanes report steps at the same moment; those steps did work too, so they stay in.
-                samples = [*samples, (now, current)][-PACE_WINDOW:]
-            elif (now - previous_at) / (current - previous) >= FAST_STEP:
-                # Batches read from the cache arrive at once after a resume; the pace starts with a step that
-                # did work, and later only the latest steps count, so the estimate follows the current speed.
-                samples = [(previous_at, previous), (now, current)]
-        self.progress_stages[key] = (current, now, samples)
+        self.pace.step(stage, current, total, now)
         # The stages of parallel lanes share a total; the bar shows the furthest step instead of moving back.
         floor = self.progress.value() if self.progress.maximum() == total and self.progress.minimum() == 0 else -1
         self.progress.setRange(0, total)
         self.progress.setValue(max(floor, current - 1))
-        self.last_progress = (current, total, message, key)
+        self.last_progress = (current, total, message, stage)
         self._refresh_progress_label()
         self.progress.setTextVisible(True)
 
     def _refresh_progress_label(self) -> None:
         if self.last_progress is None or self.job_started is None:
             return
-        current, total, message, key = self.last_progress
+        _, total, message, stage = self.last_progress
         now = monotonic()
         label = message.replace("%", "%%")
         label += f" · {duration_text(now - self.job_started)}"
-        _, step_at, samples = self.progress_stages.get(key, (current, now, []))
-        if len(samples) >= 2 and samples[-1][1] > samples[0][1]:
-            pace = (samples[-1][0] - samples[0][0]) / (samples[-1][1] - samples[0][1])
-            # The estimate counts down from the last finished step.
-            remaining = max(0.0, pace * (total - current + 1) - (now - step_at))
+        if (remaining := self.pace.remaining(stage, total, now)) is not None:
             label += f" · осталось ≈ {duration_text(remaining)}"
         self.progress.setFormat(label)
 
@@ -2507,7 +2486,7 @@ class Window(QMainWindow):
                 self.status.setText(f"Переводчик завершился с кодом {code}. См. журнал.")
         # A worker that was killed says nothing, but once the second batch has begun, the first one is ready.
         if not success and self.job_matches_source and self.job_action == "translate" and (self.worker_finished or any(
-                stage == "Перевод" and reached[0] > 1 for (stage, _), reached in self.progress_stages.items())):
+                stage == "Перевод" and reached[0] > 1 for (stage, _), reached in self.pace.stages.items())):
             self.status.setText(f"{self.status.text()} Переведённое можно прочитать: "
                                 f"выберите действие «{OPERATIONS['partial']}».")
         if self.job_matches_source:
