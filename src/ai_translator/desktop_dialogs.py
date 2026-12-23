@@ -603,7 +603,8 @@ class GlossaryDialog(EnterSafeDialog):
         found = self._english_names()
         self.repair_names.setVisible(bool(found))
         self.repair_names.setText(f"Исправить имена ({len(found)})")
-        self.repair_names.setToolTip("Записать по системе Палладия, как принято в русских книгах:\n" + "\n".join(
+        self.repair_names.setToolTip("Записать по системе Палладия, как принято в русских книгах. Если книга уже переведена, пакеты с этими "
+                                     "именами будут запрошены заново.\n" + "\n".join(
             f"{term}: «{written}» → «{usual}»" for (term, written), usual in list(found.items())[:NAMES_SHOWN])
             + ("\n…" if len(found) > NAMES_SHOWN else ""))
 

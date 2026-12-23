@@ -34,15 +34,15 @@ ai-translator-desktop "книга.epub"
 ```bash
 uv sync --locked   # Добавьте --extra desktop --extra anthropic, если нужны окно и Claude API.
 uv run ai-translator doctor --provider codex   # Для входа используйте codex login. С --provider all проверяются все.
-uv run ai-translator inspect "книга.epub" --for sample --edit
-uv run ai-translator sample "книга.epub" --edit
+uv run ai-translator inspect "книга.epub" --for sample --edit --spread
+uv run ai-translator sample "книга.epub" --edit --spread   # Три места: начало, середина и конец книги.
 # Сравните пары в книге.sample.ru.txt, затем переведите книгу целиком.
 uv run ai-translator translate "книга.epub" --edit
 ```
 
 Если перевод остановился на середине, `translate --partial` с теми же параметрами сохранит уже готовую часть книги без новых запросов. В окне это действие «Сохранить готовую часть».
 
-Не понравился абзац готовой книги? `translate --fix "фраза из него" --remark "замечание" --force` переведёт заново только его. С флагом `--mend` программа сама исправит явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей. Двуязычную книгу собирает `--bilingual`, список имён в конец добавляет `--name-list`, а из TXT можно сразу получить EPUB или FB2 с обложкой: `-o книга.epub --cover обложка.jpg`. Всё это описано в разделе [«Готовая книга»](docs/finished-book.md).
+Не понравился абзац готовой книги? `translate --fix "фраза из него" --remark "замечание" --force` переведёт заново только его. С флагом `--mend` программа сама исправит явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей, оборванную фразу. Двуязычную книгу собирает `--bilingual`, список имён в конец добавляет `--name-list`, а из TXT можно сразу получить EPUB или FB2 с обложкой: `-o книга.epub --cover обложка.jpg`. Всё это описано в разделе [«Готовая книга»](docs/finished-book.md).
 
 Готовый файл появится рядом с исходным под именем `книга.ru.epub`. Флаг `--edit` включает отдельную редактуру, а `-o` задаёт путь результата.
 
