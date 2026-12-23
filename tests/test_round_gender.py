@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
-from ai_translator.gender import GenderUse
+from ai_translator.gender import GenderUse, noted_gender
 from ai_translator.provider import Usage
 
 WOMAN = ["Ли Мэй тихо сказала: «Да».", "— Нет, — сказала Ли Мэй.", "Он ушёл, а Ли Мэй осталась.", "Ли Мэй не ответила."]
@@ -39,9 +39,27 @@ class GenderTests(TestCase):
         self.assertEqual(self.doubts("Ли Мэй ушла.", "Ли Мэй пришла.", "Ли Мэй ушёл.", "Ли Мэй пришёл."), [])
         self.assertEqual(self.doubts(*WOMAN, "Ли Мэй ушёл.", names=("гора", "ли Мэй")), [])
 
+    def test_the_note_of_the_glossary_settles_it(self):
+        for note, woman in (("Девушка, говорит язвительно", True), ("старик, ворчит", False), ("Пол: женский. Лекарь", True), ("пол — м", False),
+                            ("юноша, влюблён в девушку", False), ("девушка, дочь старика", None), ("младший ученик", None), ("полный", None)):
+            with self.subTest(note=note):
+                self.assertEqual(noted_gender(note), woman)
+        use = GenderUse(["Ли Мэй", "Ли Мин"], {"Ли Мэй": True, "Ли Мин": False})
+        for place, text in enumerate(["Ли Мэй ушёл.", "Ли Мэй пришёл.", "Ли Мин ушёл."]):
+            use.read(text, place)
+        first, second = use.doubts()
+        self.assertEqual((first.place, second.place), (0, 1))
+        self.assertIn("в мужском роде («ушёл»), а пояснение в глоссарии требует женского.", str(first))
+
     def test_the_row_leads_to_the_paragraph(self):
         lines = {f"李梅走了{'一二三四五六七'[index]}步。": text for index, text in enumerate([*WOMAN, "Ли Мэй ушёл."])}
+        row, = self.rows(lines, {"李梅": "Ли Мэй"})
+        self.assertEqual((row["block"], row["attention"], row["remark"]), (5, True, "Ли Мэй — женщина."))
+        self.assertIn("«Ли Мэй» здесь сказано в мужском роде («ушёл»), а в книге обычно в женском: 4 из 5.", row["reason"])
+        rows = self.rows(lines, {"李梅": {"ru": "Ли Мэй", "note": "юноша"}})
+        self.assertEqual([(row["block"], row["remark"]) for row in rows], [(block, "Ли Мэй — мужчина.") for block in (1, 2, 3, 4)])
 
+    def rows(self, lines, glossary):
         class Backend:
             usage = Usage()
 
@@ -54,12 +72,10 @@ class GenderTests(TestCase):
         with TemporaryDirectory() as directory:
             book, terms = Path(directory, "book.txt"), Path(directory, "terms.json")
             book.write_text("\n".join(lines), encoding="utf-8")
-            terms.write_text('{"李梅": "Ли Мэй"}', encoding="utf-8")
+            terms.write_text(json.dumps(glossary), encoding="utf-8")
             output = io.StringIO()
             with patch.object(pipeline, "provider_backend", lambda *_: Backend()), \
                     redirect_stdout(output), redirect_stderr(io.StringIO()):
                 self.assertEqual(cli(["translate", "--no-auto-glossary", "--proofreading", "--json-events",
                                       "--glossary", str(terms), str(book)]) or 0, 0, output.getvalue()[-900:])
-        row, = (event for event in map(json.loads, output.getvalue().splitlines()) if event.get("status") == "gender_changes")
-        self.assertEqual((row["block"], row["attention"], row["remark"]), (5, True, "Ли Мэй — женщина."))
-        self.assertIn("«Ли Мэй» здесь сказано в мужском роде («ушёл»), а в книге обычно в женском: 4 из 5.", row["reason"])
+        return [event for event in map(json.loads, output.getvalue().splitlines()) if event.get("status") == "gender_changes"]

@@ -26,7 +26,7 @@ from typing import Any, NotRequired, TypedDict
 from .config import Settings
 from .errors import describe, json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
-from .gender import GenderUse
+from .gender import GenderUse, noted_gender
 from .headings import parse_heading, uniform_headings
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
@@ -1696,10 +1696,15 @@ class Proofreading:
                               f"Термин {term} в глоссарии переведён как «{glossary[term]}», но в переводе этой формы "
                               f"нет в {missing} из {seen} пакетов с этим термином. Здесь первый из них.")
 
-    def characters(self, group: Group, result: list[str], glossary: Glossary) -> None:
+    def characters(self, group: Group, result: list[str], glossary: Glossary, notes: dict[str, str] | None = None) -> None:
         """Note whether the text speaks of every character as a man or as a woman."""
         if self.genders is None:
-            self.genders = GenderUse(entry if isinstance(entry, str) else entry["ru"] for entry in glossary.values())
+            noted: dict[str, set[bool | None]] = {}
+            for term, note in (notes or {}).items():
+                if (entry := glossary.get(term)) is not None:
+                    noted.setdefault(entry if isinstance(entry, str) else entry["ru"], set()).add(noted_gender(note))
+            self.genders = GenderUse((entry if isinstance(entry, str) else entry["ru"] for entry in glossary.values()),
+                                     {name: woman for name, (woman, *more) in noted.items() if woman is not None and not more})
         for piece, text in zip(group, result):
             self.genders.read(piece.unit.visible_text(text), piece)
 
@@ -2391,7 +2396,7 @@ def _translate_groups(
             proofreading.checked += len(record.checked)
             proofreading.terms(group, record.source, record.result, glossary)
             proofreading.measure(group, record.source, record.result)
-            proofreading.characters(group, record.result, glossary)
+            proofreading.characters(group, record.result, glossary, notes)
             for key, stage, reason in record.notes:
                 proofreading.decision(group[key - 1], stage, "unverified", reason, reason)
             for key, piece in enumerate(group, 1):
