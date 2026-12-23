@@ -34,6 +34,13 @@ class GenderTests(TestCase):
         self.assertEqual(self.doubts(*WOMAN, "За Ли Мэй пришёл отец.", "— Нет, — ответил он Ли Мэй.", "Отец Ли Мэй ушёл.",
                                      "— Нет, — сказал Ли Мэй отец.", "Ли Мэй, стол накрыт.", "Ли Мэй пол подметала.", "Ли Мэйлин сказал."), [])
 
+    def test_a_verb_may_have_another_subject_beside_a_name_without_cases(self):
+        self.assertEqual(self.doubts(*WOMAN, "Ли Мэй увидел стражник.", "Ли Мэй вёл под руку отец.", "Ли Мэй нравился дождь.", "Ли Мэй достался меч.",
+                                     "Ли Мэй разбудил шум.", "Ли Мэй охватил ужас.", "Ли Мэй вдруг пришёл в голову ответ.", "Ли Мэй остановил Чжан Вэй.",
+                                     "Ли Мэй был нужен плащ.", "Ли Мэй никто не звал.", "— Туда, — заметил Ли Мэй."), [])
+        slips = ("Ли Мэй ушел.", "Ли Мэй взял меч.", "Ли Мэй обернулся.", "Ли Мэй бросился прочь.", "Ли Мэй уже не мог ждать.", "Ли Мэй лёг.")
+        self.assertEqual([place for place, *_ in self.doubts(*WOMAN, *WOMAN, *slips)], list(range(8, 14)))
+
     def test_words_that_look_like_a_verb_are_passed_over(self):
         self.assertEqual(self.doubts("Ли Мин сначала подумал.", "Ли Мин едва не упал.", "Ли Мин сам пришёл.", "Ли Мин потом ушёл.",
                                      "Ли Мин сначала ничего не сказала."), [(4, "Ли Мин", "сказала", True)])
@@ -49,7 +56,7 @@ class GenderTests(TestCase):
             with self.subTest(note=note):
                 self.assertEqual(noted_gender(note), woman)
         use = GenderUse(["Ли Мэй", "Ли Мин"], {"Ли Мэй": True, "Ли Мин": False})
-        for place, text in enumerate(["Ли Мэй ушёл.", "Ли Мэй пришёл.", "Ли Мин ушёл."]):
+        for place, text in enumerate(["Ли Мэй ушёл.", "Ли Мэй вошёл.", "Ли Мин ушёл."]):
             use.read(text, place)
         first, second = use.doubts()
         self.assertEqual((first.place, second.place), (0, 1))

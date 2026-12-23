@@ -19,12 +19,51 @@ _NAME = re.compile(r"[А-ЯЁ][а-яё]+(?:[ -][А-ЯЁ][а-яё]+){0,3}")
 _CLAUSE = r"(?:^|(?<=[.!?…»”\":;,—–«„\n])|(?<=[.!?…»”\":;,—–]\s))(?:(?:а|но)\s+)?"
 _BETWEEN = (r"(?:(?:не|же|уже|ещё|еще|вдруг|тоже|также|снова|опять|вновь|лишь|только|тут|там|сначала|сразу|потом|затем|теперь|тогда|"
             r"едва|чуть|почти|совсем|даже|всё|все|сам|сама|всегда|никогда|\w{2,}о)\s+){0,3}")
-# «Ли Мин сначала подумал», «Ли Мэй пол подмела»: words that only look like a verb in the past.
-_NO_VERB = (r"(?!(?:сначала|дотла|добела|догола|стол|пол|зал|угол|узел|смысл|вокзал|журнал|бокал|канал|сигнал|котёл|котел|чехол|"
-            r"сила|стрела|скала|школа|игла|пила|метла|кукла|пчела|мила|мала|мал)(?!\w))")
-_PAST = _NO_VERB + r"(?P<did>\w+(?:л|лся|ла|лась)|произн[её]с|прин[её]с|помог|смог)(?!\w)"
+# What the person does, and hardly anything does to a person: a woman's name does not change by case, so «Ли Мэй увидел
+# стражник» and «Ли Мэй охватил ужас» have a man's verb beside it.
+_DEEDS = frozenset("""
+    сказал ответил спросил прошептал воскликнул крикнул закричал пробормотал добавил возразил буркнул вздохнул продолжил продолжал
+    проговорил заговорил молчал замолчал промолчал помолчал умолк кивнул стоял сидел лежал лёг сел присел встал привстал вскочил
+    побежал бежал подбежал выбежал вбежал убежал шёл пошёл ушёл вышел вошёл подошёл отошёл прошёл зашёл сошёл уехал поехал
+    думал подумал решил понял знал узнал хотел захотел мог смог сумел чувствовал почувствовал ощутил смотрел посмотрел взглянул глядел
+    поглядел оглянулся моргнул прищурил нахмурил покачал пожал поднял опустил взял достал вынул открыл закрыл распахнул захлопнул
+    положил поставил снял надел стал начал принялся перестал попробовал вспомнил забыл услышал слушал замер застыл вздрогнул
+    задрожал побледнел покраснел заплакал плакал зарыдал засмеялся захохотал хмыкнул фыркнул умер погиб уснул заснул проснулся спал
+    произнёс умолчал согласился отвернулся повернулся шагнул отступил прыгнул упал поклонился выпрямился потянулся
+""".split())
+# «Ли Мэй нравился дождь», «Ли Мэй достался меч»: the other verbs in -ся have the person as their subject.
+_HAPPENED = frozenset("""
+    нравился понравился казался показался понадобился потребовался достался попался удался приснился снился послышался слышался
+    открылся представился пригодился полагался подвернулся встретился хотелся вспомнился запомнился почудился померещился
+""".split())
+_WOMANS = {"лёг": "легла", "замер": "замерла", "умер": "умерла", "погиб": "погибла", "умолк": "умолкла", "мог": "могла", "смог": "смогла",
+           "произнёс": "произнесла"}
+
+
+def _womans(verb: str) -> str:
+    if verb.endswith("ся"):
+        return verb[:-2] + "ась"
+    if verb.endswith(("шёл", "шел")):
+        return verb[:-2] + "ла"
+    return _WOMANS.get(verb) or verb + "а"
+
+
+_WOMANS_DEEDS, _WOMANS_HAPPENED = (frozenset(map(_womans, verbs)) for verbs in (_DEEDS, _HAPPENED))
+_PAST = r"(?P<did>\w+)(?!\w)"
+
+
+def _gender_of(verb: str) -> bool | None:
+    """Whether the verb is a woman's, or None when the name beside it need not be its subject."""
+    plain = verb.replace("е", "ё") if verb.replace("е", "ё") in _DEEDS else verb
+    if plain in _DEEDS or verb.endswith("лся") and verb not in _HAPPENED:
+        return False
+    if verb in _WOMANS_DEEDS or verb.endswith("лась") and verb not in _WOMANS_HAPPENED:
+        return True
+    return None
+
+
 # Verbs that take no person as an object: in «спросил Ли Мэй» she may be the one who was asked.
-_SAID = (r"(?P<said>(?:сказал|ответил|прошептал|воскликнул|крикнул|пробормотал|добавил|заметил|возразил|буркнул|"
+_SAID = (r"(?P<said>(?:сказал|ответил|прошептал|воскликнул|крикнул|пробормотал|добавил|возразил|буркнул|"
          r"вздохнул|продолжил|проговорил|согласил|усмехнул|рассмеял)(?:а|ся|ась)?|произн[её]с(?:ла)?)")
 
 # «девушка, говорит язвительно»: the note of a glossary entry may settle the gender for the whole book.
@@ -77,8 +116,9 @@ class GenderUse(Generic[Place]):
             return
         for match in self.pattern.finditer(text):
             verb = match["did"] or match["said"]
-            self.mentions[match["before"] or match["after"]].append(
-                (verb.endswith(("ла", "лась")), verb, place, snippet(text, *match.span())))
+            feminine = verb.endswith(("ла", "лась")) if match["said"] else _gender_of(verb)
+            if feminine is not None:
+                self.mentions[match["before"] or match["after"]].append((feminine, verb, place, snippet(text, *match.span())))
 
     def doubts(self) -> Iterator[GenderDoubt[Place]]:
         for name, mentions in self.mentions.items():
