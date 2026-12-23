@@ -86,11 +86,6 @@ class SaveReviewTests(TestCase):
         self.assertEqual(self.source.read_bytes(), before)
         self.assertIn("Не удалось сохранить сводку", self.window.status.text())
 
-
-if __name__ == "__main__":
-    from unittest import main
-    main()
-
     def test_the_places_worth_a_look_come_alone(self):
         from ai_translator.desktop_panels import ProofreadingRows
         view = self.window.review_summary
@@ -110,3 +105,8 @@ if __name__ == "__main__":
         rows.append("строка")
         view.set_report(header, rows)
         self.assertEqual((view.only_doubts.isEnabled(), view.rows.toPlainText()), (False, "строка"))
+
+
+if __name__ == "__main__":
+    from unittest import main
+    main()
