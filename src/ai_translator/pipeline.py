@@ -1523,7 +1523,7 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if broken_off(source, translation):
         yield BROKEN_OFF
     if translation.count("«") != translation.count("»") \
-            and all(source.count(first) == source.count(last) for first, last in ("“”", "「」", "『』")):
+            and all(source.count(first) == source.count(last) for first, last in (("“", "”"), ("「", "」"), ("『", "』"))):
         yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
     if (repeated := _said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
