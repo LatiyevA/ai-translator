@@ -1,0 +1,133 @@
+"""Round 288: the finished book in the window, the original beside the translation."""
+
+import json
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from unittest import TestCase, skipIf
+from unittest.mock import patch
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+
+try:
+    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from ai_translator.desktop import Window
+    from ai_translator.desktop_reading import ROWS_SHOWN, ReadingView
+except ModuleNotFoundError as exc:
+    if exc.name not in {"PySide6", "shiboken6"}:
+        raise
+    QApplication = None
+
+WORKER = """
+import json, sys
+from ai_translator import pipeline
+from ai_translator.provider import Usage
+TEXTS = {TEXTS}
+class Backend:
+    usage = Usage()
+    def check(self): pass
+    def complete(self, model, instructions, data, schema):
+        return {"translations": [{"id": block["id"], "text": TEXTS[block["text"]]} for block in json.loads(data)["blocks"]]}
+pipeline.provider_backend = lambda *_: Backend()
+from ai_translator.cli import main
+sys.exit(main(sys.argv[1:]) or 0)
+"""
+TEXTS = {"第一章 雪": "Глава 1. Снег", "李梅走了。": "Ли Мэй ушла.", "第二章 雨": "Глава 2. Дождь", "他抬起右手。": "Он поднял левую руку."}
+
+
+@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
+class ReadingTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def drop(self, widget):
+        widget.close()
+        widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def view(self, pairs):
+        view = ReadingView()
+        self.addCleanup(self.drop, view)
+        view.set_pairs(pairs)
+        return view
+
+    def test_chapters_and_parts(self):
+        view = self.view([("", "序", "Пролог")] + [("Глава 1", f"第{n}行", f"Строка {n}") for n in range(ROWS_SHOWN + 5)] + [("Глава 2", "完", "Конец")])
+        self.assertEqual([view.chapter.itemText(index) for index in range(view.chapter.count())],
+                         ["Начало книги", "Глава 1 · часть 1", "Глава 1 · часть 2", "Глава 2"])
+        self.assertEqual((view.table.rowCount(), view.previous.isEnabled(), view.fix.isEnabled()), (1, False, False))
+        view.next.click()
+        self.assertEqual((view.table.rowCount(), view.table.item(3, 1).text()), (ROWS_SHOWN, "Строка 3"))
+        view.search.setText("  строка  152 ")
+        view.find_next()
+        self.assertEqual((view.chapter.currentIndex(), view.original(), view.found.text(), view.fix.isEnabled()), (2, "第152行", "1 из 1", True))
+        # The reader stays at the paragraph when the book is written again.
+        view.set_pairs([(chapter, original, text.upper()) for chapter, original, text in view.pairs], keep_place=True)
+        self.assertEqual((view.original(), view.table.item(view.table.currentRow(), 1).text()), ("第152行", "СТРОКА 152"))
+        view.search.setText("нет такого")
+        view.find_next()
+        self.assertEqual(view.found.text(), "Не найдено")
+        view.next.click()
+        self.assertEqual((view.original(), view.next.isEnabled(), view.fix.isEnabled()), ("", False, False))
+        self.assertFalse(view.show_original("没有"))
+        self.assertTrue(view.show_original("序…"))
+        self.assertEqual(view.original(), "序")
+        view.set_pairs([])
+        self.assertTrue(view.table.isHidden() and not view.empty.isHidden())
+
+    def test_search_goes_round(self):
+        view = self.view([("", "雪", "Чёрный снег"), ("", "雨", "Дождь"), ("", "黑", "Черный дом")])
+        view.search.setText("чёрный")
+        shown = []
+        for _ in range(3):
+            view.find_next()
+            shown.append((view.original(), view.found.text()))
+        self.assertEqual(shown, [("雪", "1 из 2"), ("黑", "2 из 2"), ("雪", "1 из 2")])
+
+    def test_the_book_of_a_run(self):
+        folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        book = folder / "book.txt"
+        book.write_text("\n".join(TEXTS), encoding="utf-8")
+        preferences = QSettings(str(folder / "desktop.ini"), QSettings.Format.IniFormat)
+        with patch("ai_translator.desktop.QSettings", return_value=preferences):
+            window = Window()
+        self.addCleanup(self.drop, window)
+        window.show()
+        window.source.setText(str(book))
+        window.auto_glossary.setChecked(False)
+
+        def run(action):
+            code = WORKER.replace("{TEXTS}", json.dumps(TEXTS, ensure_ascii=False))
+            with patch("ai_translator.desktop.worker_command", lambda args: (sys.executable, ["-c", code, *args[args.index("ai_translator.cli") + 1:]])), \
+                    patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
+                window.start(action)
+                deadline = monotonic() + 30
+                while window.process is not None and monotonic() < deadline:
+                    QTest.qWait(20)
+            self.assertIsNone(window.process)
+            self.assertIn("Готово", window.status.text(), window.log.toPlainText())
+
+        run("translate")
+        self.assertEqual([pair[1:] for pair in window.reading.pairs], list(TEXTS.items()))
+        self.assertEqual(window.reading.chapter.count(), 2)
+        # From a doubt to its place in the book, and from there to the fix of the paragraph.
+        self.assertIn("他抬起右手", window.review_summary.rows.toPlainText())
+        window.review_summary.read.click()
+        self.assertIs(window.results.currentWidget(), window.reading)
+        self.assertEqual(window.reading.original(), "他抬起右手。")
+        window.reading.fix.click()
+        self.assertEqual((window.operation.currentData(), window.fix_phrase.text()), ("fix", "他抬起右手。"))
+        window.fix_text.setPlainText("Он поднял правую руку.")
+        run("fix")
+        self.assertEqual(window.reading.pairs[-1], ("Глава 2. Дождь", "他抬起右手。", "Он поднял правую руку."))
+        self.assertEqual(window.reading.original(), "他抬起右手。")
+        self.assertEqual(sorted(path.name for path in folder.glob("*.csv")), [])
+        # Another book has nothing to read yet.
+        other = folder / "other.txt"
+        other.write_text("雪", encoding="utf-8")
+        window.source.setText(str(other))
+        self.assertEqual(window.reading.pairs, [])

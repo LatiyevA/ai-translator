@@ -7,6 +7,7 @@ from pathlib import Path
 from .formats import Book, Unit
 
 COLUMNS = ("Глава", "Оригинал", "Перевод")
+MAX_CELL = 2 ** 31 - 1
 
 
 TITLE_JOINT = " · "
@@ -57,3 +58,17 @@ def write_pairs(path: Path, rows: Iterator[tuple[str, str, str]]) -> None:
         writer = csv.writer(target)
         writer.writerow(COLUMNS)
         writer.writerows(tuple(map(_cell, row)) for row in rows)
+
+
+def read_pairs(path: Path) -> list[tuple[str, str, str]]:
+    """The rows of a table that ``write_pairs`` made, with the texts as the book has them."""
+    # A paragraph may be longer than the limit that the module sets for a cell.
+    csv.field_size_limit(MAX_CELL)
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        rows = csv.reader(source)
+        next(rows, None)
+        return [(chapter, original, translation) for chapter, original, translation in (map(_text, row) for row in rows)]
+
+
+def _text(cell: str) -> str:
+    return cell[1:] if cell[:1] == "'" and _cell(cell[1:]) == cell else cell

@@ -500,7 +500,10 @@ class ProofreadingView(QWidget):
         self.fix_all = QPushButton("Исправить списком…")
         self.fix_all.setToolTip("Выбрать среди мест, которые стоит проверить, и перевести их заново за один запуск")
         bottom = QHBoxLayout()
+        self.read = QPushButton("Показать в книге")
+        self.read.setToolTip("Открыть во вкладке «Чтение» абзац из строки, где стоит курсор")
         bottom.addWidget(self.page, 1)
+        bottom.addWidget(self.read)
         bottom.addWidget(self.fix)
         bottom.addWidget(self.fix_all)
         layout.addLayout(bottom)
@@ -539,6 +542,7 @@ class ProofreadingView(QWidget):
         self._list_kinds()
         self.save.setEnabled(bool(rows and rows.count))
         self.fix.setEnabled(bool(rows and rows.count))
+        self.read.setEnabled(bool(rows and rows.count))
         self._show_pages()
 
     def _list_kinds(self) -> None:

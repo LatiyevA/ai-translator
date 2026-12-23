@@ -2,6 +2,7 @@
 
 import argparse
 import codecs
+import csv
 import json
 import os
 import re
@@ -25,6 +26,7 @@ from .fixes import saved_fixes, saved_renames, write_doubts, write_wishes
 from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
+from .pairs import read_pairs
 from .renaming import Renames, parse_rename
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -52,6 +54,7 @@ try:
     from .desktop_dialogs import _confirm_replace as _confirm_replace  # re-exported for callers and tests
     from .desktop_dialogs import confirm
     from .desktop_panels import ChapterListModel, ChapterPicker, Doubt, ProofreadingRows, ProofreadingView, TxtMapEditor, ask_item, chapter_matches
+    from .desktop_reading import ReadingView
 except ModuleNotFoundError as exc:
     if exc.name not in {"PySide6", "shiboken6"}:
         raise
@@ -128,6 +131,8 @@ OPERATIONS = {"translate": "Перевести", "sample": "Перевести �
               "partial": "Сохранить готовую часть", "fix": "Исправить абзац", "rename": "Заменить имя"}
 # The actions that write the book itself.
 BOOK_ACTIONS = ("translate", "partial", "fix", "rename")
+# The table of paragraphs that a run leaves for the tab «Чтение».
+PAIRS_NAME = "pairs.csv"
 # The actions on a translation that the cache holds already.
 CACHED_ACTIONS = ("partial", "fix", "rename")
 PROVIDERS = {
@@ -653,7 +658,11 @@ class Window(QMainWindow):
         self.review_summary.save.clicked.connect(self._save_review)
         self.review_summary.fix.clicked.connect(self._fix_reviewed)
         self.review_summary.fix_all.clicked.connect(self._fix_doubts)
+        self.review_summary.read.clicked.connect(self._read_reviewed)
         self.results.addTab(self.review_summary, "Вычитка")
+        self.reading = ReadingView()
+        self.reading.fix.clicked.connect(lambda: self._prepare_fix(" ".join(self.reading.original().split())))
+        self.results.addTab(self.reading, "Чтение")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -1773,6 +1782,7 @@ class Window(QMainWindow):
         self.last_output = self.last_output_selection = None
         self.preview.set_pairs(None, [])
         self.review_summary.set_report(None, None)
+        self.reading.set_pairs([])
         self.run_summary.clear()
         self.plan_timer.stop()
         self.plan_inputs = None
@@ -1841,16 +1851,35 @@ class Window(QMainWindow):
         self.fix_text.setDisabled(listed or undo)
         self.fix_remark.setDisabled(listed or undo or bool(self.fix_text.toPlainText().strip()))
 
-    def _fix_reviewed(self) -> None:
-        """Prepare the fix of a paragraph from the proofreading report; the user adds a remark and starts it."""
+    def _show_book(self, table: Path) -> None:
+        """Fill the tab «Чтение» with the book that the run has written, if it has written one."""
+        if table.is_file():
+            try:
+                self.reading.set_pairs(read_pairs(table), keep_place=True)
+            except (OSError, ValueError, csv.Error):
+                self.reading.set_pairs([])
+
+    def _read_reviewed(self) -> None:
+        """Show the paragraph of a proofreading row in the book, among its neighbours."""
         excerpt = self.review_summary.excerpt()
+        if not excerpt:
+            return
+        if self.reading.show_original(excerpt):
+            self.results.setCurrentWidget(self.reading)
+        else:
+            self.status.setText("Этого места нет во вкладке «Чтение»: повторите запуск, чтобы открыть книгу. Новых запросов не будет.")
+
+    def _fix_reviewed(self) -> None:
+        self._prepare_fix(self.review_summary.excerpt(), self.review_summary.remark())
+
+    def _prepare_fix(self, excerpt: str, remark: str = "") -> None:
+        """Prepare the fix of a paragraph from the proofreading report or the book; the user adds a remark and starts it."""
         if self.process is not None or not excerpt:
             return
         self.operation.setCurrentIndex(self.operation.findData("fix"))
         self.fix_undo.setChecked(False)
         self.fix_file.clear()
         self.fix_phrase.setText(excerpt)
-        remark = self.review_summary.remark()
         self.fix_remark.setText(remark)
         self.fix_text.clear()
         self.options.setCurrentIndex(0)
@@ -2209,6 +2238,8 @@ class Window(QMainWindow):
             args.append("--bilingual")
         if action in BOOK_ACTIONS and self.name_list.isChecked():
             args.append("--name-list")
+        if action in BOOK_ACTIONS:
+            args.append(f"--save-pairs={config.with_name(PAIRS_NAME)}")
         if self._cover_wanted() and action in BOOK_ACTIONS and (cover := self.cover.text().strip()):
             args.append(f"--cover={self._beside_book(cover)}")
         if action == "partial":
@@ -2626,7 +2657,7 @@ class Window(QMainWindow):
             if not isinstance(path, str):
                 raise TypeError("output")
             role = event.get("role")
-            if role == "doubts":
+            if role in ("doubts", "pairs"):
                 return
             if role == "glossary" or role is None and self.pending_output is not None:
                 self.pending_export = Path(path)
@@ -2971,12 +3002,14 @@ class Window(QMainWindow):
                 self._use_stricter_limit(ceiling is None or ceiling > requested)
         self.job_state = None
         self.job_snapshot = None
+        success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
         if self.job_config is not None:
+            if success and self.job_matches_source:
+                self._show_book(Path(self.job_config.name, PAIRS_NAME))
             self.job_config.cleanup()
             self.job_config = None
         self.options.setEnabled(True)
         self.stop.setDisabled(True)
-        success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
         if success and self.job_action in {"translate", "sample"}:
             # A retry is asked for one run at a time; the next run reuses whatever this one stored. After a
             # failed or stopped run the drafts were not retried yet, so the choice stays.
