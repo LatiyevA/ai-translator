@@ -164,6 +164,42 @@ class DoubtsInTheWindowTests(TestCase):
             view.fix_all.click()
         start.assert_not_called()
 
+    def test_a_place_that_is_right_does_not_come_back(self):
+        from ai_translator.desktop_dialogs import DoubtsDialog
+        window = self.window
+        def row(block, translated):
+            return {"event": "proofreading_item", "message": f"1/{block}/1 · Имя. · 张伟走了。", "reason": "Имя.", "remark": "Точнее.",
+                    "original_excerpt": "张伟走了。", "translation_excerpt": translated, "status": "name_misspelled", "attention": True}
+        header = {"event": "proofreading", "message": "Вычитка: 2.", "parts": 2, "checked": 0, "source": "x", "revision": "r", "doubts": 2}
+
+        def run(*rows):
+            code = "".join(f"print({json.dumps(event)!r}, flush=True)\n" for event in (header, *rows))
+            with patch("ai_translator.desktop.worker_command", base._worker(code)), patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
+                window.start("translate")
+                self._until(lambda: window.process is None)
+
+        window.source.setText(str(self.source))
+        run(row(1, "Чжань"), row(2, "Чжен"))
+        view = window.review_summary
+        self.assertIs(window.results.currentWidget(), view)
+
+        def settle(dialog):
+            dialog._box(1).setCheckState(Qt.CheckState.Unchecked)
+            dialog.right.click()
+            return dialog.result()
+
+        with patch.object(DoubtsDialog, "exec", settle), patch.object(window, "start") as start:
+            view.fix_all.click()
+        start.assert_not_called()
+        self.assertEqual(view.rows.toPlainText(), "1/2/1 · Имя. · 张伟走了。")
+        run(row(1, "Чжань"))
+        self.assertFalse(view.fix_all.isEnabled())
+        self.assertIs(window.results.currentWidget(), window.run_summary)
+        self.assertIn("уже отметили как верные: 1.", window.run_summary.toPlainText())
+        self.assertEqual(view.rows.toPlainText(), "1/1/1 · Имя. · 张伟走了。")
+        run(row(1, "Чжэнь"))
+        self.assertTrue(view.fix_all.isEnabled())
+
     def test_the_list_goes_after_its_run_and_stays_after_a_stop(self):
         from ai_translator.desktop_dialogs import DoubtsDialog
         from ai_translator.desktop_panels import Doubt

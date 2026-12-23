@@ -314,8 +314,8 @@ class DoubtsDialog(EnterSafeDialog):
         self.setWindowTitle("Исправить списком")
         self.resize(1000, 520)
         self.doubts = doubts
-        # Whether the list is to be saved as a file rather than fixed at once.
-        self.keep = False
+        # What is to be done with the marked places: "fix", "keep" as a file for later or "right" as they are.
+        self.outcome = "fix"
         guide = QLabel("Отметьте места, которые нужно перевести заново. Каждый отмеченный абзац — один запрос к модели. "
                        "Текст последнего столбца можно изменить: его получит модель.")
         guide.setWordWrap(True)
@@ -338,15 +338,18 @@ class DoubtsDialog(EnterSafeDialog):
         self.all = QCheckBox("Отметить все")
         self.save = QPushButton("Сохранить список…")
         self.fix = QPushButton()
+        self.right = QPushButton("Здесь всё верно")
+        self.right.setToolTip("Больше не показывать отмеченные места, пока их перевод не изменится")
         cancel = QPushButton("Отмена")
         self.all.toggled.connect(self._mark_all)
-        self.save.clicked.connect(self._save)
+        self.save.clicked.connect(lambda: self._finish("keep"))
+        self.right.clicked.connect(lambda: self._finish("right"))
         self.fix.clicked.connect(self.accept)
         cancel.clicked.connect(self.reject)
         self.table.itemChanged.connect(self._count)
         bottom = QHBoxLayout()
         bottom.addWidget(self.all, 1)
-        for button in (self.fix, self.save, cancel):
+        for button in (self.fix, self.right, self.save, cancel):
             bottom.addWidget(button)
         layout = QVBoxLayout(self)
         layout.addWidget(guide)
@@ -375,15 +378,18 @@ class DoubtsDialog(EnterSafeDialog):
         marked = self._marked()
         amount = len({self.doubts[row].original for row in marked})
         self.fix.setText(f"Перевести заново ({amount})")
-        for button in (self.fix, self.save):
+        for button in (self.fix, self.right, self.save):
             button.setEnabled(bool(marked))
         blocked = self.all.blockSignals(True)
         self.all.setChecked(len(marked) == self.table.rowCount())
         self.all.blockSignals(blocked)
 
-    def _save(self) -> None:
-        self.keep = True
+    def _finish(self, outcome: str) -> None:
+        self.outcome = outcome
         self.accept()
+
+    def keys(self) -> set[str]:
+        return {self.doubts[row].key for row in self._marked()}
 
     def chosen(self) -> list[tuple[str, str, str]]:
         """What ``write_doubts`` takes: the marked rows with the remarks as the user left them."""

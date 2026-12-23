@@ -68,6 +68,7 @@ except ImportError as exc:
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
 
 HISTORY_LIMIT = 20
+SETTLED_LIMIT = 10_000
 # Chosen for the fix from the start; a changed number or an unusual length is often right.
 SURE_SLIPS = ("name_misspelled", "gender_changes", "latin_left", "left_untranslated")
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
@@ -236,6 +237,7 @@ class Window(QMainWindow):
         self.pending_sample = []
         self.pending_review = None
         self.fix_lists: TemporaryDirectory | None = None
+        self.settled_doubts: set[str] = set()
         self.output_paths = {}
         self.glossary_paths = {}
         self.encodings = {}
@@ -1344,6 +1346,14 @@ class Window(QMainWindow):
             return
         self.status.setText(f"Исправлений сохранено: {len(entries)} · {path.name}")
 
+    def _settled_doubts(self) -> set[str]:
+        """The keys of the doubts that the user has called right."""
+        try:
+            keys = json.loads(self.preferences.value("settledDoubts", "[]"))
+        except (ValueError, TypeError):
+            return set()
+        return {key for key in keys if isinstance(key, str)} if isinstance(keys, list) else set()
+
     def _fix_doubts(self):
         """Let the user choose among the doubtful places and translate the chosen ones again in one run."""
         source, rows = self.source.text().strip(), self.review_summary.items
@@ -1353,7 +1363,14 @@ class Window(QMainWindow):
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
-            doubts, keep = dialog.chosen(), dialog.keep
+            doubts, keep = dialog.chosen(), dialog.outcome == "keep"
+            if dialog.outcome == "right":
+                keys = dialog.keys()
+                rows.settle(keys)
+                self.review_summary.refresh()
+                self.preferences.setValue("settledDoubts", json.dumps([*self._settled_doubts() - keys, *keys][-SETTLED_LIMIT:]))
+                self.status.setText(f"Больше не показываются места, где всё верно: {len(keys)}.")
+                return
         finally:
             dialog.deleteLater()
         if keep:
@@ -2181,8 +2198,11 @@ class Window(QMainWindow):
                 try:
                     if self.pending_review is None:
                         self.pending_review = ProofreadingRows()
+                        self.settled_doubts = self._settled_doubts()
                         self.destroyed.connect(self.pending_review.close)
-                    self.pending_review.append(message, doubt=event.get("attention") is True, mendable=_mendable(event))
+                    mendable = _mendable(event)
+                    self.pending_review.append(message, doubt=event.get("attention") is True, mendable=mendable,
+                                               settled=mendable is not None and mendable.key in self.settled_doubts)
                 except OSError as exc:
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
@@ -2413,7 +2433,8 @@ class Window(QMainWindow):
             if "fixes_outdated" in events:
                 rows.append(window_words(events["fixes_outdated"]["message"]))
             if "proofreading" in events and success:
-                rows.append(events["proofreading"]["message"])
+                settled = self.pending_review.settled if self.pending_review is not None else 0
+                rows.append(events["proofreading"]["message"] + (f" Из них вы уже отметили как верные: {settled}." if settled else ""))
             if "left_untranslated" in events:
                 rows.append(events["left_untranslated"]["message"])
                 if success:
@@ -2451,7 +2472,7 @@ class Window(QMainWindow):
             if success and self.review_read_error and "proofreading" in events:
                 self.review_summary.summary.setText(self.review_read_error)
                 self.results.setCurrentWidget(self.review_summary)
-            elif success and "proofreading" in events and events["proofreading"].get("doubts", 1):
+            elif success and "proofreading" in events and self.review_summary.items is not None and self.review_summary.items.doubts:
                 self.results.setCurrentWidget(self.review_summary)
             elif not success or self.job_action != "sample" or "notice" in events:
                 self.results.setCurrentWidget(self.run_summary)

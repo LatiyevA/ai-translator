@@ -1,4 +1,5 @@
 import codecs
+import hashlib
 import shutil
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -386,6 +387,11 @@ class Doubt(NamedTuple):
     # A wrong name or gender is nearly always a slip, an unusual length only sometimes.
     sure: bool = True
 
+    @property
+    def key(self) -> str:
+        """The same slip in the same text. A new translation of the paragraph is judged anew."""
+        return hashlib.sha256("\0".join((self.original, self.translated, self.remark)).encode()).hexdigest()[:20]
+
 
 class ProofreadingRows:
     PAGE_SIZE = 100
@@ -397,16 +403,30 @@ class ProofreadingRows:
         # Where the rows start that ask for a look at the text.
         self.doubts: list[int] = []
         self.mendable: dict[str, Doubt] = {}
+        self.places: dict[str, int] = {}
+        # Doubts that the user has called right; they stay among all the rows.
+        self.settled = 0
 
-    def append(self, row, *, doubt=False, mendable: Doubt | None = None):
-        if mendable is not None:
-            self.mendable[row] = mendable
-        if doubt:
+    def append(self, row, *, doubt=False, mendable: Doubt | None = None, settled=False):
+        if settled:
+            self.settled += 1
+        elif mendable is not None:
+            self.mendable[row], self.places[row] = mendable, self.file.tell()
+        if doubt and not settled:
             self.doubts.append(self.file.tell())
         if not self.count % self.PAGE_SIZE:
             self.offsets.append(self.file.tell())
         self.file.write(row + "\n")
         self.count += 1
+
+    def settle(self, keys):
+        """Take the doubts with these keys out of the places to look at."""
+        rows = [row for row, doubt in self.mendable.items() if doubt.key in keys]
+        gone = {self.places.pop(row) for row in rows}
+        for row in rows:
+            del self.mendable[row]
+        self.doubts = [place for place in self.doubts if place not in gone]
+        self.settled += len(rows)
 
     def pages(self, doubts=False):
         return -(-len(self.doubts) // self.PAGE_SIZE) if doubts else len(self.offsets)
@@ -489,6 +509,11 @@ class ProofreadingView(QWidget):
             )
         else:
             self.summary.setText(REVIEW_EMPTY)
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Show the rows again after some of the doubts were settled."""
+        rows = self.items
         some = bool(rows and rows.doubts)
         blocked = self.only_doubts.blockSignals(True)
         self.only_doubts.setEnabled(some)
