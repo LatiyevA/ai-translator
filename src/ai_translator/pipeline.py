@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from functools import partial
 from itertools import accumulate
 from pathlib import Path
+from statistics import median
 from tempfile import NamedTemporaryFile
 from time import monotonic, time
 from typing import Any, NotRequired, TypedDict
@@ -1636,11 +1637,17 @@ def _translations(
 
 # A rendering missing from fewer batches than this may be a pronoun or a synonym in its place.
 RARELY_USED = 3
+# A paragraph of this many characters is compared in length with the others, once there are enough of them to tell
+# what is usual for this book and this model.
+MEASURED_BLOCK = 40
+MEASURED_BLOCKS = 20
+# Real translations stay well within these bounds of the usual length; a lost or an added sentence does not.
+TOO_SHORT, TOO_LONG = 0.6, 1.7
 
 
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
-    ATTENTION = frozenset(("unverified", "glossary_unused", "left_untranslated", "draft_kept"))
+    ATTENTION = frozenset(("unverified", "glossary_unused", "length_unusual", "left_untranslated", "draft_kept"))
 
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
@@ -1651,6 +1658,8 @@ class Proofreading:
         # Glossary term: batches of the original that hold it, batches whose translation lacks its rendering, the
         # first such block.
         self.term_use: dict[str, tuple[int, int, Piece | None]] = {}
+        # Russian letters per Chinese character in every long paragraph.
+        self.lengths: list[tuple[float, Piece]] = []
 
     def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Count the batches where the translation uses the rendering that the glossary gives for a term.
@@ -1684,6 +1693,27 @@ class Proofreading:
                 self.decision(piece, "translate", "glossary_unused",
                               f"Термин {term} в глоссарии переведён как «{glossary[term]}», но в переводе этой формы "
                               f"нет в {missing} из {seen} пакетов с этим термином. Здесь первый из них.")
+
+    def measure(self, group: Group, source: list[str], result: list[str]) -> None:
+        for piece, text, translation in zip(group, source, result):
+            characters, letters = len(HAN.findall(text)), len(CYRILLIC.findall(translation))
+            # A paragraph with much Latin text in it, or one left in Chinese, says nothing about the usual length.
+            if characters >= MEASURED_BLOCK and letters and len(LATIN.findall(text)) * 4 < characters:
+                self.lengths.append((letters / characters, piece))
+
+    def unusual_lengths(self) -> None:
+        """Report the paragraphs far shorter or longer than this book's usual: a sentence may be lost or added."""
+        if len(self.lengths) < MEASURED_BLOCKS:
+            return
+        usual = median(length for length, _ in self.lengths)
+        for length, piece in self.lengths:
+            if length < usual * TOO_SHORT:
+                reason = "Перевод заметно короче обычного для этой книги. Проверьте, не пропущены ли фразы."
+            elif length > usual * TOO_LONG:
+                reason = "Перевод заметно длиннее обычного для этой книги. Проверьте, нет ли в нём лишнего."
+            else:
+                continue
+            self.decision(piece, "translate", "length_unusual", reason)
 
     def decision(self, piece: Piece, stage: str, status: str, reason: str) -> None:
         assert piece.address is not None, "Адреса вычитки задаются при разбиении."
@@ -2341,6 +2371,7 @@ def _translate_groups(
             proofreading.parts += len(group)
             proofreading.checked += len(record.checked)
             proofreading.terms(group, record.source, record.result, glossary)
+            proofreading.measure(group, record.source, record.result)
             for key, stage, reason in record.notes:
                 proofreading.decision(group[key - 1], stage, "unverified", reason)
             for key, piece in enumerate(group, 1):

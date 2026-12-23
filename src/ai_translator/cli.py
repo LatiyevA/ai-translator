@@ -523,6 +523,7 @@ def _run(args: argparse.Namespace) -> None:
                       bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
                 proofreading.unused_terms(lookup)
+                proofreading.unusual_lengths()
         return terms, sample, fixes
 
     if args.command == "inspect":
