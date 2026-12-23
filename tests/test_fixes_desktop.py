@@ -247,7 +247,7 @@ class DesktopFixTests(TestCase):
         volumes, mime = self._volumes(4)
         self._drop(window.source, mime)
         self.assertEqual((window.source.text(), window.queue), (str(volumes[0]), volumes[1:]))
-        self.assertIn("том 2.fb2, том 3.fb2, том 4.fb2", window.queue_label.text())
+        self.assertIn("том 2.fb2\nтом 3.fb2\nтом 4.fb2", window.queue_label.text())
         self.assertTrue(window.queue_label.isVisibleTo(window))
         glossary = self.directory / "имена.json"
         glossary.write_text("{}", encoding="utf-8")

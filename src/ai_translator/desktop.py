@@ -310,10 +310,9 @@ class Window(QMainWindow):
         self.queue_label.setAccessibleName("Очередь книг")
         self.queue_clear = QPushButton("Убрать очередь")
         self.queue_clear.clicked.connect(self._clear_queue)
-        queue_row = self.queue_row = QHBoxLayout()
-        queue_row.addWidget(self.queue_label, 1)
-        queue_row.addWidget(self.queue_clear)
-        form.addRow("Затем", queue_row)
+        form.addRow("Затем", self.queue_clear)
+        # The names take the whole width: a wrapped label inside a row would be cut.
+        form.addRow(self.queue_label)
         self.restore_run = QPushButton("Восстановить")
         self.forget_run = QPushButton("Очистить")
         self.recent_runs = QPushButton("Недавние…")
@@ -1913,8 +1912,11 @@ class Window(QMainWindow):
     def _show_queue(self) -> None:
         names = [path.name for path in self.queue]
         more = f" и ещё {len(names) - QUEUE_SHOWN}" if len(names) > QUEUE_SHOWN else ""
-        self.queue_label.setText(", ".join(names[:QUEUE_SHOWN]) + more)
-        self.form.setRowVisible(self.queue_row, bool(names))
+        self.queue_label.setText("\n".join(names[:QUEUE_SHOWN]) + more)
+        self.queue_label.setToolTip("\n".join(names))
+        self.queue_clear.setText(f"Убрать очередь · книг: {len(names)}")
+        for row in (self.queue_clear, self.queue_label):
+            self.form.setRowVisible(row, bool(names))
 
     def _clear_queue(self) -> None:
         self.queue.clear()
