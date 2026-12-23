@@ -26,7 +26,7 @@ from typing import Any, NotRequired, TypedDict
 from .config import Settings
 from .errors import describe, json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
-from .gender import GenderUse, noted_gender
+from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .headings import parse_heading, uniform_headings
 from .names import misspelled
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
@@ -1649,7 +1649,8 @@ TOO_SHORT, TOO_LONG = 0.6, 1.7
 
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
-    ATTENTION = frozenset(("unverified", "glossary_unused", "length_unusual", "gender_changes", "name_misspelled", "left_untranslated", "draft_kept"))
+    ATTENTION = frozenset(("unverified", "glossary_unused", "length_unusual", "gender_changes", "name_misspelled", "latin_left",
+                           "left_untranslated", "draft_kept"))
 
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
@@ -1665,6 +1666,8 @@ class Proofreading:
         self.genders: GenderUse[Piece] | None = None
         # The paragraphs with a fix of the reader's: nothing about their text is worth reporting again.
         self.settled: set[int] = set()
+        self.known_latin: set[str] | None = None
+        self.latin: dict[str, list[tuple[str, Piece]]] = {}
 
     def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Count the batches where the translation uses the rendering that the glossary gives for a term.
@@ -1709,6 +1712,29 @@ class Proofreading:
                     self.decision(piece, "translate", "name_misspelled",
                                   f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",
                                   f"Имя {term} пишется «{name}».")
+
+    def latin_words(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Note the words in Latin letters that neither the original nor the glossary has."""
+        if self.known_latin is None:
+            self.known_latin = {word.casefold() for entry in glossary.values() for form in
+                                ([entry] if isinstance(entry, str) else [entry["ru"], *entry["forms"]]) for word in LATIN_WORD.findall(form)}
+        for piece, text, translation in zip(group, source, result):
+            if not LATIN.search(translation) or not HAN.search(text):
+                continue
+            here = {word.casefold() for word in LATIN_WORD.findall(unicodedata.normalize("NFKC", text))}
+            for word in dict.fromkeys(LATIN_WORD.findall(piece.unit.visible_text(translation))):
+                # «XIV», «GB» and «ID» are signs more than words.
+                if len(word) > 3 or len(word) == 3 and not word.isupper():
+                    if (key := word.casefold()) not in here and key not in self.known_latin:
+                        self.latin.setdefault(key, []).append((word, piece))
+
+    def left_latin(self) -> None:
+        """Report the words in Latin letters: a name in pinyin or an English word that the model fell back on."""
+        for places in self.latin.values():
+            times = f" Таких абзацев {len(places)}." if len(places) > 1 else ""
+            for word, piece in places[:PLACES_SHOWN]:
+                self.decision(piece, "translate", "latin_left",
+                              f"В переводе слово латиницей «{word}», а в оригинале его нет.{times}", f"Напиши «{word}» по-русски.")
 
     def unused_terms(self, glossary: Glossary) -> None:
         """Report the terms whose rendering is absent from at least half of the batches that call for it."""
@@ -2428,6 +2454,7 @@ def _translate_groups(
             proofreading.spellings(group, record.source, texts, glossary)
             proofreading.measure(group, record.source, texts)
             proofreading.characters(group, texts, glossary, notes)
+            proofreading.latin_words(group, record.source, texts, glossary)
             for key, stage, reason in record.notes:
                 proofreading.decision(group[key - 1], stage, "unverified", reason, reason)
             for key, piece in enumerate(group, 1):

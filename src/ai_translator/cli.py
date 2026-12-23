@@ -532,6 +532,7 @@ def _run(args: argparse.Namespace) -> None:
                 proofreading.unused_terms(lookup)
                 proofreading.unusual_lengths()
                 proofreading.changed_genders()
+                proofreading.left_latin()
         return terms, sample, fixes
 
     if args.command == "inspect":
