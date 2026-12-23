@@ -132,3 +132,32 @@ def misspelled(name: str, text: str, others: Iterable[str]) -> str | None:
                     for known in (_WORDS.split(other.replace("ё", "е")) for other in others)):
                 written = " ".join(found)
     return written
+
+
+class Strangers:
+    """Finds the people of the glossary in a translation whose original does not speak of them."""
+
+    def __init__(self, glossary: Mapping[str, str]) -> None:
+        # The surname in Russian → the given name, the whole name and the characters of all its spellings.
+        self.people: dict[str, dict[str, tuple[str, set[str]]]] = defaultdict(dict)
+        signs: dict[str, set[str]] = defaultdict(set)
+        for term, ru in glossary.items():
+            signs[ru].update(term, _simplified(term), term.translate(_TRADITIONAL))
+        for term, ru in glossary.items():
+            if _person(_simplified(term).translate(_TRADITIONAL), ru) is not None:
+                surname, given = ru.replace("ё", "е").split()
+                self.people[surname][given] = ru, signs[ru]
+
+    def find(self, text: str, source: str) -> list[tuple[str, str]]:
+        """The names that ``text`` has and ``source`` gives no reason for, each with its form in the text.
+
+        A character of the name is reason enough: 梅姐 may well be «Ли Мэй».
+        """
+        found: dict[str, str] = {}
+        for match in _CAPITALISED.finditer(text):
+            run = _WORDS.split(match[0].replace("ё", "е"))
+            for surname, given in zip(run, run[1:]):
+                for known, (name, signs) in self.people.get(surname, {}).items():
+                    if _declined(given, known) and signs.isdisjoint(source):
+                        found.setdefault(name, f"{surname} {given}")
+        return list(found.items())
