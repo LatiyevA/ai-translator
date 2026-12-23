@@ -526,7 +526,7 @@ def _run(args: argparse.Namespace) -> None:
                       notes=glossary_notes(terms), own_terms=spellings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
-                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply,
+                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply, fix_of=fixes.of,
                       bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
                 proofreading.unused_terms(lookup)

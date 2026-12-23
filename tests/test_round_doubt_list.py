@@ -60,6 +60,10 @@ class DoubtListTests(TestCase):
         code, output = self.run_cli("--fix-file", str(doubts))
         self.assertEqual((code, self.asked), (0, [wish.remark]), output)
         self.assertIn("Ли Мэй долго думала: почему", (self.directory / "book.ru.txt").read_text(encoding="utf-8"))
+        # The next report is about the book as it is now, so the list does not come back.
+        doubts.unlink()
+        code, output = self.run_cli("--proofreading", "--save-doubts", str(doubts))
+        self.assertEqual((code, doubts.exists()), (0, False), output)
 
     def test_a_list_goes_on_where_a_spent_limit_stopped_it(self):
         self.assertEqual(self.run_cli()[0], 0)

@@ -1663,6 +1663,8 @@ class Proofreading:
         # Russian letters per Chinese character in every long paragraph.
         self.lengths: list[tuple[float, Piece]] = []
         self.genders: GenderUse[Piece] | None = None
+        # The paragraphs with a fix of the reader's: nothing about their text is worth reporting again.
+        self.settled: set[int] = set()
 
     def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Count the batches where the translation uses the rendering that the glossary gives for a term.
@@ -1760,6 +1762,8 @@ class Proofreading:
     def decision(self, piece: Piece, stage: str, status: str, reason: str, remark: str = "") -> None:
         """``remark`` says to the model what to mend, for a new translation of this paragraph."""
         assert piece.address is not None, "Адреса вычитки задаются при разбиении."
+        if remark and id(piece.unit) in self.settled:
+            return
         section, block, part = piece.address
         self.findings += 1
         attention = status in self.ATTENTION
@@ -2370,7 +2374,7 @@ def _translate_groups(
     review_edits: bool = False, repair_review: bool = False, proofreading: Proofreading | None = None,
     breaks: frozenset[int] = frozenset(), workers: int = 1,
     surroundings: tuple[list[Group], list[int]] | None = None, notes: dict[str, str] | None = None,
-    own_terms: Glossary | None = None,
+    own_terms: Glossary | None = None, fix_of: Callable[[Unit], str | None] = lambda unit: None,
 ) -> None:
     """Translate groups[start:start + limit].
 
@@ -2399,25 +2403,31 @@ def _translate_groups(
         requests.finished += 1
         if record.kept_draft is not None:
             requests.kept_drafts += 1
+        fixes = [fix_of(piece.unit) for piece in group]
         for key in record.left:
-            requests.left.append(_excerpt(group[key - 1]))
+            if fixes[key - 1] is None:
+                requests.left.append(_excerpt(group[key - 1]))
         if proofreading is not None:
+            # The report is about the text of the book, and the reader has seen to the paragraphs that they fixed.
+            proofreading.settled.update(id(piece.unit) for piece, fix in zip(group, fixes) if fix is not None)
+            texts = [text if fix is None else fix if piece.first else ""
+                     for piece, text, fix in zip(group, record.result, fixes)]
             if record.kept_draft is not None:
                 stage, reason = record.kept_draft
                 proofreading.decision(group[0], stage, "draft_kept",
                                       f"Пакет начинается здесь. Оставлен черновой перевод. {reason}")
             for key, reason in record.left.items():
                 proofreading.decision(group[key - 1], "translate", "left_untranslated",
-                                      f"Абзац остался на китайском. {reason}")
+                                      f"Абзац остался на китайском. {reason}", "Переведи абзац на русский.")
             for stage, reason in record.rejections:
                 proofreading.decision(group[0], stage, "rejected_then_accepted",
                                       f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
             proofreading.parts += len(group)
             proofreading.checked += len(record.checked)
-            proofreading.terms(group, record.source, record.result, glossary)
-            proofreading.spellings(group, record.source, record.result, glossary)
-            proofreading.measure(group, record.source, record.result)
-            proofreading.characters(group, record.result, glossary, notes)
+            proofreading.terms(group, record.source, texts, glossary)
+            proofreading.spellings(group, record.source, texts, glossary)
+            proofreading.measure(group, record.source, texts)
+            proofreading.characters(group, texts, glossary, notes)
             for key, stage, reason in record.notes:
                 proofreading.decision(group[key - 1], stage, "unverified", reason, reason)
             for key, piece in enumerate(group, 1):
