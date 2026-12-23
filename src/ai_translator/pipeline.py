@@ -1476,11 +1476,19 @@ def _said_twice(translation: str, source: str) -> str | None:
     return next((one for one, other in zip(spoken, spoken[1:]) if len(one) >= 12 and one.casefold() == other.casefold()), None)
 
 
+# «Он спросил, правда ли это» keeps a question and a speaker without the marks of either.
+_RETOLD_SPEECH = re.compile(r"(?<!\w)(?:сказал|ответил|спросил|спрашивал|крикнул|воскликнул|вскрикнул|велел|приказал|попросил|пообещал|"
+                            r"подумал|решил|заметил|предложил|поинтересовал)", re.IGNORECASE)
+_RETOLD_QUESTION = re.compile(r"(?<!\w)(?:(?-i:ли)|неужели|разве|кто\s+(?:его\s+)?знает|интересно|(?:с|по|рас)?прос\w*|спрашива\w*|поинтересова\w*|узнать)(?!\w)",
+                              re.IGNORECASE)
+
+
 def _doubts(source: str, translation: str) -> Iterator[str]:
     """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
-    if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation):
+    if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation) and not _RETOLD_SPEECH.search(translation):
         yield "В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит."
-    if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation:
+    if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation \
+            and not _RETOLD_QUESTION.search(translation):
         yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
     if (repeated := _said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."

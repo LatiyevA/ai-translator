@@ -83,7 +83,8 @@ _LONE_WORD = 5
 
 def _stem(name: str) -> tuple[str, frozenset[str]]:
     """The part of the name that stays and what may follow it."""
-    if len(name) > 2 and (forms := _CLASSES.get(name[-1])) is not None:
+    # Юй becomes Юя, but Ма and Ся are too short to tell a stem from an ending.
+    if len(name) > (1 if name[-1] in "йь" else 2) and (forms := _CLASSES.get(name[-1])) is not None:
         return name[:-1], forms
     return name, _HARD if name[-1] not in "еиоуыэю" else frozenset(("",))
 
