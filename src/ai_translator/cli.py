@@ -26,6 +26,7 @@ from lxml import etree
 from dataclasses import replace
 
 from . import __version__
+from .awake import awake
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -890,6 +891,7 @@ def _run(args: argparse.Namespace) -> None:
         return
     with ExitStack() as stack:
         db = stack.enter_context(open_state(state))
+        stack.enter_context(awake())
         proofreading = spool = None
         if proofreading_enabled:
             spool = stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8"))
