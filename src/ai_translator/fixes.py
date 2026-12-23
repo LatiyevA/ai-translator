@@ -78,7 +78,7 @@ def write_doubts(path: Path, rows: Iterable[tuple[str, str, str]]) -> None:
     paragraphs: dict[str, tuple[list[str], list[str]]] = {}
     for reason, source, remark in rows:
         reasons, remarks = paragraphs.setdefault(_phrase(source), ([], []))
-        reasons.append(_typed(reason))
+        reasons.extend(map(_typed, reason.splitlines()))
         remarks.append(_typed(remark))
     lines = ["# Места, которые стоит проверить: оригинал => замечание для модели. Файл для --fix-file.",
              "# Удалите строки абзацев, где всё верно: каждая оставшаяся строка — новый перевод абзаца."]

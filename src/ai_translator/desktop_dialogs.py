@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from .desktop_panels import EnterSafeDialog
 from .errors import describe
+from .excerpts import snippet
 from .names import name_doubts
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
@@ -314,8 +315,7 @@ def term_places(paragraphs: list[str], spellings: list[str]) -> str:
         found = [match.span() for match in pattern.finditer(paragraph)]
         count += len(found)
         if found and len(shown) < PLACES_SHOWN:
-            start, end = max(0, found[0][0] - PLACE_CONTEXT), found[0][1] + PLACE_CONTEXT
-            shown.append(("…" if start else "") + " ".join(paragraph[start:end].split()) + ("…" if end < len(paragraph) else ""))
+            shown.append(snippet(paragraph, *found[0], PLACE_CONTEXT))
     if not count:
         return f"{spellings[0]} · в этой книге не встречается"
     return "\n".join((f"{spellings[0]} · упоминаний в книге: {count}", *shown))

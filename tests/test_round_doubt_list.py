@@ -58,6 +58,7 @@ class DoubtListTests(TestCase):
         self.assertEqual(wish.phrase, "李梅想了很久，她为什么还不回来？")
         self.assertEqual(wish.remark, "Оригинал заканчивается вопросом, а в переводе вопроса нет. Ли Мэй — женщина.")
         self.assertIn("# 1/5/1 · О персонаже «Ли Мэй»", doubts.read_text(encoding="utf-8"))
+        self.assertIn("\n# Ли Мэй долго думал о ней.\n", doubts.read_text(encoding="utf-8"))
         code, output = self.run_cli("--fix-file", str(doubts))
         self.assertEqual((code, self.asked), (0, [wish.remark]), output)
         self.assertIn("Ли Мэй долго думала: почему", (self.directory / "book.ru.txt").read_text(encoding="utf-8"))

@@ -971,7 +971,8 @@ def _run(args: argparse.Namespace) -> None:
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
         if save_doubts is not None and groups:
             assert spool is not None
-            rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}", row["original_excerpt"], row["remark"])
+            rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}"
+                     + (f"\n{row['translation_excerpt']}" if "translation_excerpt" in row else ""), row["original_excerpt"], row["remark"])
                     for row in _book_order(spool) if "remark" in row]
             if rows:
                 writers.append((save_doubts, lambda path: write_doubts(path, rows)))
@@ -1018,8 +1019,9 @@ def _run(args: argparse.Namespace) -> None:
                     row.update(chapter=number, chapter_title=title)
                     address += f" · {title[:60]}"
                 reason = " ".join(row["reason"].split())
+                quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
                 report("proofreading_item",
-                       f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {row['original_excerpt']}",
+                       f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {quoted}{row['original_excerpt']}",
                        revision=revision, **row)
 
 

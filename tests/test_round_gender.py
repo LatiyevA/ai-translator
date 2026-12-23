@@ -60,6 +60,8 @@ class GenderTests(TestCase):
         row, = self.rows(lines, {"李梅": "Ли Мэй"})
         self.assertEqual((row["block"], row["attention"], row["remark"]), (5, True, "Ли Мэй — женщина."))
         self.assertIn("«Ли Мэй» здесь сказано в мужском роде («ушёл»), а в книге обычно в женском: 4 из 5.", row["reason"])
+        self.assertEqual(row["translation_excerpt"], "Ли Мэй ушёл.")
+        self.assertTrue(row["message"].endswith("Проверьте, о ком речь. · Ли Мэй ушёл. · " + list(lines)[4]))
         rows = self.rows(lines, {"李梅": {"ru": "Ли Мэй", "note": "юноша"}})
         self.assertEqual([(row["block"], row["remark"]) for row in rows], [(block, "Ли Мэй — мужчина.") for block in (1, 2, 3, 4)])
 

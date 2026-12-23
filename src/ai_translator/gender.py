@@ -5,6 +5,8 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Generic, NamedTuple, TypeVar
 
+from .excerpts import snippet
+
 Place = TypeVar("Place")
 
 # Fewer mentions than this do not tell which gender the book has settled on.
@@ -45,6 +47,8 @@ class GenderDoubt(NamedTuple, Generic[Place]):
     usual: int
     total: int
     noted: bool = False
+    # The words around the name in the translation.
+    excerpt: str = ""
 
     def __str__(self) -> str:
         here, usually = ("женском", "мужском") if self.feminine else ("мужском", "женском")
@@ -66,14 +70,15 @@ class GenderUse(Generic[Place]):
         self.pattern = re.compile(
             rf"{_CLAUSE}(?P<before>{either})\s+{_BETWEEN}{_PAST}"
             rf"|[—–,»]\s*{_SAID}\s+(?P<after>{either})(?=\s*(?:[.,:;!?…—–]|$))", re.MULTILINE) if known else None
-        self.mentions: dict[str, list[tuple[bool, str, Place]]] = defaultdict(list)
+        self.mentions: dict[str, list[tuple[bool, str, Place, str]]] = defaultdict(list)
 
     def read(self, text: str, place: Place) -> None:
         if self.pattern is None:
             return
         for match in self.pattern.finditer(text):
             verb = match["did"] or match["said"]
-            self.mentions[match["before"] or match["after"]].append((verb.endswith(("ла", "лась")), verb, place))
+            self.mentions[match["before"] or match["after"]].append(
+                (verb.endswith(("ла", "лась")), verb, place, snippet(text, *match.span())))
 
     def doubts(self) -> Iterator[GenderDoubt[Place]]:
         for name, mentions in self.mentions.items():
@@ -85,6 +90,6 @@ class GenderUse(Generic[Place]):
                 usual = women if known else len(mentions) - women
             elif len(mentions) < SETTLED or usual * 2 == len(mentions):
                 continue
-            unusual = [(verb, place) for feminine, verb, place in mentions if feminine is rare]
-            for verb, place in unusual[:PLACES_SHOWN]:
-                yield GenderDoubt(place, name, verb, rare, usual, len(mentions), known is not None)
+            unusual = [mention for mention in mentions if mention[0] is rare]
+            for _, verb, place, excerpt in unusual[:PLACES_SHOWN]:
+                yield GenderDoubt(place, name, verb, rare, usual, len(mentions), known is not None, excerpt)
