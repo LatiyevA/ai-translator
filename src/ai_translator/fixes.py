@@ -17,6 +17,7 @@ from .pipeline import (
     INVALID_TEXT, TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _RequiredTerms, _blocks, _context_text, _normalize_form, _relevant, _tidy,
     _translations, changed_by_tidying, open_state_readonly,
 )
+from .renaming import Renames
 from .seal import seal, sealed
 
 FIX_PROMPT = """Читатель недоволен русским переводом одного абзаца. Его китайский текст дан в blocks, нынешний перевод —
@@ -118,8 +119,12 @@ class _Paragraph:
 
 
 class Fixes:
-    def __init__(self, db: sqlite3.Connection, book: Book, *, track: bool = False) -> None:
-        """The stored fixes; with ``track`` the paragraphs of the finished book are kept to look for a phrase."""
+    def __init__(self, db: sqlite3.Connection, book: Book, *, track: bool = False, renames: Renames | None = None) -> None:
+        """The stored fixes; with ``track`` the paragraphs of the finished book are kept to look for a phrase.
+
+        ``renames`` replaces the stored spellings of the names.
+        """
+        self.renames = Renames.stored(db) if renames is None else renames
         self.book = book
         self.stored: dict[str, str] = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fixes'").fetchone():
@@ -148,9 +153,11 @@ class Fixes:
         return None if fixed is None or ANCHOR.findall(fixed) != ANCHOR.findall(unit.source) else fixed
 
     def apply(self, unit: Unit, text: str) -> str:
-        """The text for the book: the fix of this paragraph, if there is one."""
+        """The text for the book: the fix of this paragraph, if there is one, with the names as the reader wants them."""
+        text = self.renames.apply(text)
         if (fixed := self.of(unit)) is not None:
             self.applied.add(_title(unit) or unit.source)
+            fixed = self.renames.apply(fixed)
         if self.track:
             self.paragraphs[id(unit)] = _Paragraph(unit, text, text if fixed is None else fixed)
         return text if fixed is None else fixed
@@ -168,14 +175,18 @@ class Fixes:
 
     def without_terms(self, glossary: Glossary) -> list[str]:
         """The fixed paragraphs that lack a required form, for example of a name changed in the glossary since then."""
-        required = _RequiredTerms({term: entry for term, entry in glossary.items() if isinstance(entry, dict)},
-                                  whole_words=True)
+        def named(text: str) -> str:
+            return self.renames.apply(text, count=False)
+
+        # A text of the reader has the name as the book writes it now, whatever the glossary says to the model.
+        required = _RequiredTerms({term: {**entry, "ru": named(entry["ru"]), "forms": list(map(named, entry["forms"]))}
+                                   for term, entry in glossary.items() if isinstance(entry, dict)}, whole_words=True)
         lacking = []
         for section in self.book.sections:
             for unit in section:
                 fixed = self.stored.get(self._keys.get(id(unit), ""))
                 if fixed is not None and required.missing(ANCHOR.sub("", unit.visible_text(unit.source)),
-                                                                   ANCHOR.sub("", unit.visible_text(fixed))) is not None:
+                                                                   named(ANCHOR.sub("", unit.visible_text(fixed)))) is not None:
                     lacking.append(_excerpt(unit.visible_text(fixed)))
         return lacking
 
@@ -319,6 +330,7 @@ class Fixes:
         return hashlib.sha256(json.dumps([_typed(remark), self.paragraphs[id(unit)].text]).encode()).hexdigest()
 
     def _put(self, unit: Unit, text: str) -> None:
+        text = self.renames.apply(text)
         self.paragraphs[id(unit)].text = text
         unit.replace(text)
 

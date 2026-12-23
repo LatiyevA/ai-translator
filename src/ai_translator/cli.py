@@ -41,6 +41,7 @@ from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
+from .renaming import Renames, parse_rename
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, write_doubts, write_wishes
 from .joining import join_folder, joined_name
 from .ebook import read_cover
@@ -233,6 +234,9 @@ def _parser() -> argparse.ArgumentParser:
             fix.add_argument("--fix-file", type=Path, metavar="ФАЙЛ",
                              help="Исправить несколько абзацев: в каждой строке «фраза => замечание» или «фраза := свой текст».")
             fix.add_argument("--unfix", metavar="ФРАЗА", help="Вернуть абзацу с этой фразой прежний перевод.")
+            sub.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
+                             help="Заменить имя во всей готовой книге, во всех падежах и без новых запросов: \"Чен Вей=Чэнь Вэй\". "
+                                  "Замена запоминается для следующих запусков, \"Чен Вей=\" её отменяет. Параметр можно повторять.")
             sub.add_argument("--remark", metavar="ТЕКСТ", help="Что исправить в абзаце. Требуется --fix.")
             sub.add_argument("--fix-text", metavar="ТЕКСТ",
                              help="Свой текст абзаца вместо нового перевода, без запроса к модели. Требуется --fix.")
@@ -419,6 +423,12 @@ def _run(args: argparse.Namespace) -> None:
     fix_file = getattr(args, "fix_file", None)
     if partial and (fix, unfix, fix_file) != (None, None, None):
         raise UsageError("--partial нельзя сочетать с --fix, --fix-file и --unfix.")
+    try:
+        renaming = [parse_rename(text) for text in getattr(args, "rename", None) or []]
+    except ValueError as exc:
+        raise UsageError(f"--rename: {exc}") from None
+    if renaming and (partial or (fix, unfix, fix_file) != (None, None, None)):
+        raise UsageError("--rename нельзя сочетать с --partial, --fix, --fix-file и --unfix.")
     wishes = (read_wishes(fix_file) if fix_file is not None else [Wish(fix, remark or "", fix_text)] if fix is not None
               else [Wish(unfix, undo=True)] if unfix is not None else [])
     with_chapters = list_chapters or bool(numbers)
@@ -504,9 +514,9 @@ def _run(args: argparse.Namespace) -> None:
     if preview and (offset < 0 or offset >= max(1, len(groups))):
         raise ValueError(f"--start-batch вне диапазона. Пакетов: {len(groups)}.")
 
-    def process_book(requests: Requests, progress, groups_ready=None, proofreading=None, track=False):
+    def process_book(requests: Requests, progress, groups_ready=None, proofreading=None, track=False, renames=None):
         work_groups = groups
-        fixes = Fixes(requests.db, book, track=track)
+        fixes = Fixes(requests.db, book, track=track, renames=renames)
         terms = glossary
         lookup = spellings
         sample: list[SamplePair] | None = [] if preview else None
@@ -726,10 +736,10 @@ def _run(args: argparse.Namespace) -> None:
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
-    fixing = bool(wishes)
+    fixing = bool(wishes or renaming)
     if (partial or fixing) and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
                                 or args.tighten_total_calls is not None):
-        raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix'} берёт готовый перевод из "
+        raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix' if wishes else '--rename'} берёт готовый перевод из "
                          "кеша: уберите --proofreading, --mend, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
                              bilingual=getattr(args, "bilingual", False))
@@ -833,12 +843,19 @@ def _run(args: argparse.Namespace) -> None:
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
                original=unit.visible_text(unit.source), before=before, after=after)
 
-    def add_name_list(terms) -> None:
-        lines = [line for line in name_lines(terms, (unit.source for section in book.sections for unit in section)) if not INVALID_TEXT.search(line)]
+    def add_name_list(terms, renames: Renames) -> None:
+        lines = [renames.apply(line, count=False) for line in name_lines(terms, (unit.source for section in book.sections for unit in section)) if not INVALID_TEXT.search(line)]
         if lines and book.append is not None:
             book.append(NAME_LIST_TITLE, lines)
         else:
             report("notice", "В глоссарии нет имён, которые встречаются в книге: глава «Имена и термины» не добавлена.", error_stream=True)
+
+    def report_renames(renames: Renames) -> None:
+        if names := [(old, renames.pairs[old], renames.found[old]) for old in renames.pairs if renames.found[old]]:
+            shown = ", ".join(f"«{old}» → «{new}» ({amount})" for old, new, amount in names[:NAME_DOUBTS_SHOWN])
+            more = f" и ещё {len(names) - NAME_DOUBTS_SHOWN}" if len(names) > NAME_DOUBTS_SHOWN else ""
+            report("renames", f"Заменены имена: {shown}{more}.", error_stream=True,
+                   names=[{"old": old, "new": new, "places": amount} for old, new, amount in names])
 
     fix_requests = {"calls": 0}
 
@@ -876,7 +893,7 @@ def _run(args: argparse.Namespace) -> None:
         # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
         writable, state = state, state_for_reading(state)
         batch_count, reader = len(groups), None
-        fixes = terms = None
+        fixes = terms = respelled = None
 
         def count_batches(amount: int) -> None:
             nonlocal batch_count
@@ -886,10 +903,11 @@ def _run(args: argparse.Namespace) -> None:
             with open_state_readonly(state) as source, closing(sqlite3.connect(":memory:")) as db:
                 source.backup(db)
                 source.close()
+                respelled = Renames.stored(db).changed(renaming)
                 reader = Requests(db, settings, inspect_cache=True, fresh_context=args.fresh_context,
                                   leave_failed=args.leave_failed)
                 with suppress(CacheMiss):
-                    terms, _, fixes = process_book(reader, lambda *_: None, count_batches, track=fixing)
+                    terms, _, fixes = process_book(reader, lambda *_: None, count_batches, track=fixing, renames=respelled)
         if fixing and (reader is None or not reader.finished):
             raise ValueError("В кеше нет перевода этой книги с такими параметрами запуска, исправлять нечего. Сначала "
                              "переведите книгу или повторите параметры, с которыми она переводилась.")
@@ -901,9 +919,19 @@ def _run(args: argparse.Namespace) -> None:
             if fixes is None:
                 raise ValueError(f"Перевод книги с этими параметрами не закончен: готово пакетов {reader.finished} из "
                                  f"{batch_count}. Сначала завершите его, затем исправляйте абзацы.")
-            fix_paragraphs(writable, fixes, terms)
+            if missing := fixes.renames.missing(renaming):
+                raise ValueError(f"Имени «{missing[0]}» в готовом переводе нет. Укажите его так, как оно стоит в книге, в именительном падеже.")
+            if renaming:
+                with open_state(writable) as db:
+                    fixes.renames.save(db)
+                if undone := [old for old, new in renaming if not new]:
+                    report("notice", f"Прежнее написание возвращено: {', '.join(f'«{old}»' for old in undone)}.", error_stream=True)
+            else:
+                fix_paragraphs(writable, fixes, terms)
+        if fixes is not None:
+            report_renames(fixes.renames)
         if args.name_list and terms:
-            add_name_list(terms)
+            add_name_list(terms, fixes.renames if fixes is not None else Renames())
         write_outputs([(output, book.writer(output, args.input))], overwrite)
         printing["saved"] = True
         if partial:
@@ -987,6 +1015,8 @@ def _run(args: argparse.Namespace) -> None:
             stage_note += "Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
+        if not preview:
+            report_renames(fixes.renames)
         if fixes.applied:
             report("fixes", f"Абзацев с исправлениями: {len(fixes.applied)}.", error_stream=True,
                    paragraphs=len(fixes.applied))
@@ -1026,7 +1056,7 @@ def _run(args: argparse.Namespace) -> None:
             )))
         elif not collect:
             if args.name_list:
-                add_name_list(glossary)
+                add_name_list(glossary, fixes.renames)
             writers.append((output, book.writer(output, args.input)))
         if glossary_output is not None:
             # A term collected from a TXT line with a control character inside would make the file unreadable.
