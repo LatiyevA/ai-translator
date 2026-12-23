@@ -199,6 +199,13 @@ class DesktopFixTests(TestCase):
         mime.setText(url.toString())  # what Nautilus and Dolphin add next to the URL
         return mime
 
+    def test_the_empty_log_says_how_to_begin(self):
+        hint = self.window.log.placeholderText()
+        named = [button.text() for button in (self.window.check_login, self.window.inspect)] + [desktop.OPERATIONS["sample"],
+                                                                                                         desktop.BUDGET_FIELDS["--max-calls"]]
+        for name in named:
+            self.assertIn(f"«{name}»", hint)
+
     def test_file_dropped_on_a_text_field_opens_the_book_instead_of_inserting_its_uri(self):
         window = self.window
         book = self.directory / "другая книга.fb2"

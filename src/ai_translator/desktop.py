@@ -72,6 +72,14 @@ SETTLED_LIMIT = 10_000
 # Chosen for the fix from the start; a changed number or an unusual length is often right.
 SURE_SLIPS = ("name_misspelled", "gender_changes", "latin_left", "left_untranslated")
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
+# Shown in the empty log until the first run writes into it.
+FIRST_STEPS = """С чего начать
+
+1. Выберите книгу или перетащите её в окно: TXT, EPUB, FB2 или папку с главами.
+2. Нажмите «Проверить вход», чтобы убедиться, что провайдер отвечает.
+3. Выберите действие «Перевести пробу» и посмотрите, нравится ли стиль. Ответы остаются в кеше, и перевод книги с теми же настройками берёт оттуда всё, что подходит.
+4. Нажмите «Оценить запросы», чтобы увидеть размер работы. Если запросов больше, чем в поле «Лимит запросов на запуск», увеличьте лимит.
+5. Переведите книгу. Работу можно остановить и продолжить в любой момент: готовое не переводится заново."""
 PLAN_STALE = "Оценка устарела. Нажмите «Оценить запросы» снова."
 # The worker's messages name its command-line options; the window names its own fields instead.
 WINDOW_WORDS = (
@@ -540,6 +548,7 @@ class Window(QMainWindow):
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setAccessibleName("Журнал перевода")
         self.log.setMaximumBlockCount(1000)
+        self.log.setPlaceholderText(FIRST_STEPS)
         self.preview = SamplePreview()
         self.preview.setAccessibleName("Двуязычная проба")
         self.results.addTab(self.log, "Журнал")
