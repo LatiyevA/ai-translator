@@ -20,7 +20,7 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .errors import describe
-from .fixes import saved_fixes, write_doubts, write_wishes
+from .fixes import saved_fixes, saved_renames, write_doubts, write_wishes
 from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
@@ -1388,7 +1388,7 @@ class Window(QMainWindow):
             try:
                 book = read_book(source, (self.encoding.text().strip() or None) if is_txt else None, txt_map=self._map_path(),
                                  skip_site_lines=is_txt and self.skip_site_lines.isChecked())
-                entries = saved_fixes(state, book)
+                entries, renamed = saved_fixes(state, book), saved_renames(state)
             finally:
                 QApplication.restoreOverrideCursor()
             if not entries:
@@ -1405,7 +1405,7 @@ class Window(QMainWindow):
             force = path.exists() or path.is_symlink()
             if force and not dialogs._confirm_replace(self, "Заменить список исправлений?", str(path)):
                 return
-            write_outputs([(path, lambda target: write_wishes(target, entries))], force=force)
+            write_outputs([(path, lambda target: write_wishes(target, entries, renamed))], force=force)
         except (ValueError, LookupError, EOFError, OSError, sqlite3.Error, zipfile.BadZipFile, zlib.error) as exc:
             self.status.setText(f"Не удалось сохранить исправления. {describe(exc)}")
             return

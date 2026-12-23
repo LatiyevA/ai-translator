@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
+from ai_translator.fixes import read_wishes
 from ai_translator.provider import Usage
 from ai_translator.renaming import Renames, parse_rename
 
@@ -133,6 +134,19 @@ class CommandLineTests(TestCase):
         self.assertNotIn("без обязательных форм", text)
         self.assertEqual(self.lines()[:2], ["Чэнь Вэй вошёл.", "Она заметила Чэня Вэя."])
         self.assertIn("Чэнь Вэй (陈伟)", self.lines()[-1])
+
+    def test_the_list_of_fixes_names_the_renames(self):
+        self.run_cli()
+        self.run_cli("--rename", "Чен Вей=Чэнь Вэй")
+        listed, output = self.folder / "fixes.txt", io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            cli(["inspect", str(self.book), "--save-fixes", str(listed)])
+            self.assertIn("Заменены имена: «Чен Вей» → «Чэнь Вэй».", output.getvalue())
+            self.assertFalse(listed.exists())
+            self.run_cli("--fix", "Рассвело", "--fix-text", "Чен Вей проснулся.")
+            cli(["inspect", str(self.book), "--save-fixes", str(listed)])
+        self.assertIn('--rename "Чен Вей=Чэнь Вэй"', listed.read_text(encoding="utf-8"))
+        self.assertEqual([wish.phrase for wish in read_wishes(listed)], ["天亮了。"])
 
     def test_the_report_quotes_the_book(self):
         with patch.dict(TEXTS, {"天亮了。": "Чен Вей сказал hello."}):

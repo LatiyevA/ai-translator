@@ -6,7 +6,7 @@ import re
 import sqlite3
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -65,9 +65,19 @@ def read_wishes(path: Path) -> list[Wish]:
     return wishes
 
 
-def write_wishes(path: Path, entries: list[tuple[str, str]]) -> None:
-    """The original of every fixed paragraph and its text, as ``read_wishes`` takes them."""
+def saved_renames(state: Path) -> dict[str, str]:
+    """The names that the cache of the book renames."""
+    if not state.is_file():
+        return {}
+    with open_state_readonly(state) as source:
+        return Renames.stored(source).pairs
+
+
+def write_wishes(path: Path, entries: list[tuple[str, str]], renames: Mapping[str, str] | None = None) -> None:
+    """The original of every fixed paragraph and its text, as ``read_wishes`` takes them; ``renames`` stand in a note."""
     lines = ["# Исправленные абзацы: оригинал := текст книги. Файл для --fix-file."]
+    if renames:
+        lines += ["# Заменённые имена, их переносит отдельная команда: " + " ".join(f'--rename "{old}={new}"' for old, new in renames.items())]
     for source, text in entries:
         lines.append(f"{_phrase(source)} := {_typed(text)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

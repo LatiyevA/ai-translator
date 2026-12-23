@@ -42,7 +42,7 @@ from .pipeline import (
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .renaming import Renames, parse_rename
-from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, write_doubts, write_wishes
+from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
 from .joining import join_folder, joined_name
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -490,14 +490,16 @@ def _run(args: argparse.Namespace) -> None:
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
         if save_fixes is not None:
             args.cache_file = state
-            entries = saved_fixes(state, book)
+            entries, renamed = saved_fixes(state, book), saved_renames(state)
             if not entries:
-                report("notice", "В кеше этой книги нет исправленных абзацев. Файл не создан.", error_stream=True, outputs=[])
+                renamed_text = "; ".join(f"«{old}» → «{new}»" for old, new in renamed.items())
+                report("notice", "В кеше этой книги нет исправленных абзацев. Файл не создан."
+                       + (f" Заменены имена: {renamed_text}." if renamed_text else ""), error_stream=True, outputs=[])
                 return
             if save_fixes.exists():
                 raise ValueError(f"Файл уже существует: {save_fixes}. Укажите другое имя.")
             validate_job_paths([path for path in (args.input, args.txt_map) if path is not None], state, [save_fixes], False)
-            write_outputs([(save_fixes, lambda path: write_wishes(path, entries))], False)
+            write_outputs([(save_fixes, lambda path: write_wishes(path, entries, renamed))], False)
             report("fixes", f"Сохранено исправленных абзацев: {len(entries)}. Файл подходит для --fix-file.",
                    error_stream=True, paragraphs=len(entries))
             report("output", str(save_fixes), path=str(save_fixes.resolve()), role="fixes")
