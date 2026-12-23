@@ -268,6 +268,21 @@ class DesktopFixTests(TestCase):
         self.assertIn("перевод уже есть", window.log.toPlainText())
         self.assertFalse(window.queue_label.isVisibleTo(window))
 
+    def test_several_books_chosen_in_the_dialog(self):
+        window = self.window
+        volumes, _ = self._volumes(2)
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=(list(map(str, volumes)), "")):
+            window.source_browse.click()
+        self.assertEqual((window.source.text(), window.queue), (str(volumes[0]), volumes[1:]))
+        chapters = [self.directory / f"{number}.txt" for number in (1, 2)]
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=(list(map(str, chapters)), "")), \
+                patch.object(window, "_join_chapters") as join:
+            window.source_browse.click()
+        join.assert_called_once_with(chapters)
+        # A novel in TXT beside volumes in FB2 is a book of its own.
+        self.assertFalse(window._are_chapters([*volumes, *chapters]))
+        self.assertFalse(window._are_chapters(chapters[:1]))
+
     def test_a_failed_book_does_not_hold_the_queue_but_an_expired_login_does(self):
         window = self.window
         volumes, mime = self._volumes(2)
@@ -573,7 +588,7 @@ class DesktopFixTests(TestCase):
             QTest.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
             QTest.keyClick(window, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual([call.args[0] for call in start.call_args_list], ["inspect", "translate"])
-        with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")) as dialog:
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([], "")) as dialog:
             QTest.keyClick(window, Qt.Key.Key_O, Qt.KeyboardModifier.ControlModifier)
         dialog.assert_called_once()
         with patch("ai_translator.desktop.worker_command", _worker("time.sleep(30)")):

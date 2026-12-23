@@ -298,9 +298,9 @@ class Window(QMainWindow):
         form.setSpacing(10)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
-        self.source = self._path_field(form, "Исходная книга", FORMATS)
+        self.source = self._path_field(form, "Исходная книга", FORMATS, choose=self._browse_books)
         self.source_browse = self.last_browse_button
-        self.source_browse.setToolTip("Выбрать книгу · Ctrl+O. Несколько книг EPUB или FB2 можно перетащить в окно: они переведутся по очереди")
+        self.source_browse.setToolTip("Выбрать книгу · Ctrl+O. Можно выбрать или перетащить сразу несколько книг EPUB и FB2: они переведутся по очереди")
         # The books that wait for this one, with the settings that the window has now.
         self.queue: list[Path] = []
         self.queue_done: list[tuple[str, bool]] = []
@@ -826,7 +826,7 @@ class Window(QMainWindow):
         scroll.setWidget(page)
         self.options.addTab(scroll, label)
 
-    def _path_field(self, form, label, filters, *, save=False, suffix=None):
+    def _path_field(self, form, label, filters, *, save=False, suffix=None, choose=None):
         field = QLineEdit()
         field.setClearButtonEnabled(True)
         field.setAccessibleName(label)
@@ -863,7 +863,7 @@ class Window(QMainWindow):
                 self.preferences.setValue("lastDirectory", str(Path(filename).parent))
                 field.setText(filename)
 
-        button.clicked.connect(browse)
+        button.clicked.connect(choose or browse)
         self.last_browse_button = button
         self.last_browse_row = row = QHBoxLayout()
         row.addWidget(field, 1)
@@ -2013,28 +2013,45 @@ class Window(QMainWindow):
             event.acceptProposedAction()
             self._queue_books(books)
             return
-        chapters = [path for path in files if path.suffix.lower() == ".txt" and path.is_file()]
-        if len(chapters) > 1 and len({path.parent for path in chapters}) == 1:
+        if books:
             event.acceptProposedAction()
-            QTimer.singleShot(0, lambda: self._join_chapters(chapters))
+            # The dialog about the name of a joined book must not hold the file manager in the middle of its drop.
+            if self._are_chapters(books):
+                QTimer.singleShot(0, lambda: self._join_chapters(books))
+            else:
+                self._choose_books(books)
             return
-        for path in files:
-            if path.is_file() and is_book(path):
-                event.acceptProposedAction()
-                self.options.setCurrentIndex(0)
-                self.source.setText(str(path))
-                self.source.setFocus()
-                if len(books) > 1:
-                    self._queue_books(books[1:])
-                return
         if files and files[0].is_dir():
             event.acceptProposedAction()
-            # The dialog about an existing file must not hold the file manager in the middle of its drop.
             QTimer.singleShot(0, lambda: self._join_folder(files[0].resolve()))
             return
         event.ignore()
         self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
                             else "Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
+
+    @staticmethod
+    def _are_chapters(books: list[Path]) -> bool:
+        """Several TXT files of one folder are the chapters of a book rather than books of their own."""
+        return len(books) > 1 and all(path.suffix.lower() == ".txt" for path in books) and len({path.parent for path in books}) == 1
+
+    def _choose_books(self, books: list[Path]) -> None:
+        """Take the first book and let the others wait for it."""
+        self.options.setCurrentIndex(0)
+        self.source.setText(str(books[0]))
+        self.source.setFocus()
+        if len(books) > 1:
+            self._queue_books(books[1:])
+
+    def _browse_books(self) -> None:
+        names, _ = QFileDialog.getOpenFileNames(self, "Исходная книга", self._browse_start(self.source), FORMATS)
+        if not names:
+            return
+        self.preferences.setValue("lastDirectory", str(Path(names[0]).parent))
+        books = [Path(name) for name in names]
+        if self._are_chapters(books):
+            self._join_chapters(books)
+        else:
+            self._choose_books(books)
 
     def _join_chapters(self, chapters: list[Path]) -> None:
         """Make one TXT of the dropped files. They may lie among other downloads, so the user names the book."""
