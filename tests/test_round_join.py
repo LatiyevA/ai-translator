@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf
+from unittest.mock import patch
 
 import test_fixes_desktop as base
 from ai_translator.cli import main as cli
@@ -110,6 +111,32 @@ class JoinInTheWindowTests(TestCase):
         self.assertEqual(self.window.source.text(), str(target))
         self.assertIn("файлов 2", self.window.status.text())
         self.assertEqual(target.read_text(encoding="utf-8"), "第1章\n他走了。\n\n第2章\n天亮了。\n")
+
+    def test_dropped_files_become_one_book_under_the_name_the_user_gives(self):
+        files = [self.directory / f"第{number}章.txt" for number in (10, 9)]
+        for path in files:
+            path.write_text("他走了。", encoding="utf-8")
+        (self.directory / "别的书.txt").write_text("别的。", encoding="utf-8")
+        mime = self._file_mime(files[0])
+        mime.setUrls([base.QUrl.fromLocalFile(str(path)) for path in files])
+
+        def drop(answer):
+            with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(answer, "")) as dialog:
+                self._drop(self.window, mime)
+                self.window.status.setText("")
+                self._until(lambda: self.window.status.text())
+            dialog.assert_called_once()
+            return self.window.status.text()
+
+        chosen = self.window.source.text()
+        self.assertIn("Файлы не собраны", drop(""))
+        self.assertIn("Не удалось собрать книгу из файлов", drop(str(files[0])))
+        self.assertEqual(self.window.source.text(), chosen)
+        self.assertEqual(files[0].read_text(encoding="utf-8"), "他走了。")
+        self.assertIn("файлов 2 · роман.txt", drop(str(self.directory / "роман")))
+        target = self.directory / "роман.txt"
+        self.assertEqual(self.window.source.text(), str(target))
+        self.assertEqual(target.read_text(encoding="utf-8"), "第9章\n他走了。\n\n第10章\n他走了。\n")
 
 
 class JoinThroughMcpTests(TestCase):

@@ -1703,15 +1703,19 @@ class Window(QMainWindow):
         if self.process is not None:
             event.ignore()
             return
-        for url in event.mimeData().urls():
-            path = Path(url.toLocalFile()) if url.isLocalFile() else None
-            if path is not None and path.is_file() and is_book(path):
+        files = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        chapters = [path for path in files if path.suffix.lower() == ".txt" and path.is_file()]
+        if len(chapters) > 1 and len({path.parent for path in chapters}) == 1:
+            event.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self._join_chapters(chapters))
+            return
+        for path in files:
+            if path.is_file() and is_book(path):
                 event.acceptProposedAction()
                 self.options.setCurrentIndex(0)
                 self.source.setText(str(path))
                 self.source.setFocus()
                 return
-        files = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
         if files and files[0].is_dir():
             event.acceptProposedAction()
             # The dialog about an existing file must not hold the file manager in the middle of its drop.
@@ -1721,27 +1725,43 @@ class Window(QMainWindow):
         self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
                             else "Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
-    def _join_folder(self, folder: Path) -> None:
+    def _join_chapters(self, chapters: list[Path]) -> None:
+        """Make one TXT of the dropped files. They may lie among other downloads, so the user names the book."""
+        folder = chapters[0].parent
+        filename, _ = QFileDialog.getSaveFileName(
+            self, f"Собрать одну книгу из файлов TXT: {len(chapters)}", str(joined_name(folder)), "Текст (*.txt)",
+            options=QFileDialog.Option.DontConfirmOverwrite)
+        if not filename:
+            self.status.setText("Файлы не собраны. Чтобы перевести одну книгу, перетащите только её файл.")
+            return
+        target = Path(filename)
+        self._join_folder(folder, chapters, target if target.suffix else target.with_suffix(".txt"))
+
+    def _join_folder(self, folder: Path, only: list[Path] | None = None, target: Path | None = None) -> None:
         """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""
+        source = "файлов" if only else "папки"
         try:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                joined = join_folder(folder, self.encoding.text().strip() or None)
+                joined = join_folder(folder, self.encoding.text().strip() or None, only)
             finally:
                 QApplication.restoreOverrideCursor()
-            target = joined_name(folder)
-            validate_job_paths([], None, [target], force=True)
+            target = target or joined_name(folder)
+            if target.suffix.lower() != ".txt":
+                raise ValueError("Книга из файлов TXT сохраняется с расширением .txt.")
+            validate_job_paths(only or [], None, [target], force=True)
             force = target.exists() or target.is_symlink()
             if force and not dialogs._confirm_replace(self, "Собрать книгу заново?", str(target)):
                 return
             write_outputs([(target, joined.write)], force=force)
         except (ValueError, OSError) as exc:
-            self.status.setText(window_words(f"Не удалось собрать книгу из папки. {describe(exc)}"))
+            self.status.setText(window_words(f"Не удалось собрать книгу из {source}. {describe(exc)}"))
             return
         self.options.setCurrentIndex(0)
         self.source.setText(str(target))
         self.source.setFocus()
-        self.status.setText(f"Книга собрана из папки: файлов {len(joined.files)} · {target.name}")
+        self.status.setText(f"Книга собрана из папки: файлов {len(joined.files)} · {target.name}" if only is None
+                            else f"Книга собрана: файлов {len(joined.files)} · {target.name}")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else "translate" if action in CACHED_ACTIONS else action

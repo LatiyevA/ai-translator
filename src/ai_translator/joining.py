@@ -1,6 +1,7 @@
 """One TXT from a folder where every chapter is a file of its own, as many downloaders save a web novel."""
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,10 +58,11 @@ def _heading(stem: str) -> str:
     return rest if txt_auto_title(rest) is not None else f"第{int(counter[1])}章 {rest}".rstrip()
 
 
-def join_folder(folder: Path, encoding: str | None = None) -> Joined:
-    """The TXT files of the folder and its subfolders in the order of their numbers."""
-    found = [path for path in folder.rglob("*") if path.suffix.lower() == ".txt" and path.is_file()
-             and not any(part.startswith(".") for part in path.relative_to(folder).parts)]
+def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] | None = None) -> Joined:
+    """The TXT files of the folder and its subfolders, or some of them, in the order of their numbers."""
+    found = list(only) if only is not None else [
+        path for path in folder.rglob("*") if path.suffix.lower() == ".txt" and path.is_file()
+        and not any(part.startswith(".") for part in path.relative_to(folder).parts)]
     if not found:
         raise ValueError(f"В папке нет файлов TXT: {folder}")
 
@@ -95,5 +97,5 @@ def join_folder(folder: Path, encoding: str | None = None) -> Joined:
         chapters.append("\n".join(lines))
         files.append(path)
     if not files:
-        raise ValueError(f"В файлах TXT этой папки нет китайского текста: {folder}")
+        raise ValueError(f"В файлах TXT нет китайского текста: {folder}")
     return Joined("\n\n".join(chapters) + "\n", files, skipped)
