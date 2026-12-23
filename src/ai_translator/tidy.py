@@ -138,7 +138,8 @@ def russian_dashes(text: str, source: str) -> str:
 
 # «в в доме»: no phrase of Russian has these words twice; a stammer is written with a dash or an ellipsis, and a capital
 # may be an initial: «с С. Ли».
-_TWICE = re.compile(r"(?<![\w-])(в|во|на|с|со|к|ко|из|от|по|за|до|для|при|под|над|и) (\1)(?![\w-])", re.IGNORECASE)
+_TWICE = re.compile(r"(?<![\w-])(в|во|на|с|со|к|ко|из|от|по|за|до|для|при|под|над|и)((?: \1)+)(?![\w-])", re.IGNORECASE)
+_DOTS = re.compile(r"(?:(?<![.!?])\.{3,}|…)[.…]*")
 _INVISIBLE = "\u200b\u00ad\u2060\ufeff"
 _SPACES = "[ \u00a0]"
 # «Идём !» and «Он ушёл , а», but not a smile, « :)», an extension, « .txt», or « …и вот».
@@ -151,6 +152,15 @@ _AUTHOR_DASH = re.compile(rf"(?<=[,.!?…»]){_SPACES}?(?:[–—]|(?<=,)-(?=[ �
 _CLOSE_DASH = re.compile("(?<=[а-яё])—(?=[а-яё])")
 
 
+_SAID = (r"(?:(?:сказал|ответил|спросил|спрашивал|переспросил|проговорил|крикнул|воскликнул|вскрикнул|закричал|прошептал|шепнул|пробормотал|"
+         r"буркнул|заметил|добавил|повторил|продолжил|велел|приказал|возразил|вздохнул|подтвердил|объяснил|пояснил|кивнул)[аи]?|"
+         r"произн(?:[её]с|есл[аи])|(?:усмехнул|рассмеял|отозвал|откликнул|поинтересовал|удивил|согласил|улыбнул)(?:ся|ась|ись))(?!\w)")
+# «Идём. — сказал он» and «Идём, — Сказал он»: the words of the author go on with the sentence.
+_STOP_BEFORE_AUTHOR = re.compile(rf"((?<!\w)[А-Яа-яЁё]*[а-яё]|»)\. — (?={_SAID})")
+_ABBREVIATIONS = frozenset("а б в г д е к м н п р с т ч др пр гг вв см им ул тыс млн млрд руб коп стр гл проф акад".split())
+_CAPITAL_AUTHOR = re.compile(rf"(?<=, — )(?=[А-Я][а-яё])((?i:{_SAID}))")
+
+
 def russian_spacing(text: str, source: str) -> str:
     """«— Идём , —сказал он !?» with the spaces and marks of a printed book: «— Идём, — сказал он?!»."""
     if not _CYRILLIC.search(text):
@@ -158,16 +168,19 @@ def russian_spacing(text: str, source: str) -> str:
     for character in _INVISIBLE:
         if character in text and character not in source:
             text = text.replace(character, "")
+    # First, so that «Он... !» loses the space as «Он… !» does.
+    text = _DOTS.sub("…", text)
     text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
     text = _SPACE_AFTER.sub(lambda match: match[0] + " ", text)
     text = _TWICE.sub(lambda match: match[1] if match[2].islower() else match[0], text)
     if not any(mark in source for mark in "-–"):
         text = _OPENING_DASH.sub(r"\1— ", text)
         text = _CLOSE_DASH.sub(" — ", _AUTHOR_DASH.sub(" — ", text))
+        text = _STOP_BEFORE_AUTHOR.sub(lambda match: match[0] if match[1] in _ABBREVIATIONS else f"{match[1]}, — ", text)
+        text = _CAPITAL_AUTHOR.sub(lambda match: match[1][0].lower() + match[1][1:], text)
     if "  " in text and not re.search(r"\S(?:  |\t|\u3000)", source):
         text = re.sub(r"(?<=\S) {2,}(?=\S)", " ", text)
-    text = re.sub(r"(?<![!?])!\?(?![!?])", "?!", text)
-    return re.sub(r"(?<![.!?])\.{3,}", "…", text)
+    return re.sub(r"(?<![!?])!\?(?![!?])", "?!", _DOTS.sub("…", text))
 
 
 def _word(character: str) -> bool:

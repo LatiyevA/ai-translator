@@ -27,6 +27,20 @@ class SpacingTests(TestCase):
             with self.subTest(text):
                 self.assertEqual(russian_spacing(text, "他"), wanted)
 
+    def test_the_words_of_the_author_go_on_with_the_sentence(self):
+        for text, wanted in (
+            ("— Идём. — сказал он.", "— Идём, — сказал он."), ("— Идём, — Сказала она.", "— Идём, — сказала она."),
+            ("«Идём». — усмехнулась она.", "«Идём», — усмехнулась она."), ("— Ну да. — произнесла она. — Пора.", "— Ну да, — произнесла она. — Пора."),
+            ("— Да. — согласились они.", "— Да, — согласились они."), ("— Конечно. — согласились они.", "— Конечно, — согласились они."),
+        ):
+            with self.subTest(text):
+                self.assertEqual(russian_spacing(text, "他"), wanted)
+        for text in ("— Идём! — сказал он.", "— Идём. — Сказал он тебе?", "— И т. д. — сказал он.", "— Идём, — Сяо Мин улыбнулся.",
+                     "— Да, — Сказалось время.", "— Идём, — ОТВЕТИЛ он.", "Это год. — сказочный."):
+            with self.subTest(text):
+                self.assertEqual(russian_spacing(text, "他"), text)
+        self.assertEqual(russian_spacing("— Идём. — сказал он.", "A-1 — 他"), "— Идём. — сказал он.")
+
     def test_other_signs_stay(self):
         for text in ("Он улыбнулся :)", "Файл .txt и сайт пример.рф", "В 12:30, на 3,5 минуты", "Он вышел …и вернулся", "А-а-а!!!",
                      "Кто-то из Нью-Йорка", "в 1998–2005 годах", "т.е. он, и т.д.", "А. С. Пушкин", "What ? No,no !?", "Москва–Пекин",
