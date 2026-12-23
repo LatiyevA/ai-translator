@@ -207,15 +207,19 @@ def install_qt_translations(app) -> bool:
     return True
 
 
+TITLE = "Литературный перевод"
+
+
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Литературный перевод")
+        self.setWindowTitle(TITLE)
         self.setAcceptDrops(True)
         self.preferences = QSettings("AI Translator", "Desktop")
         self.process = None
         self.job_selection = None
         self.job_versions = False
+        self.job_book = ""
         self.job_made_with = ""
         self.job_started = None
         self.last_progress = None
@@ -2127,6 +2131,7 @@ class Window(QMainWindow):
         self.pending_glossary = {}
         self.review_read_error = ""
         self.job_action = action
+        self.job_book = Path(source).name
         self.job_matches_source = True
         self.job_events = {}
         self.job_fixes = {}
@@ -2336,6 +2341,8 @@ class Window(QMainWindow):
         self.progress.setRange(0, total)
         self.progress.setValue(max(floor, current - 1))
         self.last_progress = (current, total, message, stage)
+        # The taskbar shows the title of a window that is behind the others.
+        self.setWindowTitle(f"{message} · {self.job_book}")
         self._refresh_progress_label()
         self.progress.setTextVisible(True)
 
@@ -2705,6 +2712,17 @@ class Window(QMainWindow):
         if self.close_when_finished:
             self.close_when_finished = False
             self.close()
+        elif self.isActiveWindow() or self.job_action not in OPERATIONS:
+            self.setWindowTitle(TITLE)
+        else:
+            # The reader is in another program: the title and the blinking icon call them back.
+            self.setWindowTitle(f"{'Готово' if success else 'Остановлено' if self.cancel_requested else 'Не завершено'} · {self.job_book}")
+            QApplication.alert(self)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.ActivationChange and self.process is None and self.isActiveWindow():
+            self.setWindowTitle(TITLE)
+        super().changeEvent(event)
 
     def _open_result(self):
         if (self.open_result.isEnabled() and self.last_output

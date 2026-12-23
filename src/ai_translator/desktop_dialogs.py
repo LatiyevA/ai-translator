@@ -182,6 +182,7 @@ class SamplePreview(QWidget):
         self.spellings = []
         self.versions_enabled = False
         self.busy = False
+        self._list_versions()
         self.previous.clicked.connect(self.position.stepDown)
         self.next.clicked.connect(self.position.stepUp)
         self.position.valueChanged.connect(self._show_pair)
@@ -233,12 +234,13 @@ class SamplePreview(QWidget):
         self.spellings = [(term, spelling) for term, entry in self.glossary.items()
                           for spelling in (term, *(entry.get("aliases", ()) if isinstance(entry, dict) else ()))]
         self.versions_enabled = versions_enabled or any(pair.draft is not None for pair in pairs)
+        # Before the position moves, which shows the first pair at once.
+        self._list_versions()
         self._filter_changes()
         self.position.setSuffix(f" из {len(pairs)}" if pairs else "")
         self.position.setSpecialValueText("" if pairs else "Нет фрагментов")
         self.position.setRange(1 if pairs else 0, len(pairs))
         self.position.setValue(self.position.minimum())
-        self._list_versions()
         self._show_pair(self.position.value())
         self._show_mode()
 
