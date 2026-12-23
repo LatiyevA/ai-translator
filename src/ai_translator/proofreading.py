@@ -175,7 +175,8 @@ class Proofreading:
 
     def renamable(self) -> list[tuple[str, str]]:
         """What the whole book can have renamed, the most frequent first. «Шаньси» for 陕西 may be right elsewhere, for 山西."""
-        return [pair for pair, _ in self.known.most_common() if not is_known(pair[0])]
+        people = [(name, usual) for _, name, usual in self.names.unusual if self.respell(name) == name] if self.names is not None else []
+        return people + [pair for pair, _ in self.known.most_common() if not is_known(pair[0])]
 
     def bracketed(self, group: Group, source: list[str], result: list[str]) -> None:
         for piece, original, text in zip(group, source, result):

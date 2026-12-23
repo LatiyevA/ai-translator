@@ -49,3 +49,16 @@ class LearnedNamesTests(TestCase):
         self.assertEqual(remark, "Имя 徐峰 пишется «Сюй Фэн».")
         self.assertTrue(report.still_wrong(piece, "Сюй Фэнь пришёл.", {}))
         self.assertFalse(report.still_wrong(piece, "Сюй Фэн вернулся.", {}))
+
+    def test_a_name_that_the_whole_book_has_in_an_english_spelling(self):
+        texts = [("陈伟走了。", "Чен Вей ушёл."), ("他看见陈伟。", "Он увидел Чена Вея."), ("陈伟说好。", "— Хорошо, — сказал Чен Вей."),
+                 ("但是陈伟不说话。", "Но Чен Вей молчал."), ("她和陈伟走了。", "Она ушла с Ченом Веем."), ("陈伟笑了。", "Чен Вей улыбнулся."), ("陈伟坐下。", "Чен Вей сел.")]
+        names = LearnedNames({})
+        for place, (source, text) in enumerate(texts):
+            names.read(text, source, place)
+        self.assertEqual((list(names.slips()), names.unusual), ([], [("陈伟", "Чен Вей", "Чэнь Вэй")]))
+        for paragraphs, glossary in ((texts[:5], {}), (texts, {"陈伟": "Чен Вей"}), (USUAL, {})):
+            names = LearnedNames(glossary)
+            for place, (source, text) in enumerate(paragraphs):
+                names.read(text, source, place)
+            self.assertEqual((list(names.slips()), names.unusual), ([], []))
