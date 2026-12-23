@@ -5,7 +5,7 @@ from tempfile import TemporaryFile
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt
 from PySide6.QtWidgets import (
-    QAbstractButton, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QAbstractButton, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
     QWidget,
 )
@@ -381,14 +381,28 @@ class ProofreadingRows:
         self.file = TemporaryFile(mode="w+t", encoding="utf-8")
         self.offsets = []
         self.count = 0
+        # Where the rows start that ask for a look at the text.
+        self.doubts: list[int] = []
 
-    def append(self, row):
+    def append(self, row, *, doubt=False):
+        if doubt:
+            self.doubts.append(self.file.tell())
         if not self.count % self.PAGE_SIZE:
             self.offsets.append(self.file.tell())
         self.file.write(row + "\n")
         self.count += 1
 
-    def page(self, number):
+    def pages(self, doubts=False):
+        return -(-len(self.doubts) // self.PAGE_SIZE) if doubts else len(self.offsets)
+
+    def page(self, number, doubts=False):
+        if doubts:
+            rows = []
+            for offset in self.doubts[(number - 1) * self.PAGE_SIZE:number * self.PAGE_SIZE]:
+                self.file.seek(offset)
+                rows.append(self.file.readline())
+            self.file.seek(0, 2)
+            return "".join(rows).rstrip("\n")
         if not self.offsets:
             return ""
         self.file.seek(self.offsets[number - 1])
@@ -416,8 +430,10 @@ class ProofreadingView(QWidget):
         self.page = QSpinBox()
         self.page.setAccessibleName("Страница вычитки")
         self.page.setPrefix("Страница ")
+        self.only_doubts = QCheckBox("Только места, которые стоит проверить")
+        self.only_doubts.setToolTip("Без строк о том, что изменила редактура и что выбрала сверка")
         layout = QVBoxLayout(self)
-        for widget in (self.summary, self.rows):
+        for widget in (self.summary, self.only_doubts, self.rows):
             layout.addWidget(widget)
         self.save = QPushButton("Сохранить сводку…")
         self.fix = QPushButton("Исправить абзац…")
@@ -428,6 +444,7 @@ class ProofreadingView(QWidget):
         bottom.addWidget(self.save)
         layout.addLayout(bottom)
         self.page.valueChanged.connect(self._render)
+        self.only_doubts.toggled.connect(self._show_pages)
         self.items = None
         self.set_report(None, None)
 
@@ -447,12 +464,20 @@ class ProofreadingView(QWidget):
             )
         else:
             self.summary.setText("Включите адресную сводку перед переводом книги.")
-        pages = len(rows.offsets) if rows and rows.offsets else 1
+        some = bool(rows and rows.doubts)
+        blocked = self.only_doubts.blockSignals(True)
+        self.only_doubts.setEnabled(some)
+        self.only_doubts.setChecked(some)
+        self.only_doubts.blockSignals(blocked)
+        self.save.setEnabled(bool(rows and rows.count))
+        self.fix.setEnabled(bool(rows and rows.count))
+        self._show_pages()
+
+    def _show_pages(self):
+        pages = max(1, self.items.pages(self.only_doubts.isChecked())) if self.items is not None else 1
         self.page.setRange(1, pages)
         self.page.setSuffix(f" из {pages}")
         self.page.setEnabled(pages > 1)
-        self.save.setEnabled(bool(rows and rows.count))
-        self.fix.setEnabled(bool(rows and rows.count))
         self.page.setValue(1)
         self._render(1)
 
@@ -461,4 +486,4 @@ class ProofreadingView(QWidget):
         return self.rows.textCursor().block().text().rpartition(" · ")[2].strip()
 
     def _render(self, page):
-        self.rows.setPlainText(self.items.page(page) if self.items is not None else "")
+        self.rows.setPlainText(self.items.page(page, self.only_doubts.isChecked()) if self.items is not None else "")

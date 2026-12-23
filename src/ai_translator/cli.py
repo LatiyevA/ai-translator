@@ -959,10 +959,11 @@ def _run(args: argparse.Namespace) -> None:
             role = "glossary" if not collect and path == glossary_output else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
         if proofreading is not None and groups:
-            report("proofreading", f"Вычитка: замечаний {proofreading.findings}, "
+            report("proofreading", f"Вычитка: замечаний {proofreading.findings}, стоит проверить {proofreading.doubts}, "
                    f"сверено частей {proofreading.checked} из {proofreading.parts}.",
                    revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
                    parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
+                   doubts=proofreading.doubts,
                    review_mode="repair" if repair_review else "changes" if review_edits else "off")
             assert spool is not None
             starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)

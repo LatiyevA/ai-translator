@@ -90,3 +90,23 @@ class SaveReviewTests(TestCase):
 if __name__ == "__main__":
     from unittest import main
     main()
+
+    def test_the_places_worth_a_look_come_alone(self):
+        from ai_translator.desktop_panels import ProofreadingRows
+        view = self.window.review_summary
+        header = {"message": "", "parts": 1, "checked": 1, "source": "book", "revision": "r"}
+        rows = ProofreadingRows()
+        for number in range(350):
+            rows.append(f"строка {number}", doubt=number % 3 == 0)
+        view.set_report(header, rows)
+        self.assertTrue(view.only_doubts.isChecked())
+        self.assertEqual((view.page.maximum(), view.rows.toPlainText().splitlines()[:2]), (2, ["строка 0", "строка 3"]))
+        view.page.setValue(2)
+        self.assertEqual(view.rows.toPlainText().splitlines()[-1], "строка 348")
+        view.only_doubts.setChecked(False)
+        self.assertEqual((view.page.maximum(), view.rows.toPlainText().splitlines()[:2]), (4, ["строка 0", "строка 1"]))
+        # Without such places the whole report is shown.
+        rows = ProofreadingRows()
+        rows.append("строка")
+        view.set_report(header, rows)
+        self.assertEqual((view.only_doubts.isEnabled(), view.rows.toPlainText()), (False, "строка"))

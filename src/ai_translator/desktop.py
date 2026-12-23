@@ -2088,7 +2088,7 @@ class Window(QMainWindow):
                     if self.pending_review is None:
                         self.pending_review = ProofreadingRows()
                         self.destroyed.connect(self.pending_review.close)
-                    self.pending_review.append(message)
+                    self.pending_review.append(message, doubt=event.get("attention") is True)
                 except OSError as exc:
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
