@@ -18,6 +18,10 @@ _FEMININE: dict[str, tuple[str, ...]] = {
     "я": ("я", "и", "е", "ю", "ей|ею|ёй", "ь", "ям", "ями", "ях"),
 }
 _WORD = re.compile(r"[^\W\d_]+")
+# Markup may begin or end inside a name: Чен ⟦A1⟧Вей⟦A2⟧.
+_MARKER = "⟦[^⟦⟧]*⟧"
+_WORD_OR_MARKER = re.compile(rf"{_MARKER}|[^\W\d_]+")
+_BETWEEN = {joint: rf"(?:{_MARKER})*{pattern}(?:{_MARKER})*" for joint, pattern in ((" ", "[ \u00a0]+"), ("-", "-"))}
 _JOINT = re.compile(r"[ \u00a0]+|-")
 
 
@@ -114,7 +118,7 @@ class Renames:
         patterns = []
         # «Чен Вей» goes before «Чен».
         for number, (old, words) in enumerate(zip(self.names, self.words)):
-            joined = words[0].pattern + "".join(("-" if joint == "-" else r"[ \u00a0]+") + word.pattern
+            joined = words[0].pattern + "".join(_BETWEEN["-" if joint == "-" else " "] + word.pattern
                                                 for joint, word in zip(_JOINT.findall(old), words[1:]))
             # A name begins with a capital, so «чен» inside a sentence is another word.
             patterns.append(f"(?P<n{number}>{'(?=[A-ZА-ЯЁ])' if old[0].isupper() else ''}(?i:{joined}))")
@@ -134,15 +138,17 @@ class Renames:
 
     def _renamed(self, match: re.Match[str]) -> str:
         number = self._number(match)
-        words, written = self.words[number], _WORD.findall(match[0])
+        words, written = self.words[number], [part for part in _WORD_OR_MARKER.findall(match[0]) if part[0] != "⟦"]
         # A name that does not change by case, Ли Вея, learns it from the word beside it.
         shown = next((word.case(found) for word, found in zip(words, written) if word.tells), 0)
         pairs = iter(zip(words, written))
 
         def renamed(part: re.Match[str]) -> str:
+            if part[0][0] == "⟦":
+                return part[0]
             word, found = next(pairs)
             return word.written(found, word.case(found) if word.tells else shown)
-        return _WORD.sub(renamed, match[0])
+        return _WORD_OR_MARKER.sub(renamed, match[0])
 
     def changed(self, wanted: Iterable[tuple[str, str]]) -> "Renames":
         """These names with the new ones among them.
