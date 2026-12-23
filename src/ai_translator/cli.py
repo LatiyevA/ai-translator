@@ -66,6 +66,8 @@ class _Terminated(KeyboardInterrupt):
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
+# Places of the book in a sample with --spread.
+SPREAD_BATCHES = 3
 NAME_DOUBTS_SHOWN = 5
 # A character with this many slips is better described to the model than mended place by place.
 UNSURE_GENDER = 3
@@ -197,6 +199,8 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--chapter-revision", metavar="РЕВИЗИЯ", help=argparse.SUPPRESS)
             sub.add_argument("--batches", type=_positive, metavar="ЧИСЛО", help="Сколько пакетов взять для пробы по пакетам (по умолчанию 1).")
             sub.add_argument("--start-batch", type=_positive, metavar="НОМЕР", help="Номер первого пакета пробы по пакетам (по умолчанию 1).")
+            sub.add_argument("--spread", action="store_true", help="Взять пакеты пробы из разных мест книги: "
+                             f"начала, середины и конца (по умолчанию {SPREAD_BATCHES}).")
         if command == "inspect":
             sub.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
                              default="translate", help="Действие для расчёта запросов (по умолчанию translate).")
@@ -353,6 +357,11 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError("--start-batch и --batches применяются к sample и inspect --for sample без --list-chapters.")
     references = getattr(args, "chapter", None) or []
     chapter_file = getattr(args, "chapter_file", None)
+    spread = getattr(args, "spread", False)
+    if spread and (not preview or list_chapters):
+        raise UsageError("--spread применяется к sample и inspect --for sample без --list-chapters.")
+    if spread and (references or chapter_file is not None or args.start_batch is not None):
+        raise UsageError("--spread сам выбирает места книги: уберите --start-batch, --chapter и --chapter-file.")
     mending = getattr(args, "mend", False)
     proofreading_enabled = getattr(args, "proofreading", False) or mending
     save_doubts = getattr(args, "save_doubts", None)
@@ -482,10 +491,15 @@ def _run(args: argparse.Namespace) -> None:
             return
     # Kept for the error message: a hidden cache beside the book is a file the user never chose.
     args.cache_file = state
+    book_groups, places = groups, []
+    if spread and groups:
+        amount = min(args.batches or SPREAD_BATCHES, len(groups))
+        places = [(2 * number + 1) * len(groups) // (2 * amount) for number in range(amount)]
+        groups = [groups[place] for place in places]
     offset = args.start_batch - 1 if preview and args.start_batch is not None else 0
-    limit = (len(groups) if chapter is not None else
+    limit = (len(groups) if chapter is not None or spread else
              args.batches if preview and args.batches is not None else 1)
-    if preview and limit < 1:
+    if preview and limit < 1 and not spread:
         raise UsageError("--batches должен быть положительным.")
     if preview and (offset < 0 or offset >= max(1, len(groups))):
         raise ValueError(f"--start-batch вне диапазона. Пакетов: {len(groups)}.")
@@ -517,8 +531,10 @@ def _run(args: argparse.Namespace) -> None:
         if groups_ready is not None:
             groups_ready(len(work_groups))
         if operation != "glossary":
-            breaks = chapter_breaks(book, work_groups) if settings.parallel > 1 else frozenset()
-            if settings.parallel > 1 and not requests.inspect_cache and work_groups:
+            # Nothing connects the places of --spread, so each opens with the Chinese text before it.
+            breaks = (frozenset(range(len(places))) if places else
+                      chapter_breaks(book, work_groups) if settings.parallel > 1 else frozenset())
+            if settings.parallel > 1 and not requests.inspect_cache and work_groups and not places:
                 selected = range(offset, offset + limit) if preview else range(len(work_groups))
                 lanes = chapter_lane_count(book, work_groups, breaks, selected)
                 # Text outside the chapters, such as the book title, runs in a lane of its own beside them.
@@ -531,13 +547,13 @@ def _run(args: argparse.Namespace) -> None:
                            else "В книге одна глава. Перевод идёт последовательно." if book.chapters
                            else "Границы глав не найдены. Перевод идёт последовательно.")
                 report("parallel", message, error_stream=True, lanes=lanes, workers=workers)
-            surroundings = None
+            surroundings = (book_groups, places) if places else None
             if chapter is not None and settings.parallel > 1:
                 # Chapters translate independently here, so with the text around it a sampled chapter sends the
                 # requests of the whole book, and the translation takes the sample's answers from the cache.
-                book_groups = list(batches(book, settings.batch_chars, tuple(spellings), split_chapters=True))
-                if (places := book_positions(book_groups, work_groups)) is not None:
-                    surroundings = book_groups, places
+                all_groups = list(batches(book, settings.batch_chars, tuple(spellings), split_chapters=True))
+                if (positions := book_positions(all_groups, work_groups)) is not None:
+                    surroundings = all_groups, positions
             translate(requests, work_groups, lookup, args.edit, progress, surroundings=surroundings,
                       notes=glossary_notes(terms), own_terms=spellings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
@@ -581,8 +597,8 @@ def _run(args: argparse.Namespace) -> None:
             report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
                    "перевод с другого языка будет ненадёжным.", error_stream=True)
         amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
-        report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(groups)}.{encoding_note}",
-               units=units, characters=characters, batches=len(groups), operation=operation, selected_batches=initial_count,
+        report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(book_groups)}.{encoding_note}",
+               units=units, characters=characters, batches=len(book_groups), operation=operation, selected_batches=initial_count,
                chapters=list(numbers), encoding=book.encoding)
         if preview and initial_count:
             start, stop = offset + 1, offset + initial_count
@@ -594,7 +610,10 @@ def _run(args: argparse.Namespace) -> None:
                 label = f"Глава {chapter_number} · {chapter.title}\n"
             elif numbers:
                 label = f"Выбрано глав: {len(numbers)}\n"
-            report("sample_range", f"{label}Пакеты {start}–{stop}\nПервый блок · {opening}\nПоследний блок · {ending}",
+            if places:
+                start, stop = places[0] + 1, places[-1] + 1
+            shown = ", ".join(str(place + 1) for place in places) if places else f"{start}–{stop}"
+            report("sample_range", f"{label}Пакеты {shown}\nПервый блок · {opening}\nПоследний блок · {ending}",
                    first_batch=start, last_batch=stop, opening=opening, closing=ending)
         if boundaries_only or state is None:
             return

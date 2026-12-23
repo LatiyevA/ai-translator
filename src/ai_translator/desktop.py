@@ -345,6 +345,11 @@ class Window(QMainWindow):
         form.addRow(chapter_actions)
         self.batches = self._spin(form, "Пакетов в пробе", 1, 1000, 1)
         self.start_batch = self._spin(form, "Первый пакет пробы", 1, 100000, 1)
+        self.spread = QCheckBox("Из разных мест книги")
+        self.spread.setToolTip("Начало, середина и конец вместо пакетов подряд: видно, как модель справится с диалогами, "
+                               "боями и описаниями, а не только с первой главой")
+        self.spread.clicked.connect(lambda on: self.batches.setValue(3) if on and self.batches.value() == 1 else None)
+        form.addRow(self.spread)
         self.fix_phrase = QLineEdit()
         self.fix_phrase.setAccessibleName("Фраза из абзаца")
         self.fix_phrase.setPlaceholderText("Скопируйте из готовой книги или оригинала")
@@ -651,12 +656,13 @@ class Window(QMainWindow):
         self.chapter.currentIndexChanged.connect(self._update_form)
         self.start_batch.valueChanged.connect(self._update_form)
         self.batches.valueChanged.connect(self._update_form)
+        self.spread.toggled.connect(self._update_form)
         self.batch_size.valueChanged.connect(self._update_form)
         self.encoding.textChanged.connect(self._update_form)
         self.txt_map.textChanged.connect(self._update_form)
         for signal_ in (
             self.source.textChanged, self.operation.currentIndexChanged, self.chapter.currentIndexChanged,
-            self.encoding.textChanged, self.txt_map.textChanged, self.batches.valueChanged, self.start_batch.valueChanged,
+            self.encoding.textChanged, self.txt_map.textChanged, self.batches.valueChanged, self.start_batch.valueChanged, self.spread.toggled,
             self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
             self.context_before.valueChanged, self.context_after.valueChanged,
@@ -1038,7 +1044,7 @@ class Window(QMainWindow):
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
             "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "mend": self.mend,
-            "cover": self.cover,
+            "cover": self.cover, "spread": self.spread,
         }
 
     def _history(self):
@@ -1235,7 +1241,8 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": ""}
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": "",
+                        "spread": False}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1645,7 +1652,7 @@ class Window(QMainWindow):
             if Path(source).suffix.lower() == ".txt":
                 selection += (self.encoding.text().strip(),)
             if chapter is None:
-                selection += (self.start_batch.value(), self.batches.value(), self.batch_size.value())
+                selection += (None if self.spread.isChecked() else self.start_batch.value(), self.batches.value(), self.batch_size.value())
         return selection
 
     def _take_pending_review(self):
@@ -1794,7 +1801,7 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
             self.form.setRowVisible(control, operation == "fix")
-        for control in (self.chapter_row, self.chapter_actions, self.batches, self.start_batch):
+        for control in (self.chapter_row, self.chapter_actions, self.batches, self.start_batch, self.spread):
             self.form.setRowVisible(control, operation == "sample")
         for control in (self.chapter_search, self.chapter_count):
             self.form.setRowVisible(control, operation == "sample" and bool(self.chapter_entries))
@@ -1818,7 +1825,8 @@ class Window(QMainWindow):
         self.chapter.setEnabled(operation == "sample" and self.chapter.count() > 1)
         self.load_chapters.setEnabled(valid and operation == "sample" and self.process is None)
         self.batches.setEnabled(operation == "sample" and chapter is None)
-        self.start_batch.setEnabled(operation == "sample" and chapter is None)
+        self.spread.setEnabled(operation == "sample" and chapter is None)
+        self.start_batch.setEnabled(self.spread.isEnabled() and not self.spread.isChecked())
         self.edit.setEnabled(operation != "glossary")
         self.review_edits.setEnabled(operation != "glossary" and self.edit.isChecked())
         self.repair_review.setEnabled(self.review_edits.isEnabled() and self.review_edits.isChecked())
@@ -1989,7 +1997,8 @@ class Window(QMainWindow):
                 }), encoding="utf-8")
                 args.append(f"--chapter-file={chapter_file}")
             else:
-                args += ["--batches", str(self.batches.value()), "--start-batch", str(self.start_batch.value())]
+                args += ["--batches", str(self.batches.value())]
+                args += ["--spread"] if self.spread.isChecked() else ["--start-batch", str(self.start_batch.value())]
         if action == "sample":
             args.append("--sample-pairs")
             if self.edit.isChecked():
