@@ -215,7 +215,7 @@ class LearnedNames(Generic[Place]):
         best = [term for term, amount in found.items() if amount >= len(sources) * _SAME_CHARACTERS
                 and amount * 2 >= sum(term in source for source in self.sources)]
         # 徐峰 is in every place that has 徐峰说, and 徐子峰 says more than 徐子.
-        return max(best, key=lambda term: (found[term], len(term)), default=None)
+        return max(best, key=lambda term: (found[term], len(term))) if best else None
 
     def slips(self) -> Iterator[NameSlip[Place]]:
         names = sorted(self.written, key=lambda pair: (-len(self.written[pair]), pair))
