@@ -1639,11 +1639,15 @@ RARELY_USED = 3
 
 
 class Proofreading:
+    # The rows that ask the reader for a look at the text; the others tell what editing and review did.
+    ATTENTION = frozenset(("unverified", "glossary_unused", "left_untranslated", "draft_kept"))
+
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
         self.parts = 0
         self.checked = 0
         self.findings = 0
+        self.doubts = 0
         # Glossary term: batches of the original that hold it, batches whose translation lacks its rendering, the
         # first such block.
         self.term_use: dict[str, tuple[int, int, Piece | None]] = {}
@@ -1685,9 +1689,11 @@ class Proofreading:
         assert piece.address is not None, "Адреса вычитки задаются при разбиении."
         section, block, part = piece.address
         self.findings += 1
+        attention = status in self.ATTENTION
+        self.doubts += attention
         excerpt = " ".join(piece.unit.visible_text(piece.text).split())[:100]
         self.emit({"section": section, "block": block, "part": part, "original_excerpt": excerpt,
-                   "stage": stage, "status": status, "reason": reason})
+                   "stage": stage, "status": status, "reason": reason, "attention": attention})
 
     def rejection(self, requests: Requests, group: Group, stage: str) -> None:
         if requests.last_rejection is not None:

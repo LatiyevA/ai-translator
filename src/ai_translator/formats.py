@@ -14,7 +14,7 @@ import zipfile
 import zlib
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -516,6 +516,11 @@ def _serialize(tree: etree._ElementTree, *, xhtml: bool = False) -> bytes:
         for node in tree.iter(XHTML + "*", *(("{}*",) if plain else ())):
             if node.text is None and not len(node) and etree.QName(node).localname not in XHTML_EMPTY_OUTPUT:
                 node.text = ""
+        for ruby in list(tree.iter("{*}ruby")):
+            if next(ruby.iter("{*}rt", "{*}rtc"), None) is None:
+                # Without the pinyin above it a <ruby> is not valid, and some readers leave a gap in its place.
+                for node in (ruby, *ruby.iter("{*}rb")):
+                    node.tag = etree.QName(etree.QName(node).namespace, "span").text
     data = etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
     if xhtml:
         # lxml writes ">" as "&gt;", which a reader that parses the page as HTML keeps literally in CSS and scripts,
@@ -638,6 +643,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             )
             link_labels = []
             positioned_labels = []
+            # The Chinese outside the links: a line of the contents has none, a paragraph with a footnote does.
+            only_links = True
             earlier = [None, *anchors]
             later = [*anchors, None]
             for (node, field), value, first, last in zip(slots, values, earlier, later):
@@ -646,6 +653,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                     elements = (owner, *owner.iterancestors())
                     if any(_name(element) == "a" for element in elements):
                         link_labels.append((first, last))
+                    elif HAN.search(value):
+                        only_links = False
                     if any(element.tag == SVG + "tspan" and SVG_TEXT_POSITION.intersection(element.attrib)
                            for element in elements):
                         positioned_labels.append((first, last))
@@ -668,7 +677,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             )
             units.append(Unit(source.strip(), replace, tuple(link_labels), line_breaks, frozenset(anchors),
                               tuple(positioned_labels), partial(_show_original, slots[0][0], xhtml)
-                              if slots[0][1] == "text" and _bilingual_paragraph(slots[0][0]) and not link_labels else None))
+                              if slots[0][1] == "text" and _bilingual_paragraph(slots[0][0]) and not only_links else None))
         slots.clear()
         for content in deferred:
             if isinstance(content, Unit):
@@ -757,7 +766,9 @@ def _show_original(paragraph: etree._Element, xhtml: bool) -> None:
     original = copy.deepcopy(paragraph)
     original.tail = None
     for element in list(original.iter()):
-        if element is not original and _name(element) in _PICTURES:
+        if element is not original and (_name(element) in _PICTURES or _name(element) == "a"
+                                        and not HAN.search("".join(element.itertext()))):
+            # The mark of a footnote, [1], goes with its link.
             _remove_keeping_tail(element)
         for name in ("id", XML_ID, EPUB_TYPE):
             element.attrib.pop(name, None)
@@ -1059,19 +1070,52 @@ def txt_number_gaps(anchors: dict[int, str]) -> list[tuple[int, int, int]]:
     gaps = []
     last: dict[str, int] = {}
     for line, title in sorted(anchors.items()):
-        core = title.strip()
-        for _ in range(4):
-            match = _numbered_heading(core)
-            if match is None:
-                break
-            digits, kind = match.groups()
-            number = _integer(digits.translate(str.maketrans("兩貳參陸", "两贰叁陆")))
-            kind = kind.replace("節", "节")
+        for number, kind in _heading_numbers(title):
             if kind in last and number > last[kind] + 1:
                 gaps.append((line, last[kind], number))
             last[kind] = number
-            core = core[match.end():].lstrip(TXT_SEPARATOR_CHARACTERS)
     return gaps
+
+
+def _heading_numbers(title: str) -> Iterator[tuple[int, str]]:
+    """第一卷 第五章 has the numbers 1 and 5, each with its kind, 卷 and 章."""
+    core = title.strip()
+    for _ in range(4):
+        match = _numbered_heading(core)
+        if match is None:
+            return
+        digits, kind = match.groups()
+        yield _integer(digits.translate(str.maketrans("兩貳參陸", "两贰叁陆"))), kind.replace("節", "节")
+        core = core[match.end():].lstrip(TXT_SEPARATOR_CHARACTERS)
+
+
+# A chapter that stands this many headings away from its place is misplaced, not missing.
+MISPLACED_NEAR = 10
+
+
+def chapter_breaks_in_numbers(book: Book) -> tuple[list[tuple[str, str]], bool]:
+    """The places where 第12章 is followed by 第14章, and whether some of the numbers between are nowhere near.
+
+    A book that does not number its chapters one after another has such places everywhere and gives none.
+    """
+    sections = [units for index, units in enumerate(book.sections)
+                if not book.narrative_sections or index in book.narrative_sections]
+    titles = [title for units in sections for unit in units
+              if (title := txt_auto_title(unit.visible_text(unit.source))) is not None]
+    numbered: dict[str, list[int]] = {}
+    for title in titles:
+        for number, kind in _heading_numbers(title):
+            numbered.setdefault(kind, []).append(number)
+    places, missing, steps = [], False, 0
+    for kind, numbers in numbered.items():
+        steps += len(numbers)
+        for index in range(1, len(numbers)):
+            before, after = numbers[index - 1], numbers[index]
+            if after > before + 1:
+                places.append((f"第{before}{kind}", f"第{after}{kind}"))
+                near = set(numbers[max(0, index - MISPLACED_NEAR):index + MISPLACED_NEAR])
+                missing = missing or not near.issuperset(range(before + 1, min(after, before + 2 * MISPLACED_NEAR + 2)))
+    return (places, missing) if len(places) <= max(3, steps // 10) else ([], False)
 
 
 def _txt_catalog(count: int, starts: dict[tuple[int, int], str], manual: bool) -> tuple[Chapter, ...]:
@@ -2505,6 +2549,8 @@ _PLAIN_TEXT = {".md", ".text", ".log", ".srt", ".html", ".htm", ".xhtml", ""}
 
 def unsupported_format(path: Path) -> str:
     message = "Поддерживаются файлы TXT, EPUB, FB2 и FB2.ZIP."
+    if path.is_dir():
+        return f"{path} — папка. Главы из файлов TXT соберёт в одну книгу команда ai-translator join."
     suffix = path.suffix.lower()
     if suffix in _EBOOKS:
         return f"{message} Преобразуйте {suffix[1:].upper()} в EPUB, например программой Calibre."

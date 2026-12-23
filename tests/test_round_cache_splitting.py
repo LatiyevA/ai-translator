@@ -2,6 +2,7 @@
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -22,19 +23,19 @@ def broken(text: str) -> Piece:
 
 class SplitTests(TestCase):
     def test_closing_quotes_stay_with_their_sentence(self):
-        for closing in ("”」", '"', "》"):
-            with self.subTest(closing=closing):
-                text = "甲" * 9 + "。" + closing + "乙" * 10
+        for quotes in ("”」", '"', "》"):
+            with self.subTest(quotes=quotes):
+                text = "甲" * 9 + "。" + quotes + "乙" * 10
                 pieces = list(_split(text, 10))
-                self.assertTrue(pieces[0].endswith("。" + closing), pieces)
-                self.assertFalse(pieces[1].startswith(tuple(closing)), pieces)
+                self.assertTrue(pieces[0].endswith("。" + quotes), pieces)
+                self.assertFalse(pieces[1].startswith(tuple(quotes)), pieces)
 
     def run_context(self, groups, profile):
         backend = base.Scripted(lambda payload: {"translations": [
             {"id": block["id"], "text": "Шёл дождь." + "".join(ANCHOR.findall(block["text"]))}
             for block in payload["blocks"]]})
         with patch("ai_translator.pipeline.Codex", lambda timeout: backend):
-            requests = Requests(sqlite3.connect(":memory:", check_same_thread=False), parse_config(profile))
+            requests = Requests(self.enterContext(closing(sqlite3.connect(":memory:", check_same_thread=False))), parse_config(profile))
             translate(requests, groups, {}, False, lambda *args: None, breaks=frozenset({2}))
         return [payload for _, payload in backend.requests]
 

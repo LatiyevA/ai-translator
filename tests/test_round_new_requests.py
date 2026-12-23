@@ -46,7 +46,7 @@ class NewRequestTests(TestCase):
     def events(self, command, *arguments):
         output = io.StringIO()
         with patch.object(pipeline, "provider_backend", lambda *_: Backend()), \
-                redirect_stdout(output), redirect_stderr(output):
+                redirect_stdout(output), redirect_stderr(io.StringIO()):
             code = cli([command, "--json-events", "--config", str(self.config), "--glossary", str(self.terms), *arguments,
                         str(self.book)]) or 0
         self.assertEqual(code, 0, output.getvalue())

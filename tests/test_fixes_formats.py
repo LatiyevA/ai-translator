@@ -194,6 +194,9 @@ class FormatFixTests(TestCase):
         self.assertNotIn("<rp>", chapter)
         # A ruby over non-Chinese text keeps its annotation.
         self.assertIn("<rt>拼</rt>", chapter)
+        # A <ruby> with nothing above its words is not valid, so the Russian words get a plain <span>.
+        self.assertEqual(chapter.count("<ruby>"), 1)
+        self.assertIn("<span>", chapter)
 
     # F-5, F-6, FI-10
     def test_gbk_and_decomposed_zip_names_match_the_manifest(self):

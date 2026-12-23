@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import stat
@@ -16,7 +17,8 @@ from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import IO, Iterator, NoReturn
+from time import monotonic
+from typing import IO, Iterator, NoReturn, TextIO
 
 from lxml import etree
 
@@ -26,14 +28,16 @@ from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
-from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .formats import HAN, Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .pace import Pace, rough_time
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .fixes import Fixes, Wish, read_wishes, write_wishes
+from .fixes import Fixes, Wish, read_wishes, saved_fixes, write_wishes
+from .joining import join_folder, joined_name
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
@@ -125,6 +129,12 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--provider", choices=(*DEFAULT_MODELS, "all"), default="codex",
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
+    join = commands.add_parser("join", help="Собрать папку с главами TXT в одну книгу TXT.")
+    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка, где каждая глава лежит в своём файле TXT.")
+    join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
+    join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
+    join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
+    join.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
         ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
         ("sample", "Перевести начало книги и сохранить двуязычный TXT для оценки."),
@@ -250,7 +260,7 @@ def _run(args: argparse.Namespace) -> None:
                 if args.json_events:
                     print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
                 else:
-                    print(message, file=sys.stderr if error_stream else sys.stdout, flush=True)
+                    _say(message, sys.stderr if error_stream else sys.stdout, passing=event == "progress")
             except BrokenPipeError:
                 raise
             except OSError:
@@ -275,6 +285,34 @@ def _run(args: argparse.Namespace) -> None:
                 report("provider_status", f"Готов · {provider}. {message}", provider=provider, ready=True)
         if not ready:
             raise ProviderError("Ни один провайдер пока не готов. Выполните один из советов выше.")
+        return
+
+    def report_gaps(book: Book) -> None:
+        places, missing = chapter_breaks_in_numbers(book)
+        if places:
+            shown = ", ".join(f"после {before} сразу {after}" for before, after in places[:SITE_LINES_SHOWN])
+            more = f" и ещё {len(places) - SITE_LINES_SHOWN}" if len(places) > SITE_LINES_SHOWN else ""
+            report("chapter_gaps", ("Похоже, в книге не хватает глав: " if missing else "Главы стоят не по порядку: ")
+                   + f"{shown}{more}. Проверьте файл до перевода.", error_stream=True, places=len(places), missing=missing)
+
+    if args.command == "join":
+        if not args.folder.is_dir():
+            raise UsageError(f"Команда join ждёт папку с файлами TXT: {args.folder}")
+        folder = args.folder.resolve()
+        output = args.output or joined_name(folder)
+        if output.suffix.lower() != ".txt" or output.is_dir():
+            raise UsageError("Итоговый файл должен иметь расширение .txt.")
+        if output.resolve().is_relative_to(folder):
+            raise UsageError("Итоговый файл положите вне папки с главами, иначе следующая сборка примет его за главу.")
+        validate_job_paths([], None, [output], args.force)
+        joined = join_folder(folder, args.encoding)
+        write_outputs([(output, joined.write)], args.force)
+        names = [str(path.relative_to(folder)) for path in joined.files]
+        skipped = f" Без китайского текста, пропущено: {len(joined.skipped)}." if joined.skipped else ""
+        report("joined", f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}».{skipped}", error_stream=True,
+               files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped])
+        report_gaps(read_book(output))
+        report("output", str(output), path=str(output.resolve()), role="book")
         return
 
     if args.input.suffix.lower() != ".txt":
@@ -405,10 +443,7 @@ def _run(args: argparse.Namespace) -> None:
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
         if save_fixes is not None:
             args.cache_file = state
-            entries = []
-            if state.is_file():
-                with open_state_readonly(state) as source:
-                    entries = Fixes(source, book).entries()
+            entries = saved_fixes(state, book)
             if not entries:
                 report("notice", "В кеше этой книги нет исправленных абзацев. Файл не создан.", error_stream=True, outputs=[])
                 return
@@ -501,6 +536,8 @@ def _run(args: argparse.Namespace) -> None:
                    f"начинается «{opening}». Если это лишняя копия главы, удалите её, чтобы не переводить дважды.",
                    error_stream=True, passages=len(passages), characters=amounts,
                    openings=[text for text, _ in passages[:LEFT_SHOWN]])
+        if not preview:
+            report_gaps(book)
         if not preview and book.site_lines and not settings.skip_site_lines:
             examples = list(dict.fromkeys(book.site_lines))[:SITE_LINES_SHOWN]
             quoted = ", ".join(f"«{text[:40]}»" for text in examples)
@@ -675,9 +712,17 @@ def _run(args: argparse.Namespace) -> None:
     validate_job_paths(reads, state, outputs, overwrite)
     check_publication(outputs, overwrite)
 
+    pace, pace_lock = Pace(), threading.Lock()
+
     def progress(stage: str, current: int, total: int) -> None:
-        report("progress", f"{stage} {current}/{total}", error_stream=True,
-               stage=stage, current=current, total=total)
+        now = monotonic()
+        with pace_lock:
+            pace.step(stage, current, total, now)
+            remaining = pace.remaining(stage, total, now)
+        # A window or an MCP client words the estimate itself.
+        left = f" · осталось {rough_time(remaining)}" if remaining is not None and not args.json_events else ""
+        report("progress", f"{stage} {current}/{total}{left}", error_stream=True, stage=stage, current=current, total=total,
+               **({} if remaining is None else {"remaining_seconds": round(remaining)}))
 
     assert state is not None, "Без кеша работает только проверка границ."
     def retry(stage: str, attempt: int, delay: float, error: ProviderError) -> None:
@@ -915,10 +960,11 @@ def _run(args: argparse.Namespace) -> None:
             role = "glossary" if not collect and path == glossary_output else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
         if proofreading is not None and groups:
-            report("proofreading", f"Вычитка: замечаний {proofreading.findings}, "
+            report("proofreading", f"Вычитка: замечаний {proofreading.findings}, стоит проверить {proofreading.doubts}, "
                    f"сверено частей {proofreading.checked} из {proofreading.parts}.",
                    revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
                    parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
+                   doubts=proofreading.doubts,
                    review_mode="repair" if repair_review else "changes" if review_edits else "off")
             assert spool is not None
             starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
@@ -970,6 +1016,29 @@ def _json_events_requested(argv: list[str]) -> bool:
     options = argv[:argv.index("--")] if "--" in argv else argv
     return any(len(name) > 2 and "--json-events".startswith(name)
                for name in (option.split("=", 1)[0] for option in options))
+
+
+# The width of the progress shown on the last line of a terminal, which the next progress overwrites.
+_passing_width = 0
+
+
+def _finish_line() -> None:
+    global _passing_width
+    if _passing_width:
+        _passing_width = 0
+        print(file=sys.stderr, flush=True)
+
+
+def _say(message: str, stream: TextIO, *, passing: bool = False) -> None:
+    """Print a message. In a terminal a passing one keeps to a single line, so hundreds of batches leave one."""
+    global _passing_width
+    if passing and stream.isatty() and len(message) < shutil.get_terminal_size().columns:
+        # Spaces cover what is left of a longer message; not every Windows console knows how to clear a line.
+        print("\r" + message.ljust(_passing_width), end="", file=stream, flush=True)
+        _passing_width = len(message)
+        return
+    _finish_line()
+    print(message, file=stream, flush=True)
 
 
 def _silence_streams() -> None:
@@ -1077,7 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.json_events:
                     print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
                 else:
-                    print(message, file=sys.stderr, flush=True)
+                    _say(message, sys.stderr)
         except (BrokenPipeError, ValueError):
             # The reader is gone, for example after | head or a crashed window.
             _discard_output()
@@ -1156,6 +1225,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         # The last line of defence: a program reading --json-events still gets an event, not just a traceback.
         try:
+            _finish_line()
             traceback.print_exc()
         except OSError:
             pass

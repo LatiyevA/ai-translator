@@ -97,3 +97,17 @@ class BilingualTests(TestCase):
         self.assertEqual([(line.text, line.get("lang")) for line in page.iterfind(".//{*}p")],
                          [("Он ушёл.", None), ("他走了。", "zh"), ("Она вошла.", None), ("她来了。", "zh")])
         self.assertEqual(len(page.findall(".//{*}h2")), 1)
+
+    def test_a_footnote_does_not_hide_the_original_but_a_line_of_links_does(self):
+        book = self.folder / "book.fb2"
+        book.write_text(FB2.replace('<p id="a">他<strong>走</strong>了。</p>', '<p>他走了。<a l:href="#n" type="note">[1]</a></p>'
+                                    '<p><a l:href="#n">她来了。</a></p>'), encoding="utf-8")
+        parsed = read_book(book)
+        for section in parsed.sections:
+            for unit in section:
+                if unit.show_original is not None:
+                    unit.show_original()
+        parsed.write(self.folder / "out.fb2")
+        section = etree.parse(self.folder / "out.fb2").find("{*}body/{*}section")
+        self.assertEqual(["".join(line.itertext()) for line in section.iterfind("{*}p")],
+                         ["他走了。[1]", "他走了。", "她来了。", "她来了。", "她来了。"])
