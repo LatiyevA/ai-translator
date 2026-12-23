@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import stat
@@ -17,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryFile
 from time import monotonic
-from typing import IO, Iterator, NoReturn
+from typing import IO, Iterator, NoReturn, TextIO
 
 from lxml import etree
 
@@ -259,7 +260,7 @@ def _run(args: argparse.Namespace) -> None:
                 if args.json_events:
                     print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
                 else:
-                    print(message, file=sys.stderr if error_stream else sys.stdout, flush=True)
+                    _say(message, sys.stderr if error_stream else sys.stdout, passing=event == "progress")
             except BrokenPipeError:
                 raise
             except OSError:
@@ -1017,6 +1018,29 @@ def _json_events_requested(argv: list[str]) -> bool:
                for name in (option.split("=", 1)[0] for option in options))
 
 
+# The width of the progress shown on the last line of a terminal, which the next progress overwrites.
+_passing_width = 0
+
+
+def _finish_line() -> None:
+    global _passing_width
+    if _passing_width:
+        _passing_width = 0
+        print(file=sys.stderr, flush=True)
+
+
+def _say(message: str, stream: TextIO, *, passing: bool = False) -> None:
+    """Print a message. In a terminal a passing one keeps to a single line, so hundreds of batches leave one."""
+    global _passing_width
+    if passing and stream.isatty() and len(message) < shutil.get_terminal_size().columns:
+        # Spaces cover what is left of a longer message; not every Windows console knows how to clear a line.
+        print("\r" + message.ljust(_passing_width), end="", file=stream, flush=True)
+        _passing_width = len(message)
+        return
+    _finish_line()
+    print(message, file=stream, flush=True)
+
+
 def _silence_streams() -> None:
     """Replace a standard stream that can no longer be written, such as a file on a full disk, so that the
     flush at exit does not fail again and change the exit code."""
@@ -1122,7 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.json_events:
                     print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
                 else:
-                    print(message, file=sys.stderr, flush=True)
+                    _say(message, sys.stderr)
         except (BrokenPipeError, ValueError):
             # The reader is gone, for example after | head or a crashed window.
             _discard_output()
@@ -1201,6 +1225,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         # The last line of defence: a program reading --json-events still gets an event, not just a traceback.
         try:
+            _finish_line()
             traceback.print_exc()
         except OSError:
             pass
