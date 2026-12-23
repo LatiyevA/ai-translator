@@ -850,7 +850,9 @@ def _run(args: argparse.Namespace) -> None:
         else:
             report("notice", "В глоссарии нет имён, которые встречаются в книге: глава «Имена и термины» не добавлена.", error_stream=True)
 
-    def report_renames(renames: Renames) -> None:
+    def report_renames(renames: Renames, undone: tuple[str, ...] | list[str] = ()) -> None:
+        if undone:
+            report("renames", f"Прежнее написание возвращено: {', '.join(f'«{old}»' for old in undone)}.", error_stream=True, names=[])
         if names := [(old, renames.pairs[old], renames.found[old]) for old in renames.pairs if renames.found[old]]:
             shown = ", ".join(f"«{old}» → «{new}» ({amount})" for old, new, amount in names[:NAME_DOUBTS_SHOWN])
             more = f" и ещё {len(names) - NAME_DOUBTS_SHOWN}" if len(names) > NAME_DOUBTS_SHOWN else ""
@@ -924,12 +926,10 @@ def _run(args: argparse.Namespace) -> None:
             if renaming:
                 with open_state(writable) as db:
                     fixes.renames.save(db)
-                if undone := [old for old, new in renaming if not new]:
-                    report("notice", f"Прежнее написание возвращено: {', '.join(f'«{old}»' for old in undone)}.", error_stream=True)
             else:
                 fix_paragraphs(writable, fixes, terms)
         if fixes is not None:
-            report_renames(fixes.renames)
+            report_renames(fixes.renames, [old for old, new in renaming if not new])
         if args.name_list and terms:
             add_name_list(terms, fixes.renames if fixes is not None else Renames())
         write_outputs([(output, book.writer(output, args.input))], overwrite)

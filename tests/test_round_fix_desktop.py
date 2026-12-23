@@ -111,6 +111,34 @@ class FixInTheWindowTests(TestCase):
         self.assertTrue(window.open_result.isEnabled())
         self.assertEqual(window.preferences.value("lastRun"), before)
 
+    def test_a_name_is_replaced_in_the_whole_book(self):
+        window = self.window
+        window.operation.setCurrentIndex(window.operation.findData("rename"))
+        self.assertEqual(window.output.placeholderText(), str(self.source.with_suffix(".ru.txt")))
+        events = [{"event": "renames", "message": "Заменены имена: «Чен Вей» → «Чэнь Вэй» (3).", "names": []},
+                  {"event": "output", "path": str(self.directory / "book.ru.txt"), "role": "result", "message": "x"}]
+        code, started = "".join(f"print({json.dumps(event)!r}, flush=True)\n" for event in events), []
+
+        def worker(arguments):
+            started.append(arguments)
+            return _worker(code)(arguments)
+
+        with patch("ai_translator.desktop.worker_command", worker):
+            for old, new, words in (("", "", "Укажите имя"), ("Чен", "Маша", "склоняются по-разному"), ("Чен Вей", "Вэй", "разное число слов")):
+                window.old_name.setText(old)
+                window.new_name.setText(new)
+                window.start("rename")
+                self.assertIn(words, window.status.text())
+            self.assertEqual(started, [])
+            window.old_name.setText(" Чен Вей ")
+            window.new_name.setText("Чэнь Вэй")
+            window.start("rename")
+            self._until(lambda: window.process is None)
+        self.assertIn("--rename=Чен Вей=Чэнь Вэй", started[0])
+        self.assertIn("«Чен Вей» → «Чэнь Вэй» (3)", window.run_summary.toPlainText())
+        window.new_name.clear()
+        self.assertIn("--rename=Чен Вей=", window._arguments("rename", self.directory / "settings.toml", self.source, self.directory / "x.txt", []))
+
     def test_a_list_of_fixes_takes_the_place_of_the_phrase(self):
         self.choose()
         window = self.window

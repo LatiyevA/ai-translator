@@ -23,6 +23,7 @@ from .fixes import saved_fixes, write_doubts, write_wishes
 from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
+from .renaming import parse_rename
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -104,11 +105,11 @@ def window_words(message: str) -> str:
 PREVIOUS_BOOK_RUNNING = "Завершается запуск для предыдущей книги."
 
 OPERATIONS = {"translate": "Перевести", "sample": "Перевести пробу", "glossary": "Собрать глоссарий",
-              "partial": "Сохранить готовую часть", "fix": "Исправить абзац"}
+              "partial": "Сохранить готовую часть", "fix": "Исправить абзац", "rename": "Заменить имя"}
 # The actions that write the book itself.
-BOOK_ACTIONS = ("translate", "partial", "fix")
+BOOK_ACTIONS = ("translate", "partial", "fix", "rename")
 # The actions on a translation that the cache holds already.
-CACHED_ACTIONS = ("partial", "fix")
+CACHED_ACTIONS = ("partial", "fix", "rename")
 PROVIDERS = {
     "codex": "ChatGPT через Codex",
     "claude-code": "Claude Code",
@@ -364,6 +365,13 @@ class Window(QMainWindow):
         self.fix_text.setTabChangesFocus(True)
         self.fix_text.setFixedHeight(72)
         form.addRow("Свой текст", self.fix_text)
+        self.old_name, self.new_name = QLineEdit(), QLineEdit()
+        for field, label, hint in ((self.old_name, "Имя в книге", "Чен Вей"), (self.new_name, "Новое написание", "Чэнь Вэй; пусто — вернуть прежнее")):
+            field.setAccessibleName(label)
+            field.setPlaceholderText(hint)
+            field.setToolTip("Имя меняется во всей готовой книге, во всех падежах и без запросов к модели. Следующие запуски этой книги "
+                             "тоже пишут новое.")
+            form.addRow(label, field)
         self.fix_undo = QCheckBox("Вернуть абзацу прежний перевод")
         self.fix_undo.toggled.connect(self._update_fix)
         self.fix_text.textChanged.connect(self._update_fix)
@@ -1729,7 +1737,7 @@ class Window(QMainWindow):
         book_format = (self.book_format.currentData()
                        if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
         # The corrected paragraph goes into the translated book itself.
-        return default_output(source, "translate" if action == "fix" else action, chapter=chapter, book_format=book_format,
+        return default_output(source, "translate" if action in ("fix", "rename") else action, chapter=chapter, book_format=book_format,
                               bilingual=self.bilingual.isChecked())
 
     def _show_output_format(self, text: str) -> None:
@@ -1801,6 +1809,8 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
             self.form.setRowVisible(control, operation == "fix")
+        for control in (self.old_name, self.new_name):
+            self.form.setRowVisible(control, operation == "rename")
         for control in (self.chapter_row, self.chapter_actions, self.batches, self.start_batch, self.spread):
             self.form.setRowVisible(control, operation == "sample")
         for control in (self.chapter_search, self.chapter_count):
@@ -1953,6 +1963,9 @@ class Window(QMainWindow):
             args.append(f"--cover={self._beside_book(cover)}")
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
+        elif action == "rename":
+            args += [f"--rename={self.old_name.text().strip()}={self.new_name.text().strip()}",
+                     f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":
             phrase, listed = self.fix_phrase.text().strip(), self.fix_file.text().strip()
             args.append(f"--fix-file={listed}" if listed else
@@ -2013,6 +2026,14 @@ class Window(QMainWindow):
             self.fix_phrase.setFocus()
             self.status.setText("Укажите фразу из абзаца, который нужно исправить.")
             return
+        if action == "rename":
+            try:
+                parse_rename(f"{self.old_name.text()}={self.new_name.text()}")
+            except ValueError as exc:
+                self.options.setCurrentIndex(0)
+                self.old_name.setFocus()
+                self.status.setText(str(exc) if self.old_name.text().strip() else "Укажите имя, которое стоит в книге.")
+                return
         source_text = self.source.text().strip()
         source = Path(source_text)
         if action != "doctor" and not source.is_file():
@@ -2304,7 +2325,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
-                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "mending", "proofreading", "kept_drafts",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
@@ -2521,6 +2542,8 @@ class Window(QMainWindow):
                             "Недостающие термины можно внести в глоссарий вручную.")
             if "glossary_doubts" in events:
                 rows.append(window_words(events["glossary_doubts"]["message"]))
+            if "renames" in events:
+                rows.append(events["renames"]["message"])
             if "fixes" in events:
                 rows.append(events["fixes"]["message"])
             if "fixes_outdated" in events:

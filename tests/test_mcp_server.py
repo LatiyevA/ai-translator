@@ -312,6 +312,15 @@ class BackgroundJobs(TestCase):
             with self.subTest(wrong), self.assertRaisesRegex(ServerError, words):
                 self.translator.start_job(**{"action": "translate", "book": book, "provider": "codex", **wrong})
 
+    def test_names_are_replaced_in_the_book(self):
+        status = wait(self.translator, self.translator.start_job("translate", self.book("rain.txt"), "codex", overwrite=True,
+                                                                 rename={"Чен Вей": "Чэнь Вэй", "Ван": ""})["job_id"])
+        command = next(entry["message"] for entry in status["messages"] if entry["event"] == "arguments")
+        self.assertIn("--rename=Чен Вей=Чэнь Вэй --rename=Ван= ", command)
+        for wrong in ({"action": "sample"}, {"fixes": [{"phrase": "а"}]}):
+            with self.subTest(wrong), self.assertRaisesRegex(ServerError, "отдельно от fixes|action=translate"):
+                self.translator.start_job(**{"action": "translate", "book": self.book("rain.txt"), "provider": "codex", "rename": {"а": "б"}, **wrong})
+
     def test_new_parameters_are_checked_first(self):
         book = self.book("rain.txt")
         for wrong, words in (({"proofreading": True, "action": "sample"}, "proofreading"),
