@@ -14,7 +14,7 @@ import zipfile
 import zlib
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -1070,19 +1070,52 @@ def txt_number_gaps(anchors: dict[int, str]) -> list[tuple[int, int, int]]:
     gaps = []
     last: dict[str, int] = {}
     for line, title in sorted(anchors.items()):
-        core = title.strip()
-        for _ in range(4):
-            match = _numbered_heading(core)
-            if match is None:
-                break
-            digits, kind = match.groups()
-            number = _integer(digits.translate(str.maketrans("兩貳參陸", "两贰叁陆")))
-            kind = kind.replace("節", "节")
+        for number, kind in _heading_numbers(title):
             if kind in last and number > last[kind] + 1:
                 gaps.append((line, last[kind], number))
             last[kind] = number
-            core = core[match.end():].lstrip(TXT_SEPARATOR_CHARACTERS)
     return gaps
+
+
+def _heading_numbers(title: str) -> Iterator[tuple[int, str]]:
+    """第一卷 第五章 has the numbers 1 and 5, each with its kind, 卷 and 章."""
+    core = title.strip()
+    for _ in range(4):
+        match = _numbered_heading(core)
+        if match is None:
+            return
+        digits, kind = match.groups()
+        yield _integer(digits.translate(str.maketrans("兩貳參陸", "两贰叁陆"))), kind.replace("節", "节")
+        core = core[match.end():].lstrip(TXT_SEPARATOR_CHARACTERS)
+
+
+# A chapter that stands this many headings away from its place is misplaced, not missing.
+MISPLACED_NEAR = 10
+
+
+def chapter_breaks_in_numbers(book: Book) -> tuple[list[tuple[str, str]], bool]:
+    """The places where 第12章 is followed by 第14章, and whether some of the numbers between are nowhere near.
+
+    A book that does not number its chapters one after another has such places everywhere and gives none.
+    """
+    sections = [units for index, units in enumerate(book.sections)
+                if not book.narrative_sections or index in book.narrative_sections]
+    titles = [title for units in sections for unit in units
+              if (title := txt_auto_title(unit.visible_text(unit.source))) is not None]
+    numbered: dict[str, list[int]] = {}
+    for title in titles:
+        for number, kind in _heading_numbers(title):
+            numbered.setdefault(kind, []).append(number)
+    places, missing, steps = [], False, 0
+    for kind, numbers in numbered.items():
+        steps += len(numbers)
+        for index in range(1, len(numbers)):
+            before, after = numbers[index - 1], numbers[index]
+            if after > before + 1:
+                places.append((f"第{before}{kind}", f"第{after}{kind}"))
+                near = set(numbers[max(0, index - MISPLACED_NEAR):index + MISPLACED_NEAR])
+                missing = missing or not near.issuperset(range(before + 1, min(after, before + 2 * MISPLACED_NEAR + 2)))
+    return (places, missing) if len(places) <= max(3, steps // 10) else ([], False)
 
 
 def _txt_catalog(count: int, starts: dict[tuple[int, int], str], manual: bool) -> tuple[Chapter, ...]:

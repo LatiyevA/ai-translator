@@ -47,6 +47,7 @@ class JoinTests(TestCase):
         self.write(".кеш/第1章.txt", "他")
         code, output = self.run_cli(self.folder)
         self.assertEqual(code, 0, output)
+        self.assertIn("после 第2章 сразу 第10章", output)
         self.assertIn("Собрано файлов: 6, от «第1章 雪.txt» до «后记.txt». Без китайского текста, пропущено: 1.", output)
         target = self.root / "雪夜.txt"
         self.assertEqual(target.read_text(encoding="utf-8"),

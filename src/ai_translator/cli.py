@@ -27,7 +27,7 @@ from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
-from .formats import HAN, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .formats import HAN, Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
 from .pace import Pace, rough_time
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -286,6 +286,14 @@ def _run(args: argparse.Namespace) -> None:
             raise ProviderError("Ни один провайдер пока не готов. Выполните один из советов выше.")
         return
 
+    def report_gaps(book: Book) -> None:
+        places, missing = chapter_breaks_in_numbers(book)
+        if places:
+            shown = ", ".join(f"после {before} сразу {after}" for before, after in places[:SITE_LINES_SHOWN])
+            more = f" и ещё {len(places) - SITE_LINES_SHOWN}" if len(places) > SITE_LINES_SHOWN else ""
+            report("chapter_gaps", ("Похоже, в книге не хватает глав: " if missing else "Главы стоят не по порядку: ")
+                   + f"{shown}{more}. Проверьте файл до перевода.", error_stream=True, places=len(places), missing=missing)
+
     if args.command == "join":
         if not args.folder.is_dir():
             raise UsageError(f"Команда join ждёт папку с файлами TXT: {args.folder}")
@@ -302,6 +310,7 @@ def _run(args: argparse.Namespace) -> None:
         skipped = f" Без китайского текста, пропущено: {len(joined.skipped)}." if joined.skipped else ""
         report("joined", f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}».{skipped}", error_stream=True,
                files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped])
+        report_gaps(read_book(output))
         report("output", str(output), path=str(output.resolve()), role="book")
         return
 
@@ -526,6 +535,8 @@ def _run(args: argparse.Namespace) -> None:
                    f"начинается «{opening}». Если это лишняя копия главы, удалите её, чтобы не переводить дважды.",
                    error_stream=True, passages=len(passages), characters=amounts,
                    openings=[text for text, _ in passages[:LEFT_SHOWN]])
+        if not preview:
+            report_gaps(book)
         if not preview and book.site_lines and not settings.skip_site_lines:
             examples = list(dict.fromkeys(book.site_lines))[:SITE_LINES_SHOWN]
             quoted = ", ".join(f"«{text[:40]}»" for text in examples)
