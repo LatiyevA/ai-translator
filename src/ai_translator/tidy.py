@@ -136,6 +136,8 @@ def russian_dashes(text: str, source: str) -> str:
     return _HYPHEN.sub(dash, text)
 
 
+# «в в доме»: no phrase of Russian has these words twice; a stammer is written with a dash or an ellipsis.
+_TWICE = re.compile(r"(?<![\w-])(в|во|на|с|со|к|ко|из|от|по|за|до|для|при|под|над|и) \1(?![\w-])", re.IGNORECASE)
 _INVISIBLE = "\u200b\u00ad\u2060\ufeff"
 _SPACES = "[ \u00a0]"
 # «Идём !» and «Он ушёл , а», but not a smile, « :)», an extension, « .txt», or « …и вот».
@@ -157,6 +159,7 @@ def russian_spacing(text: str, source: str) -> str:
             text = text.replace(character, "")
     text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
     text = _SPACE_AFTER.sub(lambda match: match[0] + " ", text)
+    text = _TWICE.sub(r"\1", text)
     if not any(mark in source for mark in "-–"):
         text = _OPENING_DASH.sub(r"\1— ", text)
         text = _CLOSE_DASH.sub(" — ", _AUTHOR_DASH.sub(" — ", text))

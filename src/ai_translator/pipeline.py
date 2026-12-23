@@ -1503,6 +1503,12 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation \
             and not _RETOLD_QUESTION.search(translation):
         yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
+    ending, original = (ANCHOR.sub("", text).rstrip("»“”」』\"’)） ")[-1:] for text in (translation, source))
+    if len(HAN.findall(source)) >= 8 and original in tuple("。！？!?…") and (ending.isalpha() or ending in tuple(",—–-:;")):
+        yield "Перевод обрывается посреди фразы, а в оригинале она закончена."
+    if translation.count("«") != translation.count("»") \
+            and all(source.count(first) == source.count(last) for first, last in ("“”", "「」", "『』")):
+        yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
     if (repeated := _said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
 

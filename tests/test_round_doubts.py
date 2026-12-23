@@ -35,6 +35,18 @@ class DoubtTests(TestCase):
             with self.subTest(source=source):
                 self.assertEqual(list(_doubts(source, translation)), [])
 
+    def test_a_text_that_breaks_off(self):
+        source = "他在门口站了很久，然后走了。"
+        for translation, count in (
+            ("Он долго стоял у двери, а потом", 1), ("Он долго стоял у двери,", 1), ("Он долго стоял у двери, а⟦A1⟧", 1), ("Он долго стоял у двери, а потом ушёл.", 0),
+            ("Он долго стоял у двери, «а потом ушёл…»", 0), ("Он «долго стоял у двери, а потом ушёл.", 1), ("Он «долго» стоял у двери, а потом ушёл.", 0),
+        ):
+            with self.subTest(translation):
+                self.assertEqual(len(list(_doubts(source, translation))), count)
+        # A title has no full stop in the original either, and a speech of several paragraphs is closed in the last one.
+        self.assertEqual(list(_doubts("第一章　风雪夜归人的故事", "Глава 1. О том, кто вернулся")), [])
+        self.assertEqual(list(_doubts("“他在门口站了很久，然后走了。", "«Он долго стоял у двери и ушёл.")), [])
+
     def test_a_phrase_said_twice_in_a_row(self):
         twice = "Он долго стоял у двери. Он долго стоял у двери! Потом ушёл."
         self.assertEqual(list(_doubts("他在门口站了很久，然后走了。", twice)),
