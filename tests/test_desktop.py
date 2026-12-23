@@ -436,7 +436,9 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
             window.run.click()
             self._until(lambda: window.process is None)
         report = window.review_summary
-        self.assertIs(window.results.currentWidget(), report)
+        # Only what the editing changed: nothing there asks for a look, so the outcome of the run stays in front.
+        self.assertIs(window.results.currentWidget(), window.run_summary)
+        self.assertIn("стоит проверить 0", window.run_summary.toPlainText())
         self.assertIn("сверено частей 102 из 102", report.summary.text())
         self.assertEqual(report.page.maximum(), 2)
         self.assertEqual(len(report.rows.toPlainText().splitlines()), 100)
@@ -462,7 +464,9 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         window.run.click()
         self._until(lambda: window.process is None)
         report = window.review_summary
-        self.assertIs(window.results.currentWidget(), report)
+        # Only what the editing changed: nothing there asks for a look, so the outcome of the run stays in front.
+        self.assertIs(window.results.currentWidget(), window.run_summary)
+        self.assertIn("стоит проверить 0", window.run_summary.toPlainText())
         report.page.setValue(2)
         self.assertEqual(report.page.value(), 2)
         self.assertIn("1/102/1", report.rows.toPlainText())

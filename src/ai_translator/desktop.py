@@ -380,7 +380,10 @@ class Window(QMainWindow):
         self.leave_failed.setToolTip("Без отметки перевод остановится на таком абзаце. С отметкой книга будет готова "
                                      "целиком, а оставшиеся абзацы названы во вкладке «Итог».")
         form.addRow(self.leave_failed)
-        self.proofreading = QCheckBox("Показать адресную сводку вычитки")
+        self.proofreading = QCheckBox("Найти места, которые стоит проверить")
+        self.proofreading.setToolTip("После перевода вкладка «Вычитка» назовёт ошибки в именах, род героев, потерянные фразы и числа.\n"
+                                     "Проверка не обращается к модели.")
+        self.proofreading.setChecked(True)
         form.addRow(self.proofreading)
         self.chapter = QComboBox()
         self.chapter_revision = None
@@ -2409,6 +2412,8 @@ class Window(QMainWindow):
                 rows.append(events["fixes"]["message"])
             if "fixes_outdated" in events:
                 rows.append(window_words(events["fixes_outdated"]["message"]))
+            if "proofreading" in events and success:
+                rows.append(events["proofreading"]["message"])
             if "left_untranslated" in events:
                 rows.append(events["left_untranslated"]["message"])
                 if success:
@@ -2443,9 +2448,10 @@ class Window(QMainWindow):
                 self.review_summary.set_report(events.get("proofreading"), self._take_pending_review())
             if (rows := self._take_pending_review()) is not None:
                 rows.close()
-            if success and "proofreading" in events:
-                if self.review_read_error:
-                    self.review_summary.summary.setText(self.review_read_error)
+            if success and self.review_read_error and "proofreading" in events:
+                self.review_summary.summary.setText(self.review_read_error)
+                self.results.setCurrentWidget(self.review_summary)
+            elif success and "proofreading" in events and events["proofreading"].get("doubts", 1):
                 self.results.setCurrentWidget(self.review_summary)
             elif not success or self.job_action != "sample" or "notice" in events:
                 self.results.setCurrentWidget(self.run_summary)

@@ -434,11 +434,14 @@ class ProofreadingRows:
         self.file.close()
 
 
+REVIEW_EMPTY = "После перевода книги здесь появятся места, которые стоит проверить."
+
+
 class ProofreadingView(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.summary = QLabel("Включите адресную сводку перед переводом книги.")
+        self.summary = QLabel(REVIEW_EMPTY)
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.rows = QPlainTextEdit(readOnly=True)
@@ -485,7 +488,7 @@ class ProofreadingView(QWidget):
                 "Прежний кеш может не содержать причины повторных запросов."
             )
         else:
-            self.summary.setText("Включите адресную сводку перед переводом книги.")
+            self.summary.setText(REVIEW_EMPTY)
         some = bool(rows and rows.doubts)
         blocked = self.only_doubts.blockSignals(True)
         self.only_doubts.setEnabled(some)
