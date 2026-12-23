@@ -1,3 +1,4 @@
+import codecs
 import difflib
 import hashlib
 import json
@@ -38,6 +39,7 @@ from .publication import exclusive_lock
 from .sentence_numbers import number_doubt
 from . import seal as seal_key
 from .seal import seal, sealed
+from .term_table import table_entries, text_rows, workbook_rows
 from .tidy import russian_dashes, russian_letters, russian_punctuation, russian_quotes, russian_spacing, russian_words, uniform_dialogue, uniform_yo, without_formatting
 
 if TYPE_CHECKING:
@@ -227,11 +229,23 @@ def load_glossary(path: Path | None) -> Glossary:
     if path is None:
         return {}
     try:
-        return parse_glossary(path.read_text(encoding="utf-8-sig"))
+        return parse_glossary(json.dumps(entries, ensure_ascii=False) if isinstance(entries := glossary_file(path), dict) else entries)
     except UnicodeDecodeError:
         raise ValueError(f"Глоссарий {path} должен быть в кодировке UTF-8.") from None
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from exc
+
+
+def glossary_file(path: Path) -> str | dict[str, object]:
+    """The JSON of a glossary, or the entries of one that is kept as a table."""
+    data = path.read_bytes()
+    if data.startswith(b"PK\x03\x04"):
+        return table_entries(workbook_rows(data))
+    # Excel saves «Текст Юникод» in UTF-16.
+    text = data.decode("utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig")
+    if path.suffix.lower() == ".json" or text.lstrip().startswith(("{", "[")):
+        return text
+    return table_entries(text_rows(text))
 
 
 def parse_glossary(content: str) -> Glossary:

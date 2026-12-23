@@ -207,15 +207,20 @@ def install_qt_translations(app) -> bool:
     return True
 
 
+TITLE = "Литературный перевод"
+
+
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Литературный перевод")
+        self.setWindowTitle(TITLE)
         self.setAcceptDrops(True)
         self.preferences = QSettings("AI Translator", "Desktop")
         self.process = None
         self.job_selection = None
         self.job_versions = False
+        self.job_book = ""
+        self.job_made_with = ""
         self.job_started = None
         self.last_progress = None
         self.checked_provider = None
@@ -373,6 +378,9 @@ class Window(QMainWindow):
             self.book_format.addItem(extension[1:].upper(), extension)
         form.addRow("Формат", self.book_format)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
+        self.cover = self._path_field(form, "Обложка", "Картинки (*.jpg *.jpeg *.png)")
+        self.cover.setPlaceholderText("JPEG или PNG, необязательно")
+        self.cover_row = self.last_browse_row
         self.provider = QComboBox()
         self.provider.setAccessibleName("Провайдер")
         for key, label in PROVIDERS.items():
@@ -383,7 +391,7 @@ class Window(QMainWindow):
         self.provider_hint.setWordWrap(True)
         form.addRow(self.provider_hint)
         self.terms_heading = self._heading(form, "Имена и термины")
-        self.glossary = self._path_field(form, "Готовый глоссарий", "JSON (*.json)")
+        self.glossary = self._path_field(form, "Готовый глоссарий", "Глоссарий (*.json *.csv *.tsv *.txt *.xlsx)")
         self.edit_glossary = QPushButton("Редактировать глоссарий…")
         self.edit_glossary.clicked.connect(lambda: self._edit_glossary())
         form.addRow(self.edit_glossary)
@@ -1030,6 +1038,7 @@ class Window(QMainWindow):
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
             "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "mend": self.mend,
+            "cover": self.cover,
         }
 
     def _history(self):
@@ -1139,7 +1148,7 @@ class Window(QMainWindow):
                 record[key] = control.value()
             else:
                 value = control.text().strip()
-                record[key] = str(Path(value).absolute()) if value and control is not self.encoding else value
+                record[key] = str(self._beside_book(value).absolute()) if value and control is not self.encoding else value
         snapshot = json.dumps(record, ensure_ascii=False)
         previous = self._history()
         self._save_history(previous)
@@ -1226,7 +1235,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False}
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": ""}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1705,6 +1714,10 @@ class Window(QMainWindow):
         source = self.source.text().strip()
         return self.operation.currentData() in BOOK_ACTIONS and len(output_suffixes(Path(source))) > 1
 
+    def _cover_wanted(self) -> bool:
+        """Whether the run makes an EPUB or an FB2 out of a TXT; other books bring their own cover."""
+        return self._formats_offered() and self.book_format.currentData() != ".txt"
+
     def _suggested_output(self, source: Path, action: str, chapter) -> Path:
         book_format = (self.book_format.currentData()
                        if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
@@ -1757,6 +1770,8 @@ class Window(QMainWindow):
             self.chapter_search.clear()
             self._set_chapters(())
             self.cache.setText(cache)
+            # The next book has another cover.
+            self.cover.clear()
         chapter = self.chapter.currentData() if operation == "sample" else None
         selection = (source, operation, chapter, self.chapter_revision if chapter is not None else None)
         result_selection = self._result_selection(selection)
@@ -1774,6 +1789,7 @@ class Window(QMainWindow):
             self.output.setText(self.output_paths.get(selection, ""))
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
+        self.form.setRowVisible(self.cover_row, self._cover_wanted())
         for control in (self.book_heading, self.bilingual, self.name_list):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
@@ -1925,6 +1941,8 @@ class Window(QMainWindow):
             args.append("--bilingual")
         if action in BOOK_ACTIONS and self.name_list.isChecked():
             args.append("--name-list")
+        if self._cover_wanted() and action in BOOK_ACTIONS and (cover := self.cover.text().strip()):
+            args.append(f"--cover={self._beside_book(cover)}")
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":
@@ -2126,10 +2144,14 @@ class Window(QMainWindow):
         self.pending_glossary = {}
         self.review_read_error = ""
         self.job_action = action
+        self.job_book = Path(source).name
         self.job_matches_source = True
         self.job_events = {}
         self.job_fixes = {}
         self.job_versions = action == "sample" and self.edit.isChecked()
+        # The model that wrote the published text: the edit's, if there is one.
+        model = self.models[STAGES.index("edit" if self.edit.isChecked() else "translate")][0].currentText().strip()
+        self.job_made_with = f"{PROVIDERS[self.provider_key]}, {model}"
         self.stdout = b""
         self.stderr_decoder.reset()
         self.stderr = ""
@@ -2332,6 +2354,8 @@ class Window(QMainWindow):
         self.progress.setRange(0, total)
         self.progress.setValue(max(floor, current - 1))
         self.last_progress = (current, total, message, stage)
+        # The taskbar shows the title of a window that is behind the others.
+        self.setWindowTitle(f"{message} · {self.job_book}")
         self._refresh_progress_label()
         self.progress.setTextVisible(True)
 
@@ -2673,7 +2697,7 @@ class Window(QMainWindow):
                 self._update_form()
                 if self.job_selection[1] == "sample" and self.job_selection == self._result_selection(self.output_selection):
                     self.preview.set_pairs(self.last_output, self.pending_sample, self.pending_glossary,
-                                           versions_enabled=self.job_versions)
+                                           versions_enabled=self.job_versions, made_with=self.job_made_with)
                     self.results.setCurrentWidget(self.preview)
         elif self.cancel_requested:
             self.status.setText("Остановлено. Повторный запуск использует готовые пакеты из кеша."
@@ -2701,6 +2725,17 @@ class Window(QMainWindow):
         if self.close_when_finished:
             self.close_when_finished = False
             self.close()
+        elif self.isActiveWindow() or self.job_action not in OPERATIONS:
+            self.setWindowTitle(TITLE)
+        else:
+            # The reader is in another program: the title and the blinking icon call them back.
+            self.setWindowTitle(f"{'Готово' if success else 'Остановлено' if self.cancel_requested else 'Не завершено'} · {self.job_book}")
+            QApplication.alert(self)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.ActivationChange and self.process is None and self.isActiveWindow():
+            self.setWindowTitle(TITLE)
+        super().changeEvent(event)
 
     def _open_result(self):
         if (self.open_result.isEnabled() and self.last_output

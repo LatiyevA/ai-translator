@@ -1,5 +1,6 @@
 """An EPUB or an FB2 made from a translated TXT, with the title, the author and the table of contents."""
 
+import base64
 import hashlib
 import re
 import zipfile
@@ -16,6 +17,7 @@ Line = tuple[str, str] | None
 
 EPUB_NS, XHTML_NS = "http://www.idpf.org/2007/opf", "http://www.w3.org/1999/xhtml"
 DC_NS, NCX_NS = "http://purl.org/dc/elements/1.1/", "http://www.daisy.org/z3986/2005/ncx/"
+XLINK_NS = "http://www.w3.org/1999/xlink"
 OPS_NS, FB2_NS = "http://www.idpf.org/2007/ops", "http://www.gribuser.ru/xml/fictionbook/2.0"
 # Readers open a book faster when a chapter without headings is split into several files.
 PARAGRAPHS_PER_FILE = 1500
@@ -39,12 +41,39 @@ _STYLE = """body { margin: 0 5%; }
 h1, h2, h3 { text-align: center; margin: 2em 0 1em; line-height: 1.3; page-break-after: avoid; break-after: avoid; }
 p { margin: 0; text-indent: 1.5em; line-height: 1.4; }
 p.break { margin-top: 1.2em; }
+p.cover { text-align: center; text-indent: 0; }
+p.cover img { max-width: 100%; max-height: 95vh; }
 p.original { opacity: 0.65; margin-bottom: 0.4em; }
 """
 
 
 class Original(str):
     """A paragraph in Chinese under its translation, in a bilingual book."""
+
+
+# A larger picture only slows the reader down.
+LARGEST_COVER = 20 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Cover:
+    data: bytes
+    media_type: str
+
+    @property
+    def filename(self) -> str:
+        return "cover.png" if self.media_type == "image/png" else "cover.jpg"
+
+
+def read_cover(path: Path) -> Cover:
+    """The picture for the cover, told by its content: a PNG is often saved under the name of a JPEG."""
+    if path.stat().st_size > LARGEST_COVER:
+        raise ValueError(f"Обложка {path.name} больше {LARGEST_COVER // (1024 * 1024)} МиБ. Уменьшите картинку.")
+    data = path.read_bytes()
+    for start, media_type in ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png")):
+        if data.startswith(start):
+            return Cover(data, media_type)
+    raise ValueError(f"Обложка {path.name} должна быть картинкой JPEG или PNG.")
 
 
 @dataclass
@@ -62,6 +91,7 @@ class Novel:
     author: str
     sections: list[Section]
     moment: datetime
+    cover: Cover | None = None
 
     @property
     def identifier(self) -> str:
@@ -212,11 +242,15 @@ def _page(book: Novel, title: str) -> tuple[etree._Element, etree._Element]:
 def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
     """The name, the section and the content of every page; only the first page of a section carries its heading."""
     number = 0
-    cover = _page(book, book.title)
-    _add(cover[1], "h1", book.title)
+    if book.cover is not None:
+        html, body = _page(book, "Обложка")
+        _add(_add(body, "p", **{"class": "cover"}), "img", src=book.cover.filename, alt="Обложка")
+        yield "cover.xhtml", Section(), _bytes(html, "<!DOCTYPE html>")
+    html, body = _page(book, book.title)
+    _add(body, "h1", book.title)
     if book.author:
-        _add(cover[1], "p", book.author, style="text-align: center; text-indent: 0")
-    yield "title.xhtml", Section(book.title), _bytes(cover[0], "<!DOCTYPE html>")
+        _add(body, "p", book.author, style="text-align: center; text-indent: 0")
+    yield "title.xhtml", Section(book.title), _bytes(html, "<!DOCTYPE html>")
     for section in book.sections:
         for start in range(0, max(1, len(section.paragraphs)), PARAGRAPHS_PER_FILE):
             number += 1
@@ -237,7 +271,8 @@ def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
 
 def write_epub(book: Novel, output: Path) -> None:
     pages = list(_pages(book))
-    entries = [(name, section) for name, section, _ in pages[1:] if section.title] or [(pages[0][0], pages[0][1])]
+    title_page = next(place for place, (name, *_) in enumerate(pages) if name == "title.xhtml")
+    entries = [(name, section) for name, section, _ in pages[title_page + 1:] if section.title] or [pages[title_page][:2]]
     nav, body = _page(book, "Содержание")
     contents = _add(body, "nav", id="toc")
     contents.set(f"{{{OPS_NS}}}type", "toc")
@@ -277,7 +312,12 @@ def write_epub(book: Novel, output: Path) -> None:
         _add(metadata, f"{{{DC_NS}}}creator", book.author)
     _add(metadata, f"{{{DC_NS}}}language", "ru")
     _add(metadata, "meta", book.moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), property="dcterms:modified")
+    if book.cover is not None:
+        # EPUB 2 readers and library programs look for the cover here, the others by its property.
+        _add(metadata, "meta", name="cover", content="cover-picture")
     manifest = _add(package, "manifest")
+    if book.cover is not None:
+        _add(manifest, "item", id="cover-picture", href=book.cover.filename, properties="cover-image", **{"media-type": book.cover.media_type})
     _add(manifest, "item", id="nav", href="nav.xhtml", properties="nav", **{"media-type": "application/xhtml+xml"})
     _add(manifest, "item", id="ncx", href="toc.ncx", **{"media-type": "application/x-dtbncx+xml"})
     _add(manifest, "item", id="style", href="style.css", **{"media-type": "text/css"})
@@ -292,7 +332,8 @@ def write_epub(book: Novel, output: Path) -> None:
          **{"full-path": "OEBPS/content.opf", "media-type": "application/oebps-package+xml"})
     files = [("META-INF/container.xml", _bytes(container)), ("OEBPS/content.opf", _bytes(package)),
              ("OEBPS/nav.xhtml", _bytes(nav, "<!DOCTYPE html>")), ("OEBPS/toc.ncx", _bytes(ncx)),
-             ("OEBPS/style.css", _STYLE.encode("utf-8")), *((f"OEBPS/{name}", content) for name, _, content in pages)]
+             ("OEBPS/style.css", _STYLE.encode("utf-8")),
+             *([(f"OEBPS/{book.cover.filename}", book.cover.data)] if book.cover is not None else []), *((f"OEBPS/{name}", content) for name, _, content in pages)]
     with zipfile.ZipFile(output, "w") as archive:
         # The first entry names the format and must not be compressed.
         archive.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip", zipfile.ZIP_STORED)
@@ -301,13 +342,15 @@ def write_epub(book: Novel, output: Path) -> None:
 
 
 def _fb2(book: Novel) -> bytes:
-    root = _tree("FictionBook", FB2_NS)
+    root = _tree("FictionBook", FB2_NS, {"l": XLINK_NS} if book.cover is not None else None)
     description = _add(root, "description")
     information = _add(description, "title-info")
     _add(information, "genre", "unrecognised")
     author = _add(information, "author")
     _add(author, "nickname", book.author or "Автор неизвестен")
     _add(information, "book-title", book.title)
+    if book.cover is not None:
+        _add(_add(information, "coverpage"), "image", **{f"{{{XLINK_NS}}}href": f"#{book.cover.filename}"})
     _add(information, "lang", "ru")
     _add(information, "src-lang", "zh")
     document = _add(description, "document-info")
@@ -348,6 +391,9 @@ def _fb2(book: Novel) -> bytes:
                 section(node, "", part.paragraphs)
         elif not part.paragraphs:
             _add(node, "empty-line")
+    if book.cover is not None:
+        _add(root, "binary", base64.b64encode(book.cover.data).decode("ascii"), id=book.cover.filename,
+             **{"content-type": book.cover.media_type})
     return _bytes(root)
 
 

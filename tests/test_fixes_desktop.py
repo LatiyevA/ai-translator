@@ -341,7 +341,7 @@ class DesktopFixTests(TestCase):
     # D-8
     def test_browse_buttons_and_limit_mode_have_distinct_accessible_names(self):
         names = [button.accessibleName() for button in self.window.findChildren(QPushButton) if button.text() == "Обзор…"]
-        self.assertEqual(len(names), 7)  # book, output, list of fixes, glossary, glossary export, cache and TXT map
+        self.assertEqual(len(names), 8)  # book, output, cover, list of fixes, glossary, glossary export, cache and TXT map
         self.assertEqual(len(set(names)), len(names))
         self.assertTrue(all(name.startswith("Обзор: ") for name in names))
         self.assertEqual(self.window.total_budget_mode.accessibleName(), "Режим общего лимита запросов")

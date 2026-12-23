@@ -142,7 +142,7 @@ _PARAMETERS = {
     "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
     "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-total-calls": "max_total_calls",
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
-    "--proofreading": "proofreading=true", "--mend": "mend=true", "--provider": "provider", "--repair-review": "review=repair",
+    "--proofreading": "proofreading=true", "--mend": "mend=true", "--cover": "cover", "--provider": "provider", "--repair-review": "review=repair",
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
     "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
     "--skip-site-lines": "skip_site_lines=true",
@@ -535,7 +535,8 @@ class Translator:
                   wait_for_limit: bool = False, leave_failed: bool = False, character_notes: bool = False,
                   fresh_context: bool = False, skip_site_lines: bool = False, fix: str | None = None, unfix: str | None = None,
                   remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None, bilingual: bool = False,
-                  fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False) -> dict[str, Any]:
+                  fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False,
+                  cover: str | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
@@ -587,6 +588,9 @@ class Translator:
             if action != "translate":
                 raise ServerError("Глава с именами добавляется в книгу: задайте action=translate.")
             arguments.append("--name-list")
+        if cover is not None and action != "translate":
+            raise ServerError("Обложка нужна книге: задайте action=translate.")
+        _optional_path(arguments, "--cover", cover, "обложка")
         if save_glossary:
             if action == "glossary":
                 raise ServerError("Для сбора глоссария путь результата задаёт output.")
@@ -851,11 +855,12 @@ class Translator:
 
     @staticmethod
     def read_glossary(path: str) -> dict[str, Any]:
-        from .pipeline import load_glossary
+        from .pipeline import glossary_file, load_glossary
 
         file = existing_file(path, "глоссарий")
         try:
-            raw = json.loads(file.read_text(encoding="utf-8-sig"))
+            entries = glossary_file(file)
+            raw = json.loads(entries) if isinstance(entries, str) else entries
             load_glossary(file)
         except UnicodeDecodeError:
             raise ServerError(f"Глоссарий {file} должен быть в кодировке UTF-8.") from None
@@ -878,6 +883,8 @@ class Translator:
             raise ServerError("Передайте записи в set или термины в remove.")
         if file.is_dir():
             raise ServerError(f"Нужен путь к файлу глоссария, а указана папка: {file}")
+        if file.suffix.lower() in (".csv", ".tsv", ".txt", ".xlsx"):
+            raise ServerError("Таблицу можно только прочитать. Возьмите её записи из read_glossary и сохраните их в новый файл .json.")
         # A glossary reached through a link is changed where it lives, and the link stays.
         target = file.resolve() if file.is_symlink() else file
         try:
@@ -1100,6 +1107,8 @@ def build_server(translator: Translator | None = None):
                       "Файл UTF-8 с исправлениями нескольких абзацев: в строке «фраза => замечание» или "
                       "«фраза := свой текст»."))] = None,
                   bilingual: Bilingual = False, name_list: NameList = False,
+                  cover: Annotated[str | None, Field(description=(
+                      "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB или FB2 из TXT."))] = None,
                   fixes: Annotated[list[dict[str, str]] | None, Field(description=(
                       "Исправить несколько абзацев за один запуск, без файла: список {phrase, remark} или {phrase, text}. "
                       "Из строки proofreading_items подходят original_excerpt как phrase и её remark. Каждый абзац с remark — "
@@ -1113,7 +1122,7 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend))
+                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,
@@ -1144,7 +1153,7 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.cancel_job(job_id))
 
     @server.tool(annotations=read_only)
-    def read_glossary(path: Annotated[str, Field(description="Абсолютный путь к JSON-глоссарию.")]) -> dict[str, Any]:
+    def read_glossary(path: Annotated[str, Field(description="Абсолютный путь к глоссарию: JSON, таблица CSV или XLSX.")]) -> dict[str, Any]:
         """Прочитать и проверить JSON-глоссарий."""
         return guarded(lambda: tools.read_glossary(path))
 

@@ -10,7 +10,7 @@ from statistics import median
 from .excerpts import snippet
 from .formats import HAN, Unit
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
-from .names import misspelled
+from .names import LearnedNames, Strangers, misspelled
 from .pipeline import (
     CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders, _renders_short,
 )
@@ -50,7 +50,7 @@ class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
     ATTENTION: dict[str, str] = {
         "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
-        "gender_changes": "род героя", "name_misspelled": "написание имени", "latin_left": "латиница",
+        "gender_changes": "род героя", "name_misspelled": "написание имени", "name_unexpected": "чужое имя", "latin_left": "латиница",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
 
     def __init__(self, emit: Callable[[dict], object]):
@@ -71,6 +71,13 @@ class Proofreading:
         self.titles: dict[str, str] = {}
         # The characters without a note on their gender → for every slip, whether the book has them as a woman.
         self.unsure_genders: dict[str, list[bool]] = {}
+        self.strangers: Strangers | None = None
+        self.unexpected: Counter[str] = Counter()
+        self.names: LearnedNames[Piece] | None = None
+        # The people whom the glossary lacks, as the book writes them.
+        self.learned: dict[str, str] = {}
+        # The original of the batch before, which may name the person whom this one calls «he».
+        self.source_before = ""
         self.known_latin: set[str] | None = None
         self.latin: dict[str, list[tuple[str, Piece, str]]] = {}
         # The paragraphs with remarks for the model, by the unit.
@@ -103,6 +110,7 @@ class Proofreading:
         self.measure(group, record.source, texts)
         self.characters(group, texts, glossary, notes)
         self.latin_words(group, record.source, texts, glossary)
+        self.unexpected_names(group, record.source, texts, glossary)
         for key, stage, reason in record.notes:
             self.decision(group[key - 1], stage, "unverified", reason, reason,
                           _place(group[key - 1].unit.visible_text(texts[key - 1])))
@@ -127,6 +135,16 @@ class Proofreading:
         self.unusual_lengths()
         self.changed_genders()
         self.left_latin()
+        self.uneven_names()
+
+    def uneven_names(self) -> None:
+        """Report where the book writes a person whom the glossary lacks otherwise than it usually does."""
+        for slip in self.names.slips() if self.names is not None else ():
+            self.learned[slip.term] = slip.name
+            self.wish(slip.place, f"Имя {slip.term} пишется «{slip.name}».")
+            self.decision(slip.place, "translate", "name_misspelled",
+                          f"Имя {slip.term} в книге обычно пишется «{slip.name}» ({slip.usual}), а здесь «{slip.written}».",
+                          f"Имя {slip.term} пишется «{slip.name}».", sure=True)
 
     def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Count the batches where the translation uses the rendering that the glossary gives for a term.
@@ -172,6 +190,24 @@ class Proofreading:
                     self.decision(piece, "translate", "name_misspelled",
                                   f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",
                                   f"Имя {term} пишется «{name}».", _place(translation, written), sure=True)
+
+    def unexpected_names(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Report a character whom the translation names although nothing in the original nearby does."""
+        if self.strangers is None:
+            renderings = {term: ru if isinstance(ru, str) else ru["ru"] for term, ru in glossary.items()}
+            self.strangers, self.names = Strangers(renderings), LearnedNames(renderings)
+        assert self.names is not None
+        here = "\n".join(source)
+        nearby, self.source_before = f"{self.source_before}\n{here}", here
+        for piece, original, translation in zip(group, source, result):
+            translation = piece.unit.visible_text(translation)
+            self.names.read(translation, original, piece)
+            for name, written in self.strangers.find(translation, nearby):
+                self.unexpected[name] += 1
+                if self.unexpected[name] <= PLACES_SHOWN:
+                    self.decision(piece, "translate", "name_unexpected",
+                                  f"В переводе «{written}», а в оригинале рядом этого имени нет. Проверьте, о ком речь.",
+                                  f"В оригинале нет имени «{name}»: сверь, о ком речь.", _place(translation, written))
 
     def latin_words(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Note the words in Latin letters that neither the original nor the glossary has."""
@@ -301,7 +337,7 @@ class Proofreading:
         found: list[dict] = []
         check = Proofreading(found.append)
         source = [piece.unit.visible_text(piece.unit.source)]
-        check.spellings([piece], source, [text], glossary)
+        check.spellings([piece], source, [text], {**self.learned, **glossary})
         check.latin_words([piece], source, [text], glossary)
         check.left_latin()
         women = self.women.get(id(piece.unit), {})

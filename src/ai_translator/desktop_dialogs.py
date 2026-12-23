@@ -24,6 +24,7 @@ from .excerpts import snippet
 from .names import name_doubts
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
+from .term_table import table_entries, text_rows
 
 
 def _html_text(text: str) -> str:
@@ -46,9 +47,10 @@ def changes_html(before: str, after: str) -> tuple[str, str]:
     return "".join(left), "".join(right)
 
 
-def sample_overview_html(pairs: list[SamplePair], versions: bool) -> str:
+def sample_overview_html(pairs: list[SamplePair], versions: bool, earlier: dict[str, str] | None = None) -> str:
     """The whole sample as parallel columns of paragraphs, with the literary edit's changes marked."""
     headers = ["№", "Оригинал", "Черновик", "Итог в файле"] if versions else ["№", "Оригинал", "Перевод"]
+    headers += ["Прошлая проба"] if earlier else []
     rows = ["<table width='100%' cellspacing='0' cellpadding='6' border='1' style='border-collapse: collapse'>",
             "<tr>" + "".join(f"<th align='left'>{header}</th>" for header in headers) + "</tr>"]
     for number, pair in enumerate(pairs, 1):
@@ -64,6 +66,9 @@ def sample_overview_html(pairs: list[SamplePair], versions: bool) -> str:
                 cells[-1] += "<br><i>Сверка исправила текст.</i>"
         else:
             cells.append(_html_text(pair.translation))
+        if earlier:
+            before = earlier.get(pair.original, "")
+            cells.append(_html_text(before) if before != pair.translation else "<i>Без изменений.</i>")
         rows.append("<tr>" + "".join(f"<td valign='top'>{cell}</td>" for cell in cells) + "</tr>")
     rows.append("</table>")
     if versions:
@@ -112,9 +117,6 @@ class SamplePreview(QWidget):
         version_layout.addWidget(QLabel("Версия перевода"))
         self.version = QComboBox()
         self.version.setAccessibleName("Версия перевода")
-        self.version.addItem("Итог в файле", "translation")
-        self.version.addItem("Черновик", "draft")
-        self.version.addItem("Редактура", "edited")
         version_layout.addWidget(self.version, 1)
         layout.addWidget(self.version_row)
 
@@ -172,10 +174,15 @@ class SamplePreview(QWidget):
         self.change_filter.currentIndexChanged.connect(self._filter_changes)
         self.next_change.clicked.connect(self._next_change)
         self.matches = []
+        # The sample shown before this one: original → translation, and what made it. ``latest`` is the last sample shown.
+        self.earlier: dict[str, str] = {}
+        self.earlier_label = ""
+        self.latest: tuple[dict[str, str], str] = {}, ""
         self.glossary = {}
         self.spellings = []
         self.versions_enabled = False
         self.busy = False
+        self._list_versions()
         self.previous.clicked.connect(self.position.stepDown)
         self.next.clicked.connect(self.position.stepUp)
         self.position.valueChanged.connect(self._show_pair)
@@ -196,7 +203,30 @@ class SamplePreview(QWidget):
         columns.addWidget(pane)
         return text
 
-    def set_pairs(self, path: Path | None, pairs: list[SamplePair], glossary=None, *, versions_enabled=False) -> None:
+    def _keep_earlier(self, pairs: list[SamplePair], made_with: str) -> None:
+        """Another model or style is judged beside the last sample of the same text, so that one stays at hand."""
+        latest = {pair.original: pair.translation for pair in pairs}
+        last, label = self.latest
+        if not latest.keys() & last.keys():
+            self.earlier, self.earlier_label = {}, ""
+        elif any(last.get(original, translation) != translation for original, translation in latest.items()):
+            self.earlier, self.earlier_label = last, label
+        self.latest = latest, made_with
+
+    def _list_versions(self) -> None:
+        blocked = self.version.blockSignals(True)
+        self.version.clear()
+        self.version.addItem("Итог в файле", "translation")
+        if self.versions_enabled:
+            self.version.addItem("Черновик", "draft")
+            self.version.addItem("Редактура", "edited")
+        if self.earlier:
+            self.version.addItem("Прошлая проба" + (f" · {self.earlier_label}" if self.earlier_label else ""), "earlier")
+        self.version.blockSignals(blocked)
+
+    def set_pairs(self, path: Path | None, pairs: list[SamplePair], glossary=None, *, versions_enabled=False, made_with="") -> None:
+        if pairs:
+            self._keep_earlier(pairs, made_with)
         self.filename.setText(path.name if path is not None else self.EMPTY)
         self.filename.setToolTip(str(path) if path is not None else "")
         self.pairs = pairs
@@ -204,12 +234,13 @@ class SamplePreview(QWidget):
         self.spellings = [(term, spelling) for term, entry in self.glossary.items()
                           for spelling in (term, *(entry.get("aliases", ()) if isinstance(entry, dict) else ()))]
         self.versions_enabled = versions_enabled or any(pair.draft is not None for pair in pairs)
+        # Before the position moves, which shows the first pair at once.
+        self._list_versions()
         self._filter_changes()
         self.position.setSuffix(f" из {len(pairs)}" if pairs else "")
         self.position.setSpecialValueText("" if pairs else "Нет фрагментов")
         self.position.setRange(1 if pairs else 0, len(pairs))
         self.position.setValue(self.position.minimum())
-        self.version.setCurrentIndex(0)
         self._show_pair(self.position.value())
         self._show_mode()
 
@@ -218,16 +249,16 @@ class SamplePreview(QWidget):
         self.whole.setEnabled(bool(self.pairs))
         self.pages.setCurrentIndex(int(whole))
         if whole:
-            self.overview.setHtml(sample_overview_html(self.pairs, self.versions_enabled))
+            self.overview.setHtml(sample_overview_html(self.pairs, self.versions_enabled, self.earlier))
         else:
             self.overview.clear()
         pair = self._current_pair()
-        self.version_row.setVisible(not whole and pair is not None and pair.draft is not None)
+        self.version_row.setVisible(not whole and self._has_versions(pair))
 
     def _show_pair(self, index):
         pair = self._current_pair()
         self.original.setPlainText(pair.original if pair else "")
-        self.version_row.setVisible(pair is not None and pair.draft is not None and not self.whole.isChecked())
+        self.version_row.setVisible(self._has_versions(pair) and not self.whole.isChecked())
         decision = {"draft": "Сверка выбрала черновик.", "edited": "Сверка выбрала редактуру.",
                     "repaired": "Сверка исправила текст для итоговой версии."}
         label = decision.get(pair.review_choice, "") if pair else ""
@@ -241,6 +272,9 @@ class SamplePreview(QWidget):
         self._show_term_button(pair)
         self._show_version()
         self._show_change_count()
+
+    def _has_versions(self, pair: SamplePair | None) -> bool:
+        return pair is not None and (pair.draft is not None or pair.original in self.earlier)
 
     def set_busy(self, busy: bool) -> None:
         """The glossary cannot be edited while a run is going, so the term button waits for it to finish."""
@@ -295,7 +329,8 @@ class SamplePreview(QWidget):
         if pair is None:
             self.translation.setPlainText("")
             return
-        text = getattr(pair, self.version.currentData())
+        version = self.version.currentData()
+        text = self.earlier.get(pair.original) if version == "earlier" else getattr(pair, version)
         self.translation.setPlainText(pair.translation if text is None else text)
 
 
@@ -470,6 +505,9 @@ class GlossaryDialog(EnterSafeDialog):
         self.search.setAccessibleName("Поиск в глоссарии")
         self.search.textChanged.connect(self._filter)
         self.add_term = QPushButton("Добавить строку")
+        self.paste_terms = QPushButton("Вставить из буфера")
+        self.paste_terms.setToolTip("Строки таблицы из Excel или текста: термин, перевод и, если есть, пояснение.")
+        self.paste_terms.clicked.connect(self._paste)
         self.delete_term = QPushButton("Удалить выбранные")
         self.save = QPushButton("Сохранить…")
         cancel = QPushButton("Отмена")
@@ -486,7 +524,7 @@ class GlossaryDialog(EnterSafeDialog):
         self.save.clicked.connect(self._save)
         cancel.clicked.connect(self.reject)
         buttons = QHBoxLayout()
-        for button in (self.add_found, self.add_term, self.delete_term, self.save, cancel):
+        for button in (self.add_found, self.add_term, self.paste_terms, self.delete_term, self.save, cancel):
             buttons.addWidget(button)
         layout = QVBoxLayout(self)
         guide = QLabel("Варианты оригинала и допустимые формы разделяются точкой с запятой. Флажок включает проверку форм. "
@@ -547,24 +585,39 @@ class GlossaryDialog(EnterSafeDialog):
         return {term, *(alias for alias in aliases if isinstance(alias, str))} if isinstance(aliases, list) else {term}
 
     def _add_suggestions(self):
+        suggestions, self.suggestions = self.suggestions, {}
+        self.add_found.hide()
+        self._add_terms(suggestions)
+
+    def _paste(self):
+        """Add the terms copied from a spreadsheet, a chat or a JSON; a term that is here already stays as it is."""
+        text = QApplication.clipboard().text().strip()
+        if not text:
+            self.message.setText("В буфере обмена нет текста. Скопируйте строки таблицы: термин и перевод.")
+            return
+        try:
+            self._add_terms(parse_glossary(text) if text.startswith("{") else table_entries(text_rows(text)))
+        except (ValueError, RecursionError) as exc:
+            self.message.setText(f"Не удалось вставить термины. {describe(exc)}")
+
+    def _add_terms(self, terms: dict) -> None:
         self.search.clear()
         present = set()
         for row in range(self.table.rowCount()):
             present.add(self._cell(row, 0).text().strip())
             present.update(alias.strip() for alias in self._cell(row, 1).text().split(";") if alias.strip())
         added, found = 0, set()
-        for term, entry in self.suggestions.items():
+        for term, entry in terms.items():
             if (not self._spellings(term, entry) & present
                     and (isinstance(entry, str) or isinstance(entry, dict) and isinstance(entry.get("ru"), str))):
                 self._add_entry(term, entry)
                 present |= self._spellings(term, entry)
                 found.add(term)
                 added += 1
-        self.suggestions = {}
-        self.add_found.hide()
         doubts = name_doubts({self._cell(row, 0).text(): self._cell(row, 2).text() for row in range(self.table.rowCount())}, present - found)
         shown = "; ".join(map(str, doubts[:PLACES_SHOWN])) + (f" и ещё {len(doubts) - PLACES_SHOWN}" if len(doubts) > PLACES_SHOWN else "")
-        self.message.setText(f"Добавлено терминов: {added}. Проверьте переводы и сохраните глоссарий."
+        kept = f" Уже были в глоссарии и остались прежними: {len(terms) - added}." if len(terms) > added else ""
+        self.message.setText(f"Добавлено терминов: {added}.{kept} Проверьте переводы и сохраните глоссарий."
                              + (f"\nПохоже на ошибку в именах: {shown}." if doubts else ""))
 
     def _snapshot(self):
@@ -686,11 +739,16 @@ class GlossaryDialog(EnterSafeDialog):
                 data[term] = translation
         return json.dumps(parse_glossary(json.dumps(data, ensure_ascii=False)), ensure_ascii=False, indent=2) + "\n"
 
+    def _target(self) -> Path:
+        """Where the glossary is offered to be saved: a table is only read, so its terms go to a JSON beside it."""
+        path = self.path or self.suggested_path or Path("glossary.json")
+        return path if path.suffix.lower() == ".json" else path.with_suffix(".json")
+
     def _save(self):
         try:
             content = self._content()
             filename, _ = QFileDialog.getSaveFileName(
-                self, "Сохранить глоссарий", str(self.path or self.suggested_path or "glossary.json"), "JSON (*.json)",
+                self, "Сохранить глоссарий", str(self._target()), "JSON (*.json)",
                 options=QFileDialog.Option.DontConfirmOverwrite,
             )
             if not filename:
