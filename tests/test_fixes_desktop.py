@@ -220,6 +220,82 @@ class DesktopFixTests(TestCase):
             self.assertNotIn("file://", window.style_edit.toPlainText())
             self.assertEqual(window.options.currentIndex(), 0)
 
+    def _volumes(self, count):
+        volumes = [self.directory / f"том {number}.fb2" for number in range(1, count + 1)]
+        for path in volumes:
+            path.write_text("<FictionBook/>", encoding="utf-8")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path)) for path in volumes])
+        return volumes, mime
+
+    def _run_queue(self, code):
+        started = []
+
+        def worker(args):
+            started.append(args)
+            return _worker(code)(args)
+
+        window = self.window
+        with patch("ai_translator.desktop.worker_command", worker):
+            window.start("translate")
+            self.assertIsNotNone(window.process, window.status.text())
+            self._until(lambda: window.process is None)
+            QTest.qWait(50)
+            self._until(lambda: window.process is None and (not window.queue or "Очередь ждёт" in window.status.text()))
+        return [Path(args[-1]).name for args in started], started
+
+    def test_several_dropped_books_are_translated_one_after_another(self):
+        window = self.window
+        volumes, mime = self._volumes(4)
+        self._drop(window.source, mime)
+        self.assertEqual((window.source.text(), window.queue), (str(volumes[0]), volumes[1:]))
+        self.assertIn("том 2.fb2, том 3.fb2, том 4.fb2", window.queue_label.text())
+        self.assertTrue(window.queue_label.isVisibleTo(window))
+        glossary = self.directory / "имена.json"
+        glossary.write_text("{}", encoding="utf-8")
+        window.glossary.setText(str(glossary))
+        # The third book has its translation already, and nobody is there to answer a question about it.
+        window._suggested_output(volumes[2], "translate", None).write_text("перевод", encoding="utf-8")
+        budget = {"event": "request_budget", "message": "", "attempts": 1, "ceiling": 70}
+        names, started = self._run_queue(f"print(json.dumps({budget!r}), flush=True)")
+        self.assertEqual(names, ["том 1.fb2", "том 2.fb2", "том 4.fb2"])
+        self.assertTrue(all(f"--glossary={glossary}" in " ".join(map(str, args)) or str(glossary) in args for args in started))
+        self.assertNotIn("--max-total-calls", started[0])
+        for args in started[1:]:
+            self.assertEqual(args[args.index("--max-total-calls") + 1], "70")
+        self.assertIn("Готовых книг: 4 из 4", window.status.text())
+        self.assertIn("перевод уже есть", window.log.toPlainText())
+        self.assertFalse(window.queue_label.isVisibleTo(window))
+
+    def test_a_failed_book_does_not_hold_the_queue_but_an_expired_login_does(self):
+        window = self.window
+        volumes, mime = self._volumes(2)
+        self._drop(window.source, mime)
+        names, _ = self._run_queue('print(json.dumps({"event": "error", "message": "Книга без текста."}), flush=True)\nsys.exit(1)')
+        self.assertEqual(names, ["том 1.fb2", "том 2.fb2"])
+        self.assertIn("Готовых книг: 0 из 2. Не переведены: том 1.fb2, том 2.fb2", window.status.text())
+        for stop in ({"event": "authentication", "message": "Войдите."},
+                     {"event": "error", "message": "Лимит.", "option": "--wait-for-limit"}):
+            window.queue.clear()
+            self._drop(window.source, mime)
+            names, _ = self._run_queue(f"print(json.dumps({stop!r}), flush=True)\nsys.exit(4)")
+            self.assertEqual((names, window.queue), (["том 1.fb2"], volumes[1:]))
+            self.assertIn("Очередь ждёт, книг в ней: 1", window.status.text())
+        window.queue_clear.click()
+        self.assertEqual(window.queue, [])
+
+    def test_a_book_dropped_during_a_translation_waits_for_it(self):
+        window = self.window
+        volumes, mime = self._volumes(2)
+        with patch("ai_translator.desktop.worker_command", _worker("time.sleep(0.5)")):
+            window.start("translate")
+            self._drop(window.source, mime)
+            self.assertEqual((window.source.text(), window.queue), (str(self.source), volumes))
+            window.cancel()
+            self._until(lambda: window.process is None)
+        self.assertEqual(window.queue, volumes)
+        self.assertIn("Очередь ждёт", window.status.text())
+
     def test_dropping_an_unsupported_file_explains_why(self):
         other = self.directory / "notes.pdf"
         other.write_bytes(b"%PDF")

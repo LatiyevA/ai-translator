@@ -70,6 +70,8 @@ except ImportError as exc:
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
 
 HISTORY_LIMIT = 20
+# The books of the queue that the window names.
+QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
@@ -261,6 +263,7 @@ class Window(QMainWindow):
         self.output_selection = None
         self.worker_success = ""
         self.worker_error = ""
+        self.worker_failure: dict | None = None
         self.stdout = b""
         self.plan_inputs = None
         self.plan_text = ""
@@ -296,7 +299,21 @@ class Window(QMainWindow):
 
         self.source = self._path_field(form, "Исходная книга", FORMATS)
         self.source_browse = self.last_browse_button
-        self.source_browse.setToolTip("Выбрать книгу · Ctrl+O")
+        self.source_browse.setToolTip("Выбрать книгу · Ctrl+O. Несколько книг EPUB или FB2 можно перетащить в окно: они переведутся по очереди")
+        # The books that wait for this one, with the settings that the window has now.
+        self.queue: list[Path] = []
+        self.queue_done: list[tuple[str, bool]] = []
+        self.queue_limit: int | None = None
+        self.queue_label = QLabel("")
+        self.queue_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.queue_label.setWordWrap(True)
+        self.queue_label.setAccessibleName("Очередь книг")
+        self.queue_clear = QPushButton("Убрать очередь")
+        self.queue_clear.clicked.connect(self._clear_queue)
+        queue_row = self.queue_row = QHBoxLayout()
+        queue_row.addWidget(self.queue_label, 1)
+        queue_row.addWidget(self.queue_clear)
+        form.addRow("Затем", queue_row)
         self.restore_run = QPushButton("Восстановить")
         self.forget_run = QPushButton("Очистить")
         self.recent_runs = QPushButton("Недавние…")
@@ -1888,18 +1905,96 @@ class Window(QMainWindow):
         self.open_result.setEnabled(result_available and self.process is None)
         self.open_result.setToolTip(str(self.last_output) if result_available else "")
 
+    def _show_queue(self) -> None:
+        names = [path.name for path in self.queue]
+        more = f" и ещё {len(names) - QUEUE_SHOWN}" if len(names) > QUEUE_SHOWN else ""
+        self.queue_label.setText(", ".join(names[:QUEUE_SHOWN]) + more)
+        self.form.setRowVisible(self.queue_row, bool(names))
+
+    def _clear_queue(self) -> None:
+        self.queue.clear()
+        self._show_queue()
+
+    def _queue_books(self, books: list[Path]) -> None:
+        """Let the books be translated after this one, each once."""
+        known = {self.source.text().strip(), *map(str, self.queue)}
+        self.queue += [path for path in dict.fromkeys(books) if str(path) not in known]
+        self._show_queue()
+        self.status.setText(f"В очереди книг: {len(self.queue)}. Они переведутся по одной после этой, с теми же настройками."
+                            if self.queue else "Эта книга уже выбрана.")
+
+    def _next_book(self) -> None:
+        """Start the translation of the next book of the queue that has none yet."""
+        glossary = self.glossary.text()
+        while self.queue and self.process is None:
+            source = self.queue.pop(0)
+            self._show_queue()
+            if not source.is_file():
+                self.log.appendPlainText(f"Пропущена книга из очереди, файл не найден: {source}")
+                self.queue_done.append((source.name, False))
+                continue
+            self.source.setText(str(source))
+            if glossary and not self.glossary.text().strip():
+                # The volumes of one series share the names.
+                self.glossary.setText(glossary)
+            typed = self.output.text().strip()
+            output = Path(typed) if typed else self._suggested_output(source, "translate", None)
+            if output.exists():
+                # A question about replacing the file would hold the queue all night.
+                self.log.appendPlainText(f"Пропущена книга из очереди, перевод уже есть: {output}")
+                self.queue_done.append((source.name, True))
+                continue
+            state = Path(self.cache.text().strip() or default_state_path(source))
+            budget = self._refresh_budget(state)
+            if self.queue_limit is not None and (budget is None or budget[1] is None):
+                # The limit is stored with each book, and the next one must not spend without it.
+                self.total_budget.setValue(self.queue_limit)
+                self.total_budget_mode.setCurrentIndex(1)
+            self.start("translate")
+            if self.process is None:
+                self.log.appendPlainText(f"Не удалось начать книгу из очереди: {source}. {self.status.text()}")
+                self.queue_done.append((source.name, False))
+        if self.process is None and self.queue_done:
+            ready = sum(done for _, done in self.queue_done)
+            failed = ", ".join(name for name, done in self.queue_done if not done)
+            self.status.setText(f"Очередь закончена. Готовых книг: {ready} из {len(self.queue_done)}."
+                                + (f" Не переведены: {failed}. Причины в журнале." if failed else ""))
+            self.queue_done = []
+
+    def _continue_queue(self, success: bool) -> None:
+        """After a translation go on with the queue, unless the reason of a failure would stop the next book too."""
+        if self.job_action != "translate" or not self.queue and not self.queue_done:
+            return
+        event = self.worker_failure
+        if self.cancel_requested or self.close_when_finished or event is not None and (
+                event.get("event") != "error" or event.get("option") == "--wait-for-limit"):
+            if self.queue:
+                self.status.setText(f"{self.status.text()} Очередь ждёт, книг в ней: {len(self.queue)}.")
+            return
+        self.queue_done.append((self.job_book, success))
+        if (budget := self.job_events.get("request_budget")) is not None:
+            self.queue_limit = budget.get("ceiling")
+        if not success:
+            self.log.appendPlainText(f"Книга не переведена: {self.job_book}. {self.worker_error}")
+        QTimer.singleShot(0, self._next_book)
+
     def dragEnterEvent(self, event):
         # Accept any local file so that a drop of an unsupported one can be explained instead of silently refused.
-        if self.process is None and any(url.isLocalFile() for url in event.mimeData().urls()):
+        if (self.process is None or self.job_action == "translate") and any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event):
-        if self.process is not None:
-            event.ignore()
-            return
         files = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        books = [path for path in files if path.is_file() and is_book(path)]
+        if self.process is not None:
+            if self.job_action != "translate" or not books:
+                event.ignore()
+                return
+            event.acceptProposedAction()
+            self._queue_books(books)
+            return
         chapters = [path for path in files if path.suffix.lower() == ".txt" and path.is_file()]
         if len(chapters) > 1 and len({path.parent for path in chapters}) == 1:
             event.acceptProposedAction()
@@ -1911,6 +2006,8 @@ class Window(QMainWindow):
                 self.options.setCurrentIndex(0)
                 self.source.setText(str(path))
                 self.source.setFocus()
+                if len(books) > 1:
+                    self._queue_books(books[1:])
                 return
         if files and files[0].is_dir():
             event.acceptProposedAction()
@@ -2220,6 +2317,7 @@ class Window(QMainWindow):
         self.inspect_files = self._plan_file_versions() if action == "inspect" else None
         self.worker_success = ""
         self.worker_error = ""
+        self.worker_failure = None
         self.worker_finished = 0
         self.cancel_requested = False
         # Saving the finished part neither counts requests nor changes the limit kept in the cache.
@@ -2375,6 +2473,7 @@ class Window(QMainWindow):
             if kind == "limit_wait":
                 self._show_wait(event.get("until"))
         elif kind in ("error", "cancelled", "budget", "authentication", "usage_error"):
+            self.worker_failure = event
             self.worker_error = window_words(message)
             # The batches that «Сохранить готовую часть» would put into the book.
             self.worker_finished = event["finished"] if type(event.get("finished")) is int else 0
@@ -2802,6 +2901,7 @@ class Window(QMainWindow):
                 self._finish_summary(success)
             except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
                 self.log.appendPlainText(f"Не удалось показать итог запуска: события переводчика неполные ({exc!r}).")
+        self._continue_queue(success)
         if self.close_when_finished:
             self.close_when_finished = False
             self.close()
