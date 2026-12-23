@@ -66,7 +66,8 @@ def measure_doubt(source: str, translation: str) -> str | None:
             number = _number_before(translation[:place.start()])
             if number is not None and number[0] == value:
                 written = f"{number[1]} {place[0]}"
-        if written is None and unit == "时辰" and value == 1 and (hour := _ONE_HOUR.search(translation)) is not None:
+        if written is None and unit == "时辰" and value == 1 and not _HALF_WATCH.search(source) \
+                and (hour := _ONE_HOUR.search(translation)) is not None:
             written = hour[0].lower()
         if written is not None:
             return f"В оригинале {match[0]}, это около {_amount(value * size)} {name}, а в переводе «{written}»."
