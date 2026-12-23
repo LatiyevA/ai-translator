@@ -103,6 +103,39 @@ class EditorTests(TestCase):
                          "Похоже на ошибку в именах: 张三丰 «Чжань Саньфэн», обычно пишут «Чжан Саньфэн».")
 
 
+@skipIf(QApplication is None, "PySide6 не установлен")
+class RepairTests(TestCase):
+    def open(self, glossary, **options):
+        self.app = QApplication.instance() or QApplication([])
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        path = Path(temporary.name, "terms.json")
+        path.write_text(json.dumps(glossary), encoding="utf-8")
+        dialog = GlossaryDialog(path, None, **options)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def test_one_button_writes_the_names_as_russian_books_do(self):
+        dialog = self.open({"陈伟": {"ru": "Чен Вей", "note": "юноша", "strict": False}, "李梅": "Ли Мэй",
+                            "张三": {"ru": "Жанг Сан", "forms": ["Жанга Сана"]}})
+        self.assertFalse(dialog.repair_names.isHidden())
+        self.assertEqual(dialog.repair_names.text(), "Исправить имена (1)")
+        self.assertIn("陈伟: «Чен Вей» → «Чэнь Вэй»", dialog.repair_names.toolTip())
+        self.assertEqual(json.loads(dialog._content())["陈伟"]["ru"], "Чен Вей")
+        dialog.repair_names.click()
+        self.assertEqual(dialog.message.text(), "Исправлено имён: 1. «Чен Вей» → «Чэнь Вэй».")
+        self.assertTrue(dialog.repair_names.isHidden())
+        saved = json.loads(dialog._content())
+        self.assertEqual(saved["陈伟"], {"ru": "Чэнь Вэй", "forms": [], "note": "юноша", "strict": False})
+        self.assertEqual(saved["张三"]["ru"], "Жанг Сан")
+
+    def test_the_button_appears_with_the_terms_that_need_it(self):
+        dialog = self.open({"李梅": "Ли Мэй"}, suggestions={"陈伟": "Чен Вей"})
+        self.assertTrue(dialog.repair_names.isHidden())
+        dialog.add_found.click()
+        self.assertFalse(dialog.repair_names.isHidden())
+
+
 class MisspelledTests(TestCase):
     NAMES = ("Чжан Вэй", "Ли Мэй", "Ли Мин", "Ли Мэн", "Циньюнь", "Сяо Янь", "Чу Фэн", "Синий Клинок", "Облако")
 
