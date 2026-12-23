@@ -757,8 +757,12 @@ class Translator:
                               "сервера задания нужно запустить снова, кеш продолжит с места остановки.")
         return job
 
-    def job_status(self, job_id: str, since: int = 0, rows_since: int = 0) -> dict[str, Any]:
+    def job_status(self, job_id: str, since: int = 0, rows_since: int = 0, rows_kind: str | None = None) -> dict[str, Any]:
+        from .proofreading import Proofreading
+
         job = self._job(job_id)
+        if rows_kind not in (None, "attention", *Proofreading.ATTENTION):
+            raise ServerError(f"rows_kind принимает attention или одно из значений: {', '.join(Proofreading.ATTENTION)}.")
         with job.lock:
             end = job.finished or time.time()
             messages = [entry for entry in job.messages if entry["index"] >= since][:MESSAGE_PAGE]
@@ -783,7 +787,9 @@ class Translator:
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":
                 status["text"] = job.text
-            for name, rows in (("sample_pairs", job.sample_pairs), ("proofreading_items", job.findings)):
+            findings = [row for row in job.findings if rows_kind is None or row.get("status") == rows_kind
+                        or rows_kind == "attention" and row.get("attention")]
+            for name, rows in (("sample_pairs", job.sample_pairs), ("proofreading_items", findings)):
                 if rows:
                     first = max(0, rows_since)
                     status[f"{name}_total"] = len(rows)
@@ -1162,9 +1168,12 @@ def build_server(translator: Translator | None = None):
             description="Показать сообщения начиная с этого номера (next_since прошлого ответа).")] = 0,
                    rows_since: Annotated[int, Field(description=(
                        "Показать пары пробы и строки вычитки начиная с этой (next_rows_since прошлого ответа)."))] = 0,
+                   rows_kind: Annotated[str | None, Field(description=(
+                       "Какие строки вычитки показать: attention — только места, которые стоит проверить, или один вид из "
+                       "proofreading.kinds, например gender_changes. По умолчанию все."))] = None,
                    ) -> dict[str, Any]:
         """Состояние фонового задания: running, done, failed или cancelled, прогресс, файлы результата, сообщения."""
-        return guarded(lambda: tools.job_status(job_id, since, rows_since))
+        return guarded(lambda: tools.job_status(job_id, since, rows_since, rows_kind))
 
     @server.tool(annotations=read_only)
     def list_jobs() -> dict[str, Any]:

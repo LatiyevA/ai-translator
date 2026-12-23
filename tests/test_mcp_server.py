@@ -321,6 +321,34 @@ class BackgroundJobs(TestCase):
             with self.subTest(wrong), self.assertRaisesRegex(ServerError, "отдельно от fixes|action=translate"):
                 self.translator.start_job(**{"action": "translate", "book": self.book("rain.txt"), "provider": "codex", "rename": {"а": "б"}, **wrong})
 
+    def test_the_names_of_a_series_reach_the_cli(self):
+        series = str(Path(self.folder.name, "серия.json").resolve())
+        status = wait(self.translator, self.translator.start_job("translate", self.book("rain.txt"), "codex", series=series)["job_id"])
+        command = next(entry["message"] for entry in status["messages"] if entry["event"] == "arguments")
+        self.assertIn(f"--series {series}", command)
+        with self.assertRaisesRegex(ServerError, "абсолютный путь"):
+            self.translator.start_job("translate", self.book("rain.txt"), "codex", series="серия.json")
+
+    def test_one_kind_of_proofreading_rows(self):
+        job_id = self.translator.start_job("translate", self.book("rain.txt"), "codex")["job_id"]
+        wait(self.translator, job_id)
+        rows = [{"block": number, "status": status, "attention": attention} for number, (status, attention) in enumerate(
+            [("changed_unreviewed", False), ("gender_changes", True), ("latin_left", True)] * 40)]
+        self.translator.jobs[job_id].findings = rows
+        for kind, wanted in ((None, rows), ("attention", [row for row in rows if row["attention"]]),
+                             ("gender_changes", [row for row in rows if row["status"] == "gender_changes"])):
+            with self.subTest(kind):
+                found, since = [], 0
+                while since is not None:
+                    page = self.translator.job_status(job_id, rows_since=since, rows_kind=kind)
+                    self.assertEqual(page["proofreading_items_total"], len(wanted))
+                    found += page["proofreading_items"]
+                    since = page.get("next_rows_since")
+                self.assertEqual(found, wanted)
+        self.assertNotIn("proofreading_items", self.translator.job_status(job_id, rows_kind="draft_kept"))
+        with self.assertRaisesRegex(ServerError, "rows_kind принимает attention"):
+            self.translator.job_status(job_id, rows_kind="gender")
+
     def test_new_parameters_are_checked_first(self):
         book = self.book("rain.txt")
         for wrong, words in (({"proofreading": True, "action": "sample"}, "proofreading"),
