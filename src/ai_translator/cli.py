@@ -1032,9 +1032,13 @@ def _run(args: argparse.Namespace) -> None:
                 quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
                 # The window takes the phrase for a fix from behind the last separator.
                 original = row["original_excerpt"].replace(" · ", "·")
-                report("proofreading_item",
-                       f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {quoted}{original}",
-                       revision=revision, **row)
+                stage = STAGE_NAMES.get(row["stage"], row["stage"])
+                if args.json_events:
+                    message = f"{address} · {stage} · {reason} · {quoted}{original}"
+                else:
+                    lines = (f"\n{address} · {stage}", reason, quoted.removesuffix(" · "), original)
+                    message = "\n    ".join(filter(None, lines))
+                report("proofreading_item", message, revision=revision, **row)
 
 
 _STAGE_ORDER = {"glossary": 0, "translate": 1, "edit": 2, "review": 3}

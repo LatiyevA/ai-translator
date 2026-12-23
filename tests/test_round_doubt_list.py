@@ -92,10 +92,15 @@ class DoubtListTests(TestCase):
         line = "李梅 · 王五 · 你们去吗？"
         self.book.write_text(line, encoding="utf-8")
         with patch.dict(LINES, {line: "Ли Мэй, Ван У, вы пойдёте."}):
-            row = self.run_cli("--proofreading")[1].strip().splitlines()[-1]
-            phrase = row.rpartition(" · ")[2]
+            row = json.loads(self.run_cli("--proofreading", "--json-events")[1].strip().splitlines()[-1])
+            phrase = row["message"].rpartition(" · ")[2]
             code, output = self.run_cli("--fix", phrase, "--remark", "Это вопрос.")
         self.assertEqual((phrase, code, self.asked), ("李梅·王五·你们去吗？", 0, ["Это вопрос."]), output)
+
+    def test_the_terminal_shows_a_row_on_several_lines(self):
+        output = self.run_cli("--proofreading")[1]
+        self.assertIn("\n\n1/5/1 · перевод\n    Оригинал заканчивается вопросом, а в переводе вопроса нет.\n    Ли Мэй долго думал о ней.\n"
+                      "    李梅想了很久，她为什么还不回来？\n", output)
 
     def test_without_doubts_there_is_no_file(self):
         self.book.write_text("天亮了。", encoding="utf-8")
