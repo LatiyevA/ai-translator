@@ -162,8 +162,24 @@ class FixInTheWindowTests(TestCase):
             self._until(lambda: window.process is None)
         self.assertEqual((window.old_name.text(), window.new_name.text()), ("Чен Вей", "Чэнь Вэй"))
         self.assertIn("меняет действие «Заменить имя»: \"Чен=Чэнь\"", window.run_summary.toPlainText())
+        # The report on the finished book adds its own names; one that cannot be declined alike is left out.
+        window._offer_rename([[["", "Бэйцзин"], ["", "Пекин"]], [["", "Маша"], ["", "Чен"]], [["", 5], ["", "Чен"]]])
+        self.assertEqual((window.old_name.text(), window.new_name.text()), ("Чен Вей; Бэйцзин", "Чэнь Вэй; Пекин"))
+        arguments = window._arguments("rename", self.directory / "settings.toml", self.source, self.directory / "x.txt", [])
+        self.assertEqual([part for part in arguments if part.startswith("--rename")], ["--rename=Чен Вей=Чэнь Вэй", "--rename=Бэйцзин=Пекин"])
+        window.new_name.setText("Чэнь Вэй")
+        window.start("rename")
+        self.assertIn("Имён в книге 2, а новых 1", window.status.text())
+        window.new_name.clear()
+        self.assertEqual(window._renames(), ["Чен Вей=", "Бэйцзин="])
+        # What the user types is never replaced.
+        window.old_name.setText("Ли Гон")
+        window._offer_rename([[["", "Бэйцзин"], ["", "Пекин"]]])
+        self.assertEqual(window._renames(), ["Ли Гон="])
         window.source.setText(str(self.directory / "other.txt"))
         self.assertEqual(window.old_name.text(), "")
+        window._offer_rename([[["", "Бэйцзин"], ["", "Пекин"]]])
+        self.assertEqual(window._renames(), ["Бэйцзин=Пекин"])
 
     def test_a_list_of_fixes_takes_the_place_of_the_phrase(self):
         self.choose()

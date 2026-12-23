@@ -140,6 +140,9 @@ def russian_dashes(text: str, source: str) -> str:
 # «в в доме»: no phrase of Russian has these words twice; a stammer is written with a dash or an ellipsis, and a capital
 # may be an initial: «с С. Ли».
 _TWICE = re.compile(r"(?<![\w-])(в|во|на|с|со|к|ко|из|от|по|за|до|для|при|под|над|и)((?: \1)+)(?![\w-])", re.IGNORECASE)
+# «Ко мне», «со мной», «во вторник»: before these words the preposition always has its vowel.
+_FLEETING = re.compile(r"(?<![\w-])(к|с|в|о|над|под|перед)(?= (?:(мне|мной|мною)|(всем|всеми|всём|всему|всей|всех|вторник|время|времени|времена|втором|вторую|двор(?:е|а)?|"
+                       r"сне|рту|льду|льдом|многом|многих|стороны|стола|ста|льва|лба))(?![\w-]))", re.IGNORECASE)
 _DOTS = re.compile(r"(?:(?<![.!?])\.{3,}|…)[.…]*")
 # «Он ушёл..» is neither a stop nor an ellipsis; «и т. д..» is left to the reader.
 _TWO_DOTS = re.compile(r"(?<=[а-яё]{3})\.\.(?![.\w])")
@@ -164,6 +167,19 @@ _ABBREVIATIONS = frozenset("а б в г д е к м н п р с т ч др пр 
 _CAPITAL_AUTHOR = re.compile(rf"(?<=, — )(?=[А-Я][а-яё])((?i:{_SAID}))")
 
 
+# The other words take the vowel after some of the prepositions only: «ко всем», but «к двору», and «о всех» is as good as «обо всех».
+_AFTER_FLEETING = {"к": "всем всему всей", "с": "всем всеми всей всех стороны стола ста льдом лба", "в": "всем всём всей всех вторник время времени времена втором вторую "
+                   "двор дворе сне рту льду многом многих"}
+
+
+def _with_vowel(match: re.Match[str]) -> str:
+    word, mine, other = match[1].lower(), match[2], match[3]
+    if mine is None and other.lower() not in _AFTER_FLEETING.get(word, "").split():
+        return match[0]
+    vowel = {"о": "бо"}.get(word, "о")
+    return match[0] + (vowel.upper() if match[0].isupper() and len(match[0]) > 1 else vowel)
+
+
 def russian_spacing(text: str, source: str) -> str:
     """«— Идём , —сказал он !?» with the spaces and marks of a printed book: «— Идём, — сказал он?!»."""
     if not _CYRILLIC.search(text):
@@ -175,6 +191,7 @@ def russian_spacing(text: str, source: str) -> str:
     text = _TWO_DOTS.sub("…", _DOTS.sub("…", text))
     text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
     text = _SPACE_AFTER.sub(lambda match: match[0] + " ", text)
+    text = _FLEETING.sub(_with_vowel, text)
     text = _TWICE.sub(lambda match: match[1] if match[2].islower() else match[0], text)
     if not any(mark in source for mark in "-–"):
         text = _OPENING_DASH.sub(r"\1— ", text)

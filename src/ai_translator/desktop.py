@@ -2,8 +2,10 @@
 
 import argparse
 import codecs
+import csv
 import json
 import os
+import re
 import signal
 import sqlite3
 import sys
@@ -24,6 +26,7 @@ from .fixes import saved_fixes, saved_renames, write_doubts, write_wishes
 from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
+from .pairs import read_pairs
 from .renaming import Renames, parse_rename
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -51,6 +54,7 @@ try:
     from .desktop_dialogs import _confirm_replace as _confirm_replace  # re-exported for callers and tests
     from .desktop_dialogs import confirm
     from .desktop_panels import ChapterListModel, ChapterPicker, Doubt, ProofreadingRows, ProofreadingView, TxtMapEditor, ask_item, chapter_matches
+    from .desktop_reading import ReadingView
 except ModuleNotFoundError as exc:
     if exc.name not in {"PySide6", "shiboken6"}:
         raise
@@ -80,6 +84,8 @@ STYLES = {
     "Обращения по-китайски": "Обращения оставляй русскими буквами: шисюн, шицзе, шифу, гэгэ.",
     "Обращения по-русски": "Обращения переводи: старший брат, старшая сестра, наставник, господин.",
 }
+# What tells the volumes of a series apart in the names of their files.
+_VOLUME = re.compile(r"[0-9]+|[IVX]+(?![A-Za-z])|[一二三四五六七八九十上中下]")
 # The books of the queue that the window names.
 QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
@@ -125,6 +131,8 @@ OPERATIONS = {"translate": "Перевести", "sample": "Перевести �
               "partial": "Сохранить готовую часть", "fix": "Исправить абзац", "rename": "Заменить имя"}
 # The actions that write the book itself.
 BOOK_ACTIONS = ("translate", "partial", "fix", "rename")
+# The table of paragraphs that a run leaves for the tab «Чтение».
+PAIRS_NAME = "pairs.csv"
 # The actions on a translation that the cache holds already.
 CACHED_ACTIONS = ("partial", "fix", "rename")
 PROVIDERS = {
@@ -399,11 +407,13 @@ class Window(QMainWindow):
         self.fix_text.setFixedHeight(72)
         form.addRow("Свой текст", self.fix_text)
         self.old_name, self.new_name = QLineEdit(), QLineEdit()
+        # What the window has put there from the reports.
+        self.offered_renames: dict[str, str] = {}
         for field, label, hint in ((self.old_name, "Имя в книге", "Чен Вей"), (self.new_name, "Новое написание", "Чэнь Вэй; пусто — вернуть прежнее")):
             field.setAccessibleName(label)
             field.setPlaceholderText(hint)
             field.setToolTip("Имя меняется во всей готовой книге, во всех падежах и без запросов к модели. Следующие запуски этой книги "
-                             "тоже пишут новое.")
+                             "тоже пишут новое. Несколько имён разделяйте точкой с запятой.")
             form.addRow(label, field)
         self.renamed = QLabel("")
         self.renamed.setTextFormat(Qt.TextFormat.PlainText)
@@ -490,7 +500,8 @@ class Window(QMainWindow):
         self.bilingual.setToolTip("Двуязычная книга собирается из готового перевода без новых запросов.")
         form.addRow(self.bilingual)
         self.name_list = QCheckBox("Глава «Имена и термины» в конце книги")
-        self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария. Новых запросов нет.")
+        self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария, а также китайские меры, титулы и предметы, которые перевод\n"
+                                  "оставил русскими буквами: «шичэнь», «лян», «сюцай». Новых запросов нет.")
         form.addRow(self.name_list)
         self.text_heading = self._heading(form, "Исходный TXT")
         self.encoding = QLineEdit()
@@ -647,7 +658,11 @@ class Window(QMainWindow):
         self.review_summary.save.clicked.connect(self._save_review)
         self.review_summary.fix.clicked.connect(self._fix_reviewed)
         self.review_summary.fix_all.clicked.connect(self._fix_doubts)
+        self.review_summary.read.clicked.connect(self._read_reviewed)
         self.results.addTab(self.review_summary, "Вычитка")
+        self.reading = ReadingView()
+        self.reading.fix.clicked.connect(lambda: self._prepare_fix(" ".join(self.reading.original().split())))
+        self.results.addTab(self.reading, "Чтение")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -1767,6 +1782,7 @@ class Window(QMainWindow):
         self.last_output = self.last_output_selection = None
         self.preview.set_pairs(None, [])
         self.review_summary.set_report(None, None)
+        self.reading.set_pairs([])
         self.run_summary.clear()
         self.plan_timer.stop()
         self.plan_inputs = None
@@ -1794,12 +1810,39 @@ class Window(QMainWindow):
             return []
 
     def _offer_rename(self, pairs) -> None:
-        """Fill «Заменить имя» with the first name in an English spelling: 陈伟 «Чен Вей», usually «Чэнь Вэй»."""
+        """Fill «Заменить имя» with the names in an unusual spelling: 陈伟 «Чен Вей», usually «Чэнь Вэй»."""
+        offered = self.offered_renames if self.old_name.text() == "; ".join(self.offered_renames) else {}
+        if self.old_name.text().strip() and not offered:
+            # The user is typing a name of their own.
+            return
         with suppress(TypeError, ValueError):
             for (term, written), (other, usual) in pairs or ():
-                if term == other and not self.old_name.text().strip() and all(isinstance(name, str) for name in (written, usual)):
-                    self.old_name.setText(written)
-                    self.new_name.setText(usual)
+                if term == other:
+                    with suppress(ValueError):
+                        offered.update([parse_rename(f"{written}={usual}")])
+        self.offered_renames = offered
+        self.old_name.setText("; ".join(offered))
+        self.new_name.setText("; ".join(offered.values()))
+
+    def _series_of(self, source: str) -> str:
+        """The file of names that an earlier run had for another volume: «Книга 1.epub» beside «Книга 2.epub»."""
+        book = Path(source)
+        if not source or not book.is_file():
+            return ""
+        for record in self._history():
+            series, other = record.get("series"), Path(record["source"])
+            if (isinstance(series, str) and series and "\x00" not in series and other.parent == book.parent and other != book
+                    and _VOLUME.sub("", other.stem) == _VOLUME.sub("", book.stem) and Path(series).is_file()):
+                return series
+        return ""
+
+    def _renames(self) -> list[str]:
+        """The pairs for --rename. Several names are parted by a semicolon in both fields; none on the right takes them back."""
+        old = [name.strip() for name in self.old_name.text().split(";") if name.strip()] or [""]
+        new = [name.strip() for name in self.new_name.text().split(";") if name.strip()] or [""] * len(old)
+        if len(old) != len(new):
+            raise ValueError(f"Имён в книге {len(old)}, а новых {len(new)}. Разделяйте имена точкой с запятой, в том же порядке.")
+        return [f"{name}={other}" for name, other in zip(old, new)]
 
     def _update_fix(self) -> None:
         undo, listed = self.fix_undo.isChecked(), bool(self.fix_file.text().strip())
@@ -1808,16 +1851,35 @@ class Window(QMainWindow):
         self.fix_text.setDisabled(listed or undo)
         self.fix_remark.setDisabled(listed or undo or bool(self.fix_text.toPlainText().strip()))
 
-    def _fix_reviewed(self) -> None:
-        """Prepare the fix of a paragraph from the proofreading report; the user adds a remark and starts it."""
+    def _show_book(self, table: Path) -> None:
+        """Fill the tab «Чтение» with the book that the run has written, if it has written one."""
+        if table.is_file():
+            try:
+                self.reading.set_pairs(read_pairs(table), keep_place=True)
+            except (OSError, ValueError, csv.Error):
+                self.reading.set_pairs([])
+
+    def _read_reviewed(self) -> None:
+        """Show the paragraph of a proofreading row in the book, among its neighbours."""
         excerpt = self.review_summary.excerpt()
+        if not excerpt:
+            return
+        if self.reading.show_original(excerpt):
+            self.results.setCurrentWidget(self.reading)
+        else:
+            self.status.setText("Этого места нет во вкладке «Чтение»: повторите запуск, чтобы открыть книгу. Новых запросов не будет.")
+
+    def _fix_reviewed(self) -> None:
+        self._prepare_fix(self.review_summary.excerpt(), self.review_summary.remark())
+
+    def _prepare_fix(self, excerpt: str, remark: str = "") -> None:
+        """Prepare the fix of a paragraph from the proofreading report or the book; the user adds a remark and starts it."""
         if self.process is not None or not excerpt:
             return
         self.operation.setCurrentIndex(self.operation.findData("fix"))
         self.fix_undo.setChecked(False)
         self.fix_file.clear()
         self.fix_phrase.setText(excerpt)
-        remark = self.review_summary.remark()
         self.fix_remark.setText(remark)
         self.fix_text.clear()
         self.options.setCurrentIndex(0)
@@ -1868,6 +1930,8 @@ class Window(QMainWindow):
                 self.series.setText(series)
                 self.glossary.setText(glossary)
                 self.save_glossary.setText(export)
+            if source not in self.glossary_paths and not self.series.text().strip():
+                self.series.setText(self._series_of(source))
             # A TXT encoding belongs to one book: keep it for that book and restore it when the reader returns.
             # The TXT map and the cache file belong to one book too: fixing a typo in the path keeps them.
             if previous_source:
@@ -2174,12 +2238,14 @@ class Window(QMainWindow):
             args.append("--bilingual")
         if action in BOOK_ACTIONS and self.name_list.isChecked():
             args.append("--name-list")
+        if action in BOOK_ACTIONS:
+            args.append(f"--save-pairs={config.with_name(PAIRS_NAME)}")
         if self._cover_wanted() and action in BOOK_ACTIONS and (cover := self.cover.text().strip()):
             args.append(f"--cover={self._beside_book(cover)}")
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "rename":
-            args += [f"--rename={self.old_name.text().strip()}={self.new_name.text().strip()}",
+            args += [*(f"--rename={pair}" for pair in self._renames()),
                      f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":
             phrase, listed = self.fix_phrase.text().strip(), self.fix_file.text().strip()
@@ -2243,7 +2309,8 @@ class Window(QMainWindow):
             return
         if action == "rename":
             try:
-                parse_rename(f"{self.old_name.text()}={self.new_name.text()}")
+                for pair in self._renames():
+                    parse_rename(pair)
             except ValueError as exc:
                 self.options.setCurrentIndex(0)
                 self.old_name.setFocus()
@@ -2590,7 +2657,7 @@ class Window(QMainWindow):
             if not isinstance(path, str):
                 raise TypeError("output")
             role = event.get("role")
-            if role == "doubts":
+            if role in ("doubts", "pairs"):
                 return
             if role == "glossary" or role is None and self.pending_output is not None:
                 self.pending_export = Path(path)
@@ -2935,12 +3002,14 @@ class Window(QMainWindow):
                 self._use_stricter_limit(ceiling is None or ceiling > requested)
         self.job_state = None
         self.job_snapshot = None
+        success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
         if self.job_config is not None:
+            if success and self.job_matches_source:
+                self._show_book(Path(self.job_config.name, PAIRS_NAME))
             self.job_config.cleanup()
             self.job_config = None
         self.options.setEnabled(True)
         self.stop.setDisabled(True)
-        success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
         if success and self.job_action in {"translate", "sample"}:
             # A retry is asked for one run at a time; the next run reuses whatever this one stored. After a
             # failed or stopped run the drafts were not retried yet, so the choice stays.

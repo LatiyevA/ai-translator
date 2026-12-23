@@ -1,7 +1,7 @@
 """One form for the chapter headings of a book: chapters translated apart from each other word them differently."""
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 
 from .numerals import NUMBER, _integer, _simplified
@@ -24,6 +24,10 @@ class Heading:
     # The mark before the title, or after the number of a heading without a title.
     joint: str
     title: str
+    # «Глава 5. „Ветер“» though the original has the title bare.
+    quoted: bool
+    # The heading as the translation has it.
+    shown: str
 
     @property
     def form(self) -> tuple:
@@ -31,7 +35,12 @@ class Heading:
 
     def text(self) -> str:
         number = str(self.number) if self.digits else self.written
-        return f"{self.word} {number}{_JOINTS[self.joint] if self.title else self.joint}{self.title}"
+        title = self.title
+        if self.joint in (".", ""):
+            title = title[:1].upper() + title[1:]
+        if self.quoted:
+            title = f"«{title}»"
+        return f"{self.word} {number}{_JOINTS[self.joint] if title else self.joint}{title}"
 
 
 def parse_heading(source: str, translation: str) -> Heading | None:
@@ -48,7 +57,14 @@ def parse_heading(source: str, translation: str) -> Heading | None:
         return None
     if [value for value, _ in russian_numbers(found[2])] != [number]:
         return None
-    return Heading(original[2], number, found[1], digits, found[2], "—" if joint in ("–", "-") else joint, title)
+    bare = re.search("[《》“”「」『』]", source) is None
+    quoted = bare and re.fullmatch("«[^«»]+»", title) is not None
+    if quoted:
+        title = title[1:-1]
+    elif bare and re.search(r"[а-яё]{4}\.$", title) and not source.rstrip().endswith(("。", ".")):
+        # A heading has no full stop at its end.
+        title = title[:-1]
+    return Heading(original[2], number, found[1], digits, found[2], "—" if joint in ("–", "-") else joint, title, quoted, translation.strip())
 
 
 def uniform_headings(headings: list[Heading | None]) -> list[str | None]:
@@ -57,6 +73,10 @@ def uniform_headings(headings: list[Heading | None]) -> list[str | None]:
     for heading in headings:
         if heading is not None:
             kinds.setdefault(heading.form[:2], Counter())[heading.form] += 1
+    quotes: dict[str, Counter[bool]] = defaultdict(Counter)
+    for heading in headings:
+        if heading is not None and heading.title and "«" not in heading.title:
+            quotes[heading.unit][heading.quoted] += 1
     result: list[str | None] = []
     for heading in headings:
         if heading is None:
@@ -64,15 +84,14 @@ def uniform_headings(headings: list[Heading | None]) -> list[str | None]:
             continue
         forms = kinds[heading.form[:2]]
         (form, count), *others = forms.most_common(2)
-        if form == heading.form or count < ENOUGH or others and others[0][1] * 2 > count:
-            result.append(None)
-            continue
-        _, _, word, digits, joint = form
-        if heading.digits and not digits:
+        if count >= ENOUGH and not (others and others[0][1] * 2 > count):
+            _, _, word, digits, joint = form
             # Digits are not spelled out: the ordinal would have to agree with the word.
-            digits = True
-        title = heading.title
-        if joint in (".", "") and heading.joint not in (".", ""):
-            title = title[:1].upper() + title[1:]
-        result.append(replace(heading, word=word, digits=digits, joint=joint, title=title).text())
+            heading = replace(heading, word=word, digits=digits or heading.digits, joint=joint)
+        # Titles that hold a quotation or are one in the original say nothing about the others.
+        quoted, bare = quotes[heading.unit][True], quotes[heading.unit][False]
+        if max(quoted, bare) >= ENOUGH and 2 * min(quoted, bare) <= max(quoted, bare) and "«" not in heading.title:
+            heading = replace(heading, quoted=quoted > bare)
+        text = heading.text()
+        result.append(None if text == heading.shown else text)
     return result

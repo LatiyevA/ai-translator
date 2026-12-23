@@ -13,6 +13,7 @@ import zipfile
 import zlib
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Callable
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from itertools import filterfalse
@@ -35,6 +36,7 @@ from .names import name_doubts
 from .mending import mend
 from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
+from .pairs import book_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -228,11 +230,13 @@ def _parser() -> argparse.ArgumentParser:
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
             names.add_argument("--name-list", action="store_true",
-                             help="Добавить в конец книги главу «Имена и термины» по глоссарию. Новых запросов нет.")
+                             help="Добавить в конец книги главу «Имена и термины» по глоссарию, с пояснением слов вроде «шичэнь». Новых запросов нет.")
             finished.add_argument("--cover", type=Path, metavar="ФАЙЛ",
                              help="Обложка JPEG или PNG для книги EPUB или FB2 из TXT.")
             finished.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
+            finished.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ",
+                             help="Сохранить таблицу CSV: глава, абзац оригинала и его перевод. Готовый перевод берётся из кеша.")
             fix = finished.add_mutually_exclusive_group()
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
@@ -379,6 +383,9 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError("--save-doubts применяется вместе с --proofreading.")
     if save_doubts is not None and save_doubts.suffix.lower() != ".txt":
         raise UsageError("--save-doubts ждёт путь к файлу с расширением .txt.")
+    save_pairs = getattr(args, "save_pairs", None)
+    if save_pairs is not None and save_pairs.suffix.lower() != ".csv":
+        raise UsageError("--save-pairs ждёт путь к файлу с расширением .csv.")
     boundaries_only = getattr(args, "sample_boundaries", False)
     if boundaries_only and (not preview or list_chapters):
         raise UsageError("--sample-boundaries применяется к inspect --for sample без --list-chapters.")
@@ -457,7 +464,7 @@ def _run(args: argparse.Namespace) -> None:
         if getattr(args, "skip_site_lines", False):
             settings = replace(settings, skip_site_lines=True)
         # Parallel lanes follow chapter boundaries, so the catalog is needed even for a whole-book run.
-        book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1 or proofreading_enabled,
+        book = read_book(args.input, args.encoding, with_chapters=with_chapters or settings.parallel > 1 or proofreading_enabled or save_pairs is not None,
                          txt_map=args.txt_map, skip_site_lines=settings.skip_site_lines)
     if revision is not None and revision != chapter_revision(args.input, args.encoding, args.txt_map):
         raise ValueError("Книга или карта TXT изменилась при чтении. Повторите выбор главы.")
@@ -537,11 +544,24 @@ def _run(args: argparse.Namespace) -> None:
     if preview and (offset < 0 or offset >= max(1, len(groups))):
         raise ValueError(f"--start-batch вне диапазона. Пакетов: {len(groups)}.")
 
+    # The text that the book gets in each paragraph, for the list at its end and for --save-pairs.
+    book_texts: dict[int, str] = {}
+
+    def text_of(unit, fixes: Fixes | None) -> str | None:
+        return fixes.text(unit) if fixes is not None and id(unit) in fixes.paragraphs else book_texts.get(id(unit))
+
     def process_book(requests: Requests, progress, groups_ready=None, proofreading=None, track=False, renames=None):
         work_groups = groups
         fixes = Fixes(requests.db, book, track=track, renames=renames)
         terms = glossary
         lookup = spellings
+
+        def placed(unit, text: str) -> str:
+            text = fixes.apply(unit, text)
+            if getattr(args, "name_list", False) or save_pairs is not None:
+                book_texts[id(unit)] = unit.visible_text(text)
+            return text
+
         sample: list[SamplePair] | None = [] if preview else None
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else work_groups
@@ -593,7 +613,7 @@ def _run(args: argparse.Namespace) -> None:
                       notes=glossary_notes(terms), own_terms=spellings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
-                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply, fix_of=fixes.of,
+                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=placed, fix_of=fixes.of,
                       bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
                 proofreading.finish(lookup)
@@ -795,6 +815,8 @@ def _run(args: argparse.Namespace) -> None:
         outputs.append(glossary_output)
     if save_doubts is not None:
         outputs.append(save_doubts)
+    if save_pairs is not None:
+        outputs.append(save_pairs)
     validate_job_paths(reads, state, outputs, True)
     replacements = {output_path(path) for path in args.replace_existing}
     if replacements - {output_path(path) for path in outputs}:
@@ -868,12 +890,17 @@ def _run(args: argparse.Namespace) -> None:
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
                original=unit.visible_text(unit.source), before=before, after=after)
 
-    def add_name_list(terms, renames: Renames) -> None:
-        lines = [renames.apply(line, count=False) for line in name_lines(terms, (unit.source for section in book.sections for unit in section)) if not INVALID_TEXT.search(line)]
+    def table_writer(fixes: Fixes | None) -> Callable[[Path], None]:
+        return lambda path: write_pairs(path, book_pairs(book, lambda unit: text_of(unit, fixes)))
+
+    def add_name_list(terms, fixes: Fixes | None) -> None:
+        renames = fixes.renames if fixes is not None else Renames()
+        written = [(unit.visible_text(unit.source), text) for section in book.sections for unit in section if (text := text_of(unit, fixes))]
+        lines = [renames.apply(line, count=False) for line in name_lines(terms, (unit.source for section in book.sections for unit in section), written) if not INVALID_TEXT.search(line)]
         if lines and book.append is not None:
             book.append(NAME_LIST_TITLE, lines)
         else:
-            report("notice", "В глоссарии нет имён, которые встречаются в книге: глава «Имена и термины» не добавлена.", error_stream=True)
+            report("notice", "В книге не нашлось имён из глоссария и слов, которые стоит пояснить: глава «Имена и термины» не добавлена.", error_stream=True)
 
     def report_renames(renames: Renames, undone: tuple[str, ...] | list[str] = ()) -> None:
         if undone:
@@ -947,7 +974,13 @@ def _run(args: argparse.Namespace) -> None:
                 raise ValueError(f"Перевод книги с этими параметрами не закончен: готово пакетов {reader.finished} из "
                                  f"{batch_count}. Сначала завершите его, затем исправляйте абзацы.")
             if missing := fixes.renames.missing(renaming):
-                raise ValueError(f"Имени «{missing[0]}» в готовом переводе нет. Укажите его так, как оно стоит в книге, в именительном падеже.")
+                listed = ", ".join(f"«{name}»" for name in missing)
+                if len(missing) == len(renaming):
+                    raise ValueError(f"{'Имени' if len(missing) == 1 else 'Имён'} {listed} в готовом переводе нет. Укажите имя так, как оно "
+                                     "стоит в книге, в именительном падеже.")
+                for name in missing:
+                    del fixes.renames.pairs[name]
+                report("notice", f"В готовом переводе нет: {listed}. Остальные имена заменены.", error_stream=True)
             if renaming:
                 with open_state(writable) as db:
                     fixes.renames.save(db)
@@ -959,15 +992,18 @@ def _run(args: argparse.Namespace) -> None:
                 fix_paragraphs(writable, fixes, terms)
         if fixes is not None:
             report_renames(fixes.renames, [old for old, new in renaming if not new])
-        if args.name_list and terms:
-            add_name_list(terms, fixes.renames if fixes is not None else Renames())
-        write_outputs([(output, book.writer(output, args.input))], overwrite)
+        if args.name_list and terms is not None:
+            add_name_list(terms, fixes)
+        table = [(save_pairs, table_writer(fixes))] if save_pairs is not None else []
+        write_outputs([(output, book.writer(output, args.input)), *table], overwrite)
         printing["saved"] = True
         if partial:
             rest = "" if reader.finished == batch_count else " Остальной текст оставлен на китайском."
             report("partial", f"Готовых пакетов: {reader.finished} из {batch_count}.{rest}", error_stream=True,
                    finished=reader.finished, batches=batch_count)
         report("output", str(output), path=str(output.resolve()), role="result")
+        if save_pairs is not None:
+            report("output", str(save_pairs), path=str(save_pairs.resolve()), role="pairs")
         return
     update_limit = args.max_total_calls is not None or args.tighten_total_calls is not None
     if not groups and glossary_output is None and not update_limit:
@@ -1085,23 +1121,23 @@ def _run(args: argparse.Namespace) -> None:
             report("notice", message, error_stream=True, outputs=[str(path) for path in outputs])
             if not outputs:
                 return
-        writers = []
+        writers: list[tuple[Path, Callable[[Path], None]]] = []
         if not groups:
             pass  # only the glossary below
         elif sample is not None:
             comparison = "\n\n".join(f"{pair.original}\n{_sample_line(pair)}" for pair in sample)
-            writers.append((output, lambda path: path.write_text(
-                comparison + ("\n" if comparison else ""), encoding="utf-8"
-            )))
+            writers.append((output, _text_writer(comparison + ("\n" if comparison else ""))))
         elif not collect:
             if args.name_list:
-                add_name_list(glossary, fixes.renames)
+                add_name_list(glossary, fixes)
             writers.append((output, book.writer(output, args.input)))
+            if save_pairs is not None:
+                writers.append((save_pairs, table_writer(fixes)))
         if glossary_output is not None:
             # A term collected from a TXT line with a control character inside would make the file unreadable.
             glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},
                                        ensure_ascii=False, indent=2) + "\n"
-            writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
+            writers.append((glossary_output, _text_writer(glossary_json)))
         if save_doubts is not None and proofreading is not None and groups:
             assert spool is not None
             rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}"
@@ -1138,7 +1174,7 @@ def _run(args: argparse.Namespace) -> None:
                            path=str(args.series.resolve()), added=added)
         for path in outputs:
             # The extra --save-glossary file is told apart from the result, which may be missing.
-            role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "result"
+            role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "pairs" if path == save_pairs else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
         if proofreading is not None and groups:
             kinds = proofreading.kinds()
@@ -1176,8 +1212,8 @@ def _run(args: argparse.Namespace) -> None:
                     number = starts[place][3]
                     title = " ".join(book.chapters[number - 1].title.split())
                     row.update(chapter=number, chapter_title=title)
-                    if (translated_title := proofreading.titles.get(title)) and translated_title != title:
-                        row["chapter_translation"] = title = translated_title
+                    if (russian := translated_title(title, proofreading.titles)) != title:
+                        row["chapter_translation"] = title = russian
                     address += f" · {title[:60]}"
                 reason = " ".join(row["reason"].split())
                 quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
@@ -1466,6 +1502,13 @@ def _cache_error(exc: sqlite3.Error, path: Path | None) -> str:
         # The cache beside the book is a hidden file the user never chose, so its name says what to fix.
         return f"{text}: {path}"
     return f"{text}: {path}. Если удалить этот файл, ответы, полученные раньше, придётся запросить заново."
+
+
+def _text_writer(text: str) -> Callable[[Path], None]:
+    def write(path: Path) -> None:
+        path.write_text(text, encoding="utf-8")
+
+    return write
 
 
 def _sample_line(pair: SamplePair) -> str:

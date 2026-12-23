@@ -10,6 +10,7 @@ gives the server. A run with a provider billed per request needs an explicit req
 """
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -148,7 +149,7 @@ _PARAMETERS = {
     "--skip-site-lines": "skip_site_lines=true",
     "--fresh-context": "fresh_context=true", "--fix": "fix", "--unfix": "unfix", "--remark": "remark",
     "--fix-text": "fix_text", "--fix-file": "fix_file", "--rename": "rename",
-    "ai-translator join": "join_chapters", "--save-glossary": "save_glossary", "--series": "series", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
+    "ai-translator join": "join_chapters", "--save-pairs": "save_pairs", "--save-glossary": "save_glossary", "--series": "series", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
     "--wait-for-limit": "wait_for_limit=true",
 }
 # A flag inside a path or a longer flag is left as it is.
@@ -461,7 +462,7 @@ class Translator:
                      encoding: str | None = None, txt_map: str | None = None, overwrite: bool = False,
                      leave_failed: bool = False, character_notes: bool = False,
                      fresh_context: bool = False, skip_site_lines: bool = False, bilingual: bool = False,
-                     name_list: bool = False, series: str | None = None) -> dict[str, Any]:
+                     name_list: bool = False, series: str | None = None, save_pairs: str | None = None) -> dict[str, Any]:
         """The finished part of a book, written from the cache; a running job on the book does not get in the way."""
         _check_parallel(parallel)
         arguments = ["translate", "--json-events", "--partial"]
@@ -480,6 +481,7 @@ class Translator:
         if parallel is not None:
             arguments += ["--parallel", str(parallel)]
         _optional_path(arguments, "-o", output, "выходной файл")
+        _optional_path(arguments, "--save-pairs", save_pairs, "таблица")
         if overwrite:
             arguments.append("--force")
         code, events, stderr = self._quick([*arguments, "--", str(existing_file(book, "книга"))])
@@ -488,7 +490,9 @@ class Translator:
         found = {event["event"]: event for event in events}
         if "output" not in found:
             raise ServerError(found["notice"]["message"] if "notice" in found else "Готовая часть книги не сохранена.")
-        return {"path": found["output"]["path"], **_fields(found["partial"])}
+        paths = {event.get("role"): event["path"] for event in events if event["event"] == "output"}
+        table = {"pairs": paths.pop("pairs")} if "pairs" in paths else {}
+        return {"path": next(iter(paths.values())), **table, **_fields(found["partial"])}
 
     def join_chapters(self, folder: str, output: str | None = None, encoding: str | None = None,
                       overwrite: bool = False) -> dict[str, Any]:
@@ -541,7 +545,7 @@ class Translator:
                   remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None, bilingual: bool = False,
                   fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False,
                   cover: str | None = None, spread: bool = False, rename: dict[str, str] | None = None,
-                  series: str | None = None) -> dict[str, Any]:
+                  series: str | None = None, save_pairs: str | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
@@ -598,6 +602,9 @@ class Translator:
         if cover is not None and action != "translate":
             raise ServerError("Обложка нужна книге: задайте action=translate.")
         _optional_path(arguments, "--cover", cover, "обложка")
+        if save_pairs is not None and action != "translate":
+            raise ServerError("Таблица «оригинал и перевод» есть только у книги: задайте action=translate.")
+        _optional_path(arguments, "--save-pairs", save_pairs, "таблица")
         if save_glossary:
             if action == "glossary":
                 raise ServerError("Для сбора глоссария путь результата задаёт output.")
@@ -757,8 +764,12 @@ class Translator:
                               "сервера задания нужно запустить снова, кеш продолжит с места остановки.")
         return job
 
-    def job_status(self, job_id: str, since: int = 0, rows_since: int = 0) -> dict[str, Any]:
+    def job_status(self, job_id: str, since: int = 0, rows_since: int = 0, rows_kind: str | None = None) -> dict[str, Any]:
+        from .proofreading import Proofreading
+
         job = self._job(job_id)
+        if rows_kind not in (None, "attention", *Proofreading.ATTENTION):
+            raise ServerError(f"rows_kind принимает attention или одно из значений: {', '.join(Proofreading.ATTENTION)}.")
         with job.lock:
             end = job.finished or time.time()
             messages = [entry for entry in job.messages if entry["index"] >= since][:MESSAGE_PAGE]
@@ -783,7 +794,9 @@ class Translator:
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":
                 status["text"] = job.text
-            for name, rows in (("sample_pairs", job.sample_pairs), ("proofreading_items", job.findings)):
+            findings = [row for row in job.findings if rows_kind is None or row.get("status") == rows_kind
+                        or rows_kind == "attention" and row.get("attention")]
+            for name, rows in (("sample_pairs", job.sample_pairs), ("proofreading_items", findings)):
                 if rows:
                     first = max(0, rows_since)
                     status[f"{name}_total"] = len(rows)
@@ -864,6 +877,29 @@ class Translator:
                         pass
 
     # Glossary files -----------------------------------------------------------------------------------------
+
+    @staticmethod
+    def read_pairs(path: str, find: str | None = None, since: int = 0) -> dict[str, Any]:
+        """A page of the table that --save-pairs made, all of it or the paragraphs with the words."""
+        from .fixes import _searched
+        from .pairs import read_pairs
+
+        file = existing_file(path, "таблица")
+        try:
+            rows = list(enumerate(read_pairs(file), 1))
+        except (ValueError, csv.Error):
+            raise ServerError(f"{file} — не таблица «оригинал и перевод». Её создаёт save_pairs у start_job и save_partial.") from None
+        except OSError as exc:
+            from .errors import os_error
+            raise ServerError(f"Не удалось прочитать таблицу: {os_error(exc)}") from None
+        if find is not None:
+            if not (wanted := _searched(find)):
+                raise ServerError("find: укажите слова из перевода или оригинала.")
+            rows = [row for row in rows if any(wanted in _searched(text) for text in row[1][1:])]
+        first = max(0, since)
+        page = [{"number": number, "chapter": chapter, "original": original, "translation": translation}
+                for number, (chapter, original, translation) in rows[first:first + ROW_PAGE]]
+        return {"total": len(rows), "pairs": page, "next_since": first + ROW_PAGE if first + ROW_PAGE < len(rows) else None}
 
     @staticmethod
     def read_glossary(path: str) -> dict[str, Any]:
@@ -1019,7 +1055,9 @@ def build_server(translator: Translator | None = None):
     Bilingual = Annotated[bool, Field(description=(
         "Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша без новых запросов."))]
     NameList = Annotated[bool, Field(description=(
-        "Добавить в конец книги главу «Имена и термины»: русские имена, их иероглифы и пояснения из глоссария. Новых запросов нет."))]
+        "Добавить в конец книги главу «Имена и термины»: русские имена, их иероглифы и пояснения из глоссария, а также меры, титулы и предметы вроде «шичэнь». Новых запросов нет."))]
+    SavePairs = Annotated[str | None, Field(description=(
+        "Сохранить вместе с книгой таблицу CSV «глава, оригинал, перевод» по этому абсолютному пути. Её читает read_pairs."))]
     FreshContext = Annotated[bool, Field(description=(
         "Запрашивать пакет заново и тогда, когда изменился только перевод перед ним. Обычно не нужно."))]
     LeaveFailed = Annotated[bool, Field(description=(
@@ -1057,13 +1095,14 @@ def build_server(translator: Translator | None = None):
                      leave_failed: LeaveFailed = False, character_notes: CharacterNotes = False,
                      fresh_context: FreshContext = False, skip_site_lines: SkipSiteLines = False,
                      bilingual: Bilingual = False, name_list: NameList = False, series: Series = None,
+                     save_pairs: SavePairs = None,
                      ) -> dict[str, Any]:
         """Сохранить уже переведённую часть книги из кеша, не обращаясь к модели; остальное останется на китайском.
 
         Работает и во время идущего перевода. Параметры задавайте те же, что у start_job."""
         return guarded(lambda: tools.save_partial(book, provider, output, edit, review, parallel, auto_glossary, glossary,
                                                   config, state, encoding, txt_map, overwrite, leave_failed, character_notes,
-                                                  fresh_context, skip_site_lines, bilingual, name_list, series))
+                                                  fresh_context, skip_site_lines, bilingual, name_list, series, save_pairs))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке, где каждая глава — свой файл TXT.")],
@@ -1136,7 +1175,7 @@ def build_server(translator: Translator | None = None):
                       "Исправить несколько абзацев за один запуск, без файла: список {phrase, remark} или {phrase, text}. "
                       "Из строки proofreading_items подходят original_excerpt как phrase и её remark. Каждый абзац с remark — "
                       "один запрос."))] = None,
-                  series: Series = None,
+                  series: Series = None, save_pairs: SavePairs = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -1146,7 +1185,7 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread, rename, series))
+                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread, rename, series, save_pairs))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,
@@ -1162,9 +1201,12 @@ def build_server(translator: Translator | None = None):
             description="Показать сообщения начиная с этого номера (next_since прошлого ответа).")] = 0,
                    rows_since: Annotated[int, Field(description=(
                        "Показать пары пробы и строки вычитки начиная с этой (next_rows_since прошлого ответа)."))] = 0,
+                   rows_kind: Annotated[str | None, Field(description=(
+                       "Какие строки вычитки показать: attention — только места, которые стоит проверить, или один вид из "
+                       "proofreading.kinds, например gender_changes. По умолчанию все."))] = None,
                    ) -> dict[str, Any]:
         """Состояние фонового задания: running, done, failed или cancelled, прогресс, файлы результата, сообщения."""
-        return guarded(lambda: tools.job_status(job_id, since, rows_since))
+        return guarded(lambda: tools.job_status(job_id, since, rows_since, rows_kind))
 
     @server.tool(annotations=read_only)
     def list_jobs() -> dict[str, Any]:
@@ -1175,6 +1217,15 @@ def build_server(translator: Translator | None = None):
     def cancel_job(job_id: str) -> dict[str, Any]:
         """Остановить фоновое задание. Полученные ответы остаются в кеше, и следующий запуск продолжит с места остановки."""
         return guarded(lambda: tools.cancel_job(job_id))
+
+    @server.tool(annotations=read_only)
+    def read_pairs(path: Annotated[str, Field(description="Абсолютный путь к таблице, которую создал save_pairs.")],
+                   find: Annotated[str | None, Field(description="Только абзацы с этими словами, русскими или китайскими.")] = None,
+                   since: Annotated[int, Field(description="С какой строки продолжить (next_since прошлого ответа).")] = 0) -> dict[str, Any]:
+        """Прочитать готовый перевод рядом с оригиналом, по абзацам: глава, оригинал, перевод.
+
+        Абзац с ошибкой исправляет start_job: original подходит как fix или как phrase в fixes."""
+        return guarded(lambda: tools.read_pairs(path, find, since))
 
     @server.tool(annotations=read_only)
     def read_glossary(path: Annotated[str, Field(description="Абсолютный путь к глоссарию: JSON, таблица CSV или XLSX.")]) -> dict[str, Any]:

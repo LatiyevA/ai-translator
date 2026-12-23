@@ -321,6 +321,34 @@ class BackgroundJobs(TestCase):
             with self.subTest(wrong), self.assertRaisesRegex(ServerError, "отдельно от fixes|action=translate"):
                 self.translator.start_job(**{"action": "translate", "book": self.book("rain.txt"), "provider": "codex", "rename": {"а": "б"}, **wrong})
 
+    def test_the_names_of_a_series_reach_the_cli(self):
+        series = str(Path(self.folder.name, "серия.json").resolve())
+        status = wait(self.translator, self.translator.start_job("translate", self.book("rain.txt"), "codex", series=series)["job_id"])
+        command = next(entry["message"] for entry in status["messages"] if entry["event"] == "arguments")
+        self.assertIn(f"--series {series}", command)
+        with self.assertRaisesRegex(ServerError, "абсолютный путь"):
+            self.translator.start_job("translate", self.book("rain.txt"), "codex", series="серия.json")
+
+    def test_one_kind_of_proofreading_rows(self):
+        job_id = self.translator.start_job("translate", self.book("rain.txt"), "codex")["job_id"]
+        wait(self.translator, job_id)
+        rows = [{"block": number, "status": status, "attention": attention} for number, (status, attention) in enumerate(
+            [("changed_unreviewed", False), ("gender_changes", True), ("latin_left", True)] * 40)]
+        self.translator.jobs[job_id].findings = rows
+        for kind, wanted in ((None, rows), ("attention", [row for row in rows if row["attention"]]),
+                             ("gender_changes", [row for row in rows if row["status"] == "gender_changes"])):
+            with self.subTest(kind):
+                found, since = [], 0
+                while since is not None:
+                    page = self.translator.job_status(job_id, rows_since=since, rows_kind=kind)
+                    self.assertEqual(page["proofreading_items_total"], len(wanted))
+                    found += page["proofreading_items"]
+                    since = page.get("next_rows_since")
+                self.assertEqual(found, wanted)
+        self.assertNotIn("proofreading_items", self.translator.job_status(job_id, rows_kind="draft_kept"))
+        with self.assertRaisesRegex(ServerError, "rows_kind принимает attention"):
+            self.translator.job_status(job_id, rows_kind="gender")
+
     def test_new_parameters_are_checked_first(self):
         book = self.book("rain.txt")
         for wrong, words in (({"proofreading": True, "action": "sample"}, "proofreading"),
@@ -432,6 +460,28 @@ class Passages(TestCase):
             saved = self.translator.save_partial(str(book), "openai-api", auto_glossary=False)
         self.assertEqual({**saved, "path": Path(saved["path"]).name}, {"path": "book.part.ru.txt", "finished": 1, "batches": 3})
 
+    def test_the_book_is_read_beside_its_original(self):
+        book, table = Path(self.folder.name, "book.txt"), Path(self.folder.name, "table.csv")
+        book.write_text("雨。\n" * 60 + "雪。\n", encoding="utf-8")
+        started = self.translator.start_job("translate", str(book), "openai-api", auto_glossary=False, max_calls=1, save_pairs=str(table))
+        self.assertEqual({output["role"] for output in wait(self.translator, started["job_id"])["outputs"]}, {"result", "pairs"})
+        page = Translator.read_pairs(str(table))
+        self.assertEqual((page["total"], len(page["pairs"]), page["next_since"]), (61, 50, 50))
+        self.assertEqual(page["pairs"][0], {"number": 1, "chapter": "", "original": "雨。", "translation": "За окном шёл дождь."})
+        rest = Translator.read_pairs(str(table), since=page["next_since"])
+        self.assertEqual((rest["pairs"][-1]["number"], rest["next_since"]), (61, None))
+        found = Translator.read_pairs(str(table), find="雪")
+        self.assertEqual([row["number"] for row in found["pairs"]], [61])
+        with self.assertRaisesRegex(ServerError, "укажите слова"):
+            Translator.read_pairs(str(table), find="…")
+        with self.assertRaisesRegex(ServerError, "не таблица"):
+            Translator.read_pairs(str(book))
+        with self.assertRaisesRegex(ServerError, "только у книги"):
+            self.translator.start_job("sample", str(book), "openai-api", max_calls=1, save_pairs=str(table))
+        with patch("ai_translator.mcp_server.QUICK_TIMEOUT", 60):
+            saved = self.translator.save_partial(str(book), "openai-api", auto_glossary=False, save_pairs=str(table), overwrite=True)
+        self.assertEqual((Path(saved["path"]).name, Path(saved["pairs"]).name), ("book.part.ru.txt", "table.csv"))
+
     def test_line_ends_of_a_passage_are_kept(self):
         started = self.translator.translate_text("窗外下着雨。\r\n窗外下着雨。\r\n", "codex")
         self.assertEqual(wait(self.translator, started["job_id"])["text"], "За окном шёл дождь.\r\nЗа окном шёл дождь.\r\n")
@@ -480,7 +530,7 @@ class Wiring(TestCase):
 
         tools, chapters, relative, paid = asyncio.run(scenario())
         self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "estimate_text", "save_partial", "save_fixes", "join_chapters",
-                                      "start_job", "translate_text", "job_status", "list_jobs", "cancel_job", "read_glossary", "update_glossary"})
+                                      "start_job", "translate_text", "job_status", "list_jobs", "cancel_job", "read_pairs", "read_glossary", "update_glossary"})
         self.assertEqual(tools["start_job"].input_schema["properties"]["provider"]["enum"], list(PROVIDERS))
         self.assertTrue(tools["estimate"].annotations.read_only_hint)
         self.assertFalse(chapters.is_error)
