@@ -154,111 +154,114 @@ def _parser() -> argparse.ArgumentParser:
         ("glossary", "Подготовить редактируемый JSON-глоссарий."),
         ("inspect", "Показать число блоков и пакетов без обращения к модели."),
     ):
-        sub = commands.add_parser(command, help=help_text)
-        sub.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
-        sub.add_argument("input", type=Path, metavar="КНИГА", help="Исходный TXT, EPUB, FB2 или FB2.ZIP.")
-        sub.add_argument("--config", type=Path, metavar="ФАЙЛ", help="Файл параметров TOML.")
-        sub.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
-        sub.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
-        sub.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий с утверждёнными соответствиями: JSON, таблица CSV или XLSX, строки «термин = перевод».")
-        sub.add_argument("--character-notes", action="store_true",
+        # The usage line would name forty options; the list below it has them by subject, as the window does.
+        sub = commands.add_parser(command, help=help_text, usage="%(prog)s [параметры] КНИГА", description=help_text)
+        book, names, quality, place, finished, output, run = (sub.add_argument_group(title) for title in (
+            "исходная книга", "имена и термины", "модель и качество", "что взять", "готовая книга", "результат", "ход работы"))
+        output.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
+        book.add_argument("input", type=Path, metavar="КНИГА", help="Исходный TXT, EPUB, FB2 или FB2.ZIP.")
+        quality.add_argument("--config", type=Path, metavar="ФАЙЛ", help="Файл параметров TOML.")
+        book.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
+        book.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
+        names.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий с утверждёнными соответствиями: JSON, таблица CSV или XLSX, строки «термин = перевод».")
+        names.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
-        sub.add_argument("--skip-site-lines", action="store_true",
+        book.add_argument("--skip-site-lines", action="store_true",
                          help="Убрать из TXT строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
-        sub.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
+        run.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
-            sub.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
-            sub.add_argument("--edit", action="store_true", help="Включить литературную редактуру.")
-            review = sub.add_mutually_exclusive_group()
+            names.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
+            quality.add_argument("--edit", action="store_true", help="Включить литературную редактуру.")
+            review = quality.add_mutually_exclusive_group()
             review.add_argument("--review-edits", action="store_true",
                                 help="Сверить черновик и редактуру с оригиналом. Требуется --edit.")
             review.add_argument("--repair-review", action="store_true",
                                 help="Сверить все пакеты и разрешить исправление общих ошибок. Требуется --edit.")
-            sub.add_argument("--fresh-context", action="store_true",
+            quality.add_argument("--fresh-context", action="store_true",
                              help="Запрашивать пакет заново и тогда, когда изменился только перевод перед ним.")
-            sub.add_argument("--leave-failed", action="store_true",
+            run.add_argument("--leave-failed", action="store_true",
                              help="Оставлять на китайском абзац, который не удалось перевести или от которого "
                                   "отказался провайдер, и продолжать.")
-            sub.add_argument("--retry-kept-drafts", action="store_true",
+            quality.add_argument("--retry-kept-drafts", action="store_true",
                              help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик. Требуется --edit.")
-        sub.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
+        quality.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
         if command == "glossary":
             # The terms are gathered one batch at a time; N only splits the book as the translation will.
-            sub.add_argument("--parallel", type=int, metavar="N",
+            run.add_argument("--parallel", type=int, metavar="N",
                              help=f"Делить книгу на пакеты так же, как перевод с --parallel N (1–{MAX_PARALLEL}), "
                                   "чтобы перевод взял собранные термины из кеша.")
         else:
-            sub.add_argument("--parallel", type=int, metavar="N",
+            run.add_argument("--parallel", type=int, metavar="N",
                              help=f"Переводить до N глав одновременно (1–{MAX_PARALLEL}). При N > 1 каждая глава "
                                   "начинается с китайского контекста вместо русского перевода предыдущей.")
         if command in ("sample", "inspect"):
-            chapters = sub.add_mutually_exclusive_group()
+            chapters = place.add_mutually_exclusive_group()
             chapters.add_argument("--chapter", type=_chapter_reference, action="append", metavar="N[@РЕВИЗИЯ]",
                                   help="Выбрать главу по идентификатору из inspect или номеру. Можно повторить.")
             chapters.add_argument("--chapter-file", type=Path, metavar="JSON",
                                   help="Выбрать главы из JSON с полями version (1), chapters и revision.")
-            sub.add_argument("--chapter-revision", metavar="РЕВИЗИЯ", help=argparse.SUPPRESS)
-            sub.add_argument("--batches", type=_positive, metavar="ЧИСЛО", help="Сколько пакетов взять для пробы по пакетам (по умолчанию 1).")
-            sub.add_argument("--start-batch", type=_positive, metavar="НОМЕР", help="Номер первого пакета пробы по пакетам (по умолчанию 1).")
-            sub.add_argument("--spread", action="store_true", help="Взять пакеты пробы из разных мест книги: "
+            place.add_argument("--chapter-revision", metavar="РЕВИЗИЯ", help=argparse.SUPPRESS)
+            place.add_argument("--batches", type=_positive, metavar="ЧИСЛО", help="Сколько пакетов взять для пробы по пакетам (по умолчанию 1).")
+            place.add_argument("--start-batch", type=_positive, metavar="НОМЕР", help="Номер первого пакета пробы по пакетам (по умолчанию 1).")
+            place.add_argument("--spread", action="store_true", help="Взять пакеты пробы из разных мест книги: "
                              f"начала, середины и конца (по умолчанию {SPREAD_BATCHES}).")
         if command == "inspect":
-            sub.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
+            place.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
                              default="translate", help="Действие для расчёта запросов (по умолчанию translate).")
-            sub.add_argument("--list-chapters", action="store_true", help="Показать только список глав без чтения кеша.")
-            sub.add_argument("--sample-boundaries", action="store_true",
+            place.add_argument("--list-chapters", action="store_true", help="Показать только список глав без чтения кеша.")
+            place.add_argument("--sample-boundaries", action="store_true",
                              help="Показать только границы пробы без чтения кеша.")
-            sub.add_argument("--save-fixes", type=Path, metavar="ФАЙЛ",
+            finished.add_argument("--save-fixes", type=Path, metavar="ФАЙЛ",
                              help="Сохранить исправленные абзацы списком для --fix-file, например для другого компьютера.")
             continue
         if command == "translate":
-            sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
-            sub.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
+            quality.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
+            quality.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
                              help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
-            sub.add_argument("--mend", action="store_true",
-                             help="После перевода исправить явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей. "
+            quality.add_argument("--mend", action="store_true",
+                             help="После перевода исправить явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей, оборванную фразу. "
                                   "По одному запросу на абзац. Включает --proofreading.")
-            sub.add_argument("--partial", action="store_true",
+            finished.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
-            sub.add_argument("--name-list", action="store_true",
+            names.add_argument("--name-list", action="store_true",
                              help="Добавить в конец книги главу «Имена и термины» по глоссарию. Новых запросов нет.")
-            sub.add_argument("--cover", type=Path, metavar="ФАЙЛ",
+            finished.add_argument("--cover", type=Path, metavar="ФАЙЛ",
                              help="Обложка JPEG или PNG для книги EPUB или FB2 из TXT.")
-            sub.add_argument("--bilingual", action="store_true",
+            finished.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
-            fix = sub.add_mutually_exclusive_group()
+            fix = finished.add_mutually_exclusive_group()
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
                                   "Новый текст запоминается для следующих запусков.")
             fix.add_argument("--fix-file", type=Path, metavar="ФАЙЛ",
                              help="Исправить несколько абзацев: в каждой строке «фраза => замечание» или «фраза := свой текст».")
             fix.add_argument("--unfix", metavar="ФРАЗА", help="Вернуть абзацу с этой фразой прежний перевод.")
-            sub.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
+            names.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
                              help="Заменить имя во всей готовой книге, во всех падежах и без новых запросов: \"Чен Вей=Чэнь Вэй\". "
                                   "Замена запоминается для следующих запусков, \"Чен Вей=\" её отменяет. Параметр можно повторять.")
-            sub.add_argument("--remark", metavar="ТЕКСТ", help="Что исправить в абзаце. Требуется --fix.")
-            sub.add_argument("--fix-text", metavar="ТЕКСТ",
+            finished.add_argument("--remark", metavar="ТЕКСТ", help="Что исправить в абзаце. Требуется --fix.")
+            finished.add_argument("--fix-text", metavar="ТЕКСТ",
                              help="Свой текст абзаца вместо нового перевода, без запроса к модели. Требуется --fix.")
-        sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
-        sub.add_argument("--wait-for-limit", action="store_true",
+        output.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
+        run.add_argument("--wait-for-limit", action="store_true",
                          help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время. "
                               "Сбой сети или сервиса такой запуск тоже пережидает дольше, до двух часов.")
-        sub.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
-        total = sub.add_mutually_exclusive_group()
+        run.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
+        total = run.add_mutually_exclusive_group()
         total.add_argument("--max-total-calls", type=int, metavar="ЧИСЛО", help="Сохранить общий лимит в SQLite. -1 снимает лимит.")
         total.add_argument("--tighten-total-calls", type=int, metavar="ЧИСЛО",
                            help="Ограничить общий расход и сохранить более строгий общий лимит, если он уже есть.")
-        override = sub.add_mutually_exclusive_group()
+        override = output.add_mutually_exclusive_group()
         override.add_argument("--force", action="store_true", help="Разрешить замену всех выходных файлов.")
         override.add_argument("--replace-existing", type=Path, action="append", default=[], metavar="ФАЙЛ",
                               help="Разрешить замену только указанного выходного файла. Можно повторить.")
         if command in ("translate", "sample"):
-            sub.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий в JSON.")
+            names.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий в JSON.")
         if command == "sample":
-            sub.add_argument("--sample-pairs", action="store_true",
+            output.add_argument("--sample-pairs", action="store_true",
                              help="Добавить пары оригинала и перевода в поток событий JSON (вместе с --json-events).")
-            sub.add_argument("--sample-versions", action="store_true",
+            output.add_argument("--sample-versions", action="store_true",
                              help="Добавить в пары черновик, редактуру и выбор сверки. Требуются --sample-pairs и --edit.")
     return parser
 

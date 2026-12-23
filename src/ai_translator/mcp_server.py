@@ -1099,7 +1099,7 @@ def build_server(translator: Translator | None = None):
                   proofreading: Annotated[bool, Field(description=(
                       "Собрать адресную сводку вычитки перевода; строки приходят в proofreading_items статуса."))] = False,
                   mend: Annotated[bool, Field(description=(
-                      "Сразу исправить явные ошибки перевода: имя не по глоссарию, сменившийся род героя, слово латиницей. "
+                      "Сразу исправить явные ошибки перевода: имя не по глоссарию, сменившийся род героя, слово латиницей, оборванную фразу. "
                       "По одному запросу на абзац; остальное приходит в proofreading_items."))] = False,
                   max_total_calls: Annotated[int | None, Field(description=(
                       "Общий лимит запросов для этого кеша, сохраняется между запусками; -1 снимает его. Меняйте только "

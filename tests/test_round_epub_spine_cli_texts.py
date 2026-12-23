@@ -93,7 +93,7 @@ class CliTextTests(TestCase):
                 self.assertIn(expected, stderr)
                 self.assertIn("ошибка:", stderr)
                 self.assertNotIn("error:", stderr)
-        status, stdout, _ = self.invoke("translate", "--help")
+        status, stdout, _ = self.invoke("join", "--help")
         self.assertEqual(status, 0)
         for heading in ("использование:", "аргументы:", "параметры:", "показать эту справку и выйти"):
             self.assertIn(heading, stdout)
