@@ -216,6 +216,7 @@ class Window(QMainWindow):
         self.process = None
         self.job_selection = None
         self.job_versions = False
+        self.job_made_with = ""
         self.job_started = None
         self.last_progress = None
         self.checked_provider = None
@@ -2130,6 +2131,9 @@ class Window(QMainWindow):
         self.job_events = {}
         self.job_fixes = {}
         self.job_versions = action == "sample" and self.edit.isChecked()
+        # The model that wrote the published text: the edit's, if there is one.
+        model = self.models[STAGES.index("edit" if self.edit.isChecked() else "translate")][0].currentText().strip()
+        self.job_made_with = f"{PROVIDERS[self.provider_key]}, {model}"
         self.stdout = b""
         self.stderr_decoder.reset()
         self.stderr = ""
@@ -2673,7 +2677,7 @@ class Window(QMainWindow):
                 self._update_form()
                 if self.job_selection[1] == "sample" and self.job_selection == self._result_selection(self.output_selection):
                     self.preview.set_pairs(self.last_output, self.pending_sample, self.pending_glossary,
-                                           versions_enabled=self.job_versions)
+                                           versions_enabled=self.job_versions, made_with=self.job_made_with)
                     self.results.setCurrentWidget(self.preview)
         elif self.cancel_requested:
             self.status.setText("Остановлено. Повторный запуск использует готовые пакеты из кеша."

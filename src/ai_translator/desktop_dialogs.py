@@ -47,9 +47,10 @@ def changes_html(before: str, after: str) -> tuple[str, str]:
     return "".join(left), "".join(right)
 
 
-def sample_overview_html(pairs: list[SamplePair], versions: bool) -> str:
+def sample_overview_html(pairs: list[SamplePair], versions: bool, earlier: dict[str, str] | None = None) -> str:
     """The whole sample as parallel columns of paragraphs, with the literary edit's changes marked."""
     headers = ["№", "Оригинал", "Черновик", "Итог в файле"] if versions else ["№", "Оригинал", "Перевод"]
+    headers += ["Прошлая проба"] if earlier else []
     rows = ["<table width='100%' cellspacing='0' cellpadding='6' border='1' style='border-collapse: collapse'>",
             "<tr>" + "".join(f"<th align='left'>{header}</th>" for header in headers) + "</tr>"]
     for number, pair in enumerate(pairs, 1):
@@ -65,6 +66,9 @@ def sample_overview_html(pairs: list[SamplePair], versions: bool) -> str:
                 cells[-1] += "<br><i>Сверка исправила текст.</i>"
         else:
             cells.append(_html_text(pair.translation))
+        if earlier:
+            before = earlier.get(pair.original, "")
+            cells.append(_html_text(before) if before != pair.translation else "<i>Без изменений.</i>")
         rows.append("<tr>" + "".join(f"<td valign='top'>{cell}</td>" for cell in cells) + "</tr>")
     rows.append("</table>")
     if versions:
@@ -113,9 +117,6 @@ class SamplePreview(QWidget):
         version_layout.addWidget(QLabel("Версия перевода"))
         self.version = QComboBox()
         self.version.setAccessibleName("Версия перевода")
-        self.version.addItem("Итог в файле", "translation")
-        self.version.addItem("Черновик", "draft")
-        self.version.addItem("Редактура", "edited")
         version_layout.addWidget(self.version, 1)
         layout.addWidget(self.version_row)
 
@@ -173,6 +174,10 @@ class SamplePreview(QWidget):
         self.change_filter.currentIndexChanged.connect(self._filter_changes)
         self.next_change.clicked.connect(self._next_change)
         self.matches = []
+        # The sample shown before this one: original → translation, and what made it. ``latest`` is the last sample shown.
+        self.earlier: dict[str, str] = {}
+        self.earlier_label = ""
+        self.latest: tuple[dict[str, str], str] = {}, ""
         self.glossary = {}
         self.spellings = []
         self.versions_enabled = False
@@ -197,7 +202,30 @@ class SamplePreview(QWidget):
         columns.addWidget(pane)
         return text
 
-    def set_pairs(self, path: Path | None, pairs: list[SamplePair], glossary=None, *, versions_enabled=False) -> None:
+    def _keep_earlier(self, pairs: list[SamplePair], made_with: str) -> None:
+        """Another model or style is judged beside the last sample of the same text, so that one stays at hand."""
+        latest = {pair.original: pair.translation for pair in pairs}
+        last, label = self.latest
+        if not latest.keys() & last.keys():
+            self.earlier, self.earlier_label = {}, ""
+        elif any(last.get(original, translation) != translation for original, translation in latest.items()):
+            self.earlier, self.earlier_label = last, label
+        self.latest = latest, made_with
+
+    def _list_versions(self) -> None:
+        blocked = self.version.blockSignals(True)
+        self.version.clear()
+        self.version.addItem("Итог в файле", "translation")
+        if self.versions_enabled:
+            self.version.addItem("Черновик", "draft")
+            self.version.addItem("Редактура", "edited")
+        if self.earlier:
+            self.version.addItem("Прошлая проба" + (f" · {self.earlier_label}" if self.earlier_label else ""), "earlier")
+        self.version.blockSignals(blocked)
+
+    def set_pairs(self, path: Path | None, pairs: list[SamplePair], glossary=None, *, versions_enabled=False, made_with="") -> None:
+        if pairs:
+            self._keep_earlier(pairs, made_with)
         self.filename.setText(path.name if path is not None else self.EMPTY)
         self.filename.setToolTip(str(path) if path is not None else "")
         self.pairs = pairs
@@ -210,7 +238,7 @@ class SamplePreview(QWidget):
         self.position.setSpecialValueText("" if pairs else "Нет фрагментов")
         self.position.setRange(1 if pairs else 0, len(pairs))
         self.position.setValue(self.position.minimum())
-        self.version.setCurrentIndex(0)
+        self._list_versions()
         self._show_pair(self.position.value())
         self._show_mode()
 
@@ -219,16 +247,16 @@ class SamplePreview(QWidget):
         self.whole.setEnabled(bool(self.pairs))
         self.pages.setCurrentIndex(int(whole))
         if whole:
-            self.overview.setHtml(sample_overview_html(self.pairs, self.versions_enabled))
+            self.overview.setHtml(sample_overview_html(self.pairs, self.versions_enabled, self.earlier))
         else:
             self.overview.clear()
         pair = self._current_pair()
-        self.version_row.setVisible(not whole and pair is not None and pair.draft is not None)
+        self.version_row.setVisible(not whole and self._has_versions(pair))
 
     def _show_pair(self, index):
         pair = self._current_pair()
         self.original.setPlainText(pair.original if pair else "")
-        self.version_row.setVisible(pair is not None and pair.draft is not None and not self.whole.isChecked())
+        self.version_row.setVisible(self._has_versions(pair) and not self.whole.isChecked())
         decision = {"draft": "Сверка выбрала черновик.", "edited": "Сверка выбрала редактуру.",
                     "repaired": "Сверка исправила текст для итоговой версии."}
         label = decision.get(pair.review_choice, "") if pair else ""
@@ -242,6 +270,9 @@ class SamplePreview(QWidget):
         self._show_term_button(pair)
         self._show_version()
         self._show_change_count()
+
+    def _has_versions(self, pair: SamplePair | None) -> bool:
+        return pair is not None and (pair.draft is not None or pair.original in self.earlier)
 
     def set_busy(self, busy: bool) -> None:
         """The glossary cannot be edited while a run is going, so the term button waits for it to finish."""
@@ -296,7 +327,8 @@ class SamplePreview(QWidget):
         if pair is None:
             self.translation.setPlainText("")
             return
-        text = getattr(pair, self.version.currentData())
+        version = self.version.currentData()
+        text = self.earlier.get(pair.original) if version == "earlier" else getattr(pair, version)
         self.translation.setPlainText(pair.translation if text is None else text)
 
 
