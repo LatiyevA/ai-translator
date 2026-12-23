@@ -30,6 +30,7 @@ from .cli_messages import russian_argparse
 from .console import configure_output
 from .formats import HAN, Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
 from .names import name_doubts
+from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -208,6 +209,8 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
+            sub.add_argument("--name-list", action="store_true",
+                             help="Добавить в конец книги главу «Имена и термины» по глоссарию. Новых запросов нет.")
             sub.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             fix = sub.add_mutually_exclusive_group()
@@ -792,6 +795,13 @@ def _run(args: argparse.Namespace) -> None:
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
                original=unit.visible_text(unit.source), before=before, after=after)
 
+    def add_name_list(terms) -> None:
+        lines = [line for line in name_lines(terms, (unit.source for section in book.sections for unit in section)) if not INVALID_TEXT.search(line)]
+        if lines and book.append is not None:
+            book.append(NAME_LIST_TITLE, lines)
+        else:
+            report("notice", "В глоссарии нет имён, которые встречаются в книге: глава «Имена и термины» не добавлена.", error_stream=True)
+
     fix_requests = {"calls": 0}
 
     def fix_paragraphs(state_path: Path, fixes: Fixes, terms) -> None:
@@ -845,6 +855,8 @@ def _run(args: argparse.Namespace) -> None:
                 raise ValueError(f"Перевод книги с этими параметрами не закончен: готово пакетов {reader.finished} из "
                                  f"{batch_count}. Сначала завершите его, затем исправляйте абзацы.")
             fix_paragraphs(writable, fixes, terms)
+        if args.name_list and terms:
+            add_name_list(terms)
         write_outputs([(output, book.writer(output, args.input))], overwrite)
         printing["saved"] = True
         if partial:
@@ -963,6 +975,8 @@ def _run(args: argparse.Namespace) -> None:
                 comparison + ("\n" if comparison else ""), encoding="utf-8"
             )))
         elif not collect:
+            if args.name_list:
+                add_name_list(glossary)
             writers.append((output, book.writer(output, args.input)))
         if glossary_output is not None:
             # A term collected from a TXT line with a control character inside would make the file unreadable.

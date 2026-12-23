@@ -74,10 +74,12 @@ class BookFormatTests(TestCase):
     def test_a_bilingual_book_has_a_name_of_its_own(self):
         window = self.window
         window.bilingual.setChecked(True)
+        window.name_list.setChecked(True)
         self.assertEqual(window.output.placeholderText(), str(self.source.with_suffix(".zh-ru.txt")))
         for action, wanted in (("translate", True), ("partial", True), ("fix", True), ("sample", False), ("inspect", False)):
             with self.subTest(action=action):
                 args = window._arguments(action, self.directory / "settings.toml", self.source, self.directory / "x.txt", [])
                 self.assertEqual("--bilingual" in args, wanted)
+                self.assertEqual("--name-list" in args, wanted)
         window.operation.setCurrentIndex(window.operation.findData("sample"))
         self.assertFalse(window.form.isRowVisible(window.bilingual))

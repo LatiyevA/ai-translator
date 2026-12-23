@@ -318,6 +318,9 @@ class Window(QMainWindow):
         self.bilingual = QCheckBox("Китайский оригинал под каждым абзацем")
         self.bilingual.setToolTip("Двуязычная книга собирается из готового перевода без новых запросов.")
         form.addRow(self.bilingual)
+        self.name_list = QCheckBox("Глава «Имена и термины» в конце книги")
+        self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария. Новых запросов нет.")
+        form.addRow(self.name_list)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.fix_phrase = QLineEdit()
         self.fix_phrase.setAccessibleName("Фраза из абзаца")
@@ -1007,7 +1010,7 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
-            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual,
+            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list,
         }
 
     def _history(self):
@@ -1204,7 +1207,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False, "bilingual": False}
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1752,7 +1755,8 @@ class Window(QMainWindow):
             self.output.setText(self.output_paths.get(selection, ""))
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
-        self.form.setRowVisible(self.bilingual, operation in BOOK_ACTIONS)
+        for control in (self.bilingual, self.name_list):
+            self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
             self.form.setRowVisible(control, operation == "fix")
         self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
@@ -1892,6 +1896,8 @@ class Window(QMainWindow):
                     args.append("--retry-kept-drafts")
         if action in BOOK_ACTIONS and self.bilingual.isChecked():
             args.append("--bilingual")
+        if action in BOOK_ACTIONS and self.name_list.isChecked():
+            args.append("--name-list")
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":
