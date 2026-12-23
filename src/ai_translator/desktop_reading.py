@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 
 from .fixes import _searched
 
-READING_EMPTY = "После перевода здесь можно читать книгу рядом с оригиналом. Для уже переведённой книги повторите запуск, новых запросов не будет."
+READING_EMPTY = "После перевода здесь можно читать книгу рядом с оригиналом."
 # Rows with wrapped text are measured one by one, so a long chapter is shown in parts.
 ROWS_SHOWN = 150
 
@@ -49,6 +49,9 @@ class ReadingView(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         layout = QVBoxLayout(self)
         layout.addWidget(self.empty)
+        self.load = QPushButton("Открыть переведённую книгу")
+        self.load.setToolTip("Показать готовый перевод из кеша. Новых запросов нет, файлы не меняются.")
+        layout.addWidget(self.load, alignment=Qt.AlignmentFlag.AlignLeft)
         top, bottom = QHBoxLayout(), QHBoxLayout()
         top.addWidget(self.previous)
         top.addWidget(self.chapter, 1)
@@ -59,6 +62,8 @@ class ReadingView(QWidget):
         bottom.addWidget(self.found)
         bottom.addWidget(self.fix)
         layout.addLayout(bottom)
+        # Keeps the line and the button at the top while there is no book.
+        layout.addStretch()
         self.measure = QTimer(self, singleShot=True, interval=50)
         self.measure.timeout.connect(self.table.resizeRowsToContents)
         self.table.horizontalHeader().sectionResized.connect(lambda *_: self.measure.start())
@@ -87,7 +92,8 @@ class ReadingView(QWidget):
         self.chapter.addItems(titles)
         self.chapter.blockSignals(blocked)
         self.search.clear()
-        self.empty.setVisible(not pairs)
+        for widget in (self.empty, self.load):
+            widget.setVisible(not pairs)
         for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix):
             widget.setVisible(bool(pairs))
         self._go_to(place) if place else self._show_part()

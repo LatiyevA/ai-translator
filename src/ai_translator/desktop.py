@@ -662,6 +662,7 @@ class Window(QMainWindow):
         self.results.addTab(self.review_summary, "Вычитка")
         self.reading = ReadingView()
         self.reading.fix.clicked.connect(lambda: self._prepare_fix(" ".join(self.reading.original().split())))
+        self.reading.load.clicked.connect(lambda: self.start("read"))
         self.results.addTab(self.reading, "Чтение")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
@@ -1867,7 +1868,7 @@ class Window(QMainWindow):
         if self.reading.show_original(excerpt):
             self.results.setCurrentWidget(self.reading)
         else:
-            self.status.setText("Этого места нет во вкладке «Чтение»: повторите запуск, чтобы открыть книгу. Новых запросов не будет.")
+            self.status.setText("Этого места нет во вкладке «Чтение»: нажмите там «Открыть переведённую книгу».")
 
     def _fix_reviewed(self) -> None:
         self._prepare_fix(self.review_summary.excerpt(), self.review_summary.remark())
@@ -2205,7 +2206,7 @@ class Window(QMainWindow):
                             else f"Книга собрана: файлов {len(joined.files)} · {target.name}")
 
     def _arguments(self, action, config, source, output, replacements):
-        command = "inspect" if action == "boundaries" else "translate" if action in CACHED_ACTIONS else action
+        command = "inspect" if action == "boundaries" else "translate" if action in (*CACHED_ACTIONS, "read") else action
         args = ["-m", "ai_translator.cli", command, "--json-events", f"--config={config}"]
         if txt_map := self._map_path():
             args.append(f"--txt-map={txt_map}")
@@ -2232,17 +2233,20 @@ class Window(QMainWindow):
                 args.append("--edit")
                 if self.review_edits.isChecked():
                     args.append("--repair-review" if self.repair_review.isChecked() else "--review-edits")
-                if self.retry_kept_drafts.isChecked() and selection not in CACHED_ACTIONS:
+                if self.retry_kept_drafts.isChecked() and selection not in (*CACHED_ACTIONS, "read"):
                     args.append("--retry-kept-drafts")
         if action in BOOK_ACTIONS and self.bilingual.isChecked():
             args.append("--bilingual")
         if action in BOOK_ACTIONS and self.name_list.isChecked():
             args.append("--name-list")
-        if action in BOOK_ACTIONS:
+        if action in (*BOOK_ACTIONS, "read"):
             args.append(f"--save-pairs={config.with_name(PAIRS_NAME)}")
         if self._cover_wanted() and action in BOOK_ACTIONS and (cover := self.cover.text().strip()):
             args.append(f"--cover={self._beside_book(cover)}")
-        if action == "partial":
+        if action == "read":
+            # The book itself is not wanted, only the table; both go with the folder of the run.
+            args += ["--partial", f"--output={config.with_name('book' + book_suffix(source))}"]
+        elif action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "rename":
             args += [*(f"--rename={pair}" for pair in self._renames()),
@@ -2502,7 +2506,7 @@ class Window(QMainWindow):
     def _start_log_section(self, action, source):
         """Keep earlier runs in the journal and separate them with a heading that names the run and its time."""
         label = {"doctor": "Проверка входа", "chapters": "Оглавление", "inspect": "Оценка запросов",
-                 "boundaries": "Границы пробы"}.get(action, OPERATIONS.get(action, action))
+                 "boundaries": "Границы пробы", "read": "Чтение перевода"}.get(action, OPERATIONS.get(action, action))
         heading = f"── {label}" + (f" · {source.name}" if source is not None else "") + f" · {datetime.now():%H:%M:%S} ──"
         if self.log.document().characterCount() > 1:
             self.log.appendPlainText("")
@@ -2657,7 +2661,7 @@ class Window(QMainWindow):
             if not isinstance(path, str):
                 raise TypeError("output")
             role = event.get("role")
-            if role in ("doubts", "pairs"):
+            if role in ("doubts", "pairs") or self.job_action == "read":
                 return
             if role == "glossary" or role is None and self.pending_output is not None:
                 self.pending_export = Path(path)
@@ -2815,6 +2819,14 @@ class Window(QMainWindow):
             self.run_summary.setPlainText(detail)
             self.status.setText("Границы пробы показаны во вкладке «Итог».")
             self.results.setCurrentWidget(self.run_summary)
+        elif self.job_action == "read" and success:
+            if "notice" in events:
+                self.status.setText("В кеше нет перевода этой книги с такими параметрами. Задайте те же, что при переводе.")
+            else:
+                partial = events["partial"]
+                self.status.setText("Книга открыта для чтения." if partial["finished"] == partial["batches"] else
+                                    f"Открыта готовая часть: пакетов {partial['finished']} из {partial['batches']}.")
+                self.results.setCurrentWidget(self.reading)
         elif self.job_action in OPERATIONS:
             rows = [OPERATIONS[self.job_action]]
             if "notice" in events and success:

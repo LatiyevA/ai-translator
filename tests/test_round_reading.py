@@ -109,7 +109,7 @@ class ReadingTests(TestCase):
                 while window.process is not None and monotonic() < deadline:
                     QTest.qWait(20)
             self.assertIsNone(window.process)
-            self.assertIn("Готово", window.status.text(), window.log.toPlainText())
+            self.assertIn("Готово" if action != "read" else "", window.status.text(), window.log.toPlainText())
 
         run("translate")
         self.assertEqual([pair[1:] for pair in window.reading.pairs], list(TEXTS.items()))
@@ -131,3 +131,13 @@ class ReadingTests(TestCase):
         other.write_text("雪", encoding="utf-8")
         window.source.setText(str(other))
         self.assertEqual(window.reading.pairs, [])
+        run("read")
+        self.assertIn("В кеше нет перевода этой книги", window.status.text())
+        # The first book comes back from its cache, and no file changes.
+        window.source.setText(str(book))
+        before = {path: path.stat().st_mtime_ns for path in folder.iterdir() if path.suffix in (".txt", ".sqlite")}
+        run("read")
+        self.assertEqual((window.status.text(), len(window.reading.pairs)), ("Книга открыта для чтения.", 4))
+        self.assertIs(window.results.currentWidget(), window.reading)
+        self.assertEqual({path: path.stat().st_mtime_ns for path in folder.iterdir() if path.suffix in (".txt", ".sqlite")}, before)
+        self.assertEqual(window.reading.pairs[-1][2], "Он поднял правую руку.")
