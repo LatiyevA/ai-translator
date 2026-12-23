@@ -33,7 +33,7 @@ from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .fixes import Fixes, Wish, read_wishes, write_wishes
+from .fixes import Fixes, Wish, read_wishes, saved_fixes, write_wishes
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
@@ -405,10 +405,7 @@ def _run(args: argparse.Namespace) -> None:
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
         if save_fixes is not None:
             args.cache_file = state
-            entries = []
-            if state.is_file():
-                with open_state_readonly(state) as source:
-                    entries = Fixes(source, book).entries()
+            entries = saved_fixes(state, book)
             if not entries:
                 report("notice", "В кеше этой книги нет исправленных абзацев. Файл не создан.", error_stream=True, outputs=[])
                 return

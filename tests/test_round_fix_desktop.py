@@ -101,6 +101,76 @@ class FixInTheWindowTests(TestCase):
         self.assertTrue(window.open_result.isEnabled())
         self.assertEqual(window.preferences.value("lastRun"), before)
 
+    def test_a_list_of_fixes_takes_the_place_of_the_phrase(self):
+        self.choose()
+        window = self.window
+        listed = self.directory / "правки.txt"
+        listed.write_text("Он ушёл\n", encoding="utf-8")
+        window.fix_file.setText("правки.txt")
+        self.assertFalse(any(control.isEnabled() for control in (window.fix_phrase, window.fix_remark, window.fix_text, window.fix_undo)))
+        events = [{"event": "fix", "message": "Было: А\nСтало: Б"}, {"event": "fix_failed", "message": "Не исправлено «В»"},
+                  {"event": "fix", "message": "Было: Г\nСтало: Д"},
+                  {"event": "output", "path": str(self.directory / "book.ru.txt"), "role": "result", "message": "x"}]
+        code = "".join(f"print({json.dumps(event)!r}, flush=True)\n" for event in events)
+        started = []
+
+        def worker(arguments):
+            started.extend(arguments)
+            return _worker(code)(arguments)
+
+        with patch("ai_translator.desktop.worker_command", worker):
+            window.start("fix")
+            self._until(lambda: window.process is None)
+        self.assertIn(f"--fix-file={listed}", started)
+        self.assertFalse([value for value in started if value.startswith(("--fix=", "--unfix", "--remark"))])
+        summary = window.run_summary.toPlainText()
+        self.assertLess(summary.index("Не исправлено «В»"), summary.index("Стало: Б"))
+        self.assertIn("Стало: Д", summary)
+
+    def test_the_fixes_are_saved_from_the_window(self):
+        from ai_translator.fixes import Fixes, read_wishes
+        from ai_translator.formats import read_book
+        from ai_translator.pipeline import default_state_path, open_state
+        window = self.window
+        self.choose()
+        window.save_fixes.click()
+        self.assertIn("нет исправленных", window.status.text())
+        book = read_book(self.source)
+        with open_state(default_state_path(self.source)) as db:
+            fixes = Fixes(db, book, track=True)
+            fixes.apply(book.sections[0][0], "Она толкнула дверь.")
+            fixes.save(db, book.sections[0][0], "Она тихо открыла дверь.")
+        target = self.directory / "правки.txt"
+        with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(target.with_suffix("")), "")):
+            window.save_fixes.click()
+        self.assertEqual([wish.text for wish in read_wishes(target)], ["Она тихо открыла дверь."])
+        self.assertIn("Исправлений сохранено: 1", window.status.text())
+        with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(target), "")), \
+                patch("ai_translator.desktop.dialogs._confirm_replace", return_value=False) as asked:
+            window.save_fixes.click()
+        asked.assert_called_once()
+        # The book itself is no place for the list.
+        before = self.source.read_bytes()
+        with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(self.source), "")):
+            window.save_fixes.click()
+        self.assertEqual(self.source.read_bytes(), before)
+        self.assertIn("Не удалось", window.status.text())
+
+
+class SaveFixesThroughMcpTests(TestCase):
+    def test_the_list_is_written_or_the_reason_named(self):
+        with TemporaryDirectory() as folder:
+            book = Path(folder) / "книга.txt"
+            book.write_text("他走了。", encoding="utf-8")
+            translator, target = Translator(), Path(folder) / "правки.txt"
+            with self.assertRaisesRegex(ServerError, "нет исправленных"):
+                translator.save_fixes(str(book), str(target))
+            events = [{"event": "fixes", "message": "", "paragraphs": 2}, {"event": "output", "path": str(target), "role": "fixes"}]
+            with patch.object(translator, "_quick", return_value=(0, events, "")) as quick:
+                self.assertEqual(translator.save_fixes(str(book), str(target)), {"path": str(target), "paragraphs": 2})
+            arguments, = quick.call_args.args
+            self.assertEqual(arguments[arguments.index("--save-fixes") + 1], str(target))
+
 
 class FixThroughMcpTests(TestCase):
     def test_the_parameters_reach_the_command_line(self):

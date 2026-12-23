@@ -7,6 +7,8 @@ import os
 import signal
 import sqlite3
 import sys
+import zipfile
+import zlib
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -17,7 +19,8 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .errors import describe
-from .formats import StaleTxtMap, chapter_revision, read_txt_document, txt_auto_title, unsupported_format
+from .fixes import saved_fixes, write_wishes
+from .formats import StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -246,6 +249,7 @@ class Window(QMainWindow):
         self.job_action = None
         self.job_matches_source = False
         self.job_events = {}
+        self.job_fixes: dict[str, list[str]] = {}
 
         workspace = QWidget()
         outer = QVBoxLayout(workspace)
@@ -319,6 +323,14 @@ class Window(QMainWindow):
         self.fix_undo.toggled.connect(self._update_fix)
         self.fix_text.textChanged.connect(self._update_fix)
         form.addRow(self.fix_undo)
+        self.fix_file = self._path_field(form, "Или список исправлений", "Текст (*.txt)")
+        self.fix_file.setPlaceholderText("Файл с фразами и замечаниями")
+        self.fix_file.textChanged.connect(self._update_fix)
+        self.fix_file_row = self.last_browse_row
+        self.save_fixes = QPushButton("Сохранить сделанные исправления…")
+        self.save_fixes.setToolTip("Список исправленных абзацев этой книги, например для другого компьютера.")
+        self.save_fixes.clicked.connect(self._save_fixes)
+        form.addRow(self.save_fixes)
         self.glossary = self._path_field(form, "Готовый глоссарий", "JSON (*.json)")
         self.edit_glossary = QPushButton("Редактировать глоссарий…")
         self.edit_glossary.clicked.connect(lambda: self._edit_glossary())
@@ -770,7 +782,7 @@ class Window(QMainWindow):
 
         button.clicked.connect(browse)
         self.last_browse_button = button
-        row = QHBoxLayout()
+        self.last_browse_row = row = QHBoxLayout()
         row.addWidget(field, 1)
         row.addWidget(button)
         form.addRow(label, row)
@@ -1275,6 +1287,41 @@ class Window(QMainWindow):
             return
         self.status.setText(f"Профиль сохранён · {path.name}")
 
+    def _save_fixes(self):
+        source = Path(self.source.text().strip())
+        if self.process is not None or not source.is_file():
+            return
+        try:
+            cache = self.cache.text().strip()
+            state = state_for_reading(self._beside_book(cache) if cache else default_state_path(source))
+            is_txt = source.suffix.lower() == ".txt"
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                book = read_book(source, (self.encoding.text().strip() or None) if is_txt else None, txt_map=self._map_path(),
+                                 skip_site_lines=is_txt and self.skip_site_lines.isChecked())
+                entries = saved_fixes(state, book)
+            finally:
+                QApplication.restoreOverrideCursor()
+            if not entries:
+                self.status.setText("В этой книге нет исправленных абзацев.")
+                return
+            filename, _ = QFileDialog.getSaveFileName(self, "Сохранить исправления", str(source.with_suffix(".fixes.txt")),
+                                                      "Текст (*.txt)", options=QFileDialog.Option.DontConfirmOverwrite)
+            if not filename:
+                return
+            path = Path(filename)
+            if not path.suffix:
+                path = path.with_suffix(".txt")
+            validate_job_paths(self._protected_inputs(), None, [path], force=True)
+            force = path.exists() or path.is_symlink()
+            if force and not dialogs._confirm_replace(self, "Заменить список исправлений?", str(path)):
+                return
+            write_outputs([(path, lambda target: write_wishes(target, entries))], force=force)
+        except (ValueError, LookupError, EOFError, OSError, sqlite3.Error, zipfile.BadZipFile, zlib.error) as exc:
+            self.status.setText(f"Не удалось сохранить исправления. {describe(exc)}")
+            return
+        self.status.setText(f"Исправлений сохранено: {len(entries)} · {path.name}")
+
     def _save_review(self):
         source = self.source.text().strip()
         suggested = Path(source).with_suffix(".proofreading.txt") if source else Path("proofreading.txt")
@@ -1511,9 +1558,11 @@ class Window(QMainWindow):
             self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
     def _update_fix(self) -> None:
-        undo = self.fix_undo.isChecked()
-        self.fix_text.setDisabled(undo)
-        self.fix_remark.setDisabled(undo or bool(self.fix_text.toPlainText().strip()))
+        undo, listed = self.fix_undo.isChecked(), bool(self.fix_file.text().strip())
+        self.fix_phrase.setDisabled(listed)
+        self.fix_undo.setDisabled(listed)
+        self.fix_text.setDisabled(listed or undo)
+        self.fix_remark.setDisabled(listed or undo or bool(self.fix_text.toPlainText().strip()))
 
     def _fix_reviewed(self) -> None:
         """Prepare the fix of a paragraph from the proofreading report; the user adds a remark and starts it."""
@@ -1522,6 +1571,7 @@ class Window(QMainWindow):
             return
         self.operation.setCurrentIndex(self.operation.findData("fix"))
         self.fix_undo.setChecked(False)
+        self.fix_file.clear()
         self.fix_phrase.setText(excerpt)
         self.fix_remark.clear()
         self.fix_text.clear()
@@ -1604,7 +1654,7 @@ class Window(QMainWindow):
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
         self.form.setRowVisible(self.bilingual, operation in BOOK_ACTIONS)
-        for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo):
+        for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
             self.form.setRowVisible(control, operation == "fix")
         self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
                                        if valid else "Рядом с исходником")
@@ -1633,6 +1683,7 @@ class Window(QMainWindow):
         self.character_notes.setEnabled(operation == "glossary" or self.auto_glossary.isChecked())
         self.leave_failed.setEnabled(operation != "glossary")
         self.save_glossary.setEnabled(operation not in ("glossary", *CACHED_ACTIONS))
+        self.save_fixes.setEnabled(valid and self.process is None)
         self.run.setText(OPERATIONS[operation])
         self.run.setEnabled(valid and self.process is None)
         self.inspect.setEnabled(valid and self.process is None)
@@ -1698,9 +1749,10 @@ class Window(QMainWindow):
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":
-            phrase = self.fix_phrase.text().strip()
-            args.append(f"--unfix={phrase}" if self.fix_undo.isChecked() else f"--fix={phrase}")
-            if self.fix_undo.isChecked():
+            phrase, listed = self.fix_phrase.text().strip(), self.fix_file.text().strip()
+            args.append(f"--fix-file={listed}" if listed else
+                        f"--unfix={phrase}" if self.fix_undo.isChecked() else f"--fix={phrase}")
+            if listed or self.fix_undo.isChecked():
                 pass
             elif text := self.fix_text.toPlainText().strip():
                 args.append(f"--fix-text={text}")
@@ -1748,7 +1800,7 @@ class Window(QMainWindow):
     def start(self, action):
         if self.process is not None:
             return
-        if action == "fix" and not self.fix_phrase.text().strip():
+        if action == "fix" and not self.fix_phrase.text().strip() and not self.fix_file.text().strip():
             self.options.setCurrentIndex(0)
             self.fix_phrase.setFocus()
             self.status.setText("Укажите фразу из абзаца, который нужно исправить.")
@@ -1761,7 +1813,7 @@ class Window(QMainWindow):
         if action != "doctor":
             # A bare name means a file beside the book, as the placeholders suggest, not in the app's own folder.
             base = source.absolute().parent
-            for field in (self.output, self.cache, self.glossary, self.save_glossary, self.txt_map):
+            for field in (self.output, self.cache, self.glossary, self.save_glossary, self.txt_map, self.fix_file):
                 typed = field.text().strip()
                 if not typed:
                     continue
@@ -1828,6 +1880,8 @@ class Window(QMainWindow):
                 reads.append(txt_map)
             if glossary := self.glossary.text().strip():
                 reads.append(Path(glossary))
+            if action == "fix" and (listed := self.fix_file.text().strip()):
+                reads.append(Path(listed))
             try:
                 validate_job_paths(reads, state, destinations, force=True)
                 existing = [str(path) for path in destinations if path.exists() or path.is_symlink()]
@@ -1893,6 +1947,7 @@ class Window(QMainWindow):
         self.job_action = action
         self.job_matches_source = True
         self.job_events = {}
+        self.job_fixes = {}
         self.job_versions = action == "sample" and self.edit.isChecked()
         self.stdout = b""
         self.stderr_decoder.reset()
@@ -2037,6 +2092,9 @@ class Window(QMainWindow):
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
                     "glossary_skipped", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
+        if kind in ("fix", "fix_failed"):
+            # A list has many paragraphs; «Итог» shows what became of each, the failed ones first.
+            self.job_fixes.setdefault(kind, []).append(message)
         self._append_log(message, kind == "progress")
         if kind == "progress":
             self.status.setText(message)
@@ -2240,7 +2298,8 @@ class Window(QMainWindow):
                                     else "Китайский текст не найден.")
             rows.append(self.status.text())
             if self.job_action in CACHED_ACTIONS:
-                rows.extend(events[kind]["message"] for kind in ("partial", "fix", "notice") if kind in events)
+                rows.extend(events[kind]["message"] for kind in ("partial", "notice") if kind in events)
+                rows.extend(message for kind in ("fix_failed", "fix") for message in self.job_fixes.get(kind, []))
             if "glossary_skipped" in events:
                 rows.append("Термины части пакетов собрать не удалось: пакеты названы во вкладке «Журнал». "
                             "Недостающие термины можно внести в глоссарий вручную.")

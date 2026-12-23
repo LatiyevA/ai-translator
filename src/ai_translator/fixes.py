@@ -13,7 +13,7 @@ from typing import Any
 from .formats import ANCHOR, HAN, Book, Unit, _mirror_key, _mirrored
 from .pipeline import (
     INVALID_TEXT, TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _RequiredTerms, _blocks, _context_text, _normalize_form, _relevant, _tidy,
-    _translations, changed_by_tidying,
+    _translations, changed_by_tidying, open_state_readonly,
 )
 from .seal import seal, sealed
 
@@ -68,6 +68,14 @@ def write_wishes(path: Path, entries: list[tuple[str, str]]) -> None:
         phrase = _typed(re.sub("=>|:=", " ", source)).lstrip("# ")
         lines.append(f"{phrase} := {_typed(text)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def saved_fixes(state: Path, book: Book) -> list[tuple[str, str]]:
+    """What ``write_wishes`` takes: the fixes of the book in its cache, read without changing it."""
+    if not state.is_file():
+        return []
+    with open_state_readonly(state) as source:
+        return Fixes(source, book).entries()
 
 
 @dataclass

@@ -455,6 +455,22 @@ class Translator:
             raise ServerError(found["notice"]["message"] if "notice" in found else "Готовая часть книги не сохранена.")
         return {"path": found["output"]["path"], **_fields(found["partial"])}
 
+    def save_fixes(self, book: str, output: str, state: str | None = None, encoding: str | None = None,
+                   txt_map: str | None = None, skip_site_lines: bool = False) -> dict[str, Any]:
+        """The fixed paragraphs of a book as a list for fix_file."""
+        arguments = ["inspect", "--json-events"]
+        _common(arguments, provider=None, config=None, glossary=None, state=state, encoding=encoding, txt_map=txt_map)
+        if skip_site_lines:
+            arguments.append("--skip-site-lines")
+        _optional_path(arguments, "--save-fixes", output, "список исправлений")
+        code, events, stderr = self._quick([*arguments, "--", str(existing_file(book, "книга"))])
+        if code != 0:
+            raise ServerError(failure_message(code, events, stderr))
+        found = {event["event"]: event for event in events}
+        if "output" not in found:
+            raise ServerError(found["notice"]["message"] if "notice" in found else "Список исправлений не сохранён.")
+        return {"path": found["output"]["path"], "paragraphs": found["fixes"]["paragraphs"]}
+
     # Background jobs ----------------------------------------------------------------------------------------
 
     def start_job(self, action: str, book: str, provider: str, output: str | None = None, edit: bool = False,
@@ -950,6 +966,15 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.save_partial(book, provider, output, edit, review, parallel, auto_glossary, glossary,
                                                   config, state, encoding, txt_map, overwrite, leave_failed, character_notes,
                                                   fresh_context, skip_site_lines, bilingual))
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
+    def save_fixes(book: Book, output: Annotated[str, Field(description="Абсолютный путь к новому файлу .txt.")],
+                   state: OptionalFile = None, encoding: str | None = None, txt_map: OptionalFile = None,
+                   skip_site_lines: SkipSiteLines = False) -> dict[str, Any]:
+        """Сохранить исправленные абзацы книги списком, который принимает fix_file, без обращения к модели.
+
+        Так исправления переносятся на другой компьютер или в перевод с другими параметрами."""
+        return guarded(lambda: tools.save_fixes(book, output, state, encoding, txt_map, skip_site_lines))
 
     PassageText = Annotated[str, Field(description=f"Китайский текст, до {TEXT_LIMIT} знаков.")]
 
