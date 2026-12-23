@@ -662,7 +662,7 @@ class Window(QMainWindow):
         self.review_summary.read.clicked.connect(self._read_reviewed)
         self.results.addTab(self.review_summary, "Вычитка")
         self.reading = ReadingView()
-        self.reading.fix.clicked.connect(lambda: self._prepare_fix(" ".join(self.reading.original().split())))
+        self.reading.fix.clicked.connect(lambda: self._prepare_fix(self.reading.original()))
         self.reading.apply_edits.connect(self._apply_edits)
         # Edits of the books that were closed before the edits reached them.
         self.left_edits: dict[str, list[tuple[str, str]]] = self._stored_edits()

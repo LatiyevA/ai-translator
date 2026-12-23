@@ -18,33 +18,44 @@ def translated_title(title: str, titles: dict[str, str]) -> str:
     return titles.get(title) or TITLE_JOINT.join(titles.get(part) or part for part in title.split(TITLE_JOINT))
 
 
+def book_paragraphs(book: Book) -> Iterator[tuple[int, int, Unit, bool]]:
+    """The section, the place in it and the unit of every paragraph, and whether it only repeats another one.
+
+    Tables of contents and headers of pages repeat the text and are left out.
+    """
+    opened = set()
+    for index, section in enumerate(book.sections):
+        if book.narrative_sections and index not in book.narrative_sections:
+            continue
+        for place, unit in enumerate(section):
+            repeats = False
+            if book.narrative_sections and place == 0:
+                # The name of an EPUB page: its own heading once more, or the name of the book on every page.
+                original = unit.visible_text(unit.source).strip()
+                repeats = original in opened or len(section) > 1 and section[1].visible_text(section[1].source).strip() == original
+                opened.add(original)
+            yield index, place, unit, repeats
+
+
 def book_pairs(book: Book, translation: Callable[[Unit], str | None]) -> Iterator[tuple[str, str, str]]:
     """The chapter, the original and the translation of every paragraph that has one, in the order of the book.
 
-    The chapter is named by its translated heading. Tables of contents and headers of pages repeat the text and are left out.
+    The chapter is named by its translated heading.
     """
     starts = {(section, start): chapter.title for chapter in book.chapters for section, start, _ in chapter.spans[:1]}
-    sections = [(index, section) for index, section in enumerate(book.sections)
-                if not book.narrative_sections or index in book.narrative_sections]
+    paragraphs = list(book_paragraphs(book))
     parts = {part for name in starts.values() for part in name.split(TITLE_JOINT)}
     titles: dict[str, str] = {}
-    for _, section in sections:
-        for unit in section:
-            if (original := " ".join(unit.visible_text(unit.source).split())) in parts and (text := translation(unit)):
-                titles.setdefault(original, " ".join(text.split()))
-    title, opened = "", set()
-    for index, section in sections:
-        for place, unit in enumerate(section):
-            original, text = unit.visible_text(unit.source).strip(), translation(unit)
-            if (named := starts.get((index, place))) is not None:
-                title = translated_title(named, titles)
-            if book.narrative_sections and place == 0:
-                # The name of an EPUB page: its own heading once more, or the name of the book on every page.
-                if original in opened or len(section) > 1 and section[1].visible_text(section[1].source).strip() == original:
-                    continue
-                opened.add(original)
-            if text and original:
-                yield title, original, text.strip()
+    for _, _, unit, _ in paragraphs:
+        if (original := " ".join(unit.visible_text(unit.source).split())) in parts and (text := translation(unit)):
+            titles.setdefault(original, " ".join(text.split()))
+    title = ""
+    for index, place, unit, repeats in paragraphs:
+        original, text = unit.visible_text(unit.source).strip(), translation(unit)
+        if (named := starts.get((index, place))) is not None:
+            title = translated_title(named, titles)
+        if text and original and not repeats:
+            yield title, original, text.strip()
 
 
 def _cell(text: str) -> str:

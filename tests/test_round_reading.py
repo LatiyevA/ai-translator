@@ -104,6 +104,13 @@ class ReadingTests(TestCase):
         self.assertEqual((view.wishes(), view.table.item(0, 1).text(), view.table.item(1, 1).font().italic()), ([("雪", "Пурга")], "Пурга", False))
         view.table.item(0, 1).setText("Снег")
         self.assertEqual((view.wishes(), view.apply.isHidden()), ([], True))
+        view.set_pairs([("", "是。", "Да."), ("", "雨", "Дождь"), ("", "“是！”", "Да!")])
+        view.table.item(2, 1).setText("Ага!")
+        self.assertEqual(view.wishes(), [("“是！” #2", "Ага!")])
+        view.set_pairs(view.pairs)
+        view.restore([("“是！” #2", "Ага!"), ("没有", "Нет")])
+        self.assertEqual(view.edits, {2: "Ага!"})
+        view.set_pairs([("", "雪", "Снег"), ("", "雨", "Ливень"), ("", "风", "Ветер")])
         # Enter ends the edit of a paragraph.
         view.show()
         view.table.editItem(view.table.item(2, 1))

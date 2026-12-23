@@ -1,5 +1,7 @@
 """The finished book in the window: the original beside the translation, a chapter at a time."""
 
+from collections import Counter
+
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
@@ -50,6 +52,8 @@ class ReadingView(QWidget):
         self.pairs: list[tuple[str, str, str]] = []
         # The reader's own texts that are not in the book yet, by the number of the pair.
         self.edits: dict[int, str] = {}
+        # The number of every pair among those with the same original, 0 for the only one; counted when first asked for.
+        self.same: list[int] = []
         # Where the parts start and end among the pairs.
         self.parts: list[tuple[int, int]] = []
         self.empty = QLabel(READING_EMPTY)
@@ -122,7 +126,7 @@ class ReadingView(QWidget):
         place = self._place() if same else 0
         # A text that has reached the book, or a paragraph that has changed since, is no edit any more.
         self.edits = {number: text for number, text in self.edits.items() if pairs[number] == self.pairs[number]} if same else {}
-        self.pairs, self.parts = pairs, []
+        self.pairs, self.parts, self.same = pairs, [], []
         titles = []
         start = 0
         for index in range(1, len(pairs) + 1):
@@ -197,11 +201,11 @@ class ReadingView(QWidget):
 
     def wishes(self) -> list[tuple[str, str]]:
         """The originals of the paragraphs that the reader has edited, and the new texts."""
-        return [(self.pairs[place][1], text) for place, text in sorted(self.edits.items())]
+        return [(self.phrase(place), text) for place, text in sorted(self.edits.items())]
 
     def restore(self, wishes: list[tuple[str, str]]) -> None:
         """Bring back the edits of this book that were left before it was closed."""
-        places = {original: place for place, (_, original, _) in reversed(list(enumerate(self.pairs)))}
+        places = {self.phrase(place): place for place in range(len(self.pairs))} if wishes else {}
         for original, text in wishes:
             if (place := places.get(original)) is not None and self.pairs[place][2] != text:
                 self.edits[place] = text
@@ -245,6 +249,16 @@ class ReadingView(QWidget):
         return place is not None
 
     def original(self) -> str:
-        """The original of the chosen paragraph."""
-        part, row = self.chapter.currentIndex(), self.table.currentRow()
-        return self.pairs[self.parts[part][0] + row][1] if part >= 0 and row >= 0 and self.table.selectedItems() else ""
+        """What names the chosen paragraph for a fix: its original, with a number among equal ones."""
+        return self.phrase(self._place()) if self.chapter.currentIndex() >= 0 and self.table.selectedItems() else ""
+
+    def phrase(self, place: int) -> str:
+        if not self.same:
+            words = [_searched(original) for _, original, _ in self.pairs]
+            seen: Counter[str] = Counter()
+            for word in words:
+                seen[word] += 1
+                self.same.append(seen[word])
+            self.same = [number if seen[word] > 1 else 0 for word, number in zip(words, self.same)]
+        original = " ".join(self.pairs[place][1].split())
+        return f"{original} #{self.same[place]}" if self.same[place] else original
