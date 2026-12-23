@@ -6,6 +6,7 @@ import io
 import json
 import re
 from bisect import bisect_right
+from collections.abc import Callable
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NoReturn
@@ -19,6 +20,8 @@ from PySide6.QtWidgets import (
 
 from .desktop_panels import EnterSafeDialog
 from .errors import describe
+from .excerpts import snippet
+from .names import name_doubts
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
 
@@ -298,12 +301,35 @@ class SamplePreview(QWidget):
 
 # The column after the check box, so the columns before it keep their places.
 NOTE = 5
+# Under the table: how many places of a term are quoted and how much text around each.
+PLACES_SHOWN = 2
+PLACE_CONTEXT = 30
+
+
+def term_places(paragraphs: list[str], spellings: list[str]) -> str:
+    """«李梅 · в книге 34 раза · …李梅走了…»: the count over all spellings and the first two places."""
+    # The longest spelling wins, so 李梅花 beside its short form 李梅 counts once.
+    pattern = re.compile("|".join(map(re.escape, sorted(set(spellings), key=lambda spelling: (-len(spelling), spelling)))))
+    count = 0
+    shown: list[str] = []
+    for paragraph in paragraphs:
+        found = [match.span() for match in pattern.finditer(paragraph)]
+        count += len(found)
+        if found and len(shown) < PLACES_SHOWN:
+            shown.append(snippet(paragraph, *found[0], PLACE_CONTEXT))
+    if not count:
+        return f"{spellings[0]} · в этой книге не встречается"
+    return "\n".join((f"{spellings[0]} · упоминаний в книге: {count}", *shown))
 
 
 class GlossaryDialog(EnterSafeDialog):
     def __init__(self, path: Path | None, parent, *, protected: list[Path] | None = None, context=None,
-                 suggestions: dict | None = None, suggested_path: Path | None = None):
+                 suggestions: dict | None = None, suggested_path: Path | None = None,
+                 book: Callable[[], list[str]] | None = None):
+        """``book`` gives the paragraphs of the original, read when a term is first looked at."""
         super().__init__(parent)
+        self.book = book
+        self.paragraphs: list[str] | None = None
         self.setWindowTitle("Глоссарий")
         self.resize(970, 450)
         self.path = path
@@ -337,6 +363,12 @@ class GlossaryDialog(EnterSafeDialog):
         self.message = QLabel("")
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
+        self.places = QLabel("")
+        self.places.setTextFormat(Qt.TextFormat.PlainText)
+        self.places.setWordWrap(True)
+        self.places.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.places.setAccessibleName("Термин в книге")
+        self.places.setVisible(book is not None)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Найти термин или перевод")
         self.search.setAccessibleName("Поиск в глоссарии")
@@ -386,9 +418,25 @@ class GlossaryDialog(EnterSafeDialog):
                     break
         layout.addWidget(self.search)
         layout.addWidget(self.table)
+        layout.addWidget(self.places)
         layout.addWidget(self.message)
         layout.addLayout(buttons)
         self.initial = self._snapshot()
+        self.table.itemSelectionChanged.connect(self._show_places)
+
+    def _show_places(self) -> None:
+        """How often the original has the term of the current row, and the first lines that hold it."""
+        row = self.table.currentRow()
+        if self.book is None or row < 0 or not (term := self._cell(row, 0).text().strip()):
+            self.places.clear()
+            return
+        if self.paragraphs is None:
+            self.paragraphs = self.book()
+        if not self.paragraphs:
+            self.places.hide()
+            return
+        spellings = [term, *(alias.strip() for alias in self._cell(row, 1).text().split(";") if alias.strip())]
+        self.places.setText(term_places(self.paragraphs, spellings))
 
     def _add_entry(self, key, entry):
         if isinstance(entry, dict):
@@ -408,16 +456,20 @@ class GlossaryDialog(EnterSafeDialog):
         for row in range(self.table.rowCount()):
             present.add(self._cell(row, 0).text().strip())
             present.update(alias.strip() for alias in self._cell(row, 1).text().split(";") if alias.strip())
-        added = 0
+        added, found = 0, set()
         for term, entry in self.suggestions.items():
             if (not self._spellings(term, entry) & present
                     and (isinstance(entry, str) or isinstance(entry, dict) and isinstance(entry.get("ru"), str))):
                 self._add_entry(term, entry)
                 present |= self._spellings(term, entry)
+                found.add(term)
                 added += 1
         self.suggestions = {}
         self.add_found.hide()
-        self.message.setText(f"Добавлено терминов: {added}. Проверьте переводы и сохраните глоссарий.")
+        doubts = name_doubts({self._cell(row, 0).text(): self._cell(row, 2).text() for row in range(self.table.rowCount())}, present - found)
+        shown = "; ".join(map(str, doubts[:PLACES_SHOWN])) + (f" и ещё {len(doubts) - PLACES_SHOWN}" if len(doubts) > PLACES_SHOWN else "")
+        self.message.setText(f"Добавлено терминов: {added}. Проверьте переводы и сохраните глоссарий."
+                             + (f"\nПохоже на ошибку в именах: {shown}." if doubts else ""))
 
     def _snapshot(self):
         return tuple(

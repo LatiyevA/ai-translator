@@ -526,12 +526,13 @@ def _run(args: argparse.Namespace) -> None:
                       notes=glossary_notes(terms), own_terms=spellings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
-                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply,
+                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply, fix_of=fixes.of,
                       bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
                 proofreading.unused_terms(lookup)
                 proofreading.unusual_lengths()
                 proofreading.changed_genders()
+                proofreading.left_latin()
         return terms, sample, fixes
 
     if args.command == "inspect":
@@ -970,7 +971,8 @@ def _run(args: argparse.Namespace) -> None:
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
         if save_doubts is not None and groups:
             assert spool is not None
-            rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}", row["original_excerpt"], row["remark"])
+            rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}"
+                     + (f"\n{row['translation_excerpt']}" if "translation_excerpt" in row else ""), row["original_excerpt"], row["remark"])
                     for row in _book_order(spool) if "remark" in row]
             if rows:
                 writers.append((save_doubts, lambda path: write_doubts(path, rows)))
@@ -995,11 +997,14 @@ def _run(args: argparse.Namespace) -> None:
             role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
         if proofreading is not None and groups:
-            report("proofreading", f"Вычитка: замечаний {proofreading.findings}, стоит проверить {proofreading.doubts}, "
+            kinds = proofreading.kinds()
+            listed = ", ".join(f"{Proofreading.ATTENTION[status]} {count}" for status, count in kinds.items())
+            report("proofreading", f"Вычитка: замечаний {proofreading.findings}, стоит проверить {sum(kinds.values())}"
+                   f"{f' ({listed})' if listed else ''}, "
                    f"сверено частей {proofreading.checked} из {proofreading.parts}.",
                    revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
                    parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
-                   doubts=proofreading.doubts,
+                   doubts=sum(kinds.values()), kinds=kinds,
                    review_mode="repair" if repair_review else "changes" if review_edits else "off")
             assert spool is not None
             starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
@@ -1012,10 +1017,15 @@ def _run(args: argparse.Namespace) -> None:
                     number = starts[place][3]
                     title = " ".join(book.chapters[number - 1].title.split())
                     row.update(chapter=number, chapter_title=title)
+                    if (translated_title := proofreading.titles.get(title)) and translated_title != title:
+                        row["chapter_translation"] = title = translated_title
                     address += f" · {title[:60]}"
                 reason = " ".join(row["reason"].split())
+                quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
+                # The window takes the phrase for a fix from behind the last separator.
+                original = row["original_excerpt"].replace(" · ", "·")
                 report("proofreading_item",
-                       f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {row['original_excerpt']}",
+                       f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {quoted}{original}",
                        revision=revision, **row)
 
 

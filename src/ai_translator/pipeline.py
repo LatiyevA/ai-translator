@@ -25,8 +25,9 @@ from typing import Any, NotRequired, TypedDict
 
 from .config import Settings
 from .errors import describe, json_error
+from .excerpts import snippet
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
-from .gender import GenderUse, noted_gender
+from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .headings import parse_heading, uniform_headings
 from .names import misspelled
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
@@ -1461,12 +1462,28 @@ _SPEECH = re.compile(r"^[“「『\"]|[：:]\s*[“「『]")
 _SPEECH_MARKS = re.compile("[«„“”\"—–]|(?:^|\n)\\s*-")
 
 
+_SENTENCES = re.compile(r"[^.!?…\n]+")
+_HAN_CLAUSES = re.compile("[^。！？!?…；，,\n]+")
+
+
+def _said_twice(translation: str, source: str) -> str | None:
+    """A sentence that the model wrote twice in a row; an original that repeats itself may do so for effect."""
+    sentences = [" ".join(re.findall(r"\w+", sentence)) for sentence in _SENTENCES.findall(translation)]
+    clauses = [clause.strip("“”「」『』\"’ ") for clause in _HAN_CLAUSES.findall(source)]
+    if any(one == other for one, other in zip(clauses, clauses[1:])):
+        return None
+    spoken = [sentence for sentence in sentences if sentence]
+    return next((one for one, other in zip(spoken, spoken[1:]) if len(one) >= 12 and one.casefold() == other.casefold()), None)
+
+
 def _doubts(source: str, translation: str) -> Iterator[str]:
-    """What a reader should compare with the original: speech or a question that seems to be gone."""
+    """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
     if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation):
         yield "В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит."
     if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation:
         yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
+    if (repeated := _said_twice(translation, source)) is not None:
+        yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
 
 
 def _tidy(text: str, source: str, spellings: list[str]) -> str:
@@ -1645,24 +1662,41 @@ MEASURED_BLOCK = 40
 MEASURED_BLOCKS = 20
 # Real translations stay well within these bounds of the usual length; a lost or an added sentence does not.
 TOO_SHORT, TOO_LONG = 0.6, 1.7
+# No title of a chapter is longer.
+TITLE_LENGTH = 100
+
+
+def _place(translation: str, word: str = "") -> str:
+    """The words around ``word`` in a translation, which a reader without Chinese can judge the row by."""
+    start = max(0, translation.replace("ё", "е").find(word))
+    return snippet(translation, start, start + len(word), 40 if word else 80)
 
 
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
-    ATTENTION = frozenset(("unverified", "glossary_unused", "length_unusual", "gender_changes", "name_misspelled", "left_untranslated", "draft_kept"))
+    ATTENTION: dict[str, str] = {
+        "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
+        "gender_changes": "род героя", "name_misspelled": "написание имени", "latin_left": "латиница",
+        "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
 
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
         self.parts = 0
         self.checked = 0
         self.findings = 0
-        self.doubts = 0
+        self.doubts: Counter[str] = Counter()
         # Glossary term: batches of the original that hold it, batches whose translation lacks its rendering, the
         # first such block.
         self.term_use: dict[str, tuple[int, int, Piece | None]] = {}
         # Russian letters per Chinese character in every long paragraph.
-        self.lengths: list[tuple[float, Piece]] = []
+        self.lengths: list[tuple[float, Piece, str]] = []
         self.genders: GenderUse[Piece] | None = None
+        # The paragraphs with a fix of the reader's: nothing about their text is worth reporting again.
+        self.settled: set[int] = set()
+        # Original → translation of every short line: a chapter is known to the reader by its Russian title.
+        self.titles: dict[str, str] = {}
+        self.known_latin: set[str] | None = None
+        self.latin: dict[str, list[tuple[str, Piece, str]]] = {}
 
     def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Count the batches where the translation uses the rendering that the glossary gives for a term.
@@ -1706,7 +1740,30 @@ class Proofreading:
                 if (written := misspelled(name, translation, others)) is not None:
                     self.decision(piece, "translate", "name_misspelled",
                                   f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",
-                                  f"Имя {term} пишется «{name}».")
+                                  f"Имя {term} пишется «{name}».", _place(translation, written))
+
+    def latin_words(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Note the words in Latin letters that neither the original nor the glossary has."""
+        if self.known_latin is None:
+            self.known_latin = {word.casefold() for entry in glossary.values() for form in
+                                ([entry] if isinstance(entry, str) else [entry["ru"], *entry["forms"]]) for word in LATIN_WORD.findall(form)}
+        for piece, text, translation in zip(group, source, result):
+            if not LATIN.search(translation) or not HAN.search(text):
+                continue
+            here = {word.casefold() for word in LATIN_WORD.findall(unicodedata.normalize("NFKC", text))}
+            for word in dict.fromkeys(LATIN_WORD.findall(piece.unit.visible_text(translation))):
+                # «XIV», «GB» and «ID» are signs more than words.
+                if len(word) > 3 or len(word) == 3 and not word.isupper():
+                    if (key := word.casefold()) not in here and key not in self.known_latin:
+                        self.latin.setdefault(key, []).append((word, piece, _place(piece.unit.visible_text(translation), word)))
+
+    def left_latin(self) -> None:
+        """Report the words in Latin letters: a name in pinyin or an English word that the model fell back on."""
+        for places in self.latin.values():
+            times = f" Таких абзацев {len(places)}." if len(places) > 1 else ""
+            for word, piece, place in places[:PLACES_SHOWN]:
+                self.decision(piece, "translate", "latin_left",
+                              f"В переводе слово латиницей «{word}», а в оригинале его нет.{times}", f"Напиши «{word}» по-русски.", place)
 
     def unused_terms(self, glossary: Glossary) -> None:
         """Report the terms whose rendering is absent from at least half of the batches that call for it."""
@@ -1732,21 +1789,21 @@ class Proofreading:
         """Report the places where a character who is a woman in the rest of the book «сказал», or the other way."""
         for doubt in self.genders.doubts() if self.genders is not None else ():
             self.decision(doubt.place, "translate", "gender_changes", str(doubt),
-                          f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}.")
+                          f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}.", doubt.excerpt)
 
     def measure(self, group: Group, source: list[str], result: list[str]) -> None:
         for piece, text, translation in zip(group, source, result):
             characters, letters = len(HAN.findall(text)), len(CYRILLIC.findall(translation))
             # A paragraph with much Latin text in it, or one left in Chinese, says nothing about the usual length.
             if characters >= MEASURED_BLOCK and letters and len(LATIN.findall(text)) * 4 < characters:
-                self.lengths.append((letters / characters, piece))
+                self.lengths.append((letters / characters, piece, _place(piece.unit.visible_text(translation))))
 
     def unusual_lengths(self) -> None:
         """Report the paragraphs far shorter or longer than this book's usual: a sentence may be lost or added."""
         if len(self.lengths) < MEASURED_BLOCKS:
             return
-        usual = median(length for length, _ in self.lengths)
-        for length, piece in self.lengths:
+        usual = median(length for length, *_ in self.lengths)
+        for length, piece, place in self.lengths:
             if length < usual * TOO_SHORT:
                 reason = "Перевод заметно короче обычного для этой книги. Проверьте, не пропущены ли фразы."
                 remark = "Переведи все фразы абзаца, ничего не пропуская."
@@ -1755,19 +1812,26 @@ class Proofreading:
                 remark = "Переведи только то, что есть в оригинале, ничего не добавляя."
             else:
                 continue
-            self.decision(piece, "translate", "length_unusual", reason, remark)
+            self.decision(piece, "translate", "length_unusual", reason, remark, place)
 
-    def decision(self, piece: Piece, stage: str, status: str, reason: str, remark: str = "") -> None:
-        """``remark`` says to the model what to mend, for a new translation of this paragraph."""
+    def decision(self, piece: Piece, stage: str, status: str, reason: str, remark: str = "", translated: str = "") -> None:
+        """``remark`` says to the model what to mend in a new translation; ``translated`` quotes the present one."""
         assert piece.address is not None, "Адреса вычитки задаются при разбиении."
+        if remark and id(piece.unit) in self.settled:
+            return
         section, block, part = piece.address
         self.findings += 1
         attention = status in self.ATTENTION
-        self.doubts += attention
+        self.doubts[status] += attention
         excerpt = " ".join(piece.unit.visible_text(piece.text).split())[:100]
         self.emit({"section": section, "block": block, "part": part, "original_excerpt": excerpt,
                    "stage": stage, "status": status, "reason": reason, "attention": attention,
-                   **({"remark": remark} if remark else {})})
+                   **({"remark": remark} if remark else {}),
+                   **({"translation_excerpt": translated} if translated else {})})
+
+    def kinds(self) -> dict[str, int]:
+        """How many rows of every kind ask for a look, in a fixed order."""
+        return {status: self.doubts[status] for status in self.ATTENTION if self.doubts[status]}
 
     def rejection(self, requests: Requests, group: Group, stage: str) -> None:
         if requests.last_rejection is not None:
@@ -2357,10 +2421,14 @@ def translate(requests: Requests, groups: list[Group], glossary: Glossary, edit:
         own_terms = options.get("own_terms")
         kept = [form for entry in (glossary if own_terms is None else own_terms).values()
                 for form in ([entry] if isinstance(entry, str) else [entry["ru"], *entry["forms"]])]
+        proofreading: Proofreading | None = options.get("proofreading")
         for (unit, *_), text in zip(finished, uniform_yo(texts, kept)):
             if bilingual and unit.show_original is not None and text != unit.source:
                 unit.show_original()
-            unit.replace(fixed(unit, text))
+            text = fixed(unit, text)
+            if proofreading is not None and len(unit.source) <= TITLE_LENGTH:
+                proofreading.titles.setdefault(" ".join(unit.visible_text(unit.source).split()), " ".join(unit.visible_text(text).split()))
+            unit.replace(text)
 
 
 def _translate_groups(
@@ -2370,7 +2438,7 @@ def _translate_groups(
     review_edits: bool = False, repair_review: bool = False, proofreading: Proofreading | None = None,
     breaks: frozenset[int] = frozenset(), workers: int = 1,
     surroundings: tuple[list[Group], list[int]] | None = None, notes: dict[str, str] | None = None,
-    own_terms: Glossary | None = None,
+    own_terms: Glossary | None = None, fix_of: Callable[[Unit], str | None] = lambda unit: None,
 ) -> None:
     """Translate groups[start:start + limit].
 
@@ -2399,27 +2467,35 @@ def _translate_groups(
         requests.finished += 1
         if record.kept_draft is not None:
             requests.kept_drafts += 1
+        fixes = [fix_of(piece.unit) for piece in group]
         for key in record.left:
-            requests.left.append(_excerpt(group[key - 1]))
+            if fixes[key - 1] is None:
+                requests.left.append(_excerpt(group[key - 1]))
         if proofreading is not None:
+            # The report is about the text of the book, and the reader has seen to the paragraphs that they fixed.
+            proofreading.settled.update(id(piece.unit) for piece, fix in zip(group, fixes) if fix is not None)
+            texts = [text if fix is None else fix if piece.first else ""
+                     for piece, text, fix in zip(group, record.result, fixes)]
             if record.kept_draft is not None:
                 stage, reason = record.kept_draft
                 proofreading.decision(group[0], stage, "draft_kept",
                                       f"Пакет начинается здесь. Оставлен черновой перевод. {reason}")
             for key, reason in record.left.items():
                 proofreading.decision(group[key - 1], "translate", "left_untranslated",
-                                      f"Абзац остался на китайском. {reason}")
+                                      f"Абзац остался на китайском. {reason}", "Переведи абзац на русский.")
             for stage, reason in record.rejections:
                 proofreading.decision(group[0], stage, "rejected_then_accepted",
                                       f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
             proofreading.parts += len(group)
             proofreading.checked += len(record.checked)
-            proofreading.terms(group, record.source, record.result, glossary)
-            proofreading.spellings(group, record.source, record.result, glossary)
-            proofreading.measure(group, record.source, record.result)
-            proofreading.characters(group, record.result, glossary, notes)
+            proofreading.terms(group, record.source, texts, glossary)
+            proofreading.spellings(group, record.source, texts, glossary)
+            proofreading.measure(group, record.source, texts)
+            proofreading.characters(group, texts, glossary, notes)
+            proofreading.latin_words(group, record.source, texts, glossary)
             for key, stage, reason in record.notes:
-                proofreading.decision(group[key - 1], stage, "unverified", reason, reason)
+                proofreading.decision(group[key - 1], stage, "unverified", reason, reason,
+                                      _place(group[key - 1].unit.visible_text(texts[key - 1])))
             for key, piece in enumerate(group, 1):
                 choice = record.choices.get(key)
                 edited_changed = record.edited is not None and record.draft[key - 1] != record.edited[key - 1]

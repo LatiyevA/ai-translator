@@ -78,7 +78,7 @@ def write_doubts(path: Path, rows: Iterable[tuple[str, str, str]]) -> None:
     paragraphs: dict[str, tuple[list[str], list[str]]] = {}
     for reason, source, remark in rows:
         reasons, remarks = paragraphs.setdefault(_phrase(source), ([], []))
-        reasons.append(_typed(reason))
+        reasons.extend(map(_typed, reason.splitlines()))
         remarks.append(_typed(remark))
     lines = ["# Места, которые стоит проверить: оригинал => замечание для модели. Файл для --fix-file.",
              "# Удалите строки абзацев, где всё верно: каждая оставшаяся строка — новый перевод абзаца."]
@@ -133,12 +133,14 @@ class Fixes:
                     identity = f"{seen[unit.source]}\0{unit.source}".encode("utf-8", errors="surrogatepass")
                     self._keys[id(unit)] = hashlib.sha256(identity).hexdigest()
 
+    def of(self, unit: Unit) -> str | None:
+        """The stored fix of the paragraph, if it still fits the original."""
+        fixed = self.stored.get(self._keys.get(id(unit), ""))
+        return None if fixed is None or ANCHOR.findall(fixed) != ANCHOR.findall(unit.source) else fixed
+
     def apply(self, unit: Unit, text: str) -> str:
         """The text for the book: the fix of this paragraph, if there is one."""
-        fixed = self.stored.get(self._keys.get(id(unit), ""))
-        if fixed is None or ANCHOR.findall(fixed) != ANCHOR.findall(unit.source):
-            fixed = None
-        else:
+        if (fixed := self.of(unit)) is not None:
             self.applied.add(_title(unit) or unit.source)
         if self.track:
             self.paragraphs[id(unit)] = _Paragraph(unit, text, text if fixed is None else fixed)

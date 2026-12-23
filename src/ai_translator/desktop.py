@@ -20,7 +20,7 @@ from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelS
 from .console import configure_output
 from .errors import describe
 from .fixes import saved_fixes, write_doubts, write_wishes
-from .formats import StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
+from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
 from .paths import book_suffix, default_output, output_suffixes
@@ -897,6 +897,21 @@ class Window(QMainWindow):
             term, spelling = choices[choice]
         self._edit_glossary((term, spelling, self.preview.glossary[term], pair))
 
+    def _book_paragraphs(self) -> list[str]:
+        """The original of the chosen book by paragraph, or nothing when it cannot be read as it is set up."""
+        source = Path(self.source.text().strip())
+        if not source.is_file():
+            return []
+        is_txt = source.suffix.lower() == ".txt"
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            book = read_book(source, (self.encoding.text().strip() or None) if is_txt else None)
+        except (ValueError, LookupError, EOFError, OSError, zipfile.BadZipFile, zlib.error):
+            return []
+        finally:
+            QApplication.restoreOverrideCursor()
+        return [ANCHOR.sub("", unit.visible_text(unit.source)) for section in book.sections for unit in section]
+
     def _edit_glossary(self, context=None):
         context = context or None
         current = self.glossary.text().strip()
@@ -908,7 +923,7 @@ class Window(QMainWindow):
                 protected = [path for path in protected if path.absolute() != edited]
             dialog = GlossaryDialog(self._beside_book(current) if current else None, self, protected=protected, context=context,
                                     suggestions=self._collected_terms(),
-                                    suggested_path=self._beside_book("glossary.json"))
+                                    suggested_path=self._beside_book("glossary.json"), book=self._book_paragraphs)
         except (ValueError, OSError, RecursionError) as exc:
             self.status.setText(f"Не удалось открыть глоссарий. {describe(exc)}")
             return

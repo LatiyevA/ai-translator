@@ -70,6 +70,21 @@ class LeaveFailedTests(TestCase):
                 status, text = self.run_book(Backend(refuse), "--json-events")
                 self.assertEqual(json.loads(text.splitlines()[-1])["option"], "--leave-failed")
 
+    def test_a_fixed_paragraph_is_no_longer_named_as_left_in_chinese(self):
+        doubts = self.book.with_name("doubts.txt")
+        backend = Backend()
+        report = ("--leave-failed", "--proofreading", "--save-doubts", str(doubts))
+        self.assertEqual(self.run_book(backend, *report)[0], 0)
+        self.assertIn(f"{BAD} => Переведи абзац на русский.", doubts.read_text(encoding="utf-8"))
+        backend.bad = set()
+        status, text = self.run_book(backend, "--leave-failed", "--fix-file", str(doubts))
+        self.assertEqual(status, 0, text)
+        doubts.unlink()
+        status, text = self.run_book(backend, *report)
+        self.assertEqual((status, doubts.exists()), (0, False), text)
+        self.assertNotIn("оставшихся на китайском", text)
+        self.assertEqual(self.result()[2].strip(), LINES[BAD] + " Да.")
+
     def test_only_the_paragraph_that_fails_stays_in_chinese(self):
         for refuse in (True, False):
             with self.subTest(refuse=refuse):

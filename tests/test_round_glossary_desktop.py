@@ -56,6 +56,32 @@ class CollectedGlossaryTests(TestCase):
         # The book and its cache stay protected.
         self.assertIn(book, window._protected_inputs())
 
+    def test_the_editor_shows_where_the_book_has_the_term(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        prefs = QSettings(str(directory / "desktop.ini"), QSettings.Format.IniFormat)
+        with patch("ai_translator.desktop.QSettings", return_value=prefs):
+            window = Window()
+        self.addCleanup(self._close, window)
+        book, glossary = directory / "Book.txt", directory / "terms.json"
+        book.write_text("李梅走了，李梅花开了。\n" + "风" * 40 + "小梅来了。\n李梅笑了。\n", encoding="utf-8")
+        glossary.write_text(json.dumps({"李梅": {"ru": "Ли Мэй", "strict": False, "aliases": ["小梅"]}, "王五": "Ван У"}), encoding="utf-8")
+        window.source.setText(str(book))
+        window.glossary.setText(str(glossary))
+        shown = []
+
+        def look(dialog):
+            for row in (0, 1):
+                dialog.table.setCurrentCell(row, 0)
+                shown.append(dialog.places.text())
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(desktop_dialogs.GlossaryDialog, "exec", look):
+            window._edit_glossary()
+            window.source.setText(str(directory / "нет.txt"))
+            window._edit_glossary()
+        self.assertEqual(shown, ["李梅 · упоминаний в книге: 4\n李梅走了，李梅花开了。\n…" + "风" * 30 + "小梅来了。",
+                                 "王五 · в этой книге не встречается", "", ""])
+
     @staticmethod
     def _close(window):
         window.close()

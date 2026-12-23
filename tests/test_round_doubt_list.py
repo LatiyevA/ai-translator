@@ -53,13 +53,19 @@ class DoubtListTests(TestCase):
         doubts = self.directory / "doubts.txt"
         code, output = self.run_cli("--proofreading", "--save-doubts", str(doubts))
         self.assertEqual((code, output.count(str(doubts))), (0, 1), output)
+        self.assertIn("стоит проверить 2 (сверить с оригиналом 1, род героя 1)", output)
         wish, = read_wishes(doubts)
         self.assertEqual(wish.phrase, "李梅想了很久，她为什么还不回来？")
         self.assertEqual(wish.remark, "Оригинал заканчивается вопросом, а в переводе вопроса нет. Ли Мэй — женщина.")
         self.assertIn("# 1/5/1 · О персонаже «Ли Мэй»", doubts.read_text(encoding="utf-8"))
+        self.assertIn("\n# Ли Мэй долго думал о ней.\n", doubts.read_text(encoding="utf-8"))
         code, output = self.run_cli("--fix-file", str(doubts))
         self.assertEqual((code, self.asked), (0, [wish.remark]), output)
         self.assertIn("Ли Мэй долго думала: почему", (self.directory / "book.ru.txt").read_text(encoding="utf-8"))
+        # The next report is about the book as it is now, so the list does not come back.
+        doubts.unlink()
+        code, output = self.run_cli("--proofreading", "--save-doubts", str(doubts))
+        self.assertEqual((code, doubts.exists()), (0, False), output)
 
     def test_a_list_goes_on_where_a_spent_limit_stopped_it(self):
         self.assertEqual(self.run_cli()[0], 0)
@@ -78,6 +84,15 @@ class DoubtListTests(TestCase):
         self.assertEqual(self.run_cli("--unfix", "李梅笑了。")[0], 0)
         self.assertEqual(self.run_cli("--fix-file", str(wishes))[0], 0)
         self.assertEqual(self.asked[4:], [""])
+
+    def test_a_separator_inside_the_original_does_not_cut_the_phrase(self):
+        line = "李梅 · 王五 · 你们去吗？"
+        self.book.write_text(line, encoding="utf-8")
+        with patch.dict(LINES, {line: "Ли Мэй, Ван У, вы пойдёте."}):
+            row = self.run_cli("--proofreading")[1].strip().splitlines()[-1]
+            phrase = row.rpartition(" · ")[2]
+            code, output = self.run_cli("--fix", phrase, "--remark", "Это вопрос.")
+        self.assertEqual((phrase, code, self.asked), ("李梅·王五·你们去吗？", 0, ["Это вопрос."]), output)
 
     def test_without_doubts_there_is_no_file(self):
         self.book.write_text("天亮了。", encoding="utf-8")
