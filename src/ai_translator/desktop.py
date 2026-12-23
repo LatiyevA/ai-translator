@@ -433,6 +433,10 @@ class Window(QMainWindow):
         self.edit_glossary.clicked.connect(lambda: self._edit_glossary())
         form.addRow(self.edit_glossary)
         self.save_glossary = self._path_field(form, "Сохранить глоссарий", "JSON (*.json)", save=True)
+        self.series = self._path_field(form, "Имена серии", "JSON (*.json)", save=True)
+        self.series.setPlaceholderText("Один файл на все тома")
+        self.series.setToolTip("Общий файл имён для томов одной серии: каждый переведённый том дополняет его, а следующий "
+                               "берёт имена из него. Для первого тома назовите новый файл.")
         self.auto_glossary = QCheckBox("Собирать термины автоматически")
         self.auto_glossary.setChecked(True)
         form.addRow(self.auto_glossary)
@@ -700,7 +704,7 @@ class Window(QMainWindow):
             self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
             self.context_before.valueChanged, self.context_after.valueChanged,
-            self.glossary.textChanged,
+            self.glossary.textChanged, self.series.textChanged,
             self.auto_glossary.toggled, self.character_notes.toggled, self.skip_site_lines.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.retry_kept_drafts.toggled, self.leave_failed.toggled,
             self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
@@ -1073,7 +1077,7 @@ class Window(QMainWindow):
 
     def _run_controls(self):
         return {
-            "glossary": self.glossary, "save_glossary": self.save_glossary, "encoding": self.encoding,
+            "glossary": self.glossary, "save_glossary": self.save_glossary, "series": self.series, "encoding": self.encoding,
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
@@ -1276,7 +1280,7 @@ class Window(QMainWindow):
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
                         "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": "",
-                        "spread": False}
+                        "spread": False, "series": ""}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1545,7 +1549,7 @@ class Window(QMainWindow):
             protected = self._protected_inputs()
             if old_map is not None and path.absolute() == old_map.absolute():
                 protected = [item for item in protected if item.absolute() != old_map.absolute()]
-            for control in (self.glossary, self.save_glossary, self.output):
+            for control in (self.glossary, self.save_glossary, self.series, self.output):
                 if value := control.text().strip():
                     protected.append(self._beside_book(value))
             validate_job_paths(protected, None, [path], force=True)
@@ -1807,9 +1811,10 @@ class Window(QMainWindow):
             self._clear_source_results()
             previous_source = self.output_selection[0]
             if previous_source:
-                self.glossary_paths[previous_source] = (self.glossary.text(), self.save_glossary.text())
+                self.glossary_paths[previous_source] = (self.glossary.text(), self.save_glossary.text(), self.series.text())
             if previous_source or source in self.glossary_paths:
-                glossary, export = self.glossary_paths.get(source, ("", ""))
+                glossary, export, series = self.glossary_paths.get(source, ("", "", ""))
+                self.series.setText(series)
                 self.glossary.setText(glossary)
                 self.save_glossary.setText(export)
             # A TXT encoding belongs to one book: keep it for that book and restore it when the reader returns.
@@ -1920,12 +1925,13 @@ class Window(QMainWindow):
         known = {self.source.text().strip(), *map(str, self.queue)}
         self.queue += [path for path in dict.fromkeys(books) if str(path) not in known]
         self._show_queue()
-        self.status.setText(f"В очереди книг: {len(self.queue)}. Они переведутся по одной после этой, с теми же настройками."
+        advice = "" if self.series.text().strip() else " Если это тома одной серии, укажите файл в поле «Имена серии»."
+        self.status.setText(f"В очереди книг: {len(self.queue)}. Они переведутся по одной после этой, с теми же настройками.{advice}"
                             if self.queue else "Эта книга уже выбрана.")
 
     def _next_book(self) -> None:
         """Start the translation of the next book of the queue that has none yet."""
-        glossary = self.glossary.text()
+        glossary, series = self.glossary.text(), self.series.text()
         while self.queue and self.process is None:
             source = self.queue.pop(0)
             self._show_queue()
@@ -1934,9 +1940,10 @@ class Window(QMainWindow):
                 self.queue_done.append((source.name, False))
                 continue
             self.source.setText(str(source))
-            if glossary and not self.glossary.text().strip():
-                # The volumes of one series share the names.
-                self.glossary.setText(glossary)
+            # The volumes of one series share the names.
+            for field, value in ((self.glossary, glossary), (self.series, series)):
+                if value and not field.text().strip():
+                    field.setText(value)
             typed = self.output.text().strip()
             output = Path(typed) if typed else self._suggested_output(source, "translate", None)
             if output.exists():
@@ -1976,7 +1983,7 @@ class Window(QMainWindow):
             self.queue_limit = budget.get("ceiling")
         if not success:
             self.log.appendPlainText(f"Книга не переведена: {self.job_book}. {self.worker_error}")
-        QTimer.singleShot(0, self._next_book)
+        QTimer.singleShot(0, self, self._next_book)
 
     def dragEnterEvent(self, event):
         # Accept any local file so that a drop of an unsupported one can be explained instead of silently refused.
@@ -2065,6 +2072,8 @@ class Window(QMainWindow):
             args.append(f"--state={self.cache.text().strip()}")
         if self.glossary.text().strip():
             args.append(f"--glossary={self.glossary.text().strip()}")
+        if self.series.text().strip():
+            args.append(f"--series={self.series.text().strip()}")
         if source.suffix.lower() == ".txt" and self.encoding.text().strip():
             args.append(f"--encoding={self.encoding.text().strip()}")
         selection = self.operation.currentData() if command == "inspect" else action
@@ -2171,7 +2180,7 @@ class Window(QMainWindow):
         if action != "doctor":
             # A bare name means a file beside the book, as the placeholders suggest, not in the app's own folder.
             base = source.absolute().parent
-            for field in (self.output, self.cache, self.glossary, self.save_glossary, self.txt_map, self.fix_file):
+            for field in (self.output, self.cache, self.glossary, self.save_glossary, self.series, self.txt_map, self.fix_file):
                 typed = field.text().strip()
                 if not typed:
                     continue
@@ -2238,6 +2247,8 @@ class Window(QMainWindow):
                 reads.append(txt_map)
             if glossary := self.glossary.text().strip():
                 reads.append(Path(glossary))
+            if series := self.series.text().strip():
+                reads.append(Path(series))
             if action == "fix" and (listed := self.fix_file.text().strip()):
                 reads.append(Path(listed))
             try:
@@ -2456,7 +2467,7 @@ class Window(QMainWindow):
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "kept_drafts",
-                    "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated"}:
+                    "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
             # A list has many paragraphs; «Итог» shows what became of each, the failed ones first.
@@ -2549,7 +2560,7 @@ class Window(QMainWindow):
     def _plan_file_versions(self):
         source = Path(self.source.text().strip())
         files = [source]
-        for control in (self.glossary, self.txt_map):
+        for control in (self.glossary, self.series, self.txt_map):
             if value := control.text().strip():
                 files.append(Path(value))
         try:
@@ -2674,8 +2685,7 @@ class Window(QMainWindow):
             if "glossary_doubts" in events:
                 rows.append(window_words(events["glossary_doubts"]["message"]))
                 self._offer_rename(events["glossary_doubts"].get("pairs"))
-            if "renames" in events:
-                rows.append(events["renames"]["message"])
+            rows.extend(events[kind]["message"] for kind in ("series", "series_saved", "renames") if kind in events)
             if "fixes" in events:
                 rows.append(events["fixes"]["message"])
             if "fixes_outdated" in events:

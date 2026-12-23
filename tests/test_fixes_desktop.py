@@ -239,9 +239,7 @@ class DesktopFixTests(TestCase):
         with patch("ai_translator.desktop.worker_command", worker):
             window.start("translate")
             self.assertIsNotNone(window.process, window.status.text())
-            self._until(lambda: window.process is None)
-            QTest.qWait(50)
-            self._until(lambda: window.process is None and (not window.queue or "Очередь ждёт" in window.status.text()))
+            self._until(lambda: window.process is None and "Очередь" in window.status.text())
         return [Path(args[-1]).name for args in started], started
 
     def test_several_dropped_books_are_translated_one_after_another(self):
@@ -254,12 +252,15 @@ class DesktopFixTests(TestCase):
         glossary = self.directory / "имена.json"
         glossary.write_text("{}", encoding="utf-8")
         window.glossary.setText(str(glossary))
+        series = self.directory / "серия.json"
+        window.series.setText("серия.json")
         # The third book has its translation already, and nobody is there to answer a question about it.
         window._suggested_output(volumes[2], "translate", None).write_text("перевод", encoding="utf-8")
         budget = {"event": "request_budget", "message": "", "attempts": 1, "ceiling": 70}
         names, started = self._run_queue(f"print(json.dumps({budget!r}), flush=True)")
         self.assertEqual(names, ["том 1.fb2", "том 2.fb2", "том 4.fb2"])
         self.assertTrue(all(f"--glossary={glossary}" in " ".join(map(str, args)) or str(glossary) in args for args in started))
+        self.assertTrue(all(f"--series={series}" in args for args in started))
         self.assertNotIn("--max-total-calls", started[0])
         for args in started[1:]:
             self.assertEqual(args[args.index("--max-total-calls") + 1], "70")
@@ -417,7 +418,7 @@ class DesktopFixTests(TestCase):
     # D-8
     def test_browse_buttons_and_limit_mode_have_distinct_accessible_names(self):
         names = [button.accessibleName() for button in self.window.findChildren(QPushButton) if button.text() == "Обзор…"]
-        self.assertEqual(len(names), 8)  # book, output, cover, list of fixes, glossary, glossary export, cache and TXT map
+        self.assertEqual(len(names), 9)  # book, output, cover, list of fixes, glossary, glossary export, series, cache and TXT map
         self.assertEqual(len(set(names)), len(names))
         self.assertTrue(all(name.startswith("Обзор: ") for name in names))
         self.assertEqual(self.window.total_budget_mode.accessibleName(), "Режим общего лимита запросов")
