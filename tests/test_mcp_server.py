@@ -162,7 +162,7 @@ class QuickTools(TestCase):
         # Kept out: the packaging commands, and flags of tools that MCP clients never call that way.
         known = {"--extra", "--locked", "--replace-existing", "--json-events", "--sample-pairs", "--sample-versions",
                  "--sample-boundaries", "--chapter-revision", "--chapter-file", "--tighten-total-calls", "--for",
-                 "--partial", "--save-fixes"}
+                 "--partial", "--save-fixes", "--save-doubts"}
         folder = Path(mcp_server.__file__).parent
         for name in ("pipeline", "publication", "formats", "cli", "anthropic_provider", "errors", "config"):
             for line in (folder / f"{name}.py").read_text(encoding="utf-8").splitlines():

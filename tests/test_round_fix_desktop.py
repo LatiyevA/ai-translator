@@ -76,6 +76,16 @@ class FixInTheWindowTests(TestCase):
         window.review_summary.rows.setTextCursor(cursor)
         window.review_summary.fix.click()
         self.assertEqual((window.operation.currentData(), window.fix_phrase.text()), ("fix", "他走了，头也…"))
+        self.assertEqual(window.fix_remark.text(), "")
+
+    def test_the_report_suggests_the_remark(self):
+        from ai_translator.desktop_panels import ProofreadingRows
+        window = self.window
+        rows = ProofreadingRows()
+        rows.append("1/1/1 · перевод · Причина · 天亮了。", doubt=True, remark="Ли Мэй — женщина.")
+        window.review_summary.set_report({"message": "", "parts": 1, "checked": 1, "source": "", "revision": ""}, rows)
+        window.review_summary.fix.click()
+        self.assertEqual((window.fix_phrase.text(), window.fix_remark.text()), ("天亮了。", "Ли Мэй — женщина."))
 
     def test_without_a_phrase_nothing_starts(self):
         self.choose()

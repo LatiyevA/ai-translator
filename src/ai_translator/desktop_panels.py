@@ -383,8 +383,12 @@ class ProofreadingRows:
         self.count = 0
         # Where the rows start that ask for a look at the text.
         self.doubts: list[int] = []
+        # Row → what to tell the model when the paragraph is translated again.
+        self.remarks: dict[str, str] = {}
 
-    def append(self, row, *, doubt=False):
+    def append(self, row, *, doubt=False, remark=""):
+        if remark:
+            self.remarks[row] = remark
         if doubt:
             self.doubts.append(self.file.tell())
         if not self.count % self.PAGE_SIZE:
@@ -433,15 +437,21 @@ class ProofreadingView(QWidget):
         self.only_doubts = QCheckBox("Только места, которые стоит проверить")
         self.only_doubts.setToolTip("Без строк о том, что изменила редактура и что выбрала сверка")
         layout = QVBoxLayout(self)
-        for widget in (self.summary, self.only_doubts, self.rows):
-            layout.addWidget(widget)
         self.save = QPushButton("Сохранить сводку…")
+        top = QHBoxLayout()
+        top.addWidget(self.only_doubts, 1)
+        top.addWidget(self.save)
+        layout.addWidget(self.summary)
+        layout.addLayout(top)
+        layout.addWidget(self.rows)
         self.fix = QPushButton("Исправить абзац…")
         self.fix.setToolTip("Перевести заново абзац из строки, где стоит курсор")
+        self.fix_all = QPushButton("Исправить списком…")
+        self.fix_all.setToolTip("Сохранить места, которые стоит проверить, списком и перевести их заново")
         bottom = QHBoxLayout()
         bottom.addWidget(self.page, 1)
         bottom.addWidget(self.fix)
-        bottom.addWidget(self.save)
+        bottom.addWidget(self.fix_all)
         layout.addLayout(bottom)
         self.page.valueChanged.connect(self._render)
         self.only_doubts.toggled.connect(self._show_pages)
@@ -471,6 +481,7 @@ class ProofreadingView(QWidget):
         self.only_doubts.blockSignals(blocked)
         self.save.setEnabled(bool(rows and rows.count))
         self.fix.setEnabled(bool(rows and rows.count))
+        self.fix_all.setEnabled(bool(rows and rows.remarks))
         self._show_pages()
 
     def _show_pages(self):
@@ -484,6 +495,10 @@ class ProofreadingView(QWidget):
     def excerpt(self) -> str:
         """The start of the original paragraph that the line with the cursor is about."""
         return self.rows.textCursor().block().text().rpartition(" · ")[2].strip()
+
+    def remark(self) -> str:
+        """What the report suggests to tell the model about that paragraph."""
+        return self.items.remarks.get(self.rows.textCursor().block().text(), "") if self.items is not None else ""
 
     def _render(self, page):
         self.rows.setPlainText(self.items.page(page, self.only_doubts.isChecked()) if self.items is not None else "")

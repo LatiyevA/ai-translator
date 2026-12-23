@@ -29,6 +29,7 @@ from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
 from .formats import HAN, Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .names import name_doubts
 from .pace import Pace, rough_time
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -36,7 +37,7 @@ from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .fixes import Fixes, Wish, read_wishes, saved_fixes, write_wishes
+from .fixes import Fixes, Wish, read_wishes, saved_fixes, write_doubts, write_wishes
 from .joining import join_folder, joined_name
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
@@ -59,6 +60,7 @@ class _Terminated(KeyboardInterrupt):
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
+NAME_DOUBTS_SHOWN = 5
 
 _PROVIDER_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity"}
 
@@ -198,6 +200,8 @@ def _parser() -> argparse.ArgumentParser:
             continue
         if command == "translate":
             sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
+            sub.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
+                             help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
             sub.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
@@ -335,6 +339,11 @@ def _run(args: argparse.Namespace) -> None:
     references = getattr(args, "chapter", None) or []
     chapter_file = getattr(args, "chapter_file", None)
     proofreading_enabled = getattr(args, "proofreading", False)
+    save_doubts = getattr(args, "save_doubts", None)
+    if save_doubts is not None and not proofreading_enabled:
+        raise UsageError("--save-doubts применяется вместе с --proofreading.")
+    if save_doubts is not None and save_doubts.suffix.lower() != ".txt":
+        raise UsageError("--save-doubts ждёт путь к файлу с расширением .txt.")
     boundaries_only = getattr(args, "sample_boundaries", False)
     if boundaries_only and (not preview or list_chapters):
         raise UsageError("--sample-boundaries применяется к inspect --for sample без --list-chapters.")
@@ -477,6 +486,13 @@ def _run(args: argparse.Namespace) -> None:
                             workers=settings.parallel, translating=operation != "glossary", book_groups=work_groups, first=offset if preview else 0,
                             skipped=None if requests.inspect_cache else lambda message: report(
                                 "glossary_skipped", message, error_stream=True))
+            if not requests.inspect_cache and (doubts := name_doubts(
+                    {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in terms.items()}, spellings)):
+                shown = "; ".join(map(str, doubts[:NAME_DOUBTS_SHOWN]))
+                more = f"; и ещё {len(doubts) - NAME_DOUBTS_SHOWN}" if len(doubts) > NAME_DOUBTS_SHOWN else ""
+                report("glossary_doubts", f"Проверьте имена, которые собрала модель: {shown}{more}. Исправить их можно в файле "
+                       "--save-glossary и передать его через --glossary.", error_stream=True, doubts=len(doubts),
+                       pairs=[[doubt.first, doubt.second] for doubt in doubts])
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
                 if operation == "translate":
@@ -514,6 +530,8 @@ def _run(args: argparse.Namespace) -> None:
                       bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
                 proofreading.unused_terms(lookup)
+                proofreading.unusual_lengths()
+                proofreading.changed_genders()
         return terms, sample, fixes
 
     if args.command == "inspect":
@@ -702,6 +720,8 @@ def _run(args: argparse.Namespace) -> None:
     outputs = [output]
     if not collect and glossary_output is not None:
         outputs.append(glossary_output)
+    if save_doubts is not None:
+        outputs.append(save_doubts)
     validate_job_paths(reads, state, outputs, True)
     replacements = {output_path(path) for path in args.replace_existing}
     if replacements - {output_path(path) for path in outputs}:
@@ -747,6 +767,10 @@ def _run(args: argparse.Namespace) -> None:
             report("fix", f"Этот абзац уже исправлен: «{before}» Чтобы изменить его снова, укажите фразу из нового текста.",
                    error_stream=True, original=unit.visible_text(unit.source), before=before, after=before)
             return
+        elif wish.text is None and fix_file is not None and fixes.done(unit, wish.remark):
+            report("fix", f"Этот абзац уже исправлен по этому замечанию: «{before}» Чтобы изменить его снова, измените замечание.",
+                   error_stream=True, original=unit.visible_text(unit.source), before=before, after=before)
+            return
         text = fixes.written(unit, wish.text) if wish.text is not None else None
         with open_state(state_path) as db:
             if text is None and not wish.undo:
@@ -760,6 +784,8 @@ def _run(args: argparse.Namespace) -> None:
                 finally:
                     fix_requests["calls"] += requests.calls
             fixes.save(db, unit, text)
+            if fix_file is not None and wish.text is None:
+                fixes.remember(db, unit, wish.remark)
         after = fixes.text(unit)
         note = " Модель оставила абзац без изменений: уточните замечание." if after == before and wish.text is None else ""
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
@@ -942,6 +968,15 @@ def _run(args: argparse.Namespace) -> None:
             glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},
                                        ensure_ascii=False, indent=2) + "\n"
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
+        if save_doubts is not None and groups:
+            assert spool is not None
+            rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}", row["original_excerpt"], row["remark"])
+                    for row in _book_order(spool) if "remark" in row]
+            if rows:
+                writers.append((save_doubts, lambda path: write_doubts(path, rows)))
+            else:
+                outputs.remove(save_doubts)
+                report("notice", "Мест, которые стоит проверить, не нашлось: список для --fix-file не создан.", error_stream=True)
         try:
             write_outputs(writers, overwrite)
         except OSError as exc:
@@ -957,7 +992,7 @@ def _run(args: argparse.Namespace) -> None:
                 report("sample_pair", "", original=pair.original, translation=pair.translation, **versions)
         for path in outputs:
             # The extra --save-glossary file is told apart from the result, which may be missing.
-            role = "glossary" if not collect and path == glossary_output else "result"
+            role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
         if proofreading is not None and groups:
             report("proofreading", f"Вычитка: замечаний {proofreading.findings}, стоит проверить {proofreading.doubts}, "

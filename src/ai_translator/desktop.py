@@ -19,7 +19,7 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .errors import describe
-from .fixes import saved_fixes, write_wishes
+from .fixes import saved_fixes, write_doubts, write_wishes
 from .formats import StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
@@ -79,6 +79,8 @@ WINDOW_WORDS = (
     ("Уменьшите batch_chars в профиле", "Уменьшите «Символов в пакете»"),
     ("параметром --state", "в поле «Файл кеша»"),
     ("добавьте --skip-site-lines", "отметьте «Убрать из TXT вставки сайта»"),
+    ("Исправить их можно в файле --save-glossary и передать его через --glossary",
+     "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
@@ -543,6 +545,7 @@ class Window(QMainWindow):
         self.review_summary = ProofreadingView()
         self.review_summary.save.clicked.connect(self._save_review)
         self.review_summary.fix.clicked.connect(self._fix_reviewed)
+        self.review_summary.fix_all.clicked.connect(self._fix_doubts)
         self.results.addTab(self.review_summary, "Вычитка")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
@@ -1320,6 +1323,38 @@ class Window(QMainWindow):
             return
         self.status.setText(f"Исправлений сохранено: {len(entries)} · {path.name}")
 
+    def _fix_doubts(self):
+        """Save the doubtful places as a list for the fix; the user strikes out what is right and starts it."""
+        source, rows = self.source.text().strip(), self.review_summary.items
+        if self.process is not None or rows is None or not rows.remarks:
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить список мест для исправления", str(Path(source).with_suffix(".doubts.txt")), "Текст (*.txt)",
+            options=QFileDialog.Option.DontConfirmOverwrite)
+        if not filename:
+            return
+        path = Path(filename)
+        if not path.suffix:
+            path = path.with_suffix(".txt")
+        doubts = [(*row.rpartition(" · ")[::2], remark) for row, remark in rows.remarks.items()]
+        try:
+            validate_job_paths([*self._protected_inputs(), *([self.last_output] if self.last_output else [])], None, [path], force=True)
+            force = path.exists() or path.is_symlink()
+            if force and not dialogs._confirm_replace(self, "Заменить список?", str(path)):
+                return
+            write_outputs([(path, lambda target: write_doubts(target, doubts))], force=force)
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Не удалось сохранить список. {describe(exc)}")
+            return
+        self.operation.setCurrentIndex(self.operation.findData("fix"))
+        self.fix_undo.setChecked(False)
+        self.fix_phrase.clear()
+        self.fix_remark.clear()
+        self.fix_text.clear()
+        self.fix_file.setText(str(path))
+        self.options.setCurrentIndex(0)
+        self.status.setText(f"Список сохранён · {path.name}. Удалите из него строки, где всё верно, и нажмите «Исправить абзац».")
+
     def _save_review(self):
         source = self.source.text().strip()
         suggested = Path(source).with_suffix(".proofreading.txt") if source else Path("proofreading.txt")
@@ -1571,11 +1606,13 @@ class Window(QMainWindow):
         self.fix_undo.setChecked(False)
         self.fix_file.clear()
         self.fix_phrase.setText(excerpt)
-        self.fix_remark.clear()
+        remark = self.review_summary.remark()
+        self.fix_remark.setText(remark)
         self.fix_text.clear()
         self.options.setCurrentIndex(0)
         self.fix_remark.setFocus()
-        self.status.setText("Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
+        self.status.setText("Проверьте замечание для модели и нажмите «Исправить абзац»." if remark
+                            else "Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
 
     def _formats_offered(self) -> bool:
         """Whether the current action writes a book that may have another format than its original."""
@@ -1701,15 +1738,19 @@ class Window(QMainWindow):
         if self.process is not None:
             event.ignore()
             return
-        for url in event.mimeData().urls():
-            path = Path(url.toLocalFile()) if url.isLocalFile() else None
-            if path is not None and path.is_file() and is_book(path):
+        files = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        chapters = [path for path in files if path.suffix.lower() == ".txt" and path.is_file()]
+        if len(chapters) > 1 and len({path.parent for path in chapters}) == 1:
+            event.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self._join_chapters(chapters))
+            return
+        for path in files:
+            if path.is_file() and is_book(path):
                 event.acceptProposedAction()
                 self.options.setCurrentIndex(0)
                 self.source.setText(str(path))
                 self.source.setFocus()
                 return
-        files = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
         if files and files[0].is_dir():
             event.acceptProposedAction()
             # The dialog about an existing file must not hold the file manager in the middle of its drop.
@@ -1719,27 +1760,43 @@ class Window(QMainWindow):
         self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
                             else "Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
-    def _join_folder(self, folder: Path) -> None:
+    def _join_chapters(self, chapters: list[Path]) -> None:
+        """Make one TXT of the dropped files. They may lie among other downloads, so the user names the book."""
+        folder = chapters[0].parent
+        filename, _ = QFileDialog.getSaveFileName(
+            self, f"Собрать одну книгу из файлов TXT: {len(chapters)}", str(joined_name(folder)), "Текст (*.txt)",
+            options=QFileDialog.Option.DontConfirmOverwrite)
+        if not filename:
+            self.status.setText("Файлы не собраны. Чтобы перевести одну книгу, перетащите только её файл.")
+            return
+        target = Path(filename)
+        self._join_folder(folder, chapters, target if target.suffix else target.with_suffix(".txt"))
+
+    def _join_folder(self, folder: Path, only: list[Path] | None = None, target: Path | None = None) -> None:
         """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""
+        source = "файлов" if only else "папки"
         try:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                joined = join_folder(folder, self.encoding.text().strip() or None)
+                joined = join_folder(folder, self.encoding.text().strip() or None, only)
             finally:
                 QApplication.restoreOverrideCursor()
-            target = joined_name(folder)
-            validate_job_paths([], None, [target], force=True)
+            target = target or joined_name(folder)
+            if target.suffix.lower() != ".txt":
+                raise ValueError("Книга из файлов TXT сохраняется с расширением .txt.")
+            validate_job_paths(only or [], None, [target], force=True)
             force = target.exists() or target.is_symlink()
             if force and not dialogs._confirm_replace(self, "Собрать книгу заново?", str(target)):
                 return
             write_outputs([(target, joined.write)], force=force)
         except (ValueError, OSError) as exc:
-            self.status.setText(window_words(f"Не удалось собрать книгу из папки. {describe(exc)}"))
+            self.status.setText(window_words(f"Не удалось собрать книгу из {source}. {describe(exc)}"))
             return
         self.options.setCurrentIndex(0)
         self.source.setText(str(target))
         self.source.setFocus()
-        self.status.setText(f"Книга собрана из папки: файлов {len(joined.files)} · {target.name}")
+        self.status.setText(f"Книга собрана из папки: файлов {len(joined.files)} · {target.name}" if only is None
+                            else f"Книга собрана: файлов {len(joined.files)} · {target.name}")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else "translate" if action in CACHED_ACTIONS else action
@@ -2088,7 +2145,9 @@ class Window(QMainWindow):
                     if self.pending_review is None:
                         self.pending_review = ProofreadingRows()
                         self.destroyed.connect(self.pending_review.close)
-                    self.pending_review.append(message, doubt=event.get("attention") is True)
+                    remark = event.get("remark")
+                    self.pending_review.append(message, doubt=event.get("attention") is True,
+                                               remark=remark if isinstance(remark, str) else "")
                 except OSError as exc:
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
@@ -2115,7 +2174,7 @@ class Window(QMainWindow):
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
-                    "glossary_skipped", "left_untranslated"}:
+                    "glossary_skipped", "glossary_doubts", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
             # A list has many paragraphs; «Итог» shows what became of each, the failed ones first.
@@ -2157,6 +2216,8 @@ class Window(QMainWindow):
             if not isinstance(path, str):
                 raise TypeError("output")
             role = event.get("role")
+            if role == "doubts":
+                return
             if role == "glossary" or role is None and self.pending_output is not None:
                 self.pending_export = Path(path)
             else:
@@ -2310,6 +2371,8 @@ class Window(QMainWindow):
             if "glossary_skipped" in events:
                 rows.append("Термины части пакетов собрать не удалось: пакеты названы во вкладке «Журнал». "
                             "Недостающие термины можно внести в глоссарий вручную.")
+            if "glossary_doubts" in events:
+                rows.append(window_words(events["glossary_doubts"]["message"]))
             if "fixes" in events:
                 rows.append(events["fixes"]["message"])
             if "fixes_outdated" in events:

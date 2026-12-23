@@ -1,10 +1,12 @@
 """Single paragraphs translated again at the reader's word; every later run of the book uses the new text."""
 
 import hashlib
+import json
 import re
 import sqlite3
 import unicodedata
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -64,10 +66,30 @@ def write_wishes(path: Path, entries: list[tuple[str, str]]) -> None:
     """The original of every fixed paragraph and its text, as ``read_wishes`` takes them."""
     lines = ["# Исправленные абзацы: оригинал := текст книги. Файл для --fix-file."]
     for source, text in entries:
-        # The search for a phrase ignores such marks, so a line loses nothing without them.
-        phrase = _typed(re.sub("=>|:=", " ", source)).lstrip("# ")
-        lines.append(f"{phrase} := {_typed(text)}")
+        lines.append(f"{_phrase(source)} := {_typed(text)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_doubts(path: Path, rows: Iterable[tuple[str, str, str]]) -> None:
+    """The proofreading rows (what was noticed, the original, the remark) as ``read_wishes`` takes them.
+
+    A paragraph with several rows gets one line, because every line is a request of its own.
+    """
+    paragraphs: dict[str, tuple[list[str], list[str]]] = {}
+    for reason, source, remark in rows:
+        reasons, remarks = paragraphs.setdefault(_phrase(source), ([], []))
+        reasons.append(_typed(reason))
+        remarks.append(_typed(remark))
+    lines = ["# Места, которые стоит проверить: оригинал => замечание для модели. Файл для --fix-file.",
+             "# Удалите строки абзацев, где всё верно: каждая оставшаяся строка — новый перевод абзаца."]
+    for phrase, (reasons, remarks) in paragraphs.items():
+        lines += ["", *(f"# {reason}" for reason in reasons), f"{phrase} => {' '.join(dict.fromkeys(remarks))}"]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _phrase(source: str) -> str:
+    """The original as the start of a line. The search for a phrase ignores such marks, so nothing is lost."""
+    return _typed(re.sub("=>|:=", " ", source)).lstrip("# ")
 
 
 def saved_fixes(state: Path, book: Book) -> list[tuple[str, str]]:
@@ -94,6 +116,9 @@ class Fixes:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fixes'").fetchone():
             self.stored = {key: body for key, body, mark in db.execute("SELECT key, body, mac FROM fixes")
                            if sealed("fix", key, body, mark)}
+        self.remarks: dict[str, str] = {}
+        if track and db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fix_remarks'").fetchone():
+            self.remarks = dict(db.execute("SELECT key, mark FROM fix_remarks"))
         self.track = track
         # The originals of the fixed paragraphs; a title counts once, although the tables of contents repeat it.
         self.applied: set[str] = set()
@@ -254,6 +279,19 @@ class Fixes:
                 elif (value := _mirrored(text, unit, target)) is not None:
                     db.execute("INSERT OR REPLACE INTO fixes VALUES (?, ?, ?)", (key, value, seal("fix", key, value)))
                     self._put(target, value)
+
+    def remember(self, db: sqlite3.Connection, unit: Unit, remark: str) -> None:
+        """Note that a list has this paragraph done, so the rest of the list can go on after a spent limit."""
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS fix_remarks (key TEXT PRIMARY KEY, mark TEXT NOT NULL)")
+            db.execute("INSERT OR REPLACE INTO fix_remarks VALUES (?, ?)", (self._keys[id(unit)], self._mark(unit, remark)))
+
+    def done(self, unit: Unit, remark: str) -> bool:
+        """Whether the paragraph still has the text that the model gave for this very remark."""
+        return self.remarks.get(self._keys[id(unit)]) == self._mark(unit, remark)
+
+    def _mark(self, unit: Unit, remark: str) -> str:
+        return hashlib.sha256(json.dumps([_typed(remark), self.paragraphs[id(unit)].text]).encode()).hexdigest()
 
     def _put(self, unit: Unit, text: str) -> None:
         self.paragraphs[id(unit)].text = text
