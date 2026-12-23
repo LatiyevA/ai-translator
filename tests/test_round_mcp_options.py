@@ -48,14 +48,17 @@ class McpOptionTests(TestCase):
             return 0, [{"event": "partial", "finished": 1, "batches": 2}, {"event": "output", "path": "x"}], ""
 
         with patch.object(Translator, "_quick", quick):
-            self.translator.save_partial(str(self.book), "codex", bilingual=True, **REQUEST_OPTIONS)
+            self.translator.save_partial(str(self.book), "codex", bilingual=True, name_list=True, **REQUEST_OPTIONS)
         parsed = _parser().parse_args(seen)
         self.assertTrue(parsed.partial and parsed.leave_failed and parsed.fresh_context and parsed.character_notes)
-        self.assertTrue(parsed.bilingual)
+        self.assertTrue(parsed.bilingual and parsed.name_list)
         with patch.object(Translator, "_launch", lambda self, action, source, provider, arguments: arguments):
             self.assertIn("--bilingual", self.translator.start_job("translate", str(self.book), "codex", bilingual=True))
-            with self.assertRaises(ServerError):
-                self.translator.start_job("sample", str(self.book), "codex", bilingual=True)
+            self.assertIn("--name-list", self.translator.start_job("translate", str(self.book), "codex", name_list=True))
+            self.assertIn("--mend", self.translator.start_job("translate", str(self.book), "codex", mend=True))
+            for option in ("bilingual", "name_list", "mend"):
+                with self.assertRaises(ServerError):
+                    self.translator.start_job("sample", str(self.book), "codex", **{option: True})
 
 
 if __name__ == "__main__":

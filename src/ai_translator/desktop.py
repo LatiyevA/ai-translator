@@ -69,8 +69,6 @@ except ImportError as exc:
 
 HISTORY_LIMIT = 20
 SETTLED_LIMIT = 10_000
-# Chosen for the fix from the start; a changed number or an unusual length is often right.
-SURE_SLIPS = ("name_misspelled", "gender_changes", "latin_left", "left_untranslated")
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
 FIRST_STEPS = """С чего начать
@@ -309,16 +307,39 @@ class Window(QMainWindow):
         for key, label in OPERATIONS.items():
             self.operation.addItem(label, key)
         form.addRow("Действие", self.operation)
-        self.book_format = QComboBox()
-        self.book_format.setAccessibleName("Формат перевода")
-        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением.")
-        for extension in output_suffixes(Path("book.txt")):
-            self.book_format.addItem(extension[1:].upper(), extension)
-        form.addRow("Формат", self.book_format)
-        self.bilingual = QCheckBox("Китайский оригинал под каждым абзацем")
-        self.bilingual.setToolTip("Двуязычная книга собирается из готового перевода без новых запросов.")
-        form.addRow(self.bilingual)
-        self.output = self._path_field(form, "Сохранить в", "", save=True)
+        self.chapter = QComboBox()
+        self.chapter_revision = None
+        self.chapter_model = ChapterListModel(self.chapter)
+        self.chapter_model.set_rows([("По пакетам", None, None)])
+        self.chapter.setModel(self.chapter_model)
+        self.chapter.setAccessibleName("Глава для пробы")
+        self.chapter.setToolTip("Номер записи оглавления учитывает предисловие. Название берётся из книги.")
+        self.chapter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.chapter.setMinimumContentsLength(12)
+        self.load_chapters = QPushButton("Загрузить оглавление")
+        self.load_chapters.clicked.connect(lambda: self.start("chapters"))
+        chapter_row = self.chapter_row = QHBoxLayout()
+        chapter_row.addWidget(self.chapter, 1)
+        chapter_row.addWidget(self.load_chapters)
+        form.addRow("Глава для пробы", chapter_row)
+        self.chapter_search = QLineEdit(placeholderText="Название или номер записи")
+        self.chapter_search.setAccessibleName("Поиск в оглавлении")
+        self.chapter_search.textChanged.connect(lambda: self._filter_chapters())
+        self.chapter_search.returnPressed.connect(self._select_search_match)
+        self.chapter_count = QLabel()
+        self.chapter_count.setWordWrap(True)
+        form.addRow("Поиск", self.chapter_search)
+        form.addRow(self.chapter_count)
+        self.chapter_multiple = QPushButton("Выбрать несколько…")
+        self.chapter_multiple.clicked.connect(self._pick_chapters)
+        self.chapter_boundaries = QPushButton("Показать границы")
+        self.chapter_boundaries.clicked.connect(lambda: self.start("boundaries"))
+        chapter_actions = self.chapter_actions = QHBoxLayout()
+        chapter_actions.addWidget(self.chapter_multiple)
+        chapter_actions.addWidget(self.chapter_boundaries)
+        form.addRow(chapter_actions)
+        self.batches = self._spin(form, "Пакетов в пробе", 1, 1000, 1)
+        self.start_batch = self._spin(form, "Первый пакет пробы", 1, 100000, 1)
         self.fix_phrase = QLineEdit()
         self.fix_phrase.setAccessibleName("Фраза из абзаца")
         self.fix_phrase.setPlaceholderText("Скопируйте из готовой книги или оригинала")
@@ -345,11 +366,13 @@ class Window(QMainWindow):
         self.save_fixes.setToolTip("Список исправленных абзацев этой книги, например для другого компьютера.")
         self.save_fixes.clicked.connect(self._save_fixes)
         form.addRow(self.save_fixes)
-        self.glossary = self._path_field(form, "Готовый глоссарий", "JSON (*.json)")
-        self.edit_glossary = QPushButton("Редактировать глоссарий…")
-        self.edit_glossary.clicked.connect(lambda: self._edit_glossary())
-        form.addRow(self.edit_glossary)
-        self.save_glossary = self._path_field(form, "Сохранить глоссарий", "JSON (*.json)", save=True)
+        self.book_format = QComboBox()
+        self.book_format.setAccessibleName("Формат перевода")
+        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением.")
+        for extension in output_suffixes(Path("book.txt")):
+            self.book_format.addItem(extension[1:].upper(), extension)
+        form.addRow("Формат", self.book_format)
+        self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.provider = QComboBox()
         self.provider.setAccessibleName("Провайдер")
         for key, label in PROVIDERS.items():
@@ -359,6 +382,12 @@ class Window(QMainWindow):
         self.provider_hint.setTextFormat(Qt.TextFormat.PlainText)
         self.provider_hint.setWordWrap(True)
         form.addRow(self.provider_hint)
+        self.terms_heading = self._heading(form, "Имена и термины")
+        self.glossary = self._path_field(form, "Готовый глоссарий", "JSON (*.json)")
+        self.edit_glossary = QPushButton("Редактировать глоссарий…")
+        self.edit_glossary.clicked.connect(lambda: self._edit_glossary())
+        form.addRow(self.edit_glossary)
+        self.save_glossary = self._path_field(form, "Сохранить глоссарий", "JSON (*.json)", save=True)
         self.auto_glossary = QCheckBox("Собирать термины автоматически")
         self.auto_glossary.setChecked(True)
         form.addRow(self.auto_glossary)
@@ -366,10 +395,7 @@ class Window(QMainWindow):
         self.character_notes.setToolTip("Сбор терминов запишет, кто герой: пол, возраст, манера речи. Перевод учтёт это при "
                                         "выборе рода и тона. Термины будут запрошены заново.")
         form.addRow(self.character_notes)
-        self.skip_site_lines = QCheckBox("Убрать из TXT вставки сайта")
-        self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
-                                        "в книгу. Отмечайте до начала перевода.")
-        form.addRow(self.skip_site_lines)
+        self.quality_heading = self._heading(form, "Качество")
         self.edit = QCheckBox("Включить литературную редактуру")
         form.addRow(self.edit)
         self.review_edits = QCheckBox("Сверять редактуру с оригиналом")
@@ -387,48 +413,42 @@ class Window(QMainWindow):
         self.retry_kept_drafts.setToolTip("Если редактура или сверка пакета не удалась, перевод хранит "
                                           "черновик и больше не запрашивает её. Отметьте, чтобы запросить заново.")
         form.addRow(self.retry_kept_drafts)
-        self.leave_failed = QCheckBox("Не останавливаться на неудачном абзаце")
-        self.leave_failed.setToolTip("Без отметки перевод остановится на таком абзаце. С отметкой книга будет готова "
-                                     "целиком, а оставшиеся абзацы названы во вкладке «Итог».")
-        form.addRow(self.leave_failed)
         self.proofreading = QCheckBox("Найти места, которые стоит проверить")
         self.proofreading.setToolTip("После перевода вкладка «Вычитка» назовёт ошибки в именах, род героев, потерянные фразы и числа.\n"
                                      "Проверка не обращается к модели.")
         self.proofreading.setChecked(True)
         form.addRow(self.proofreading)
-        self.chapter = QComboBox()
-        self.chapter_revision = None
-        self.chapter_model = ChapterListModel(self.chapter)
-        self.chapter_model.set_rows([("По пакетам", None, None)])
-        self.chapter.setModel(self.chapter_model)
-        self.chapter.setAccessibleName("Глава для пробы")
-        self.chapter.setToolTip("Номер записи оглавления учитывает предисловие. Название берётся из книги.")
-        self.chapter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.chapter.setMinimumContentsLength(12)
-        self.load_chapters = QPushButton("Загрузить оглавление")
-        self.load_chapters.clicked.connect(lambda: self.start("chapters"))
-        chapter_row = QHBoxLayout()
-        chapter_row.addWidget(self.chapter, 1)
-        chapter_row.addWidget(self.load_chapters)
-        form.addRow("Глава для пробы", chapter_row)
-        self.chapter_search = QLineEdit(placeholderText="Название или номер записи")
-        self.chapter_search.setAccessibleName("Поиск в оглавлении")
-        self.chapter_search.textChanged.connect(lambda: self._filter_chapters())
-        self.chapter_search.returnPressed.connect(self._select_search_match)
-        self.chapter_count = QLabel()
-        self.chapter_count.setWordWrap(True)
-        form.addRow("Поиск", self.chapter_search)
-        form.addRow(self.chapter_count)
-        self.chapter_multiple = QPushButton("Выбрать несколько…")
-        self.chapter_multiple.clicked.connect(self._pick_chapters)
-        self.chapter_boundaries = QPushButton("Показать границы")
-        self.chapter_boundaries.clicked.connect(lambda: self.start("boundaries"))
-        chapter_actions = QHBoxLayout()
-        chapter_actions.addWidget(self.chapter_multiple)
-        chapter_actions.addWidget(self.chapter_boundaries)
-        form.addRow(chapter_actions)
-        self.batches = self._spin(form, "Пакетов в пробе", 1, 1000, 1)
-        self.start_batch = self._spin(form, "Первый пакет пробы", 1, 100000, 1)
+        self.mend = QCheckBox("Сразу исправлять явные ошибки")
+        self.mend.setToolTip("Имя не по глоссарию, сменившийся род героя и слово латиницей модель переведёт заново, "
+                             "по одному запросу на абзац.\nОстальные места останутся во вкладке «Вычитка».")
+        form.addRow(self.mend)
+        self.book_heading = self._heading(form, "Готовая книга")
+        self.bilingual = QCheckBox("Китайский оригинал под каждым абзацем")
+        self.bilingual.setToolTip("Двуязычная книга собирается из готового перевода без новых запросов.")
+        form.addRow(self.bilingual)
+        self.name_list = QCheckBox("Глава «Имена и термины» в конце книги")
+        self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария. Новых запросов нет.")
+        form.addRow(self.name_list)
+        self.text_heading = self._heading(form, "Исходный TXT")
+        self.encoding = QLineEdit()
+        self.encoding.setAccessibleName("Кодировка TXT")
+        self.encoding.setPlaceholderText("Автоопределение")
+        form.addRow("Кодировка TXT", self.encoding)
+        self.txt_map = self._path_field(form, "Карта TXT", "JSON (*.json)")
+        self.txt_map.setPlaceholderText("Автоматическое оглавление")
+        self.txt_map_row = self.last_browse_row
+        self.txt_map_editor = QPushButton("Редактировать карту TXT…")
+        self.txt_map_editor.clicked.connect(self._edit_txt_map)
+        form.addRow(self.txt_map_editor)
+        self.skip_site_lines = QCheckBox("Убрать из TXT вставки сайта")
+        self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
+                                        "в книгу. Отмечайте до начала перевода.")
+        form.addRow(self.skip_site_lines)
+        self.run_heading = self._heading(form, "Ход работы")
+        self.leave_failed = QCheckBox("Не останавливаться на неудачном абзаце")
+        self.leave_failed.setToolTip("Без отметки перевод остановится на таком абзаце. С отметкой книга будет готова "
+                                     "целиком, а оставшиеся абзацы названы во вкладке «Итог».")
+        form.addRow(self.leave_failed)
         self.budget = self._spin(form, "Лимит запросов на запуск", -1, 100000, 20)
         self.budget.setSpecialValueText("Без лимита")
         self.budget.setToolTip("0 позволяет использовать только кеш. Лимит учитывает исправления.")
@@ -458,15 +478,6 @@ class Window(QMainWindow):
         budget_row.addWidget(self.total_budget_mode)
         budget_row.addWidget(self.total_budget)
         form.addRow("Общий лимит запросов", budget_row)
-        self.encoding = QLineEdit()
-        self.encoding.setAccessibleName("Кодировка TXT")
-        self.encoding.setPlaceholderText("Автоопределение")
-        form.addRow("Кодировка TXT", self.encoding)
-        self.txt_map = self._path_field(form, "Карта TXT", "JSON (*.json)")
-        self.txt_map.setPlaceholderText("Автоматическое оглавление")
-        self.txt_map_editor = QPushButton("Редактировать карту TXT…")
-        self.txt_map_editor.clicked.connect(self._edit_txt_map)
-        form.addRow(self.txt_map_editor)
 
         model_page = QWidget()
         self._add_form_tab(model_page, "Модели и стиль")
@@ -626,6 +637,7 @@ class Window(QMainWindow):
         self.output.textChanged.connect(self._show_output_format)
         self.book_format.activated.connect(self._format_chosen)
         self.bilingual.toggled.connect(self._update_form)
+        self.proofreading.toggled.connect(self._update_form)
         self.source.textChanged.connect(self._update_form)
         self.operation.currentIndexChanged.connect(self._update_form)
         self.chapter.currentIndexChanged.connect(self._update_form)
@@ -833,6 +845,16 @@ class Window(QMainWindow):
         self.context_after.setValue(values[1])
 
     @staticmethod
+    def _heading(form, text) -> QLabel:
+        heading = QLabel(text)
+        font = heading.font()
+        font.setBold(True)
+        heading.setFont(font)
+        heading.setContentsMargins(0, 8, 0, 0)
+        form.addRow(heading)
+        return heading
+
+    @staticmethod
     def _spin(form, label, minimum, maximum, value):
         spin = QSpinBox()
         spin.setRange(minimum, maximum)
@@ -1007,7 +1029,7 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
-            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual,
+            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "mend": self.mend,
         }
 
     def _history(self):
@@ -1204,7 +1226,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False, "bilingual": False}
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1752,17 +1774,26 @@ class Window(QMainWindow):
             self.output.setText(self.output_paths.get(selection, ""))
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
-        self.form.setRowVisible(self.bilingual, operation in BOOK_ACTIONS)
+        for control in (self.book_heading, self.bilingual, self.name_list):
+            self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
             self.form.setRowVisible(control, operation == "fix")
+        for control in (self.chapter_row, self.chapter_actions, self.batches, self.start_batch):
+            self.form.setRowVisible(control, operation == "sample")
+        for control in (self.chapter_search, self.chapter_count):
+            self.form.setRowVisible(control, operation == "sample" and bool(self.chapter_entries))
+        for control in (self.proofreading, self.mend):
+            self.form.setRowVisible(control, operation == "translate")
         self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
         self.encoding.setEnabled(is_txt)
-        self.form.setRowVisible(self.skip_site_lines, is_txt)
+        for control in (self.text_heading, self.encoding, self.txt_map_row, self.txt_map_editor, self.skip_site_lines):
+            self.form.setRowVisible(control, is_txt)
         self.txt_map.setEnabled(is_txt)
         self.txt_map_editor.setEnabled(is_txt and self.process is None)
         self.proofreading.setEnabled(operation == "translate")
+        self.mend.setEnabled(operation == "translate" and self.proofreading.isChecked())
         self.chapter_search.setEnabled(operation == "sample" and bool(self.chapter_entries))
         self.chapter_multiple.setEnabled(operation == "sample" and bool(self.chapter_entries))
         self.chapter_boundaries.setEnabled(valid and operation == "sample" and self.process is None)
@@ -1892,6 +1923,8 @@ class Window(QMainWindow):
                     args.append("--retry-kept-drafts")
         if action in BOOK_ACTIONS and self.bilingual.isChecked():
             args.append("--bilingual")
+        if action in BOOK_ACTIONS and self.name_list.isChecked():
+            args.append("--name-list")
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":
@@ -1913,6 +1946,8 @@ class Window(QMainWindow):
             args.append(f"--output={output}")
             if action == "translate" and self.proofreading.isChecked():
                 args.append("--proofreading")
+                if self.mend.isChecked():
+                    args.append("--mend")
             if self.wait_for_limit.isChecked():
                 args.append("--wait-for-limit")
             if self.budget.value() >= 0:
@@ -2238,7 +2273,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
-                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "mending", "proofreading", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
@@ -2442,6 +2477,8 @@ class Window(QMainWindow):
                 rows.append(events["fixes"]["message"])
             if "fixes_outdated" in events:
                 rows.append(window_words(events["fixes_outdated"]["message"]))
+            if "mending" in events:
+                rows.append(events["mending"]["message"])
             if "proofreading" in events and success:
                 settled = self.pending_review.settled if self.pending_review is not None else 0
                 rows.append(events["proofreading"]["message"] + (f" Из них вы уже отметили как верные: {settled}." if settled else ""))
@@ -2706,7 +2743,7 @@ def _mendable(event: dict) -> "Doubt | None":
     if not remark or not original:
         return None
     return Doubt(text("chapter_translation", "chapter_title"), text("reason"), text("translation_excerpt"), original, remark,
-                 event.get("status") in SURE_SLIPS)
+                 event.get("sure") is True)
 
 
 def worker_command(args: list[str]) -> tuple[str, list[str]]:

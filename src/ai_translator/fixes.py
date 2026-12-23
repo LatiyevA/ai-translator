@@ -28,6 +28,8 @@ FIX_PROMPT = """Читатель недоволен русским перево�
 Метки вида ⟦A1⟧ — границы разметки. Сохрани их число, вид и порядок. Каждая пара в link_labels указывает границы
 непустой подписи ссылки. null означает край блока."""
 SHOWN = 3
+# Stands for a remark where the reader took a new translation back.
+UNFIXED = "--unfix"
 _SENTENCE_END = tuple("。！？!?…”」』")
 
 
@@ -218,8 +220,12 @@ class Fixes:
         return self.paragraphs[id(unit)].own
 
     def ask(self, requests: Requests, stage: str, unit: Unit, remark: str, glossary: Glossary, notes: dict[str, str],
-            own_terms: Glossary) -> str:
-        """A new translation of the paragraph from the model of the given stage."""
+            own_terms: Glossary, *, renew: bool = True, unchecked: list[tuple[int, str]] | None = None) -> str:
+        """A new translation of the paragraph from the model of the given stage.
+
+        Without ``renew`` the same remark on the same text gets its stored answer. ``unchecked`` receives what the
+        reader should compare with the original.
+        """
         settings = requests.settings
         section = next(index for index, units in enumerate(self.book.sections) if any(unit is other for other in units))
         units = self.book.sections[section]
@@ -241,8 +247,13 @@ class Fixes:
         if strict:
             payload["required_terms"] = strict
             instructions += "\nСохрани явное употребление required_terms, выбирая ru или одну из forms."
-        text, = requests.run(stage, instructions, payload, TRANSLATION_SCHEMA,
-                             lambda response: _translations(response, [piece], payload["glossary"], strict), renew=True)
+        def validate(response: dict) -> list[str]:
+            if unchecked is None:
+                return _translations(response, [piece], payload["glossary"], strict)
+            unchecked.clear()
+            return _translations(response, [piece], payload["glossary"], strict, unchecked, True)
+
+        text, = requests.run(stage, instructions, payload, TRANSLATION_SCHEMA, validate, renew=renew)
         return _tidy(text, unit.visible_text(unit.source), changed_by_tidying(own_terms))
 
     def written(self, unit: Unit, text: str) -> str:
@@ -294,6 +305,11 @@ class Fixes:
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS fix_remarks (key TEXT PRIMARY KEY, mark TEXT NOT NULL)")
             db.execute("INSERT OR REPLACE INTO fix_remarks VALUES (?, ?)", (self._keys[id(unit)], self._mark(unit, remark)))
+
+    def settled(self, unit: Unit, remark: str) -> bool:
+        """Whether --mend should leave the paragraph alone: the reader returned it to this very text, or the model's
+        answer to this remark was no better."""
+        return self.remarks.get(self._keys[id(unit)]) in (self._mark(unit, UNFIXED), self._mark(unit, remark))
 
     def done(self, unit: Unit, remark: str) -> bool:
         """Whether the paragraph still has the text that the model gave for this very remark."""

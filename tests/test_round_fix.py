@@ -75,7 +75,7 @@ class FixTests(TestCase):
         for arguments in (["--force"], ["--partial", "--force", "-o", str(self.folder / "книга.ru.txt")]):
             code, output = self.run_cli(*arguments)
             self.assertEqual((code, self.translated(), self.backend.requests), (0, expected, paid + 1), output)
-        self.assertIn("исправленных по вашей просьбе: 1", self.run_cli("--force")[1])
+        self.assertIn("Абзацев с исправлениями: 1", self.run_cli("--force")[1])
 
     def test_a_fix_can_be_repeated_changed_and_taken_back(self):
         self.run_cli()
@@ -231,7 +231,7 @@ class FixTests(TestCase):
         self.assertEqual(titles(), [1, 1, 2])
         code, output = self.run_cli("--force")
         self.assertEqual(titles(), [1, 1, 2])
-        self.assertIn("по вашей просьбе: 1.", output)
+        self.assertIn("Абзацев с исправлениями: 1.", output)
         self.assertEqual(self.run_cli("--unfix", "Метель", "--force")[0], 0)
         self.assertEqual(titles(), [0, 0, 0])
 

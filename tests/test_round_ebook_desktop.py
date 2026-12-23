@@ -74,10 +74,25 @@ class BookFormatTests(TestCase):
     def test_a_bilingual_book_has_a_name_of_its_own(self):
         window = self.window
         window.bilingual.setChecked(True)
+        window.name_list.setChecked(True)
         self.assertEqual(window.output.placeholderText(), str(self.source.with_suffix(".zh-ru.txt")))
         for action, wanted in (("translate", True), ("partial", True), ("fix", True), ("sample", False), ("inspect", False)):
             with self.subTest(action=action):
                 args = window._arguments(action, self.directory / "settings.toml", self.source, self.directory / "x.txt", [])
                 self.assertEqual("--bilingual" in args, wanted)
+                self.assertEqual("--name-list" in args, wanted)
         window.operation.setCurrentIndex(window.operation.findData("sample"))
         self.assertFalse(window.form.isRowVisible(window.bilingual))
+
+    def test_sure_slips_are_mended_only_with_the_check(self):
+        window = self.window
+
+        def asked(action="translate"):
+            return "--mend" in window._arguments(action, self.directory / "settings.toml", self.source, self.directory / "x.txt", [])
+
+        self.assertFalse(asked())
+        window.mend.setChecked(True)
+        self.assertTrue(asked() and window.mend.isEnabled())
+        self.assertFalse(asked("sample") or asked("partial"))
+        window.proofreading.setChecked(False)
+        self.assertFalse(asked() or window.mend.isEnabled())

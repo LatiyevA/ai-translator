@@ -15,6 +15,7 @@ from bisect import bisect_right
 from collections import Counter
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
+from itertools import filterfalse
 from pathlib import Path
 from tempfile import TemporaryFile
 from time import monotonic
@@ -30,16 +31,19 @@ from .cli_messages import russian_argparse
 from .console import configure_output
 from .formats import HAN, Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
 from .names import name_doubts
+from .mending import mend
+from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .fixes import Fixes, Wish, read_wishes, saved_fixes, write_doubts, write_wishes
+from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, write_doubts, write_wishes
 from .joining import join_folder, joined_name
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
+from .proofreading import Proofreading
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
@@ -204,9 +208,14 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
             sub.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
                              help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
+            sub.add_argument("--mend", action="store_true",
+                             help="После перевода исправить явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей. "
+                                  "По одному запросу на абзац. Включает --proofreading.")
             sub.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
+            sub.add_argument("--name-list", action="store_true",
+                             help="Добавить в конец книги главу «Имена и термины» по глоссарию. Новых запросов нет.")
             sub.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             fix = sub.add_mutually_exclusive_group()
@@ -340,7 +349,8 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError("--start-batch и --batches применяются к sample и inspect --for sample без --list-chapters.")
     references = getattr(args, "chapter", None) or []
     chapter_file = getattr(args, "chapter_file", None)
-    proofreading_enabled = getattr(args, "proofreading", False)
+    mending = getattr(args, "mend", False)
+    proofreading_enabled = getattr(args, "proofreading", False) or mending
     save_doubts = getattr(args, "save_doubts", None)
     if save_doubts is not None and not proofreading_enabled:
         raise UsageError("--save-doubts применяется вместе с --proofreading.")
@@ -531,10 +541,7 @@ def _run(args: argparse.Namespace) -> None:
                       breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply, fix_of=fixes.of,
                       bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
-                proofreading.unused_terms(lookup)
-                proofreading.unusual_lengths()
-                proofreading.changed_genders()
-                proofreading.left_latin()
+                proofreading.finish(lookup)
         return terms, sample, fixes
 
     if args.command == "inspect":
@@ -700,7 +707,7 @@ def _run(args: argparse.Namespace) -> None:
     if (partial or fixing) and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
                                 or args.tighten_total_calls is not None):
         raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix'} берёт готовый перевод из "
-                         "кеша: уберите --proofreading, --save-glossary и общий лимит запросов.")
+                         "кеша: уберите --proofreading, --mend, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
                              bilingual=getattr(args, "bilingual", False))
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
@@ -787,12 +794,21 @@ def _run(args: argparse.Namespace) -> None:
                 finally:
                     fix_requests["calls"] += requests.calls
             fixes.save(db, unit, text)
+            if wish.undo:
+                fixes.remember(db, unit, UNFIXED)
             if fix_file is not None and wish.text is None:
                 fixes.remember(db, unit, wish.remark)
         after = fixes.text(unit)
         note = " Модель оставила абзац без изменений: уточните замечание." if after == before and wish.text is None else ""
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
                original=unit.visible_text(unit.source), before=before, after=after)
+
+    def add_name_list(terms) -> None:
+        lines = [line for line in name_lines(terms, (unit.source for section in book.sections for unit in section)) if not INVALID_TEXT.search(line)]
+        if lines and book.append is not None:
+            book.append(NAME_LIST_TITLE, lines)
+        else:
+            report("notice", "В глоссарии нет имён, которые встречаются в книге: глава «Имена и термины» не добавлена.", error_stream=True)
 
     fix_requests = {"calls": 0}
 
@@ -816,6 +832,15 @@ def _run(args: argparse.Namespace) -> None:
         if len(wishes) > 1:
             report("fixes", f"Исправлено абзацев: {len(wishes) - failed} из {len(wishes)}.", error_stream=True,
                    paragraphs=len(wishes) - failed)
+
+    def mend_slips(requests: Requests, fixes: Fixes, proofreading: Proofreading, terms) -> None:
+        result = mend(requests, fixes, proofreading, "edit" if args.edit else "translate", expand_glossary(terms), glossary_notes(terms),
+                      spellings, progress, lambda before, after: report("mended", f"Было: {before}\nСтало: {after}", error_stream=True,
+                                                                        before=before, after=after))
+        if result.found:
+            stopped = f" Остальные ждут следующего запуска: {result.stopped}" if result.stopped is not None else ""
+            report("mending", f"Явных ошибок: {result.found}, исправлено сразу: {result.mended}.{stopped}", error_stream=True,
+                   found=result.found, mended=result.mended)
 
     if partial or fixing:
         # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
@@ -847,6 +872,8 @@ def _run(args: argparse.Namespace) -> None:
                 raise ValueError(f"Перевод книги с этими параметрами не закончен: готово пакетов {reader.finished} из "
                                  f"{batch_count}. Сначала завершите его, затем исправляйте абзацы.")
             fix_paragraphs(writable, fixes, terms)
+        if args.name_list and terms:
+            add_name_list(terms)
         write_outputs([(output, book.writer(output, args.input))], overwrite)
         printing["saved"] = True
         if partial:
@@ -884,7 +911,9 @@ def _run(args: argparse.Namespace) -> None:
         report("request_budget", budget_message, error_stream=True,
                attempts=initial_attempts, ceiling=requests.total_limit, changed=update_limit, phase="start")
         try:
-            glossary, sample, fixes = process_book(requests, progress, proofreading=proofreading)
+            glossary, sample, fixes = process_book(requests, progress, proofreading=proofreading, track=mending)
+            if mending and proofreading is not None:
+                mend_slips(requests, fixes, proofreading, glossary)
         except BaseException:
             if args.command == "translate":
                 args.finished = requests.finished
@@ -928,7 +957,7 @@ def _run(args: argparse.Namespace) -> None:
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
         if fixes.applied:
-            report("fixes", f"Абзацев, исправленных по вашей просьбе: {len(fixes.applied)}.", error_stream=True,
+            report("fixes", f"Абзацев с исправлениями: {len(fixes.applied)}.", error_stream=True,
                    paragraphs=len(fixes.applied))
             if lacking := fixes.without_terms(expand_glossary(glossary)):
                 shown = ", ".join(f"«{text}»" for text in lacking[:SITE_LINES_SHOWN])
@@ -965,17 +994,19 @@ def _run(args: argparse.Namespace) -> None:
                 comparison + ("\n" if comparison else ""), encoding="utf-8"
             )))
         elif not collect:
+            if args.name_list:
+                add_name_list(glossary)
             writers.append((output, book.writer(output, args.input)))
         if glossary_output is not None:
             # A term collected from a TXT line with a control character inside would make the file unreadable.
             glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},
                                        ensure_ascii=False, indent=2) + "\n"
             writers.append((glossary_output, lambda path: path.write_text(glossary_json, encoding="utf-8")))
-        if save_doubts is not None and groups:
+        if save_doubts is not None and proofreading is not None and groups:
             assert spool is not None
             rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}"
                      + (f"\n{row['translation_excerpt']}" if "translation_excerpt" in row else ""), row["original_excerpt"], row["remark"])
-                    for row in _book_order(spool) if "remark" in row]
+                    for row in _book_order(spool) if "remark" in row and not proofreading.outdated(row)]
             if rows:
                 writers.append((save_doubts, lambda path: write_doubts(path, rows)))
             else:
@@ -1017,7 +1048,7 @@ def _run(args: argparse.Namespace) -> None:
             assert spool is not None
             starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
                             for section, start, end in entry.spans)
-            for row in _book_order(spool):
+            for row in filterfalse(proofreading.outdated, _book_order(spool)):
                 address = f"{row['section']}/{row['block']}/{row['part']}"
                 # The block numbers count only Chinese text, so the chapter is the quickest way to the place.
                 place = bisect_right(starts, (row["section"] - 1, row["block"] - 1, sys.maxsize)) - 1

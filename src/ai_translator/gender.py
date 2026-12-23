@@ -120,7 +120,8 @@ class GenderUse(Generic[Place]):
             if feminine is not None:
                 self.mentions[match["before"] or match["after"]].append((feminine, verb, place, snippet(text, *match.span())))
 
-    def doubts(self) -> Iterator[GenderDoubt[Place]]:
+    def doubts(self, shown: int | None = PLACES_SHOWN) -> Iterator[GenderDoubt[Place]]:
+        """The places in the unusual gender, of every name the first ``shown``."""
         for name, mentions in self.mentions.items():
             women = sum(feminine for feminine, *_ in mentions)
             rare = women * 2 < len(mentions)
@@ -131,5 +132,5 @@ class GenderUse(Generic[Place]):
             elif len(mentions) < SETTLED or usual * 2 == len(mentions):
                 continue
             unusual = [mention for mention in mentions if mention[0] is rare]
-            for _, verb, place, excerpt in unusual[:PLACES_SHOWN]:
+            for _, verb, place, excerpt in unusual[:shown]:
                 yield GenderDoubt(place, name, verb, rare, usual, len(mentions), known is not None, excerpt)

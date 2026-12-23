@@ -20,14 +20,14 @@ from datetime import datetime, timezone
 from functools import partial
 from html.entities import name2codepoint
 from io import BytesIO
-from itertools import accumulate
+from itertools import accumulate, count
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from lxml import etree
 
-from .ebook import Line, Novel, novel
+from .ebook import Line, Novel, Section, novel
 from .ebook import writer as ebook_writer
 from .errors import decode_error, json_error, text_codec, xml_error
 from .numerals import _integer
@@ -163,6 +163,8 @@ class Book:
     arrange: Callable[[str], Novel] | None = None
     # The lines of a TXT that seem to come from a download site and not from the author.
     site_lines: tuple[str, ...] = ()
+    # Adds a chapter with this title and these paragraphs at the end of the book, before it is written.
+    append: Callable[[str, list[str]], None] | None = None
 
     def writer(self, output: Path, source: Path) -> Callable[[Path], None]:
         """What writes the translation into a file with the extension of ``output``."""
@@ -1336,6 +1338,8 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         units.append(Unit(source, replace, show_original=None if txt_auto_title(first) else partial(
             beside.__setitem__, start, source)))
 
+    extra: list[tuple[str, list[str]]] = []
+
     def write(output: Path) -> None:
         written = lines
         if beside:
@@ -1346,6 +1350,11 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
                 if index in beside:
                     ending = line[len(text):]
                     written.append(("" if ending else "\n") + text[:len(text) - len(text.lstrip())] + beside[index] + ending)
+        if extra:
+            ending = next((line[len(line.rstrip("\r\n")):] for line in written if line.endswith(("\r", "\n"))), "\n")
+            closed = not written or written[-1].endswith(("\r", "\n"))
+            written = [*written, "" if closed else ending,
+                       *(line + ending for title, paragraphs in extra for line in ("", title, "", *paragraphs))]
         output.write_bytes("".join(written).encode("utf-8"))
 
     def arrange(name: str) -> Novel:
@@ -1356,14 +1365,17 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
             pairs[start:stop] = [(_txt_join([line.strip() for line in originals[start:stop]]), 
                                   "".join(lines[start:stop]) + (f"\n{beside[start]}" if start in beside else "")),
                                  *[("", "")] * (stop - start - 1)]
-        return novel(pairs, _txt_headings(originals, segments, anchors), name, moment)
+        arranged = novel(pairs, _txt_headings(originals, segments, anchors), name, moment)
+        arranged.sections += [Section(title, 1, paragraphs) for title, paragraphs in extra]
+        return arranged
 
     chapters: tuple[Chapter, ...] = ()
     if with_chapters:
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
         chapters = _txt_catalog(len(units), starts, anchors is not None)
     return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange,
-                site_lines=tuple(originals[index].strip() for index in site_lines))
+                site_lines=tuple(originals[index].strip() for index in site_lines),
+                append=lambda title, paragraphs: extra.append((title, paragraphs)))
 
 
 def _fb2_note_targets(root: etree._Element) -> set[str]:
@@ -1571,13 +1583,28 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
     if any(sections) and title is not None and original_title is not None:
         title.addnext(original_title)
 
+    def append(heading: str, paragraphs: list[str]) -> None:
+        body = root.find("{*}body")
+        if body is None:
+            return
+
+        def add(parent: etree._Element, name: str, text: str | None = None) -> etree._Element:
+            node = etree.SubElement(parent, etree.QName(etree.QName(body).namespace, name).text)
+            node.text = text
+            return node
+
+        section = add(body, "section")
+        add(add(section, "title"), "p", heading)
+        for text in paragraphs:
+            add(section, "p", text)
+
     def serialize() -> bytes:
         return _serialize(tree) if any(sections) else original
 
     def write(output: Path) -> None:
         output.write_bytes(serialize())
 
-    return Book(sections, write, chapters=tuple(chapters) if with_chapters else ()), serialize
+    return Book(sections, write, chapters=tuple(chapters) if with_chapters else (), append=append), serialize
 
 
 # Elements of title-info that come before lang in the FB2 schema.
@@ -2185,6 +2212,16 @@ def _looks_binary(data: bytes) -> bool:
     return _mostly_not_utf8(head) and _utf8_breaks(head)[0] >= 16
 
 
+def _appended_page(heading: str, paragraphs: list[str]) -> etree._ElementTree:
+    """A page of an EPUB for text that the original lacks. It names no style sheet: those of a book are its own."""
+    html = etree.Element(XHTML + "html", {"lang": "ru", XML_LANG: "ru"}, nsmap={None: XHTML[1:-1]})
+    etree.SubElement(etree.SubElement(html, XHTML + "head"), XHTML + "title").text = heading
+    body = etree.SubElement(html, XHTML + "body")
+    for tag, text in [("h1", heading), *(("p", text) for text in paragraphs)]:
+        etree.SubElement(body, XHTML + tag).text = text
+    return html.getroottree()
+
+
 def _epub(path: Path, *, with_chapters: bool) -> Book:
     documents: dict[str, etree._ElementTree] = {}
     rewritten: set[str] = set()
@@ -2473,6 +2510,47 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             _mirror_table_labels([unit for unit in metadata_units if _mirror_key(unit) in titles], title_labels,
                                  skip=frozenset(tied))
 
+    added: list[str] = []
+
+    def append(heading: str, paragraphs: list[str]) -> None:
+        folder = posixpath.dirname(package_name)
+        taken = {name.casefold() for name in (*names, *added)}
+        identifiers = {node.get("id") for node in package.iter("{*}*")}
+        stem = next(stem for number in count(1) if (stem := f"ai-translator-{number}") not in identifiers
+                    and posixpath.join(folder, f"{stem}.xhtml").casefold() not in taken)
+        name = posixpath.join(folder, f"{stem}.xhtml")
+        page = _appended_page(heading, paragraphs)
+        documents[name] = page
+        xhtml_documents.add(name)
+        added.append(name)
+
+        def add(parent: etree._Element, tag: str, text: str | None = None, **attributes: str) -> etree._Element:
+            node = etree.SubElement(parent, etree.QName(etree.QName(parent).namespace, tag).text, attributes)
+            node.text = text
+            return node
+
+        add(package.find("./{*}manifest"), "item", id=stem, href=f"{stem}.xhtml", **{"media-type": "application/xhtml+xml"})
+        add(spine_node, "itemref", idref=stem)
+        for table, (identifier, media_type, tree) in resources.items():
+            href = quote(posixpath.relpath(name, posixpath.dirname(table) or "."))
+            if media_type == "application/x-dtbncx+xml":
+                points = tree.find("./{*}navMap")
+                if points is None:
+                    continue
+                orders = [int(point.get("playOrder")) for point in points.iter("{*}navPoint") if (point.get("playOrder") or "").isdigit()]
+                point = add(points, "navPoint", id=stem, **({"playOrder": str(max(orders) + 1)} if orders else {}))
+                add(add(point, "navLabel"), "text", heading)
+                add(point, "content", src=href)
+            elif navigation_document(identifier):
+                contents = next((nav for nav in tree.iter("{*}nav") if "toc" in nav.get(EPUB_TYPE, "").split()), None)
+                items = contents.find("./{*}ol") if contents is not None else None
+                if items is None:
+                    continue
+                add(add(items, "li"), "a", heading, href=href)
+            else:
+                continue
+            rewritten.add(table)
+
     def _spelled(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
         if info.filename not in decomposed:
             return info
@@ -2505,11 +2583,14 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                             # Untouched documents keep their bytes: a rewrite would only change their formatting.
                             with source.open(info) as resource, target.open(_spelled(info), "w") as duplicate:
                                 shutil.copyfileobj(resource, duplicate, length=1024 * 1024)
+                    for name in added:
+                        target.writestr(zipfile.ZipInfo(name, mimetype.date_time), _serialize(documents[name], xhtml=True),
+                                        compress_type=zipfile.ZIP_DEFLATED)
                     target.comment = source.comment
             if _file_version(stream) != version:
                 raise ValueError("Исходный EPUB изменился во время записи результата.")
 
-    return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts))
+    return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts), append=append)
 
 
 # A shorter repeat is a refrain or a recalled scene; a longer one is a chapter that a downloaded file holds twice.

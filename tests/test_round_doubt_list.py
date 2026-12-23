@@ -174,7 +174,7 @@ class DoubtsInTheWindowTests(TestCase):
         window = self.window
         def row(block, translated):
             return {"event": "proofreading_item", "message": f"1/{block}/1 · Имя. · 张伟走了。", "reason": "Имя.", "remark": "Точнее.",
-                    "original_excerpt": "张伟走了。", "translation_excerpt": translated, "status": "name_misspelled", "attention": True}
+                    "original_excerpt": "张伟走了。", "translation_excerpt": translated, "status": "name_misspelled", "sure": True, "attention": True}
         header = {"event": "proofreading", "message": "Вычитка: 2.", "parts": 2, "checked": 0, "source": "x", "revision": "r", "doubts": 2}
 
         def run(*rows):
@@ -240,8 +240,8 @@ class DoubtsInTheWindowTests(TestCase):
 
     def test_only_rows_with_a_remark_can_be_mended(self):
         from ai_translator.desktop import _mendable
-        event = {"reason": "Имя.", "original_excerpt": "他", "status": "name_misspelled", "chapter_title": "第1章", "chapter_translation": "Глава 1"}
+        event = {"reason": "Имя.", "original_excerpt": "他", "status": "name_misspelled", "sure": True, "chapter_title": "第1章", "chapter_translation": "Глава 1"}
         self.assertIsNone(_mendable(event))
         doubt = _mendable({**event, "remark": "Точнее."})
         self.assertEqual((doubt.place, doubt.translated, doubt.sure), ("Глава 1", "", True))
-        self.assertFalse(_mendable({**event, "remark": "Точнее.", "status": "unverified"}).sure)
+        self.assertFalse(_mendable({**event, "remark": "Точнее.", "status": "length_unusual", "sure": False}).sure)
