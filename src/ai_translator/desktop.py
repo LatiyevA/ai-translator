@@ -749,6 +749,21 @@ class Window(QMainWindow):
         self._restore_layout(splitter)
         self._update_last_run()
         self._update_form()
+        self._restore_queue()
+
+    def _restore_queue(self) -> None:
+        """The books that still waited when the window was closed. Another window that is open does not see them."""
+        try:
+            stored = json.loads(self.preferences.value("queue", "[]"))
+        except (ValueError, TypeError):
+            stored = []
+        self.preferences.remove("queue")
+        if isinstance(stored, list):
+            self.queue = [Path(name) for name in stored if isinstance(name, str) and "\x00" not in name and Path(name).is_file()]
+        self._show_queue()
+        if self.queue:
+            self.status.setText(f"С прошлого раза в очереди книг: {len(self.queue)}. «Восстановить» вернёт книгу и настройки "
+                                "последнего запуска, а после неё пойдёт очередь.")
 
     def _stored_context(self) -> tuple[int, int]:
         return (self._stored_int("precedingChars", 700, 0, MAX_CONTEXT_CHARS),
@@ -3021,6 +3036,8 @@ class Window(QMainWindow):
             # The worker finished on its own while the question was open: close now, as the reader asked.
         self._store_preferences()
         self._store_layout()
+        if self.queue:
+            self.preferences.setValue("queue", json.dumps(list(map(str, self.queue)), ensure_ascii=False))
         self.review_summary.set_report(None, None)
         event.accept()
 

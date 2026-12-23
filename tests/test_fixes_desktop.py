@@ -315,6 +315,24 @@ class DesktopFixTests(TestCase):
         window.queue_clear.click()
         self.assertEqual(window.queue, [])
 
+    def test_the_queue_outlives_the_window(self):
+        volumes, mime = self._volumes(3)
+        self._drop(self.window.source, mime)
+        self._close_window()
+        volumes[1].unlink()
+        self.window = self._open_window()
+        self.assertEqual(self.window.queue, volumes[2:])
+        self.assertIn("в очереди книг: 1", self.window.status.text())
+        self.assertTrue(self.window.queue_label.isVisibleTo(self.window))
+        # A second window beside this one has a queue of its own.
+        other = self._open_window()
+        self.assertEqual(other.queue, [])
+        self._close_window(other)
+        self.window.queue_clear.click()
+        self._close_window()
+        self.window = self._open_window()
+        self.assertEqual(self.window.queue, [])
+
     def test_a_book_dropped_during_a_translation_waits_for_it(self):
         window = self.window
         volumes, mime = self._volumes(2)
