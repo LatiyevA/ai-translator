@@ -15,6 +15,9 @@ from ai_translator.cli import main as cli
 from ai_translator.fixes import read_wishes, write_doubts
 from ai_translator.provider import Usage
 
+if base.QApplication is not None:
+    from PySide6.QtCore import Qt
+
 LINES = {"李梅走了。": "Ли Мэй ушла.", "李梅笑了。": "Ли Мэй улыбнулась.", "李梅坐下了。": "Ли Мэй села.", "李梅哭了。": "Ли Мэй заплакала.",
          "李梅想了很久，她为什么还不回来？": "Ли Мэй долго думал о ней.", "天亮了。": "Рассвело."}
 
@@ -118,24 +121,86 @@ class DoubtsInTheWindowTests(TestCase):
     setUp = base.DesktopFixTests.setUp
     _open_window = base.DesktopFixTests._open_window
     _close_window = base.DesktopFixTests._close_window
+    _until = base.DesktopFixTests._until
 
-    def test_the_list_is_saved_and_chosen_for_the_fix(self):
+    def report(self, *mendable):
         from ai_translator.desktop_panels import ProofreadingRows
-        window, rows = self.window, ProofreadingRows()
-        view = window.review_summary
-        rows.append("1/1/1 · Глава 1 · Перевод · Причина. · 天亮了。", doubt=True, remark="Точнее.")
+        rows = ProofreadingRows()
+        for doubt in mendable:
+            rows.append(f"1/1/1 · {doubt.reason} · {doubt.original}", doubt=True, mendable=doubt)
         rows.append("1/2/1 · Глава 1 · Редактура · изменено · 他走了。")
+        self.window.review_summary.set_report({"message": "", "parts": 1, "checked": 1, "source": "", "revision": ""}, rows)
+        return self.window.review_summary
+
+    def test_the_marked_places_are_translated_again(self):
+        from ai_translator.desktop_dialogs import DoubtsDialog
+        from ai_translator.desktop_panels import Doubt
+        window = self.window
+        view = self.report(Doubt("Глава 1", "Имя.", "Чжань Вэй ушёл", "张伟走了。", "Имя пишется «Чжан Вэй».", True),
+                           Doubt("Глава 1", "Короткий.", "Да", "天亮了。", "Переведи всё.", False),
+                           Doubt("", "Род.", "Ли Мэй ушёл", "张伟走了。", "Ли Мэй — женщина.", True))
+        seen = []
+
+        def use(dialog):
+            seen.append((dialog.fix.text(), [row[1] for row in dialog.chosen()]))
+            dialog.all.click()
+            seen.append(dialog.fix.text())
+            dialog.table.item(1, 3).setText("Точнее.")
+            dialog._box(2).setCheckState(Qt.CheckState.Unchecked)
+            seen.append(dialog.all.isChecked())
+            dialog.fix.click()
+            return dialog.result()
+
+        with patch.object(DoubtsDialog, "exec", use), patch.object(window, "start") as start:
+            view.fix_all.click()
+        start.assert_called_once_with("fix")
+        self.assertEqual(seen, [("Перевести заново (1)", ["张伟走了。", "张伟走了。"]), "Перевести заново (2)", False])
+        saved = Path(window.fix_file.text())
+        self.assertEqual([(wish.phrase, wish.remark) for wish in read_wishes(saved)],
+                         [("张伟走了。", "Имя пишется «Чжан Вэй»."), ("天亮了。", "Точнее.")])
+        self.assertIn("# Глава 1 · Имя.\n# Чжань Вэй ушёл\n", saved.read_text(encoding="utf-8"))
+        with patch.object(DoubtsDialog, "exec", lambda dialog: (dialog._mark_all(False), dialog.reject(), dialog.result())[2]), \
+                patch.object(window, "start") as start:
+            view.fix_all.click()
+        start.assert_not_called()
+
+    def test_the_list_goes_after_its_run_and_stays_after_a_stop(self):
+        from ai_translator.desktop_dialogs import DoubtsDialog
+        from ai_translator.desktop_panels import Doubt
+        window = self.window
+        view = self.report(Doubt("Глава 1", "Имя.", "Чжань Вэй ушёл", "张伟走了。", "Точнее.", True))
+        press = lambda dialog: (dialog.fix.click(), dialog.result())[1]  # noqa: E731
+        for code, listed, action in (("sys.exit(1)", True, "fix"), ("print()", False, "translate")):
+            with self.subTest(code=code), patch.object(DoubtsDialog, "exec", press), \
+                    patch("ai_translator.desktop.worker_command", base._worker(code)):
+                view.fix_all.click()
+                self._until(lambda: window.process is None)
+            self.assertEqual((bool(window.fix_file.text()), window.operation.currentData()), (listed, action))
+
+    def test_the_list_can_be_kept_for_later(self):
+        from ai_translator.desktop_dialogs import DoubtsDialog
+        from ai_translator.desktop_panels import Doubt
+        window = self.window
+        view = self.report(Doubt("Глава 1", "Имя.", "Чжань Вэй ушёл", "张伟走了。", "Точнее.", True))
         window.fix_phrase.setText("старая фраза")
-        view.set_report({"message": "", "parts": 1, "checked": 1, "source": "", "revision": ""}, rows)
         target = self.directory / "места"
-        with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=("", "")):
-            view.fix_all.click()
-        self.assertEqual(window.fix_file.text(), "")
-        with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(target), "")):
-            view.fix_all.click()
+        with patch.object(DoubtsDialog, "exec", lambda dialog: (dialog.save.click(), dialog.result())[1]), patch.object(window, "start") as start:
+            with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=("", "")):
+                view.fix_all.click()
+            self.assertEqual(window.fix_file.text(), "")
+            with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(target), "")):
+                view.fix_all.click()
+        start.assert_not_called()
         saved = target.with_suffix(".txt")
         self.assertEqual((window.operation.currentData(), window.fix_file.text(), window.fix_phrase.text()), ("fix", str(saved), ""))
-        self.assertEqual([(wish.phrase, wish.remark) for wish in read_wishes(saved)], [("天亮了。", "Точнее.")])
-        self.assertIn("# 1/1/1 · Глава 1 · Перевод · Причина.", saved.read_text(encoding="utf-8"))
+        self.assertEqual([(wish.phrase, wish.remark) for wish in read_wishes(saved)], [("张伟走了。", "Точнее.")])
         view.set_report(None, None)
         self.assertFalse(view.fix_all.isEnabled())
+
+    def test_only_rows_with_a_remark_can_be_mended(self):
+        from ai_translator.desktop import _mendable
+        event = {"reason": "Имя.", "original_excerpt": "他", "status": "name_misspelled", "chapter_title": "第1章", "chapter_translation": "Глава 1"}
+        self.assertIsNone(_mendable(event))
+        doubt = _mendable({**event, "remark": "Точнее."})
+        self.assertEqual((doubt.place, doubt.translated, doubt.sure), ("Глава 1", "", True))
+        self.assertFalse(_mendable({**event, "remark": "Точнее.", "status": "unverified"}).sure)

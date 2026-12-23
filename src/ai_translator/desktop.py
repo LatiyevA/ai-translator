@@ -48,7 +48,7 @@ try:
     from .desktop_dialogs import GlossaryDialog, SamplePreview
     from .desktop_dialogs import _confirm_replace as _confirm_replace  # re-exported for callers and tests
     from .desktop_dialogs import confirm
-    from .desktop_panels import ChapterListModel, ChapterPicker, ProofreadingRows, ProofreadingView, TxtMapEditor, ask_item, chapter_matches
+    from .desktop_panels import ChapterListModel, ChapterPicker, Doubt, ProofreadingRows, ProofreadingView, TxtMapEditor, ask_item, chapter_matches
 except ModuleNotFoundError as exc:
     if exc.name not in {"PySide6", "shiboken6"}:
         raise
@@ -68,6 +68,8 @@ except ImportError as exc:
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
 
 HISTORY_LIMIT = 20
+# Chosen for the fix from the start; a changed number or an unusual length is often right.
+SURE_SLIPS = ("name_misspelled", "gender_changes", "latin_left", "left_untranslated")
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 PLAN_STALE = "Оценка устарела. Нажмите «Оценить запросы» снова."
 # The worker's messages name its command-line options; the window names its own fields instead.
@@ -233,6 +235,7 @@ class Window(QMainWindow):
         self.pending_export = None
         self.pending_sample = []
         self.pending_review = None
+        self.fix_lists: TemporaryDirectory | None = None
         self.output_paths = {}
         self.glossary_paths = {}
         self.encodings = {}
@@ -1339,19 +1342,32 @@ class Window(QMainWindow):
         self.status.setText(f"Исправлений сохранено: {len(entries)} · {path.name}")
 
     def _fix_doubts(self):
-        """Save the doubtful places as a list for the fix; the user strikes out what is right and starts it."""
+        """Let the user choose among the doubtful places and translate the chosen ones again in one run."""
         source, rows = self.source.text().strip(), self.review_summary.items
-        if self.process is not None or rows is None or not rows.remarks:
+        if self.process is not None or rows is None or not rows.mendable:
             return
-        filename, _ = QFileDialog.getSaveFileName(
-            self, "Сохранить список мест для исправления", str(Path(source).with_suffix(".doubts.txt")), "Текст (*.txt)",
-            options=QFileDialog.Option.DontConfirmOverwrite)
-        if not filename:
-            return
-        path = Path(filename)
-        if not path.suffix:
-            path = path.with_suffix(".txt")
-        doubts = [(*row.rpartition(" · ")[::2], remark) for row, remark in rows.remarks.items()]
+        dialog = dialogs.DoubtsDialog(list(rows.mendable.values()), self)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            doubts, keep = dialog.chosen(), dialog.keep
+        finally:
+            dialog.deleteLater()
+        if keep:
+            filename, _ = QFileDialog.getSaveFileName(
+                self, "Сохранить список мест для исправления", str(Path(source).with_suffix(".doubts.txt")), "Текст (*.txt)",
+                options=QFileDialog.Option.DontConfirmOverwrite)
+            if not filename:
+                return
+            path = Path(filename)
+            if not path.suffix:
+                path = path.with_suffix(".txt")
+        else:
+            if self.fix_lists is None:
+                self.fix_lists = TemporaryDirectory(prefix="ai-translator-fix-", ignore_cleanup_errors=True)
+                self.destroyed.connect(self.fix_lists.cleanup)
+            path = Path(self.fix_lists.name, "doubts.txt").resolve()
+            path.unlink(missing_ok=True)
         try:
             validate_job_paths([*self._protected_inputs(), *([self.last_output] if self.last_output else [])], None, [path], force=True)
             force = path.exists() or path.is_symlink()
@@ -1368,7 +1384,10 @@ class Window(QMainWindow):
         self.fix_text.clear()
         self.fix_file.setText(str(path))
         self.options.setCurrentIndex(0)
-        self.status.setText(f"Список сохранён · {path.name}. Удалите из него строки, где всё верно, и нажмите «Исправить абзац».")
+        if keep:
+            self.status.setText(f"Список сохранён · {path.name}. Чтобы перевести эти места заново, нажмите «Исправить абзац».")
+        else:
+            self.start("fix")
 
     def _save_review(self):
         source = self.source.text().strip()
@@ -2160,9 +2179,7 @@ class Window(QMainWindow):
                     if self.pending_review is None:
                         self.pending_review = ProofreadingRows()
                         self.destroyed.connect(self.pending_review.close)
-                    remark = event.get("remark")
-                    self.pending_review.append(message, doubt=event.get("attention") is True,
-                                               remark=remark if isinstance(remark, str) else "")
+                    self.pending_review.append(message, doubt=event.get("attention") is True, mendable=_mendable(event))
                 except OSError as exc:
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
@@ -2417,6 +2434,11 @@ class Window(QMainWindow):
                 # Also when the book had no Chinese text and only the glossary was written.
                 rows.extend(([] if self.pending_output is not None else [""]) + [f"Глоссарий · {self.pending_export}"])
             self.run_summary.setPlainText("\n".join(rows))
+            if (self.job_action == "fix" and success and self.fix_lists is not None
+                    and Path(self.fix_file.text().strip()).parent == Path(self.fix_lists.name).resolve()):
+                # The list was made for this one run. After a spent limit it stays, and the same button goes on with it.
+                self.fix_file.clear()
+                self.operation.setCurrentIndex(self.operation.findData("translate"))
             if self.job_action == "translate" and success:
                 self.review_summary.set_report(events.get("proofreading"), self._take_pending_review())
             if (rows := self._take_pending_review()) is not None:
@@ -2634,6 +2656,18 @@ class Window(QMainWindow):
         self._store_layout()
         self.review_summary.set_report(None, None)
         event.accept()
+
+
+def _mendable(event: dict) -> "Doubt | None":
+    """What the list of places to mend shows of a row of the report."""
+    def text(*names: str) -> str:
+        return next((value for name in names if isinstance(value := event.get(name), str) and value), "")
+
+    remark, original = text("remark"), text("original_excerpt")
+    if not remark or not original:
+        return None
+    return Doubt(text("chapter_translation", "chapter_title"), text("reason"), text("translation_excerpt"), original, remark,
+                 event.get("status") in SURE_SLIPS)
 
 
 def worker_command(args: list[str]) -> tuple[str, list[str]]:

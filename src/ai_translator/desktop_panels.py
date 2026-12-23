@@ -2,6 +2,7 @@ import codecs
 import shutil
 from pathlib import Path
 from tempfile import TemporaryFile
+from typing import NamedTuple
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt
 from PySide6.QtWidgets import (
@@ -374,6 +375,18 @@ class TxtMapEditor(EnterSafeDialog):
         self._show_line(line)
 
 
+class Doubt(NamedTuple):
+    """A row of the report that a new translation of the paragraph may mend."""
+
+    place: str
+    reason: str
+    translated: str
+    original: str
+    remark: str
+    # A wrong name or gender is nearly always a slip, an unusual length only sometimes.
+    sure: bool = True
+
+
 class ProofreadingRows:
     PAGE_SIZE = 100
 
@@ -383,12 +396,11 @@ class ProofreadingRows:
         self.count = 0
         # Where the rows start that ask for a look at the text.
         self.doubts: list[int] = []
-        # Row → what to tell the model when the paragraph is translated again.
-        self.remarks: dict[str, str] = {}
+        self.mendable: dict[str, Doubt] = {}
 
-    def append(self, row, *, doubt=False, remark=""):
-        if remark:
-            self.remarks[row] = remark
+    def append(self, row, *, doubt=False, mendable: Doubt | None = None):
+        if mendable is not None:
+            self.mendable[row] = mendable
         if doubt:
             self.doubts.append(self.file.tell())
         if not self.count % self.PAGE_SIZE:
@@ -447,7 +459,7 @@ class ProofreadingView(QWidget):
         self.fix = QPushButton("Исправить абзац…")
         self.fix.setToolTip("Перевести заново абзац из строки, где стоит курсор")
         self.fix_all = QPushButton("Исправить списком…")
-        self.fix_all.setToolTip("Сохранить места, которые стоит проверить, списком и перевести их заново")
+        self.fix_all.setToolTip("Выбрать среди мест, которые стоит проверить, и перевести их заново за один запуск")
         bottom = QHBoxLayout()
         bottom.addWidget(self.page, 1)
         bottom.addWidget(self.fix)
@@ -481,7 +493,7 @@ class ProofreadingView(QWidget):
         self.only_doubts.blockSignals(blocked)
         self.save.setEnabled(bool(rows and rows.count))
         self.fix.setEnabled(bool(rows and rows.count))
-        self.fix_all.setEnabled(bool(rows and rows.remarks))
+        self.fix_all.setEnabled(bool(rows and rows.mendable))
         self._show_pages()
 
     def _show_pages(self):
@@ -498,7 +510,8 @@ class ProofreadingView(QWidget):
 
     def remark(self) -> str:
         """What the report suggests to tell the model about that paragraph."""
-        return self.items.remarks.get(self.rows.textCursor().block().text(), "") if self.items is not None else ""
+        row = self.items.mendable.get(self.rows.textCursor().block().text()) if self.items is not None else None
+        return row.remark if row is not None else ""
 
     def _render(self, page):
         self.rows.setPlainText(self.items.page(page, self.only_doubts.isChecked()) if self.items is not None else "")
