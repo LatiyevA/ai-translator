@@ -378,6 +378,9 @@ class Window(QMainWindow):
             self.book_format.addItem(extension[1:].upper(), extension)
         form.addRow("Формат", self.book_format)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
+        self.cover = self._path_field(form, "Обложка", "Картинки (*.jpg *.jpeg *.png)")
+        self.cover.setPlaceholderText("JPEG или PNG, необязательно")
+        self.cover_row = self.last_browse_row
         self.provider = QComboBox()
         self.provider.setAccessibleName("Провайдер")
         for key, label in PROVIDERS.items():
@@ -1035,6 +1038,7 @@ class Window(QMainWindow):
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
             "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "mend": self.mend,
+            "cover": self.cover,
         }
 
     def _history(self):
@@ -1144,7 +1148,7 @@ class Window(QMainWindow):
                 record[key] = control.value()
             else:
                 value = control.text().strip()
-                record[key] = str(Path(value).absolute()) if value and control is not self.encoding else value
+                record[key] = str(self._beside_book(value).absolute()) if value and control is not self.encoding else value
         snapshot = json.dumps(record, ensure_ascii=False)
         previous = self._history()
         self._save_history(previous)
@@ -1231,7 +1235,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False}
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": ""}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1710,6 +1714,10 @@ class Window(QMainWindow):
         source = self.source.text().strip()
         return self.operation.currentData() in BOOK_ACTIONS and len(output_suffixes(Path(source))) > 1
 
+    def _cover_wanted(self) -> bool:
+        """Whether the run makes an EPUB or an FB2 out of a TXT; other books bring their own cover."""
+        return self._formats_offered() and self.book_format.currentData() != ".txt"
+
     def _suggested_output(self, source: Path, action: str, chapter) -> Path:
         book_format = (self.book_format.currentData()
                        if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
@@ -1762,6 +1770,8 @@ class Window(QMainWindow):
             self.chapter_search.clear()
             self._set_chapters(())
             self.cache.setText(cache)
+            # The next book has another cover.
+            self.cover.clear()
         chapter = self.chapter.currentData() if operation == "sample" else None
         selection = (source, operation, chapter, self.chapter_revision if chapter is not None else None)
         result_selection = self._result_selection(selection)
@@ -1779,6 +1789,7 @@ class Window(QMainWindow):
             self.output.setText(self.output_paths.get(selection, ""))
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
+        self.form.setRowVisible(self.cover_row, self._cover_wanted())
         for control in (self.book_heading, self.bilingual, self.name_list):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
@@ -1930,6 +1941,8 @@ class Window(QMainWindow):
             args.append("--bilingual")
         if action in BOOK_ACTIONS and self.name_list.isChecked():
             args.append("--name-list")
+        if self._cover_wanted() and action in BOOK_ACTIONS and (cover := self.cover.text().strip()):
+            args.append(f"--cover={self._beside_book(cover)}")
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":

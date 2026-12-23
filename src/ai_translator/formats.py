@@ -27,7 +27,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from lxml import etree
 
-from .ebook import Line, Novel, Section, novel
+from .ebook import Cover, Line, Novel, Section, novel
 from .ebook import writer as ebook_writer
 from .errors import decode_error, json_error, text_codec, xml_error
 from .numerals import _integer
@@ -165,12 +165,20 @@ class Book:
     site_lines: tuple[str, ...] = ()
     # Adds a chapter with this title and these paragraphs at the end of the book, before it is written.
     append: Callable[[str, list[str]], None] | None = None
+    # For a book made of a TXT.
+    cover: Cover | None = None
 
     def writer(self, output: Path, source: Path) -> Callable[[Path], None]:
         """What writes the translation into a file with the extension of ``output``."""
         if self.arrange is None or book_suffix(output) == book_suffix(source):
             return self.write
-        return ebook_writer(output, self.arrange)
+        arrange = self.arrange
+
+        def with_cover(name: str) -> Novel:
+            arranged = arrange(name)
+            arranged.cover = self.cover
+            return arranged
+        return ebook_writer(output, with_cover)
 
 
 def chapter_revision(path: Path, encoding: str | None, txt_map: Path | None = None) -> str:

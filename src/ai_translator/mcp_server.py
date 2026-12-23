@@ -142,7 +142,7 @@ _PARAMETERS = {
     "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
     "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-total-calls": "max_total_calls",
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
-    "--proofreading": "proofreading=true", "--mend": "mend=true", "--provider": "provider", "--repair-review": "review=repair",
+    "--proofreading": "proofreading=true", "--mend": "mend=true", "--cover": "cover", "--provider": "provider", "--repair-review": "review=repair",
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
     "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
     "--skip-site-lines": "skip_site_lines=true",
@@ -535,7 +535,8 @@ class Translator:
                   wait_for_limit: bool = False, leave_failed: bool = False, character_notes: bool = False,
                   fresh_context: bool = False, skip_site_lines: bool = False, fix: str | None = None, unfix: str | None = None,
                   remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None, bilingual: bool = False,
-                  fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False) -> dict[str, Any]:
+                  fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False,
+                  cover: str | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
@@ -587,6 +588,9 @@ class Translator:
             if action != "translate":
                 raise ServerError("Глава с именами добавляется в книгу: задайте action=translate.")
             arguments.append("--name-list")
+        if cover is not None and action != "translate":
+            raise ServerError("Обложка нужна книге: задайте action=translate.")
+        _optional_path(arguments, "--cover", cover, "обложка")
         if save_glossary:
             if action == "glossary":
                 raise ServerError("Для сбора глоссария путь результата задаёт output.")
@@ -1103,6 +1107,8 @@ def build_server(translator: Translator | None = None):
                       "Файл UTF-8 с исправлениями нескольких абзацев: в строке «фраза => замечание» или "
                       "«фраза := свой текст»."))] = None,
                   bilingual: Bilingual = False, name_list: NameList = False,
+                  cover: Annotated[str | None, Field(description=(
+                      "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB или FB2 из TXT."))] = None,
                   fixes: Annotated[list[dict[str, str]] | None, Field(description=(
                       "Исправить несколько абзацев за один запуск, без файла: список {phrase, remark} или {phrase, text}. "
                       "Из строки proofreading_items подходят original_excerpt как phrase и её remark. Каждый абзац с remark — "
@@ -1116,7 +1122,7 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend))
+                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,

@@ -43,6 +43,7 @@ from .pipeline import (
 )
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, write_doubts, write_wishes
 from .joining import join_folder, joined_name
+from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .proofreading import Proofreading
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
@@ -217,6 +218,8 @@ def _parser() -> argparse.ArgumentParser:
                                   "Остальной текст останется на китайском.")
             sub.add_argument("--name-list", action="store_true",
                              help="Добавить в конец книги главу «Имена и термины» по глоссарию. Новых запросов нет.")
+            sub.add_argument("--cover", type=Path, metavar="ФАЙЛ",
+                             help="Обложка JPEG или PNG для книги EPUB или FB2 из TXT.")
             sub.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             fix = sub.add_mutually_exclusive_group()
@@ -724,10 +727,15 @@ def _run(args: argparse.Namespace) -> None:
     if not collect and not preview and book_suffix(output) not in formats:
         raise UsageError(f"Выходной файл должен иметь тот же формат, что и исходный: {formats[0]}." if len(formats) == 1
                          else f"Перевод TXT сохраняется в одном из форматов: {', '.join(formats)}.")
+    if (cover := getattr(args, "cover", None)) is not None:
+        if len(formats) == 1 or book_suffix(output) == ".txt":
+            raise UsageError("--cover добавляет обложку в книгу EPUB или FB2, собранную из TXT: задайте её в --output, например "
+                             "-o книга.epub." if len(formats) > 1 else "--cover нужен только книге из TXT: у EPUB и FB2 обложка уже своя.")
+        book.cover = read_cover(cover)
     if glossary_output is not None and glossary_output.suffix.lower() != ".json":
         raise UsageError("Выходной глоссарий должен иметь расширение .json.")
 
-    reads = [path for path in (args.input, args.config, args.glossary, args.txt_map, chapter_file, fix_file) if path is not None]
+    reads = [path for path in (args.input, args.config, args.glossary, args.txt_map, chapter_file, fix_file, cover) if path is not None]
     outputs = [output]
     if not collect and glossary_output is not None:
         outputs.append(glossary_output)
