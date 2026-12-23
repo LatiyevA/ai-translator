@@ -66,7 +66,8 @@ def read_pairs(path: Path) -> list[tuple[str, str, str]]:
     csv.field_size_limit(MAX_CELL)
     with path.open(encoding="utf-8-sig", newline="") as source:
         rows = csv.reader(source)
-        next(rows, None)
+        if tuple(next(rows, ())) != COLUMNS:
+            raise ValueError("Это другая таблица.")
         return [(chapter, original, translation) for chapter, original, translation in (map(_text, row) for row in rows)]
 
 
