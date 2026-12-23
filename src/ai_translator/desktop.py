@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import zipfile
 import zlib
+from contextlib import suppress
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -19,10 +20,11 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .errors import describe
-from .fixes import saved_fixes, write_doubts, write_wishes
+from .fixes import saved_fixes, saved_renames, write_doubts, write_wishes
 from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
+from .renaming import Renames, parse_rename
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -90,6 +92,7 @@ WINDOW_WORDS = (
     ("добавьте --skip-site-lines", "отметьте «Убрать из TXT вставки сайта»"),
     ("Исправить их можно в файле --save-glossary и передать его через --glossary",
      "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
+    ("В готовой книге имя без новых запросов меняет --rename ", "В готовой книге имя без новых запросов меняет действие «Заменить имя»: "),
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
@@ -104,11 +107,11 @@ def window_words(message: str) -> str:
 PREVIOUS_BOOK_RUNNING = "Завершается запуск для предыдущей книги."
 
 OPERATIONS = {"translate": "Перевести", "sample": "Перевести пробу", "glossary": "Собрать глоссарий",
-              "partial": "Сохранить готовую часть", "fix": "Исправить абзац"}
+              "partial": "Сохранить готовую часть", "fix": "Исправить абзац", "rename": "Заменить имя"}
 # The actions that write the book itself.
-BOOK_ACTIONS = ("translate", "partial", "fix")
+BOOK_ACTIONS = ("translate", "partial", "fix", "rename")
 # The actions on a translation that the cache holds already.
-CACHED_ACTIONS = ("partial", "fix")
+CACHED_ACTIONS = ("partial", "fix", "rename")
 PROVIDERS = {
     "codex": "ChatGPT через Codex",
     "claude-code": "Claude Code",
@@ -364,6 +367,18 @@ class Window(QMainWindow):
         self.fix_text.setTabChangesFocus(True)
         self.fix_text.setFixedHeight(72)
         form.addRow("Свой текст", self.fix_text)
+        self.old_name, self.new_name = QLineEdit(), QLineEdit()
+        for field, label, hint in ((self.old_name, "Имя в книге", "Чен Вей"), (self.new_name, "Новое написание", "Чэнь Вэй; пусто — вернуть прежнее")):
+            field.setAccessibleName(label)
+            field.setPlaceholderText(hint)
+            field.setToolTip("Имя меняется во всей готовой книге, во всех падежах и без запросов к модели. Следующие запуски этой книги "
+                             "тоже пишут новое.")
+            form.addRow(label, field)
+        self.renamed = QLabel("")
+        self.renamed.setTextFormat(Qt.TextFormat.PlainText)
+        self.renamed.setWordWrap(True)
+        self.renamed.setAccessibleName("Уже заменённые имена")
+        form.addRow(self.renamed)
         self.fix_undo = QCheckBox("Вернуть абзацу прежний перевод")
         self.fix_undo.toggled.connect(self._update_fix)
         self.fix_text.textChanged.connect(self._update_fix)
@@ -598,6 +613,8 @@ class Window(QMainWindow):
         self.budget_status.setTextFormat(Qt.TextFormat.PlainText)
         self.budget_status.hide()
         self.source.textChanged.connect(self.budget_status.hide)
+        for field in (self.old_name, self.new_name):
+            self.source.textChanged.connect(field.clear)
         self.cache.textChanged.connect(self.budget_status.hide)
         outer.addWidget(self.budget_status)
         self.progress = QProgressBar()
@@ -1371,7 +1388,7 @@ class Window(QMainWindow):
             try:
                 book = read_book(source, (self.encoding.text().strip() or None) if is_txt else None, txt_map=self._map_path(),
                                  skip_site_lines=is_txt and self.skip_site_lines.isChecked())
-                entries = saved_fixes(state, book)
+                entries, renamed = saved_fixes(state, book), saved_renames(state)
             finally:
                 QApplication.restoreOverrideCursor()
             if not entries:
@@ -1388,7 +1405,7 @@ class Window(QMainWindow):
             force = path.exists() or path.is_symlink()
             if force and not dialogs._confirm_replace(self, "Заменить список исправлений?", str(path)):
                 return
-            write_outputs([(path, lambda target: write_wishes(target, entries))], force=force)
+            write_outputs([(path, lambda target: write_wishes(target, entries, renamed))], force=force)
         except (ValueError, LookupError, EOFError, OSError, sqlite3.Error, zipfile.BadZipFile, zlib.error) as exc:
             self.status.setText(f"Не удалось сохранить исправления. {describe(exc)}")
             return
@@ -1692,6 +1709,26 @@ class Window(QMainWindow):
         else:
             self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
+    def _renamed_names(self, source: Path) -> list[tuple[str, str]]:
+        """What this book's cache renames already."""
+        try:
+            typed = self.cache.text().strip()
+            state = state_for_reading(self._beside_book(typed) if typed else default_state_path(source))
+            if not state.is_file():
+                return []
+            with open_state_readonly(state, timeout=0.2) as db:
+                return sorted(Renames.stored(db).pairs.items())
+        except (OSError, ValueError, sqlite3.Error):
+            return []
+
+    def _offer_rename(self, pairs) -> None:
+        """Fill «Заменить имя» with the first name in an English spelling: 陈伟 «Чен Вей», usually «Чэнь Вэй»."""
+        with suppress(TypeError, ValueError):
+            for (term, written), (other, usual) in pairs or ():
+                if term == other and not self.old_name.text().strip() and all(isinstance(name, str) for name in (written, usual)):
+                    self.old_name.setText(written)
+                    self.new_name.setText(usual)
+
     def _update_fix(self) -> None:
         undo, listed = self.fix_undo.isChecked(), bool(self.fix_file.text().strip())
         self.fix_phrase.setDisabled(listed)
@@ -1729,7 +1766,7 @@ class Window(QMainWindow):
         book_format = (self.book_format.currentData()
                        if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
         # The corrected paragraph goes into the translated book itself.
-        return default_output(source, "translate" if action == "fix" else action, chapter=chapter, book_format=book_format,
+        return default_output(source, "translate" if action in ("fix", "rename") else action, chapter=chapter, book_format=book_format,
                               bilingual=self.bilingual.isChecked())
 
     def _show_output_format(self, text: str) -> None:
@@ -1801,6 +1838,11 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
             self.form.setRowVisible(control, operation == "fix")
+        for control in (self.old_name, self.new_name):
+            self.form.setRowVisible(control, operation == "rename")
+        renamed = self._renamed_names(Path(source)) if operation == "rename" and valid and self.process is None else []
+        self.renamed.setText("Уже заменены: " + "; ".join(f"«{old}» → «{new}»" for old, new in renamed) + ".")
+        self.form.setRowVisible(self.renamed, bool(renamed))
         for control in (self.chapter_row, self.chapter_actions, self.batches, self.start_batch, self.spread):
             self.form.setRowVisible(control, operation == "sample")
         for control in (self.chapter_search, self.chapter_count):
@@ -1953,6 +1995,9 @@ class Window(QMainWindow):
             args.append(f"--cover={self._beside_book(cover)}")
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
+        elif action == "rename":
+            args += [f"--rename={self.old_name.text().strip()}={self.new_name.text().strip()}",
+                     f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":
             phrase, listed = self.fix_phrase.text().strip(), self.fix_file.text().strip()
             args.append(f"--fix-file={listed}" if listed else
@@ -2013,6 +2058,14 @@ class Window(QMainWindow):
             self.fix_phrase.setFocus()
             self.status.setText("Укажите фразу из абзаца, который нужно исправить.")
             return
+        if action == "rename":
+            try:
+                parse_rename(f"{self.old_name.text()}={self.new_name.text()}")
+            except ValueError as exc:
+                self.options.setCurrentIndex(0)
+                self.old_name.setFocus()
+                self.status.setText(str(exc) if self.old_name.text().strip() else "Укажите имя, которое стоит в книге.")
+                return
         source_text = self.source.text().strip()
         source = Path(source_text)
         if action != "doctor" and not source.is_file():
@@ -2304,7 +2357,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
-                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "mending", "proofreading", "kept_drafts",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
@@ -2521,6 +2574,9 @@ class Window(QMainWindow):
                             "Недостающие термины можно внести в глоссарий вручную.")
             if "glossary_doubts" in events:
                 rows.append(window_words(events["glossary_doubts"]["message"]))
+                self._offer_rename(events["glossary_doubts"].get("pairs"))
+            if "renames" in events:
+                rows.append(events["renames"]["message"])
             if "fixes" in events:
                 rows.append(events["fixes"]["message"])
             if "fixes_outdated" in events:

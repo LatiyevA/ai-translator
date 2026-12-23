@@ -21,9 +21,10 @@ class SectionTests(TestCase):
         self.window.operation.setCurrentIndex(self.window.operation.findData(action))
 
     def test_every_action_has_its_own_rows(self):
-        names = ("batches", "chapter_row", "chapter_search", "fix_phrase", "proofreading", "mend", "bilingual", "book_heading")
+        names = ("batches", "chapter_row", "chapter_search", "fix_phrase", "old_name", "new_name", "proofreading", "mend", "bilingual", "book_heading")
         for action, wanted in (("translate", ["proofreading", "mend", "bilingual", "book_heading"]), ("sample", ["batches", "chapter_row"]),
-                               ("fix", ["fix_phrase", "bilingual", "book_heading"]), ("glossary", [])):
+                               ("fix", ["fix_phrase", "bilingual", "book_heading"]),
+                               ("rename", ["old_name", "new_name", "bilingual", "book_heading"]), ("glossary", [])):
             with self.subTest(action):
                 self.choose(action)
                 self.assertEqual(self.shown(*names), wanted)

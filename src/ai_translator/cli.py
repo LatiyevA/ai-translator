@@ -41,7 +41,8 @@ from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
-from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, write_doubts, write_wishes
+from .renaming import Renames, parse_rename
+from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
 from .joining import join_folder, joined_name
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -153,108 +154,114 @@ def _parser() -> argparse.ArgumentParser:
         ("glossary", "Подготовить редактируемый JSON-глоссарий."),
         ("inspect", "Показать число блоков и пакетов без обращения к модели."),
     ):
-        sub = commands.add_parser(command, help=help_text)
-        sub.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
-        sub.add_argument("input", type=Path, metavar="КНИГА", help="Исходный TXT, EPUB, FB2 или FB2.ZIP.")
-        sub.add_argument("--config", type=Path, metavar="ФАЙЛ", help="Файл параметров TOML.")
-        sub.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
-        sub.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
-        sub.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий с утверждёнными соответствиями: JSON, таблица CSV или XLSX, строки «термин = перевод».")
-        sub.add_argument("--character-notes", action="store_true",
+        # The usage line would name forty options; the list below it has them by subject, as the window does.
+        sub = commands.add_parser(command, help=help_text, usage="%(prog)s [параметры] КНИГА", description=help_text)
+        book, names, quality, place, finished, output, run = (sub.add_argument_group(title) for title in (
+            "исходная книга", "имена и термины", "модель и качество", "что взять", "готовая книга", "результат", "ход работы"))
+        output.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
+        book.add_argument("input", type=Path, metavar="КНИГА", help="Исходный TXT, EPUB, FB2 или FB2.ZIP.")
+        quality.add_argument("--config", type=Path, metavar="ФАЙЛ", help="Файл параметров TOML.")
+        book.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
+        book.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
+        names.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий с утверждёнными соответствиями: JSON, таблица CSV или XLSX, строки «термин = перевод».")
+        names.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
-        sub.add_argument("--skip-site-lines", action="store_true",
+        book.add_argument("--skip-site-lines", action="store_true",
                          help="Убрать из TXT строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
-        sub.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
+        run.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
-            sub.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
-            sub.add_argument("--edit", action="store_true", help="Включить литературную редактуру.")
-            review = sub.add_mutually_exclusive_group()
+            names.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
+            quality.add_argument("--edit", action="store_true", help="Включить литературную редактуру.")
+            review = quality.add_mutually_exclusive_group()
             review.add_argument("--review-edits", action="store_true",
                                 help="Сверить черновик и редактуру с оригиналом. Требуется --edit.")
             review.add_argument("--repair-review", action="store_true",
                                 help="Сверить все пакеты и разрешить исправление общих ошибок. Требуется --edit.")
-            sub.add_argument("--fresh-context", action="store_true",
+            quality.add_argument("--fresh-context", action="store_true",
                              help="Запрашивать пакет заново и тогда, когда изменился только перевод перед ним.")
-            sub.add_argument("--leave-failed", action="store_true",
+            run.add_argument("--leave-failed", action="store_true",
                              help="Оставлять на китайском абзац, который не удалось перевести или от которого "
                                   "отказался провайдер, и продолжать.")
-            sub.add_argument("--retry-kept-drafts", action="store_true",
+            quality.add_argument("--retry-kept-drafts", action="store_true",
                              help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик. Требуется --edit.")
-        sub.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
+        quality.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
         if command == "glossary":
             # The terms are gathered one batch at a time; N only splits the book as the translation will.
-            sub.add_argument("--parallel", type=int, metavar="N",
+            run.add_argument("--parallel", type=int, metavar="N",
                              help=f"Делить книгу на пакеты так же, как перевод с --parallel N (1–{MAX_PARALLEL}), "
                                   "чтобы перевод взял собранные термины из кеша.")
         else:
-            sub.add_argument("--parallel", type=int, metavar="N",
+            run.add_argument("--parallel", type=int, metavar="N",
                              help=f"Переводить до N глав одновременно (1–{MAX_PARALLEL}). При N > 1 каждая глава "
                                   "начинается с китайского контекста вместо русского перевода предыдущей.")
         if command in ("sample", "inspect"):
-            chapters = sub.add_mutually_exclusive_group()
+            chapters = place.add_mutually_exclusive_group()
             chapters.add_argument("--chapter", type=_chapter_reference, action="append", metavar="N[@РЕВИЗИЯ]",
                                   help="Выбрать главу по идентификатору из inspect или номеру. Можно повторить.")
             chapters.add_argument("--chapter-file", type=Path, metavar="JSON",
                                   help="Выбрать главы из JSON с полями version (1), chapters и revision.")
-            sub.add_argument("--chapter-revision", metavar="РЕВИЗИЯ", help=argparse.SUPPRESS)
-            sub.add_argument("--batches", type=_positive, metavar="ЧИСЛО", help="Сколько пакетов взять для пробы по пакетам (по умолчанию 1).")
-            sub.add_argument("--start-batch", type=_positive, metavar="НОМЕР", help="Номер первого пакета пробы по пакетам (по умолчанию 1).")
-            sub.add_argument("--spread", action="store_true", help="Взять пакеты пробы из разных мест книги: "
+            place.add_argument("--chapter-revision", metavar="РЕВИЗИЯ", help=argparse.SUPPRESS)
+            place.add_argument("--batches", type=_positive, metavar="ЧИСЛО", help="Сколько пакетов взять для пробы по пакетам (по умолчанию 1).")
+            place.add_argument("--start-batch", type=_positive, metavar="НОМЕР", help="Номер первого пакета пробы по пакетам (по умолчанию 1).")
+            place.add_argument("--spread", action="store_true", help="Взять пакеты пробы из разных мест книги: "
                              f"начала, середины и конца (по умолчанию {SPREAD_BATCHES}).")
         if command == "inspect":
-            sub.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
+            place.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
                              default="translate", help="Действие для расчёта запросов (по умолчанию translate).")
-            sub.add_argument("--list-chapters", action="store_true", help="Показать только список глав без чтения кеша.")
-            sub.add_argument("--sample-boundaries", action="store_true",
+            place.add_argument("--list-chapters", action="store_true", help="Показать только список глав без чтения кеша.")
+            place.add_argument("--sample-boundaries", action="store_true",
                              help="Показать только границы пробы без чтения кеша.")
-            sub.add_argument("--save-fixes", type=Path, metavar="ФАЙЛ",
+            finished.add_argument("--save-fixes", type=Path, metavar="ФАЙЛ",
                              help="Сохранить исправленные абзацы списком для --fix-file, например для другого компьютера.")
             continue
         if command == "translate":
-            sub.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
-            sub.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
+            quality.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
+            quality.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
                              help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
-            sub.add_argument("--mend", action="store_true",
-                             help="После перевода исправить явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей. "
+            quality.add_argument("--mend", action="store_true",
+                             help="После перевода исправить явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей, оборванную фразу. "
                                   "По одному запросу на абзац. Включает --proofreading.")
-            sub.add_argument("--partial", action="store_true",
+            finished.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
-            sub.add_argument("--name-list", action="store_true",
+            names.add_argument("--name-list", action="store_true",
                              help="Добавить в конец книги главу «Имена и термины» по глоссарию. Новых запросов нет.")
-            sub.add_argument("--cover", type=Path, metavar="ФАЙЛ",
+            finished.add_argument("--cover", type=Path, metavar="ФАЙЛ",
                              help="Обложка JPEG или PNG для книги EPUB или FB2 из TXT.")
-            sub.add_argument("--bilingual", action="store_true",
+            finished.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
-            fix = sub.add_mutually_exclusive_group()
+            fix = finished.add_mutually_exclusive_group()
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
                                   "Новый текст запоминается для следующих запусков.")
             fix.add_argument("--fix-file", type=Path, metavar="ФАЙЛ",
                              help="Исправить несколько абзацев: в каждой строке «фраза => замечание» или «фраза := свой текст».")
             fix.add_argument("--unfix", metavar="ФРАЗА", help="Вернуть абзацу с этой фразой прежний перевод.")
-            sub.add_argument("--remark", metavar="ТЕКСТ", help="Что исправить в абзаце. Требуется --fix.")
-            sub.add_argument("--fix-text", metavar="ТЕКСТ",
+            names.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
+                             help="Заменить имя во всей готовой книге, во всех падежах и без новых запросов: \"Чен Вей=Чэнь Вэй\". "
+                                  "Замена запоминается для следующих запусков, \"Чен Вей=\" её отменяет. Параметр можно повторять.")
+            finished.add_argument("--remark", metavar="ТЕКСТ", help="Что исправить в абзаце. Требуется --fix.")
+            finished.add_argument("--fix-text", metavar="ТЕКСТ",
                              help="Свой текст абзаца вместо нового перевода, без запроса к модели. Требуется --fix.")
-        sub.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
-        sub.add_argument("--wait-for-limit", action="store_true",
+        output.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Путь к выходному файлу.")
+        run.add_argument("--wait-for-limit", action="store_true",
                          help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время. "
                               "Сбой сети или сервиса такой запуск тоже пережидает дольше, до двух часов.")
-        sub.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
-        total = sub.add_mutually_exclusive_group()
+        run.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
+        total = run.add_mutually_exclusive_group()
         total.add_argument("--max-total-calls", type=int, metavar="ЧИСЛО", help="Сохранить общий лимит в SQLite. -1 снимает лимит.")
         total.add_argument("--tighten-total-calls", type=int, metavar="ЧИСЛО",
                            help="Ограничить общий расход и сохранить более строгий общий лимит, если он уже есть.")
-        override = sub.add_mutually_exclusive_group()
+        override = output.add_mutually_exclusive_group()
         override.add_argument("--force", action="store_true", help="Разрешить замену всех выходных файлов.")
         override.add_argument("--replace-existing", type=Path, action="append", default=[], metavar="ФАЙЛ",
                               help="Разрешить замену только указанного выходного файла. Можно повторить.")
         if command in ("translate", "sample"):
-            sub.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий в JSON.")
+            names.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий в JSON.")
         if command == "sample":
-            sub.add_argument("--sample-pairs", action="store_true",
+            output.add_argument("--sample-pairs", action="store_true",
                              help="Добавить пары оригинала и перевода в поток событий JSON (вместе с --json-events).")
-            sub.add_argument("--sample-versions", action="store_true",
+            output.add_argument("--sample-versions", action="store_true",
                              help="Добавить в пары черновик, редактуру и выбор сверки. Требуются --sample-pairs и --edit.")
     return parser
 
@@ -419,6 +426,12 @@ def _run(args: argparse.Namespace) -> None:
     fix_file = getattr(args, "fix_file", None)
     if partial and (fix, unfix, fix_file) != (None, None, None):
         raise UsageError("--partial нельзя сочетать с --fix, --fix-file и --unfix.")
+    try:
+        renaming = [parse_rename(text) for text in getattr(args, "rename", None) or []]
+    except ValueError as exc:
+        raise UsageError(f"--rename: {exc}") from None
+    if renaming and (partial or (fix, unfix, fix_file) != (None, None, None)):
+        raise UsageError("--rename нельзя сочетать с --partial, --fix, --fix-file и --unfix.")
     wishes = (read_wishes(fix_file) if fix_file is not None else [Wish(fix, remark or "", fix_text)] if fix is not None
               else [Wish(unfix, undo=True)] if unfix is not None else [])
     with_chapters = list_chapters or bool(numbers)
@@ -477,14 +490,16 @@ def _run(args: argparse.Namespace) -> None:
             raise ValueError(f"Для кеша нужен путь к файлу SQLite. {state}")
         if save_fixes is not None:
             args.cache_file = state
-            entries = saved_fixes(state, book)
+            entries, renamed = saved_fixes(state, book), saved_renames(state)
             if not entries:
-                report("notice", "В кеше этой книги нет исправленных абзацев. Файл не создан.", error_stream=True, outputs=[])
+                renamed_text = "; ".join(f"«{old}» → «{new}»" for old, new in renamed.items())
+                report("notice", "В кеше этой книги нет исправленных абзацев. Файл не создан."
+                       + (f" Заменены имена: {renamed_text}." if renamed_text else ""), error_stream=True, outputs=[])
                 return
             if save_fixes.exists():
                 raise ValueError(f"Файл уже существует: {save_fixes}. Укажите другое имя.")
             validate_job_paths([path for path in (args.input, args.txt_map) if path is not None], state, [save_fixes], False)
-            write_outputs([(save_fixes, lambda path: write_wishes(path, entries))], False)
+            write_outputs([(save_fixes, lambda path: write_wishes(path, entries, renamed))], False)
             report("fixes", f"Сохранено исправленных абзацев: {len(entries)}. Файл подходит для --fix-file.",
                    error_stream=True, paragraphs=len(entries))
             report("output", str(save_fixes), path=str(save_fixes.resolve()), role="fixes")
@@ -504,9 +519,9 @@ def _run(args: argparse.Namespace) -> None:
     if preview and (offset < 0 or offset >= max(1, len(groups))):
         raise ValueError(f"--start-batch вне диапазона. Пакетов: {len(groups)}.")
 
-    def process_book(requests: Requests, progress, groups_ready=None, proofreading=None, track=False):
+    def process_book(requests: Requests, progress, groups_ready=None, proofreading=None, track=False, renames=None):
         work_groups = groups
-        fixes = Fixes(requests.db, book, track=track)
+        fixes = Fixes(requests.db, book, track=track, renames=renames)
         terms = glossary
         lookup = spellings
         sample: list[SamplePair] | None = [] if preview else None
@@ -520,8 +535,10 @@ def _run(args: argparse.Namespace) -> None:
                     {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in terms.items()}, spellings)):
                 shown = "; ".join(map(str, doubts[:NAME_DOUBTS_SHOWN]))
                 more = f"; и ещё {len(doubts) - NAME_DOUBTS_SHOWN}" if len(doubts) > NAME_DOUBTS_SHOWN else ""
+                slip = next((doubt for doubt in doubts if doubt.misspelled), None) if operation == "translate" else None
+                rename = f" В готовой книге имя без новых запросов меняет --rename \"{slip.first[1]}={slip.second[1]}\"." if slip is not None else ""
                 report("glossary_doubts", f"Проверьте имена, которые собрала модель: {shown}{more}. Исправить их можно в файле "
-                       "--save-glossary и передать его через --glossary.", error_stream=True, doubts=len(doubts),
+                       f"--save-glossary и передать его через --glossary.{rename}", error_stream=True, doubts=len(doubts),
                        pairs=[[doubt.first, doubt.second] for doubt in doubts])
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
@@ -726,10 +743,10 @@ def _run(args: argparse.Namespace) -> None:
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
-    fixing = bool(wishes)
+    fixing = bool(wishes or renaming)
     if (partial or fixing) and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
                                 or args.tighten_total_calls is not None):
-        raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix'} берёт готовый перевод из "
+        raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix' if wishes else '--rename'} берёт готовый перевод из "
                          "кеша: уберите --proofreading, --mend, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
                              bilingual=getattr(args, "bilingual", False))
@@ -833,12 +850,21 @@ def _run(args: argparse.Namespace) -> None:
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
                original=unit.visible_text(unit.source), before=before, after=after)
 
-    def add_name_list(terms) -> None:
-        lines = [line for line in name_lines(terms, (unit.source for section in book.sections for unit in section)) if not INVALID_TEXT.search(line)]
+    def add_name_list(terms, renames: Renames) -> None:
+        lines = [renames.apply(line, count=False) for line in name_lines(terms, (unit.source for section in book.sections for unit in section)) if not INVALID_TEXT.search(line)]
         if lines and book.append is not None:
             book.append(NAME_LIST_TITLE, lines)
         else:
             report("notice", "В глоссарии нет имён, которые встречаются в книге: глава «Имена и термины» не добавлена.", error_stream=True)
+
+    def report_renames(renames: Renames, undone: tuple[str, ...] | list[str] = ()) -> None:
+        if undone:
+            report("renames", f"Прежнее написание возвращено: {', '.join(f'«{old}»' for old in undone)}.", error_stream=True, names=[])
+        if names := [(old, renames.pairs[old], renames.found[old]) for old in renames.pairs if renames.found[old]]:
+            shown = ", ".join(f"«{old}» → «{new}» ({amount})" for old, new, amount in names[:NAME_DOUBTS_SHOWN])
+            more = f" и ещё {len(names) - NAME_DOUBTS_SHOWN}" if len(names) > NAME_DOUBTS_SHOWN else ""
+            report("renames", f"Заменены имена: {shown}{more}.", error_stream=True,
+                   names=[{"old": old, "new": new, "places": amount} for old, new, amount in names])
 
     fix_requests = {"calls": 0}
 
@@ -876,7 +902,7 @@ def _run(args: argparse.Namespace) -> None:
         # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
         writable, state = state, state_for_reading(state)
         batch_count, reader = len(groups), None
-        fixes = terms = None
+        fixes = terms = respelled = None
 
         def count_batches(amount: int) -> None:
             nonlocal batch_count
@@ -886,10 +912,11 @@ def _run(args: argparse.Namespace) -> None:
             with open_state_readonly(state) as source, closing(sqlite3.connect(":memory:")) as db:
                 source.backup(db)
                 source.close()
+                respelled = Renames.stored(db).changed(renaming)
                 reader = Requests(db, settings, inspect_cache=True, fresh_context=args.fresh_context,
                                   leave_failed=args.leave_failed)
                 with suppress(CacheMiss):
-                    terms, _, fixes = process_book(reader, lambda *_: None, count_batches, track=fixing)
+                    terms, _, fixes = process_book(reader, lambda *_: None, count_batches, track=fixing, renames=respelled)
         if fixing and (reader is None or not reader.finished):
             raise ValueError("В кеше нет перевода этой книги с такими параметрами запуска, исправлять нечего. Сначала "
                              "переведите книгу или повторите параметры, с которыми она переводилась.")
@@ -901,9 +928,17 @@ def _run(args: argparse.Namespace) -> None:
             if fixes is None:
                 raise ValueError(f"Перевод книги с этими параметрами не закончен: готово пакетов {reader.finished} из "
                                  f"{batch_count}. Сначала завершите его, затем исправляйте абзацы.")
-            fix_paragraphs(writable, fixes, terms)
+            if missing := fixes.renames.missing(renaming):
+                raise ValueError(f"Имени «{missing[0]}» в готовом переводе нет. Укажите его так, как оно стоит в книге, в именительном падеже.")
+            if renaming:
+                with open_state(writable) as db:
+                    fixes.renames.save(db)
+            else:
+                fix_paragraphs(writable, fixes, terms)
+        if fixes is not None:
+            report_renames(fixes.renames, [old for old, new in renaming if not new])
         if args.name_list and terms:
-            add_name_list(terms)
+            add_name_list(terms, fixes.renames if fixes is not None else Renames())
         write_outputs([(output, book.writer(output, args.input))], overwrite)
         printing["saved"] = True
         if partial:
@@ -924,7 +959,14 @@ def _run(args: argparse.Namespace) -> None:
         proofreading = spool = None
         if proofreading_enabled:
             spool = stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8"))
-            proofreading = Proofreading(lambda row: spool.write(json.dumps(row, ensure_ascii=False) + "\n"))
+            respelled = Renames.stored(db)
+
+            def keep(row: dict) -> None:
+                # The checks read the names as the glossary has them; the reader sees those of the book. The remark is for the model.
+                shown = {key: respelled.apply(row[key], count=False) for key in ("reason", "translation_excerpt") if key in row}
+                spool.write(json.dumps({**row, **shown}, ensure_ascii=False) + "\n")
+
+            proofreading = Proofreading(keep)
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
         requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
@@ -987,6 +1029,8 @@ def _run(args: argparse.Namespace) -> None:
             stage_note += "Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
+        if not preview:
+            report_renames(fixes.renames)
         if fixes.applied:
             report("fixes", f"Абзацев с исправлениями: {len(fixes.applied)}.", error_stream=True,
                    paragraphs=len(fixes.applied))
@@ -1026,7 +1070,7 @@ def _run(args: argparse.Namespace) -> None:
             )))
         elif not collect:
             if args.name_list:
-                add_name_list(glossary)
+                add_name_list(glossary, fixes.renames)
             writers.append((output, book.writer(output, args.input)))
         if glossary_output is not None:
             # A term collected from a TXT line with a control character inside would make the file unreadable.

@@ -11,6 +11,8 @@ import test_fixes_desktop as base
 from test_fixes_desktop import QApplication, _worker
 
 from ai_translator.mcp_server import ServerError, Translator
+from ai_translator.pipeline import default_state_path, open_state
+from ai_translator.renaming import Renames
 
 
 @skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
@@ -110,6 +112,58 @@ class FixInTheWindowTests(TestCase):
         self.assertIn(message, window.run_summary.toPlainText())
         self.assertTrue(window.open_result.isEnabled())
         self.assertEqual(window.preferences.value("lastRun"), before)
+
+    def test_a_name_is_replaced_in_the_whole_book(self):
+        window = self.window
+        window.operation.setCurrentIndex(window.operation.findData("rename"))
+        self.assertEqual(window.output.placeholderText(), str(self.source.with_suffix(".ru.txt")))
+        events = [{"event": "renames", "message": "Заменены имена: «Чен Вей» → «Чэнь Вэй» (3).", "names": []},
+                  {"event": "output", "path": str(self.directory / "book.ru.txt"), "role": "result", "message": "x"}]
+        code, started = "".join(f"print({json.dumps(event)!r}, flush=True)\n" for event in events), []
+
+        def worker(arguments):
+            started.append(arguments)
+            return _worker(code)(arguments)
+
+        with patch("ai_translator.desktop.worker_command", worker):
+            for old, new, words in (("", "", "Укажите имя"), ("Чен", "Маша", "склоняются по-разному"), ("Чен Вей", "Вэй", "разное число слов")):
+                window.old_name.setText(old)
+                window.new_name.setText(new)
+                window.start("rename")
+                self.assertIn(words, window.status.text())
+            self.assertEqual(started, [])
+            window.old_name.setText(" Чен Вей ")
+            window.new_name.setText("Чэнь Вэй")
+            window.start("rename")
+            self._until(lambda: window.process is None)
+        self.assertIn("--rename=Чен Вей=Чэнь Вэй", started[0])
+        self.assertIn("«Чен Вей» → «Чэнь Вэй» (3)", window.run_summary.toPlainText())
+        window.new_name.clear()
+        self.assertIn("--rename=Чен Вей=", window._arguments("rename", self.directory / "settings.toml", self.source, self.directory / "x.txt", []))
+
+    def test_the_window_shows_what_is_renamed_already(self):
+        window = self.window
+        window.operation.setCurrentIndex(window.operation.findData("rename"))
+        self.assertFalse(window.form.isRowVisible(window.renamed))
+        with open_state(default_state_path(self.source)) as db:
+            Renames({"Чен Вей": "Чэнь Вэй"}).save(db)
+        window._update_form()
+        self.assertTrue(window.form.isRowVisible(window.renamed))
+        self.assertEqual(window.renamed.text(), "Уже заменены: «Чен Вей» → «Чэнь Вэй».")
+        window.operation.setCurrentIndex(window.operation.findData("translate"))
+        self.assertFalse(window.form.isRowVisible(window.renamed))
+
+    def test_a_doubtful_name_is_ready_to_be_replaced(self):
+        window = self.window
+        event = {"event": "glossary_doubts", "message": "Проверьте имена. В готовой книге имя без новых запросов меняет --rename \"Чен=Чэнь\".",
+                 "pairs": [[["王五", "Ван У"], ["王六", "Вань Лю"]], [["陈伟", "Чен Вей"], ["陈伟", "Чэнь Вэй"]]]}
+        with patch("ai_translator.desktop.worker_command", _worker(f"print({json.dumps(event)!r}, flush=True)\n")):
+            window.start("translate")
+            self._until(lambda: window.process is None)
+        self.assertEqual((window.old_name.text(), window.new_name.text()), ("Чен Вей", "Чэнь Вэй"))
+        self.assertIn("меняет действие «Заменить имя»: \"Чен=Чэнь\"", window.run_summary.toPlainText())
+        window.source.setText(str(self.directory / "other.txt"))
+        self.assertEqual(window.old_name.text(), "")
 
     def test_a_list_of_fixes_takes_the_place_of_the_phrase(self):
         self.choose()

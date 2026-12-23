@@ -27,7 +27,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from lxml import etree
 
-from .ebook import Cover, Line, Novel, Section, novel
+from .ebook import Cover, Line, Novel, Section, novel, typeset
 from .ebook import writer as ebook_writer
 from .errors import decode_error, json_error, text_codec, xml_error
 from .numerals import _integer
@@ -2662,10 +2662,17 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
         raise ValueError("--txt-map применяется только к TXT.")
     if encoding:
         raise ValueError("--encoding применяется только к TXT.")
-    if suffix == ".fb2":
-        return _fb2(path, with_chapters=with_chapters)
-    if suffix == ".fb2.zip":
-        return _fb2_zip(path, with_chapters=with_chapters)
-    if suffix == ".epub":
-        return _epub(path, with_chapters=with_chapters)
-    raise ValueError(unsupported_format(path))
+    reader = {".fb2": _fb2, ".fb2.zip": _fb2_zip, ".epub": _epub}.get(suffix)
+    if reader is None:
+        raise ValueError(unsupported_format(path))
+    book = reader(path, with_chapters=with_chapters)
+    for unit in (unit for section in book.sections for unit in section):
+        if unit.show_original is not None:
+            unit.replace = partial(_typeset, unit.replace)
+    if (append := book.append) is not None:
+        book.append = lambda title, lines: append(title, list(map(typeset, lines)))
+    return book
+
+
+def _typeset(write: Callable[[str], None], text: str) -> None:
+    write(typeset(text))

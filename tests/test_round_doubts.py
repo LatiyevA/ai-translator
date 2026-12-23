@@ -56,6 +56,15 @@ class DoubtTests(TestCase):
             with self.subTest(translation):
                 self.assertEqual(len(list(_doubts(source, translation))), count)
 
+    def test_one_person_is_addressed_in_two_ways(self):
+        for source, translation, count in (
+            ("“你坐，你的茶凉了。”", "— Садитесь, ваш чай остыл, а ты молчишь.", 1), ("“你坐，你的茶凉了。”", "— Садись, твой чай остыл.", 0),
+            ("“你们坐，你别走。”", "— Садитесь, вам нальют, а ты не уходи.", 0), ("“你走。”“你呢？”", "— Ты иди. — А вы?", 0),
+            ("“你和他都走吧。”", "— Вы оба идите, и ты тоже.", 0),
+        ):
+            with self.subTest(translation):
+                self.assertEqual(len(list(_doubts(source, translation))), count)
+
     def test_a_phrase_said_twice_in_a_row(self):
         twice = "Он долго стоял у двери. Он долго стоял у двери! Потом ушёл."
         self.assertEqual(list(_doubts("他在门口站了很久，然后走了。", twice)),

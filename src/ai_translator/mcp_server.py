@@ -52,7 +52,7 @@ MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. �
 _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelled")
 # Events whose latest copy is enough to tell the client where a job stands.
 _LATEST_EVENTS = ("progress", "usage", "projection", "request_budget", "request_budget_update", "requests", "parallel", "settings",
-                  "plan", "inspection", "cache_replay", "new_requests", "kept_drafts", "fix", "fixes", "left_untranslated", "mending", "proofreading", "sample_range",
+                  "plan", "inspection", "cache_replay", "new_requests", "kept_drafts", "fix", "fixes", "renames", "left_untranslated", "mending", "proofreading", "sample_range",
                   "limit_wait")
 
 
@@ -147,7 +147,7 @@ _PARAMETERS = {
     "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
     "--skip-site-lines": "skip_site_lines=true",
     "--fresh-context": "fresh_context=true", "--fix": "fix", "--unfix": "unfix", "--remark": "remark",
-    "--fix-text": "fix_text", "--fix-file": "fix_file",
+    "--fix-text": "fix_text", "--fix-file": "fix_file", "--rename": "rename",
     "ai-translator join": "join_chapters", "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
     "--wait-for-limit": "wait_for_limit=true",
 }
@@ -538,7 +538,7 @@ class Translator:
                   fresh_context: bool = False, skip_site_lines: bool = False, fix: str | None = None, unfix: str | None = None,
                   remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None, bilingual: bool = False,
                   fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False,
-                  cover: str | None = None, spread: bool = False) -> dict[str, Any]:
+                  cover: str | None = None, spread: bool = False, rename: dict[str, str] | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
@@ -604,6 +604,11 @@ class Translator:
                                                            ("--fix-text", fix_text))
                       if value is not None]
         _optional_path(arguments, "--fix-file", fix_file, "файл исправлений")
+        if rename and action != "translate":
+            raise ServerError("Имя заменяется в готовом переводе книги: задайте action=translate.")
+        if rename and fixes:
+            raise ServerError("Замена имён rename задаётся отдельно от fixes.")
+        arguments += [f"--rename={old}={new}" for old, new in (rename or {}).items()]
         _optional_path(arguments, "-o", output, "выходной файл")
         if max_calls is not None:
             arguments += ["--max-calls", str(max_calls)]
@@ -770,7 +775,7 @@ class Translator:
                 status["error"] = job.error
             if job.notices:
                 status["notices"] = job.notices[-10:]
-            for kind in ("projection", "fix", "fixes", "kept_drafts", "left_untranslated", "mending", "proofreading", "plan", "limit_wait"):
+            for kind in ("projection", "fix", "fixes", "renames", "kept_drafts", "left_untranslated", "mending", "proofreading", "plan", "limit_wait"):
                 if kind in job.latest and (kind != "limit_wait" or job.state == "running"):
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":
@@ -1094,7 +1099,7 @@ def build_server(translator: Translator | None = None):
                   proofreading: Annotated[bool, Field(description=(
                       "Собрать адресную сводку вычитки перевода; строки приходят в proofreading_items статуса."))] = False,
                   mend: Annotated[bool, Field(description=(
-                      "Сразу исправить явные ошибки перевода: имя не по глоссарию, сменившийся род героя, слово латиницей. "
+                      "Сразу исправить явные ошибки перевода: имя не по глоссарию, сменившийся род героя, слово латиницей, оборванную фразу. "
                       "По одному запросу на абзац; остальное приходит в proofreading_items."))] = False,
                   max_total_calls: Annotated[int | None, Field(description=(
                       "Общий лимит запросов для этого кеша, сохраняется между запусками; -1 снимает его. Меняйте только "
@@ -1116,6 +1121,10 @@ def build_server(translator: Translator | None = None):
                   cover: Annotated[str | None, Field(description=(
                       "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB или FB2 из TXT."))] = None,
                   spread: Spread = False,
+                  rename: Annotated[dict[str, str] | None, Field(description=(
+                      "Заменить имена во всей готовой книге, во всех падежах и без запросов к модели: {\"Чен Вей\": \"Чэнь Вэй\"}. "
+                      "Замена запоминается, пустая строка её отменяет. Остальные параметры те же, что при переводе, и нужен "
+                      "overwrite=true."))] = None,
                   fixes: Annotated[list[dict[str, str]] | None, Field(description=(
                       "Исправить несколько абзацев за один запуск, без файла: список {phrase, remark} или {phrase, text}. "
                       "Из строки proofreading_items подходят original_excerpt как phrase и её remark. Каждый абзац с remark — "
@@ -1129,7 +1138,7 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread))
+                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread, rename))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,

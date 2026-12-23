@@ -130,7 +130,7 @@ class CommandLineTests(TestCase):
         self.assertIn("FB2.ZIP", text)
         for english in ("CONFIG", "GLOSSARY", "STATE", "OUTPUT", "MAX_CALLS", "SAVE_GLOSSARY", "REPLACE_EXISTING"):
             self.assertNotIn(english, text)
-        self.assertIn("-o ФАЙЛ", text)
+        self.assertIn("--output ФАЙЛ", text)
 
     def test_inspect_settings_read_as_russian(self):
         directory = Path(self.enterContext(TemporaryDirectory())).resolve()
