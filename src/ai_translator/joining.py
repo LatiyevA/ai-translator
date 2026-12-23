@@ -1,0 +1,99 @@
+"""One TXT from a folder where every chapter is a file of its own, as many downloaders save a web novel."""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from .formats import HAN, TXT_NUMBER, read_txt_document, txt_auto_title
+from .numerals import DIGITS, UNITS, _integer, _simplified
+
+_PARTS = re.compile(rf"([0-9]+|[{TXT_NUMBER}]+)")
+_OPENING = re.compile(r"(?:序|楔子|引子|引言|前言|简介|簡介|内容简介|內容簡介|作品简介|作品相关|封面)")
+# The end of the story, the extra chapters, the words of the author.
+_CLOSING = tuple(map(re.compile, ("尾声|尾聲|终章|終章|大结局|大結局", "番外", "后记|後記|后序|後序|完本")))
+# 0001_第一章 雪 and 12. 雪: the number that a downloader puts before the name of a chapter.
+_COUNTER = re.compile(r"\s*[\[【(（]?([0-9]+)[\]】)）]?[\s_.、．:：-]*")
+# A heading may follow the title of the book or an address.
+_HEAD_LINES = 5
+
+
+@dataclass(frozen=True)
+class Joined:
+    text: str
+    files: list[Path]
+    # The files with no Chinese in them, such as a translation or a note of the downloader.
+    skipped: list[Path]
+
+    def write(self, path: Path) -> None:
+        path.write_text(self.text, encoding="utf-8", newline="")
+
+
+def joined_name(folder: Path) -> Path:
+    """Beside the folder: inside it the next run would take the book for a chapter."""
+    return folder.with_name(folder.name + ".txt")
+
+
+def _order(name: str) -> tuple:
+    """第2章 before 第10章 and 第十章 after 第九章; a preface comes first and an afterword last."""
+    name = _simplified(name)
+    rank = 0 if _OPENING.match(name) else next((place for place, last in enumerate(_CLOSING, 2) if last.match(name)), 1)
+    key: list[tuple[int, int, str]] = []
+    for part in _PARTS.split(name):
+        if part and all(character in DIGITS or character in UNITS or character.isdecimal() for character in part):
+            key.append((0, _integer(part), ""))
+        elif part:
+            key.append((1, 0, part.casefold()))
+    return rank, key
+
+
+def _heading(stem: str) -> str:
+    """The line that opens the chapter, from the name of its file."""
+    if txt_auto_title(stem) is not None:
+        return stem.strip()
+    counter = _COUNTER.match(stem)
+    if counter is None:
+        return stem.strip() if HAN.search(stem) else ""
+    rest = stem[counter.end():].strip()
+    return rest if txt_auto_title(rest) is not None else f"第{int(counter[1])}章 {rest}".rstrip()
+
+
+def join_folder(folder: Path, encoding: str | None = None) -> Joined:
+    """The TXT files of the folder and its subfolders in the order of their numbers."""
+    found = [path for path in folder.rglob("*") if path.suffix.lower() == ".txt" and path.is_file()
+             and not any(part.startswith(".") for part in path.relative_to(folder).parts)]
+    if not found:
+        raise ValueError(f"В папке нет файлов TXT: {folder}")
+
+    def place(path: Path) -> list[tuple]:
+        # A preface beside the folders of the volumes comes before them, and an afterword after them.
+        *folders, _ = path.relative_to(folder).parts
+        rank, key = _order(path.stem)
+        return [*((1, *_order(part), part) for part in folders), (2 if rank > 1 else 0, rank, key, path.name)]
+
+    found.sort(key=place)
+    chapters, files, skipped = [], [], []
+    volume = folder
+    for path in found:
+        try:
+            lines = [line.rstrip("\r\n") for line in read_txt_document(path, encoding, fingerprint=False).lines]
+        except ValueError as exc:
+            raise ValueError(f"{path.relative_to(folder)}: {exc}") from exc
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if not any(HAN.search(line) for line in lines):
+            skipped.append(path)
+            continue
+        opening = [line for line in lines if line.strip()][:_HEAD_LINES]
+        if not any(txt_auto_title(line) is not None for line in opening) and (heading := _heading(path.stem)):
+            lines.insert(0, heading)
+        if path.parent != volume:
+            volume = path.parent
+            if volume != folder and txt_auto_title(volume.name) is not None:
+                lines.insert(0, volume.name.strip())
+        chapters.append("\n".join(lines))
+        files.append(path)
+    if not files:
+        raise ValueError(f"В файлах TXT этой папки нет китайского текста: {folder}")
+    return Joined("\n\n".join(chapters) + "\n", files, skipped)

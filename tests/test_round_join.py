@@ -1,0 +1,110 @@
+"""Round 184: a folder with a TXT for every chapter becomes one book."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipIf
+
+import test_fixes_desktop as base
+from ai_translator.cli import main as cli
+from ai_translator.formats import read_book
+from ai_translator.joining import _heading, _order
+
+
+class JoinTests(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.folder = self.root / "雪夜"
+        self.folder.mkdir()
+
+    def write(self, name, text, encoding="utf-8"):
+        path = self.folder / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text, encoding=encoding)
+
+    def run_cli(self, *arguments):
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            code = cli(["join", *map(str, arguments)]) or 0
+        return code, output.getvalue()
+
+    def test_names_are_put_in_order(self):
+        names = ["序章", "0003 雪", "第一章", "第2章 雨", "第九章", "第10章 雪", "第十一章", "第一百零二章", "尾声", "番外2", "番外10", "后记"]
+        self.assertEqual(sorted(reversed(names), key=_order), names)
+        self.assertEqual([_heading(name) for name in ("0001_第一章 雪", "12. 雪夜", "12", "[003] 第3章", "雪夜", "readme")],
+                         ["第一章 雪", "第12章 雪夜", "第12章", "第3章", "雪夜", ""])
+
+    def test_a_book_from_files_and_folders(self):
+        for number in (1, 2, 10):
+            self.write(f"第{number}章 雪.txt", f"\n他走了{number}步。\n\n")
+        self.write("第二卷 山/0011_第十一章 归.txt", "第十一章 归\n天亮了。", "gb18030")
+        self.write("第十卷 海/12.txt", "完了。")
+        self.write("后记.txt", "谢谢。")
+        self.write("readme.txt", "hello")
+        self.write(".кеш/第1章.txt", "他")
+        code, output = self.run_cli(self.folder)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Собрано файлов: 6, от «第1章 雪.txt» до «后记.txt». Без китайского текста, пропущено: 1.", output)
+        target = self.root / "雪夜.txt"
+        self.assertEqual(target.read_text(encoding="utf-8"),
+                         "第1章 雪\n他走了1步。\n\n第2章 雪\n他走了2步。\n\n第10章 雪\n他走了10步。\n\n第二卷 山\n第十一章 归\n天亮了。\n\n"
+                         "第十卷 海\n第12章\n完了。\n\n后记\n谢谢。\n")
+        self.assertEqual(len(read_book(target, with_chapters=True).chapters), 6)
+        code, output = self.run_cli(self.folder)
+        self.assertEqual(code, 1)
+        self.assertIn("--force", output)
+        code, output = self.run_cli(self.folder, "--force", "--json-events")
+        events = {event["event"]: event for event in map(json.loads, output.splitlines())}
+        self.assertEqual((code, events["output"]["path"], len(events["joined"]["files"])), (0, str(target), 6))
+
+    def test_what_cannot_be_joined_is_named(self):
+        self.write("b.txt", "hello")
+        for arguments, code, message in (
+            ([self.folder], 1, "нет китайского текста"), ([self.root / "нет"], 2, "ждёт папку"),
+            ([self.folder, "-o", self.folder / "книга.txt"], 2, "вне папки"), ([self.folder, "-o", self.root / "книга.epub"], 2, ".txt"),
+        ):
+            with self.subTest(message=message):
+                result = self.run_cli(*arguments)
+                self.assertEqual(result[0], code, result[1])
+                self.assertIn(message, result[1])
+        (self.folder / "第1章.txt").write_bytes("他走了，她来了。".encode() * 20 + b"\xff\xfe" + "他走了。".encode())
+        code, output = self.run_cli(self.folder)
+        self.assertEqual(code, 1)
+        self.assertIn("第1章.txt: TXT похож на UTF-8, но повреждён", output)
+        output = io.StringIO()
+        with redirect_stderr(output):
+            self.assertEqual(cli(["inspect", str(self.folder)]), 1)
+        self.assertIn("ai-translator join", output.getvalue())
+
+
+@skipIf(base.QApplication is None, "Нужен Qt для десктопных тестов")
+class JoinInTheWindowTests(TestCase):
+    setUpClass = base.DesktopFixTests.__dict__["setUpClass"]
+    setUp = base.DesktopFixTests.setUp
+    _open_window = base.DesktopFixTests._open_window
+    _close_window = base.DesktopFixTests._close_window
+    _until = base.DesktopFixTests._until
+    _file_mime = base.DesktopFixTests._file_mime
+    _drop = base.DesktopFixTests._drop
+
+    def drop(self, path):
+        mime = self._file_mime(path)
+        self._drop(self.window, mime)
+        self.window.status.setText("")
+        self._until(lambda: self.window.status.text())
+
+    def test_a_dropped_folder_becomes_the_book(self):
+        folder = self.directory / "глава"
+        folder.mkdir()
+        self.drop(folder)
+        self.assertIn("нет файлов TXT", self.window.status.text())
+        (folder / "2.txt").write_text("天亮了。", encoding="utf-8")
+        (folder / "1.txt").write_text("他走了。", encoding="utf-8")
+        self.drop(folder)
+        target = self.directory / "глава.txt"
+        self.assertEqual(self.window.source.text(), str(target))
+        self.assertIn("файлов 2", self.window.status.text())
+        self.assertEqual(target.read_text(encoding="utf-8"), "第1章\n他走了。\n\n第2章\n天亮了。\n")

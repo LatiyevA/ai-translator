@@ -2516,6 +2516,8 @@ _PLAIN_TEXT = {".md", ".text", ".log", ".srt", ".html", ".htm", ".xhtml", ""}
 
 def unsupported_format(path: Path) -> str:
     message = "Поддерживаются файлы TXT, EPUB, FB2 и FB2.ZIP."
+    if path.is_dir():
+        return f"{path} — папка. Главы из файлов TXT соберёт в одну книгу команда ai-translator join."
     suffix = path.suffix.lower()
     if suffix in _EBOOKS:
         return f"{message} Преобразуйте {suffix[1:].upper()} в EPUB, например программой Calibre."

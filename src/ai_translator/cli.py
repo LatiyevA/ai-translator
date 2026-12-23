@@ -36,6 +36,7 @@ from .pipeline import (
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .fixes import Fixes, Wish, read_wishes, saved_fixes, write_wishes
+from .joining import join_folder, joined_name
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
@@ -127,6 +128,12 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--provider", choices=(*DEFAULT_MODELS, "all"), default="codex",
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
+    join = commands.add_parser("join", help="Собрать папку с главами TXT в одну книгу TXT.")
+    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка, где каждая глава лежит в своём файле TXT.")
+    join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
+    join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
+    join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
+    join.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
         ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
         ("sample", "Перевести начало книги и сохранить двуязычный TXT для оценки."),
@@ -277,6 +284,25 @@ def _run(args: argparse.Namespace) -> None:
                 report("provider_status", f"Готов · {provider}. {message}", provider=provider, ready=True)
         if not ready:
             raise ProviderError("Ни один провайдер пока не готов. Выполните один из советов выше.")
+        return
+
+    if args.command == "join":
+        if not args.folder.is_dir():
+            raise UsageError(f"Команда join ждёт папку с файлами TXT: {args.folder}")
+        folder = args.folder.resolve()
+        output = args.output or joined_name(folder)
+        if output.suffix.lower() != ".txt" or output.is_dir():
+            raise UsageError("Итоговый файл должен иметь расширение .txt.")
+        if output.resolve().is_relative_to(folder):
+            raise UsageError("Итоговый файл положите вне папки с главами, иначе следующая сборка примет его за главу.")
+        validate_job_paths([], None, [output], args.force)
+        joined = join_folder(folder, args.encoding)
+        write_outputs([(output, joined.write)], args.force)
+        names = [str(path.relative_to(folder)) for path in joined.files]
+        skipped = f" Без китайского текста, пропущено: {len(joined.skipped)}." if joined.skipped else ""
+        report("joined", f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}».{skipped}", error_stream=True,
+               files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped])
+        report("output", str(output), path=str(output.resolve()), role="book")
         return
 
     if args.input.suffix.lower() != ".txt":

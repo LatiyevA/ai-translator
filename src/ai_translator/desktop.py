@@ -21,6 +21,7 @@ from .console import configure_output
 from .errors import describe
 from .fixes import saved_fixes, write_wishes
 from .formats import StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
+from .joining import join_folder, joined_name
 from .pace import Pace
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -1708,10 +1709,37 @@ class Window(QMainWindow):
                 self.source.setText(str(path))
                 self.source.setFocus()
                 return
-        event.ignore()
         files = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        if files and files[0].is_dir():
+            event.acceptProposedAction()
+            # The dialog about an existing file must not hold the file manager in the middle of its drop.
+            QTimer.singleShot(0, lambda: self._join_folder(files[0].resolve()))
+            return
+        event.ignore()
         self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
                             else "Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
+
+    def _join_folder(self, folder: Path) -> None:
+        """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                joined = join_folder(folder, self.encoding.text().strip() or None)
+            finally:
+                QApplication.restoreOverrideCursor()
+            target = joined_name(folder)
+            validate_job_paths([], None, [target], force=True)
+            force = target.exists() or target.is_symlink()
+            if force and not dialogs._confirm_replace(self, "Собрать книгу заново?", str(target)):
+                return
+            write_outputs([(target, joined.write)], force=force)
+        except (ValueError, OSError) as exc:
+            self.status.setText(window_words(f"Не удалось собрать книгу из папки. {describe(exc)}"))
+            return
+        self.options.setCurrentIndex(0)
+        self.source.setText(str(target))
+        self.source.setFocus()
+        self.status.setText(f"Книга собрана из папки: файлов {len(joined.files)} · {target.name}")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else "translate" if action in CACHED_ACTIONS else action
