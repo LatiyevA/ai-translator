@@ -276,6 +276,8 @@ class Job:
     started: float = field(default_factory=time.time)
     temp_dir: Path | None = None
     text_output: Path | None = None
+    # Files made for this one run, such as a list of fixes; they go when it ends, however it ends.
+    scratch: Path | None = None
     state: str = "running"
     exit_code: int | None = None
     finished: float | None = None
@@ -320,6 +322,28 @@ class Job:
                 self.notices.append(client_words(message))
             if kind in _FAILURE_EVENTS:
                 self.events.append(event)
+
+
+def _fix_list(fixes: list[dict[str, str]]) -> Path:
+    """A folder with the list of fixes in the form that the command line reads."""
+    from .fixes import Wish, write_list
+
+    wishes = []
+    for number, entry in enumerate(fixes, 1):
+        values = entry if isinstance(entry, dict) else {}
+        if (values.keys() - {"phrase", "remark", "text"} or not all(isinstance(value, str) for value in values.values())
+                or not values.get("phrase", "").strip() or values.get("remark") and "text" in values
+                or "text" in values and not values["text"].strip()):
+            raise ServerError(f"Исправление {number} в fixes: нужна строка phrase и одно из двух, remark или text.")
+        wishes.append(Wish(values["phrase"], values.get("remark", ""), values.get("text")))
+    folder = Path(tempfile.mkdtemp(prefix="ai-translator-fix-")).resolve()
+    try:
+        write_list(folder / "fixes.txt", wishes)
+    except OSError as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        from .errors import os_error
+        raise ServerError(f"Не удалось сохранить список исправлений: {os_error(exc)}") from None
+    return folder
 
 
 class Translator:
@@ -507,10 +531,13 @@ class Translator:
                   proofreading: bool = False, max_total_calls: int | None = None,
                   wait_for_limit: bool = False, leave_failed: bool = False, character_notes: bool = False,
                   fresh_context: bool = False, skip_site_lines: bool = False, fix: str | None = None, unfix: str | None = None,
-                  remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None, bilingual: bool = False) -> dict[str, Any]:
+                  remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None, bilingual: bool = False,
+                  fixes: list[dict[str, str]] | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
-        if action != "translate" and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
+        if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
+            raise ServerError("Список fixes задаётся без fix, unfix, remark, fix_text и fix_file.")
+        if action != "translate" and (fix, unfix, remark, fix_text, fix_file, fixes or None) != (None,) * 6:
             raise ServerError("Абзац исправляется в готовом переводе книги: задайте action=translate.")
         self._check_limit(provider, max_calls)
         _check_parallel(parallel)
@@ -570,7 +597,15 @@ class Translator:
         if overwrite:
             arguments.append("--force")
         arguments += ["--", str(source)]
-        return self._launch(action, source, provider, arguments)
+        if not fixes:
+            return self._launch(action, source, provider, arguments)
+        scratch = _fix_list(fixes)
+        arguments[-2:-2] = ["--fix-file", str(scratch / "fixes.txt")]
+        try:
+            return self._launch(action, source, provider, arguments, scratch=scratch)
+        except ServerError:
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise
 
     def translate_text(self, text: str, provider: str, edit: bool = False, review: str = "off",
                        glossary: str | None = None, config: str | None = None, auto_glossary: bool = False,
@@ -614,7 +649,7 @@ class Translator:
                               "покажите пользователю план запросов и передайте max_calls, который он одобрил.")
 
     def _launch(self, action: str, source: Path, provider: str, arguments: list[str], *,
-                temp_dir: Path | None = None, text_output: Path | None = None) -> dict[str, Any]:
+                temp_dir: Path | None = None, text_output: Path | None = None, scratch: Path | None = None) -> dict[str, Any]:
         with self.lock:
             for job in self.jobs.values():
                 if job.state == "running" and job.book == str(source):
@@ -628,7 +663,7 @@ class Translator:
             except OSError as exc:
                 raise ServerError(f"Не удалось запустить ai-translator: {exc}") from None
             job = Job(id=uuid.uuid4().hex[:12], action=action, book=str(source), provider=provider, process=process,
-                      temp_dir=temp_dir, text_output=text_output)
+                      temp_dir=temp_dir, text_output=text_output, scratch=scratch)
             self.jobs[job.id] = job
         threading.Thread(target=self._read_stderr, args=(job,), daemon=True).start()
         threading.Thread(target=self._read_events, args=(job,), daemon=True).start()
@@ -669,6 +704,8 @@ class Translator:
                 text = job.text_output.read_bytes().decode("utf-8")
             except OSError:
                 text = None
+        if job.scratch is not None:
+            shutil.rmtree(job.scratch, ignore_errors=True)
         if job.temp_dir is not None and code == 0:
             # A stopped or failed passage keeps its cache, so a repeat call goes on with the answers already paid for.
             # The folder goes before the job reads as done: a repeat call after that makes the folder anew.
@@ -1049,6 +1086,10 @@ def build_server(translator: Translator | None = None):
                       "Файл UTF-8 с исправлениями нескольких абзацев: в строке «фраза => замечание» или "
                       "«фраза := свой текст»."))] = None,
                   bilingual: Bilingual = False,
+                  fixes: Annotated[list[dict[str, str]] | None, Field(description=(
+                      "Исправить несколько абзацев за один запуск, без файла: список {phrase, remark} или {phrase, text}. "
+                      "Из строки proofreading_items подходят original_excerpt как phrase и её remark. Каждый абзац с remark — "
+                      "один запрос."))] = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -1058,7 +1099,7 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual))
+                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,

@@ -70,6 +70,13 @@ def write_wishes(path: Path, entries: list[tuple[str, str]]) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def write_list(path: Path, wishes: Iterable[Wish]) -> None:
+    """The wishes as ``read_wishes`` takes them, one line each."""
+    lines = [f"{_phrase(wish.phrase)} := {_typed(wish.text)}" if wish.text is not None else f"{_phrase(wish.phrase)} => {_typed(wish.remark)}"
+             for wish in wishes]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def write_doubts(path: Path, rows: Iterable[tuple[str, str, str]]) -> None:
     """The proofreading rows (what was noticed, the original, the remark) as ``read_wishes`` takes them.
 
