@@ -36,6 +36,7 @@ from .provider import (
 )
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
+from .known_names import known_name_doubt
 from .measures import measure_doubt
 from .opposites import opposite_doubt
 from .sentence_numbers import number_doubt
@@ -1690,6 +1691,8 @@ def _translations(
             unchecked.append((identifier, doubt))
         if check_numbers and han_source:
             unchecked.extend((identifier, reason) for reason in _doubts(src, raw))
+            if (known := known_name_doubt(src, raw, approved.keys() | (strict or {}).keys())) is not None:
+                unchecked.append((identifier, known))
         if check_numbers and "注" not in src and TRANSLATOR_NOTE.search(raw):
             unchecked.append((identifier, "Модель добавила примечание, которого нет в оригинале. Решите, нужно ли оно."))
         if len(han_source) >= 8 and letters >= 20:
