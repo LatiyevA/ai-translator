@@ -1017,6 +1017,8 @@ def _run(args: argparse.Namespace) -> None:
                     number = starts[place][3]
                     title = " ".join(book.chapters[number - 1].title.split())
                     row.update(chapter=number, chapter_title=title)
+                    if (translated_title := proofreading.titles.get(title)) and translated_title != title:
+                        row["chapter_translation"] = title = translated_title
                     address += f" · {title[:60]}"
                 reason = " ".join(row["reason"].split())
                 quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""

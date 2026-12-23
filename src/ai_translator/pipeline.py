@@ -1662,6 +1662,8 @@ MEASURED_BLOCK = 40
 MEASURED_BLOCKS = 20
 # Real translations stay well within these bounds of the usual length; a lost or an added sentence does not.
 TOO_SHORT, TOO_LONG = 0.6, 1.7
+# No title of a chapter is longer.
+TITLE_LENGTH = 100
 
 
 def _place(translation: str, word: str = "") -> str:
@@ -1691,6 +1693,8 @@ class Proofreading:
         self.genders: GenderUse[Piece] | None = None
         # The paragraphs with a fix of the reader's: nothing about their text is worth reporting again.
         self.settled: set[int] = set()
+        # Original → translation of every short line: a chapter is known to the reader by its Russian title.
+        self.titles: dict[str, str] = {}
         self.known_latin: set[str] | None = None
         self.latin: dict[str, list[tuple[str, Piece, str]]] = {}
 
@@ -2417,10 +2421,14 @@ def translate(requests: Requests, groups: list[Group], glossary: Glossary, edit:
         own_terms = options.get("own_terms")
         kept = [form for entry in (glossary if own_terms is None else own_terms).values()
                 for form in ([entry] if isinstance(entry, str) else [entry["ru"], *entry["forms"]])]
+        proofreading: Proofreading | None = options.get("proofreading")
         for (unit, *_), text in zip(finished, uniform_yo(texts, kept)):
             if bilingual and unit.show_original is not None and text != unit.source:
                 unit.show_original()
-            unit.replace(fixed(unit, text))
+            text = fixed(unit, text)
+            if proofreading is not None and len(unit.source) <= TITLE_LENGTH:
+                proofreading.titles.setdefault(" ".join(unit.visible_text(unit.source).split()), " ".join(unit.visible_text(text).split()))
+            unit.replace(text)
 
 
 def _translate_groups(

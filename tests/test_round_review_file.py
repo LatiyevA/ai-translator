@@ -47,7 +47,8 @@ class ChapterAddressTests(TestCase):
                         if event["event"] == "proofreading_item"]
                 self.assertEqual([(row["block"], row["chapter"], row["chapter_title"]) for row in rows],
                                  [(3, 2, "第一章 风起"), (5, 3, "第二章 雨落")])
-                self.assertTrue(rows[0]["message"].startswith("1/3/1 · 第一章 风起 · перевод · "), rows[0]["message"])
+                self.assertEqual([row["chapter_translation"] for row in rows], [TEXT["第一章 风起"], TEXT["第二章 雨落"]])
+                self.assertTrue(rows[0]["message"].startswith(f"1/3/1 · {TEXT['第一章 风起']} · перевод · "), rows[0]["message"])
 
 
 @skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
