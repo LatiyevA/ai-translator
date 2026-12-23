@@ -92,7 +92,7 @@ class Proofreading:
                           f"Пакет начинается здесь. Оставлен черновой перевод. {reason}")
         for key, reason in record.left.items():
             self.decision(group[key - 1], "translate", "left_untranslated",
-                          f"Абзац остался на китайском. {reason}", "Переведи абзац на русский.")
+                          f"Абзац остался на китайском. {reason}", "Переведи абзац на русский.", sure=True)
         for stage, reason in record.rejections:
             self.decision(group[0], stage, "rejected_then_accepted",
                           f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
@@ -171,7 +171,7 @@ class Proofreading:
                     self.wish(piece, f"Имя {term} пишется «{name}».")
                     self.decision(piece, "translate", "name_misspelled",
                                   f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",
-                                  f"Имя {term} пишется «{name}».", _place(translation, written))
+                                  f"Имя {term} пишется «{name}».", _place(translation, written), sure=True)
 
     def latin_words(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Note the words in Latin letters that neither the original nor the glossary has."""
@@ -197,7 +197,7 @@ class Proofreading:
                 if number >= PLACES_SHOWN:
                     continue
                 self.decision(piece, "translate", "latin_left",
-                              f"В переводе слово латиницей «{word}», а в оригинале его нет.{times}", f"Напиши «{word}» по-русски.", place)
+                              f"В переводе слово латиницей «{word}», а в оригинале его нет.{times}", f"Напиши «{word}» по-русски.", place, sure=True)
 
     def unused_terms(self, glossary: Glossary) -> None:
         """Report the terms whose rendering is absent from at least half of the batches that call for it."""
@@ -225,7 +225,8 @@ class Proofreading:
         for doubt in self.genders.doubts(None) if self.genders is not None else ():
             remark = f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}."
             # Where the book itself wavers, only the reader knows which of the two the character is.
-            if doubt.noted or doubt.usual >= doubt.total * SETTLED_GENDER:
+            sure = doubt.noted or doubt.usual >= doubt.total * SETTLED_GENDER
+            if sure:
                 self.women.setdefault(id(doubt.place.unit), {})[doubt.name] = not doubt.feminine
                 self.wish(doubt.place, remark)
             shown[doubt.name] += 1
@@ -233,7 +234,7 @@ class Proofreading:
                 continue
             if not doubt.noted and id(doubt.place.unit) not in self.settled:
                 self.unsure_genders.setdefault(doubt.name, []).append(not doubt.feminine)
-            self.decision(doubt.place, "translate", "gender_changes", str(doubt), remark, doubt.excerpt)
+            self.decision(doubt.place, "translate", "gender_changes", str(doubt), remark, doubt.excerpt, sure=sure)
 
     def measure(self, group: Group, source: list[str], result: list[str]) -> None:
         for piece, text, translation in zip(group, source, result):
@@ -258,8 +259,12 @@ class Proofreading:
                 continue
             self.decision(piece, "translate", "length_unusual", reason, remark, place)
 
-    def decision(self, piece: Piece, stage: str, status: str, reason: str, remark: str = "", translated: str = "") -> None:
-        """``remark`` says to the model what to mend in a new translation; ``translated`` quotes the present one."""
+    def decision(self, piece: Piece, stage: str, status: str, reason: str, remark: str = "", translated: str = "", *,
+                 sure: bool = False) -> None:
+        """``remark`` says to the model what to mend in a new translation; ``translated`` quotes the present one.
+
+        ``sure`` marks a slip, as opposed to a place that only the original can settle.
+        """
         assert piece.address is not None, "Адреса вычитки задаются при разбиении."
         if remark and id(piece.unit) in self.settled:
             return
@@ -275,7 +280,7 @@ class Proofreading:
         excerpt = " ".join(piece.unit.visible_text(piece.text).split())[:100]
         self.emit({"section": section, "block": block, "part": part, "original_excerpt": excerpt,
                    "stage": stage, "status": status, "reason": reason, "attention": attention,
-                   **({"remark": remark} if remark else {}),
+                   **({"remark": remark} if remark else {}), **({"sure": True} if sure else {}),
                    **({"mended": True} if (section, block) in self.mended else {}),
                    **({"translation_excerpt": translated} if translated else {})})
 

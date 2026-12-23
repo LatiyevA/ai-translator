@@ -92,7 +92,8 @@ class MendingTests(TestCase):
         self.assertIn("Остальные ждут следующего запуска", text)
 
     def test_every_place_of_a_slip_and_only_a_settled_gender(self):
-        report = Proofreading(lambda row: None)
+        rows = []
+        report = Proofreading(rows.append)
         glossary = {"李梅": "Ли Мэй", "张伟": "Чжан Вэй"}
         texts = ["Ли Мэй сказала."] * 8 + ["Ли Мэй сказал.", "Он открыл door."] + ["Он закрыл door."] * 5 + ["Чжан Вэй сказал."] * 3 + ["Чжан Вэй сказала."] * 2
         units = [Unit("他走了。", lambda text: None) for _ in texts]
@@ -102,6 +103,8 @@ class MendingTests(TestCase):
         report.finish(glossary)
         self.assertEqual([(piece.address[1], remark) for piece, remark in report.mendable()],
                          [(9, "Ли Мэй — женщина."), *((number, "Напиши «door» по-русски.") for number in range(10, 16))])
+        self.assertEqual([(row["block"], row.get("sure", False)) for row in rows if row["status"] == "gender_changes"],
+                         [(9, True), (19, False), (20, False)])
         self.assertFalse(report.still_wrong(group[8], "Ли Мэй сказала.", glossary))
         self.assertTrue(report.still_wrong(group[8], "Ли Мэй ответил.", glossary))
 

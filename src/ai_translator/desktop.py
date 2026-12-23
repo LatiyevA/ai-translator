@@ -69,8 +69,6 @@ except ImportError as exc:
 
 HISTORY_LIMIT = 20
 SETTLED_LIMIT = 10_000
-# Chosen for the fix from the start; a changed number or an unusual length is often right.
-SURE_SLIPS = ("name_misspelled", "gender_changes", "latin_left", "left_untranslated")
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
 FIRST_STEPS = """С чего начать
@@ -2745,7 +2743,7 @@ def _mendable(event: dict) -> "Doubt | None":
     if not remark or not original:
         return None
     return Doubt(text("chapter_translation", "chapter_title"), text("reason"), text("translation_excerpt"), original, remark,
-                 event.get("status") in SURE_SLIPS)
+                 event.get("sure") is True)
 
 
 def worker_command(args: list[str]) -> tuple[str, list[str]]:
