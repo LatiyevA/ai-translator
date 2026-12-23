@@ -947,7 +947,13 @@ def _run(args: argparse.Namespace) -> None:
                 raise ValueError(f"Перевод книги с этими параметрами не закончен: готово пакетов {reader.finished} из "
                                  f"{batch_count}. Сначала завершите его, затем исправляйте абзацы.")
             if missing := fixes.renames.missing(renaming):
-                raise ValueError(f"Имени «{missing[0]}» в готовом переводе нет. Укажите его так, как оно стоит в книге, в именительном падеже.")
+                listed = ", ".join(f"«{name}»" for name in missing)
+                if len(missing) == len(renaming):
+                    raise ValueError(f"{'Имени' if len(missing) == 1 else 'Имён'} {listed} в готовом переводе нет. Укажите имя так, как оно "
+                                     "стоит в книге, в именительном падеже.")
+                for name in missing:
+                    del fixes.renames.pairs[name]
+                report("notice", f"В готовом переводе нет: {listed}. Остальные имена заменены.", error_stream=True)
             if renaming:
                 with open_state(writable) as db:
                     fixes.renames.save(db)

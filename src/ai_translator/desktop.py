@@ -399,11 +399,13 @@ class Window(QMainWindow):
         self.fix_text.setFixedHeight(72)
         form.addRow("Свой текст", self.fix_text)
         self.old_name, self.new_name = QLineEdit(), QLineEdit()
+        # What the window has put there from the reports.
+        self.offered_renames: dict[str, str] = {}
         for field, label, hint in ((self.old_name, "Имя в книге", "Чен Вей"), (self.new_name, "Новое написание", "Чэнь Вэй; пусто — вернуть прежнее")):
             field.setAccessibleName(label)
             field.setPlaceholderText(hint)
             field.setToolTip("Имя меняется во всей готовой книге, во всех падежах и без запросов к модели. Следующие запуски этой книги "
-                             "тоже пишут новое.")
+                             "тоже пишут новое. Несколько имён разделяйте точкой с запятой.")
             form.addRow(label, field)
         self.renamed = QLabel("")
         self.renamed.setTextFormat(Qt.TextFormat.PlainText)
@@ -1794,12 +1796,27 @@ class Window(QMainWindow):
             return []
 
     def _offer_rename(self, pairs) -> None:
-        """Fill «Заменить имя» with the first name in an English spelling: 陈伟 «Чен Вей», usually «Чэнь Вэй»."""
+        """Fill «Заменить имя» with the names in an unusual spelling: 陈伟 «Чен Вей», usually «Чэнь Вэй»."""
+        offered = self.offered_renames if self.old_name.text() == "; ".join(self.offered_renames) else {}
+        if self.old_name.text().strip() and not offered:
+            # The user is typing a name of their own.
+            return
         with suppress(TypeError, ValueError):
             for (term, written), (other, usual) in pairs or ():
-                if term == other and not self.old_name.text().strip() and all(isinstance(name, str) for name in (written, usual)):
-                    self.old_name.setText(written)
-                    self.new_name.setText(usual)
+                if term == other:
+                    with suppress(ValueError):
+                        offered.update([parse_rename(f"{written}={usual}")])
+        self.offered_renames = offered
+        self.old_name.setText("; ".join(offered))
+        self.new_name.setText("; ".join(offered.values()))
+
+    def _renames(self) -> list[str]:
+        """The pairs for --rename. Several names are parted by a semicolon in both fields; none on the right takes them back."""
+        old = [name.strip() for name in self.old_name.text().split(";") if name.strip()] or [""]
+        new = [name.strip() for name in self.new_name.text().split(";") if name.strip()] or [""] * len(old)
+        if len(old) != len(new):
+            raise ValueError(f"Имён в книге {len(old)}, а новых {len(new)}. Разделяйте имена точкой с запятой, в том же порядке.")
+        return [f"{name}={other}" for name, other in zip(old, new)]
 
     def _update_fix(self) -> None:
         undo, listed = self.fix_undo.isChecked(), bool(self.fix_file.text().strip())
@@ -2179,7 +2196,7 @@ class Window(QMainWindow):
         if action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "rename":
-            args += [f"--rename={self.old_name.text().strip()}={self.new_name.text().strip()}",
+            args += [*(f"--rename={pair}" for pair in self._renames()),
                      f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "fix":
             phrase, listed = self.fix_phrase.text().strip(), self.fix_file.text().strip()
@@ -2243,7 +2260,8 @@ class Window(QMainWindow):
             return
         if action == "rename":
             try:
-                parse_rename(f"{self.old_name.text()}={self.new_name.text()}")
+                for pair in self._renames():
+                    parse_rename(pair)
             except ValueError as exc:
                 self.options.setCurrentIndex(0)
                 self.old_name.setFocus()

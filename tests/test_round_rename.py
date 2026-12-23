@@ -183,3 +183,13 @@ class CommandLineTests(TestCase):
         self.assertIn("написание имени", self.run_cli("--proofreading")[0])
         self.run_cli("--rename", "Чен Вей=Чен Вэй")
         self.assertNotIn("написание имени", self.run_cli("--proofreading")[0])
+
+    def test_one_missing_name_does_not_hold_up_the_others(self):
+        self.run_cli()
+        text, _ = self.run_cli("--rename", "Ван Лин=Ван Линь", "--rename", "Чен Вей=Чэнь Вэй")
+        self.assertIn("В готовом переводе нет: «Ван Лин». Остальные имена заменены.", text)
+        self.assertEqual(self.lines()[0], "Чэнь Вэй пришёл.")
+        text, _ = self.run_cli("--rename", "Ван Лин=", code=1)
+        self.assertIn("не заменялось", text)
+        self.assertIn("Имён «Ван Лин», «Ли Гон» в готовом переводе нет", self.run_cli(
+            "--rename", "Ван Лин=Ван Линь", "--rename", "Ли Гон=Ли Гун", code=1)[0])
