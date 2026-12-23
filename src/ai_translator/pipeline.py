@@ -1665,15 +1665,17 @@ TOO_SHORT, TOO_LONG = 0.6, 1.7
 
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
-    ATTENTION = frozenset(("unverified", "glossary_unused", "length_unusual", "gender_changes", "name_misspelled", "latin_left",
-                           "left_untranslated", "draft_kept"))
+    ATTENTION: dict[str, str] = {
+        "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
+        "gender_changes": "род героя", "name_misspelled": "написание имени", "latin_left": "латиница",
+        "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
 
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
         self.parts = 0
         self.checked = 0
         self.findings = 0
-        self.doubts = 0
+        self.doubts: Counter[str] = Counter()
         # Glossary term: batches of the original that hold it, batches whose translation lacks its rendering, the
         # first such block.
         self.term_use: dict[str, tuple[int, int, Piece | None]] = {}
@@ -1809,11 +1811,15 @@ class Proofreading:
         section, block, part = piece.address
         self.findings += 1
         attention = status in self.ATTENTION
-        self.doubts += attention
+        self.doubts[status] += attention
         excerpt = " ".join(piece.unit.visible_text(piece.text).split())[:100]
         self.emit({"section": section, "block": block, "part": part, "original_excerpt": excerpt,
                    "stage": stage, "status": status, "reason": reason, "attention": attention,
                    **({"remark": remark} if remark else {})})
+
+    def kinds(self) -> dict[str, int]:
+        """How many rows of every kind ask for a look, in a fixed order."""
+        return {status: self.doubts[status] for status in self.ATTENTION if self.doubts[status]}
 
     def rejection(self, requests: Requests, group: Group, stage: str) -> None:
         if requests.last_rejection is not None:

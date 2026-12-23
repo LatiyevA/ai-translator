@@ -53,6 +53,7 @@ class DoubtListTests(TestCase):
         doubts = self.directory / "doubts.txt"
         code, output = self.run_cli("--proofreading", "--save-doubts", str(doubts))
         self.assertEqual((code, output.count(str(doubts))), (0, 1), output)
+        self.assertIn("стоит проверить 2 (сверить с оригиналом 1, род героя 1)", output)
         wish, = read_wishes(doubts)
         self.assertEqual(wish.phrase, "李梅想了很久，她为什么还不回来？")
         self.assertEqual(wish.remark, "Оригинал заканчивается вопросом, а в переводе вопроса нет. Ли Мэй — женщина.")
