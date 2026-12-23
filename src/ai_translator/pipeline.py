@@ -1492,6 +1492,11 @@ def _said_twice(translation: str, source: str) -> str | None:
     return next((one for one, other in zip(spoken, spoken[1:]) if len(one) >= 12 and one.casefold() == other.casefold()), None)
 
 
+# «Он был был дома»; «да да» and 看看 may be repeated for effect.
+_DOUBLE_WORD = re.compile(r"(?<![\w-])([а-яё]{2,})[ \u00a0]+\1(?![\w-])", re.IGNORECASE)
+_DOUBLE_HAN = re.compile("([\u4e00-\u9fff]{1,4})[，、！!… ]*\\1")
+
+
 # «Он спросил, правда ли это» keeps a question and a speaker without the marks of either.
 _RETOLD_SPEECH = re.compile(r"(?<!\w)(?:сказал|ответил|спросил|спрашивал|крикнул|воскликнул|вскрикнул|велел|приказал|попросил|пообещал|"
                             r"подумал|решил|заметил|предложил|поинтересовал)", re.IGNORECASE)
@@ -1539,6 +1544,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield measured
     if (opposite := opposite_doubt(source, translation)) is not None:
         yield opposite
+    if (double := _DOUBLE_WORD.search(translation)) is not None and _DOUBLE_HAN.search(source) is None:
+        yield f"В переводе слово написано дважды: «{double[0]}»."
     if (repeated := _said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
 
