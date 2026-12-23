@@ -516,6 +516,11 @@ def _serialize(tree: etree._ElementTree, *, xhtml: bool = False) -> bytes:
         for node in tree.iter(XHTML + "*", *(("{}*",) if plain else ())):
             if node.text is None and not len(node) and etree.QName(node).localname not in XHTML_EMPTY_OUTPUT:
                 node.text = ""
+        for ruby in list(tree.iter("{*}ruby")):
+            if next(ruby.iter("{*}rt", "{*}rtc"), None) is None:
+                # Without the pinyin above it a <ruby> is not valid, and some readers leave a gap in its place.
+                for node in (ruby, *ruby.iter("{*}rb")):
+                    node.tag = etree.QName(etree.QName(node).namespace, "span").text
     data = etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
     if xhtml:
         # lxml writes ">" as "&gt;", which a reader that parses the page as HTML keeps literally in CSS and scripts,
@@ -638,6 +643,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             )
             link_labels = []
             positioned_labels = []
+            # The Chinese outside the links: a line of the contents has none, a paragraph with a footnote does.
+            only_links = True
             earlier = [None, *anchors]
             later = [*anchors, None]
             for (node, field), value, first, last in zip(slots, values, earlier, later):
@@ -646,6 +653,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                     elements = (owner, *owner.iterancestors())
                     if any(_name(element) == "a" for element in elements):
                         link_labels.append((first, last))
+                    elif HAN.search(value):
+                        only_links = False
                     if any(element.tag == SVG + "tspan" and SVG_TEXT_POSITION.intersection(element.attrib)
                            for element in elements):
                         positioned_labels.append((first, last))
@@ -668,7 +677,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             )
             units.append(Unit(source.strip(), replace, tuple(link_labels), line_breaks, frozenset(anchors),
                               tuple(positioned_labels), partial(_show_original, slots[0][0], xhtml)
-                              if slots[0][1] == "text" and _bilingual_paragraph(slots[0][0]) and not link_labels else None))
+                              if slots[0][1] == "text" and _bilingual_paragraph(slots[0][0]) and not only_links else None))
         slots.clear()
         for content in deferred:
             if isinstance(content, Unit):
@@ -757,7 +766,9 @@ def _show_original(paragraph: etree._Element, xhtml: bool) -> None:
     original = copy.deepcopy(paragraph)
     original.tail = None
     for element in list(original.iter()):
-        if element is not original and _name(element) in _PICTURES:
+        if element is not original and (_name(element) in _PICTURES or _name(element) == "a"
+                                        and not HAN.search("".join(element.itertext()))):
+            # The mark of a footnote, [1], goes with its link.
             _remove_keeping_tail(element)
         for name in ("id", XML_ID, EPUB_TYPE):
             element.attrib.pop(name, None)
