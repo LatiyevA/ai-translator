@@ -14,6 +14,7 @@ from unittest import TestCase, skipIf
 from unittest.mock import patch
 
 from ai_translator.config import DEFAULT_MODELS
+from ai_translator.fixes import read_wishes
 from ai_translator.mcp_server import PROVIDERS, ServerError, Translator, client_words, failure_message, parse_events
 from ai_translator.seal import KEY_FILE_ENV
 
@@ -285,6 +286,31 @@ class BackgroundJobs(TestCase):
         for flag in ("--proofreading", "--retry-kept-drafts", "--max-total-calls -1"):
             self.assertIn(flag, command)
         self.assertNotIn("proofreading_item", {entry["event"] for entry in status["messages"]})
+
+    def test_a_list_of_fixes_needs_no_file_of_the_client(self):
+        lists = []
+        launch = self.translator._launch
+
+        def look(*arguments, **options):
+            command = arguments[3]
+            lists.append(Path(command[command.index("--fix-file") + 1]))
+            self.assertEqual(command[-2:], ["--", self.book("rain.txt")])
+            lists.append(read_wishes(lists[0]))
+            return launch(*arguments, **options)
+
+        with patch.object(self.translator, "_launch", look):
+            wait(self.translator, self.translator.start_job("translate", self.book("rain.txt"), "codex", overwrite=True, fixes=[
+                {"phrase": "雨停了。", "remark": "Мягче.\nКороче."}, {"phrase": "Он ушёл => далеко", "text": "Он вышел."}, {"phrase": "天亮了。"}])["job_id"])
+        path, wishes = lists
+        self.assertEqual([(wish.phrase.split(), wish.remark, wish.text) for wish in wishes],
+                         [(["雨停了。"], "Мягче. Короче.", None), (["Он", "ушёл", "далеко"], "", "Он вышел."), (["天亮了。"], "", None)])
+        self.assertFalse(path.parent.exists())
+        book = self.book("rain.txt")
+        for wrong, words in (({"fixes": [{"remark": "Мягче"}]}, "Исправление 1"), ({"fixes": [{"phrase": "а", "remark": "б", "text": "в"}]}, "одно из двух"),
+                             ({"fixes": [{"phrase": "а", "other": "б"}]}, "Исправление 1"), ({"fixes": [{"phrase": "а"}], "fix": "б"}, "без fix"),
+                             ({"fixes": [{"phrase": "а"}], "action": "sample"}, "action=translate")):
+            with self.subTest(wrong), self.assertRaisesRegex(ServerError, words):
+                self.translator.start_job(**{"action": "translate", "book": book, "provider": "codex", **wrong})
 
     def test_new_parameters_are_checked_first(self):
         book = self.book("rain.txt")

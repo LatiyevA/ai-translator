@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .desktop_panels import EnterSafeDialog
+from .desktop_panels import Doubt, EnterSafeDialog
 from .errors import describe
 from .excerpts import snippet
 from .names import name_doubts
@@ -304,6 +304,102 @@ NOTE = 5
 # Under the table: how many places of a term are quoted and how much text around each.
 PLACES_SHOWN = 2
 PLACE_CONTEXT = 30
+
+
+class DoubtsDialog(EnterSafeDialog):
+    """The doubtful places of the proofreading report, where the user chooses what to translate again."""
+
+    def __init__(self, doubts: list[Doubt], parent):
+        super().__init__(parent)
+        self.setWindowTitle("Исправить списком")
+        self.resize(1000, 520)
+        self.doubts = doubts
+        # What is to be done with the marked places: "fix", "keep" as a file for later or "right" as they are.
+        self.outcome = "fix"
+        guide = QLabel("Отметьте места, которые нужно перевести заново. Каждый отмеченный абзац — один запрос к модели. "
+                       "Текст последнего столбца можно изменить: его получит модель.")
+        guide.setWordWrap(True)
+        self.table = QTableWidget(len(doubts), 4)
+        self.table.setHorizontalHeaderLabels(["Глава", "Замечание", "Перевод сейчас", "Что сказать модели"])
+        self.table.setAccessibleName("Места, которые стоит проверить")
+        self.table.setWordWrap(True)
+        header = self.table.horizontalHeader()
+        for column in range(4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        for row, doubt in enumerate(doubts):
+            for column, text in enumerate((doubt.place, doubt.reason, doubt.translated or doubt.original, doubt.remark)):
+                item = QTableWidgetItem(text)
+                item.setToolTip(doubt.original)
+                if column < 3:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.table.setItem(row, column, item)
+            self._box(row).setCheckState(Qt.CheckState.Checked if doubt.sure else Qt.CheckState.Unchecked)
+        self.all = QCheckBox("Отметить все")
+        self.save = QPushButton("Сохранить список…")
+        self.fix = QPushButton()
+        self.right = QPushButton("Здесь всё верно")
+        self.right.setToolTip("Больше не показывать отмеченные места, пока их перевод не изменится")
+        cancel = QPushButton("Отмена")
+        self.all.toggled.connect(self._mark_all)
+        self.save.clicked.connect(lambda: self._finish("keep"))
+        self.right.clicked.connect(lambda: self._finish("right"))
+        self.fix.clicked.connect(self.accept)
+        cancel.clicked.connect(self.reject)
+        self.table.itemChanged.connect(self._count)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.all, 1)
+        for button in (self.fix, self.right, self.save, cancel):
+            bottom.addWidget(button)
+        layout = QVBoxLayout(self)
+        layout.addWidget(guide)
+        layout.addWidget(self.table)
+        layout.addLayout(bottom)
+        self._count()
+
+    def _box(self, row: int) -> "QTableWidgetItem":
+        item = self.table.item(row, 0)
+        assert item is not None, "Таблица заполнена при открытии."
+        return item
+
+    def _marked(self) -> list[int]:
+        return [row for row in range(self.table.rowCount()) if self._box(row).checkState() == Qt.CheckState.Checked]
+
+    def _mark_all(self, on: bool) -> None:
+        blocked = self.table.blockSignals(True)
+        for row in range(self.table.rowCount()):
+            self._box(row).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+        self.table.blockSignals(blocked)
+        self.table.viewport().update()
+        self._count()
+
+    def _count(self, *_changed) -> None:
+        # Several rows about one paragraph are one request.
+        marked = self._marked()
+        amount = len({self.doubts[row].original for row in marked})
+        self.fix.setText(f"Перевести заново ({amount})")
+        for button in (self.fix, self.right, self.save):
+            button.setEnabled(bool(marked))
+        blocked = self.all.blockSignals(True)
+        self.all.setChecked(len(marked) == self.table.rowCount())
+        self.all.blockSignals(blocked)
+
+    def _finish(self, outcome: str) -> None:
+        self.outcome = outcome
+        self.accept()
+
+    def keys(self) -> set[str]:
+        return {self.doubts[row].key for row in self._marked()}
+
+    def chosen(self) -> list[tuple[str, str, str]]:
+        """What ``write_doubts`` takes: the marked rows with the remarks as the user left them."""
+        rows = []
+        for row in self._marked():
+            doubt, remark = self.doubts[row], self.table.item(row, 3)
+            assert remark is not None, "Таблица заполнена при открытии."
+            reason = " · ".join(filter(None, (doubt.place, doubt.reason)))
+            rows.append((f"{reason}\n{doubt.translated}", doubt.original, remark.text().strip()))
+        return rows
 
 
 def term_places(paragraphs: list[str], spellings: list[str]) -> str:

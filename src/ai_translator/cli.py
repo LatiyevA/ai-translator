@@ -61,6 +61,8 @@ class _Terminated(KeyboardInterrupt):
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
 NAME_DOUBTS_SHOWN = 5
+# A character with this many slips is better described to the model than mended place by place.
+UNSURE_GENDER = 3
 
 _PROVIDER_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity"}
 
@@ -1006,6 +1008,12 @@ def _run(args: argparse.Namespace) -> None:
                    parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
                    doubts=sum(kinds.values()), kinds=kinds,
                    review_mode="repair" if repair_review else "changes" if review_edits else "off")
+            if unsure := [f"{name} — {'женщина' if women[0] else 'мужчина'}" for name, women in proofreading.unsure_genders.items()
+                          if len(women) >= UNSURE_GENDER]:
+                more = f" и ещё {len(unsure) - NAME_DOUBTS_SHOWN}" if len(unsure) > NAME_DOUBTS_SHOWN else ""
+                report("gender_advice", f"Род этих героев меняется в нескольких местах: {', '.join(unsure[:NAME_DOUBTS_SHOWN])}{more}. Напишите "
+                       "пол в поле note глоссария, и модель будет его знать. Пакеты с этими именами тогда переведутся заново.",
+                       error_stream=True, characters=len(unsure))
             assert spool is not None
             starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
                             for section, start, end in entry.spans)
@@ -1024,9 +1032,13 @@ def _run(args: argparse.Namespace) -> None:
                 quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
                 # The window takes the phrase for a fix from behind the last separator.
                 original = row["original_excerpt"].replace(" · ", "·")
-                report("proofreading_item",
-                       f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {quoted}{original}",
-                       revision=revision, **row)
+                stage = STAGE_NAMES.get(row["stage"], row["stage"])
+                if args.json_events:
+                    message = f"{address} · {stage} · {reason} · {quoted}{original}"
+                else:
+                    lines = (f"\n{address} · {stage}", reason, quoted.removesuffix(" · "), original)
+                    message = "\n    ".join(filter(None, lines))
+                report("proofreading_item", message, revision=revision, **row)
 
 
 _STAGE_ORDER = {"glossary": 0, "translate": 1, "edit": 2, "review": 3}

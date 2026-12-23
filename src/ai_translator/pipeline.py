@@ -1476,11 +1476,19 @@ def _said_twice(translation: str, source: str) -> str | None:
     return next((one for one, other in zip(spoken, spoken[1:]) if len(one) >= 12 and one.casefold() == other.casefold()), None)
 
 
+# «Он спросил, правда ли это» keeps a question and a speaker without the marks of either.
+_RETOLD_SPEECH = re.compile(r"(?<!\w)(?:сказал|ответил|спросил|спрашивал|крикнул|воскликнул|вскрикнул|велел|приказал|попросил|пообещал|"
+                            r"подумал|решил|заметил|предложил|поинтересовал)", re.IGNORECASE)
+_RETOLD_QUESTION = re.compile(r"(?<!\w)(?:(?-i:ли)|неужели|разве|кто\s+(?:его\s+)?знает|интересно|(?:с|по|рас)?прос\w*|спрашива\w*|поинтересова\w*|узнать)(?!\w)",
+                              re.IGNORECASE)
+
+
 def _doubts(source: str, translation: str) -> Iterator[str]:
     """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
-    if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation):
+    if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation) and not _RETOLD_SPEECH.search(translation):
         yield "В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит."
-    if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation:
+    if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation \
+            and not _RETOLD_QUESTION.search(translation):
         yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
     if (repeated := _said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
@@ -1695,6 +1703,8 @@ class Proofreading:
         self.settled: set[int] = set()
         # Original → translation of every short line: a chapter is known to the reader by its Russian title.
         self.titles: dict[str, str] = {}
+        # The characters without a note on their gender → for every slip, whether the book has them as a woman.
+        self.unsure_genders: dict[str, list[bool]] = {}
         self.known_latin: set[str] | None = None
         self.latin: dict[str, list[tuple[str, Piece, str]]] = {}
 
@@ -1788,6 +1798,8 @@ class Proofreading:
     def changed_genders(self) -> None:
         """Report the places where a character who is a woman in the rest of the book «сказал», or the other way."""
         for doubt in self.genders.doubts() if self.genders is not None else ():
+            if not doubt.noted and id(doubt.place.unit) not in self.settled:
+                self.unsure_genders.setdefault(doubt.name, []).append(not doubt.feminine)
             self.decision(doubt.place, "translate", "gender_changes", str(doubt),
                           f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}.", doubt.excerpt)
 

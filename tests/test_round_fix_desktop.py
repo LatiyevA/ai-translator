@@ -79,10 +79,10 @@ class FixInTheWindowTests(TestCase):
         self.assertEqual(window.fix_remark.text(), "")
 
     def test_the_report_suggests_the_remark(self):
-        from ai_translator.desktop_panels import ProofreadingRows
+        from ai_translator.desktop_panels import Doubt, ProofreadingRows
         window = self.window
         rows = ProofreadingRows()
-        rows.append("1/1/1 · перевод · Причина · 天亮了。", doubt=True, remark="Ли Мэй — женщина.")
+        rows.append("1/1/1 · перевод · Причина · 天亮了。", doubt=True, mendable=Doubt("", "Причина", "", "天亮了。", "Ли Мэй — женщина."))
         window.review_summary.set_report({"message": "", "parts": 1, "checked": 1, "source": "", "revision": ""}, rows)
         window.review_summary.fix.click()
         self.assertEqual((window.fix_phrase.text(), window.fix_remark.text()), ("天亮了。", "Ли Мэй — женщина."))
