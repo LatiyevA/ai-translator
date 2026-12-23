@@ -29,7 +29,7 @@ class DoubtTests(TestCase):
         for source, translation in (
             ("“走吧。”", "— Идём."), ("“走吧。”", "«Идём»."), ("“走吧。”", "- Идём."), ("他说：“你去吗？”", "— Ты пойдёшь? — спросил он."),
             ("你去吗？", "Пойдёшь?!"), ("他读过《雪夜》。", "Он читал «Снежную ночь»."), ("所谓“英雄”，不过如此。", "Таковы они, так называемые герои."),
-            ("他问：“真的吗？”", "Он спросил, правда ли это."), ("难道他不知道吗？", "Неужели он не знал!"), ("谁知道呢？", "Кто его знает."),
+            ("他问：“真的吗？”", "Он спросил, правда ли это."), ("难道他不知道吗？", "Неужели он не знал!"), ("他该怎么办才好？", "Он не знал, как быть."), ("谁知道呢？", "Кто его знает."),
             ("他心想：“糟了。”", "Плохо дело, подумал он."),
         ):
             with self.subTest(source=source):
@@ -46,6 +46,15 @@ class DoubtTests(TestCase):
         # A title has no full stop in the original either, and a speech of several paragraphs is closed in the last one.
         self.assertEqual(list(_doubts("第一章　风雪夜归人的故事", "Глава 1. О том, кто вернулся")), [])
         self.assertEqual(list(_doubts("“他在门口站了很久，然后走了。", "«Он долго стоял у двери и ушёл.")), [])
+
+    def test_a_polite_address_that_became_familiar(self):
+        for source, translation, count in (
+            ("“您请坐。”", "— Садись, это твоё место.", 1), ("“我敬您一杯！”", "— Пью за Тебя!", 1), ("“您请坐。”", "— Садитесь, прошу вас.", 0),
+            ("“您请坐。”", "— Прошу, господин.", 0), ("“你坐，我给您倒茶。”", "— Садись, я налью тебе чаю.", 0), ("“你请坐。”", "— Садись, твоё место.", 0),
+            ("“您的东西。”", "— Творите что хотите.", 0),
+        ):
+            with self.subTest(translation):
+                self.assertEqual(len(list(_doubts(source, translation))), count)
 
     def test_a_phrase_said_twice_in_a_row(self):
         twice = "Он долго стоял у двери. Он долго стоял у двери! Потом ушёл."

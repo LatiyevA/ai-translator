@@ -1492,8 +1492,13 @@ def _said_twice(translation: str, source: str) -> str | None:
 # «Он спросил, правда ли это» keeps a question and a speaker without the marks of either.
 _RETOLD_SPEECH = re.compile(r"(?<!\w)(?:сказал|ответил|спросил|спрашивал|крикнул|воскликнул|вскрикнул|велел|приказал|попросил|пообещал|"
                             r"подумал|решил|заметил|предложил|поинтересовал)", re.IGNORECASE)
-_RETOLD_QUESTION = re.compile(r"(?<!\w)(?:(?-i:ли)|неужели|разве|кто\s+(?:его\s+)?знает|интересно|(?:с|по|рас)?прос\w*|спрашива\w*|поинтересова\w*|узнать)(?!\w)",
+_RETOLD_QUESTION = re.compile(r"(?<!\w)(?:(?-i:ли)|неужели|разве|кто\s+(?:его\s+)?знает|интересно|(?:с|по|рас)?прос\w*|спрашива\w*|поинтересова\w*|узнать|не\s+зна\w+|непонятно|неизвестно|неясно|недоумева\w*|гада\w*)(?!\w)",
                               re.IGNORECASE)
+
+
+# 您 is the polite «вы» said to one person. 你 may be either, so it says nothing.
+_FAMILIAR = re.compile(r"(?<!\w)(?:ты|теб[яе]|тобой|тобою|тво(?:й|[яёеию]|его|ему|им|[ёе]м|ей|ею|их|ими))(?!\w)", re.IGNORECASE)
+_POLITE = re.compile(r"(?<!\w)(?:вы|вас|вам|вами|ваш\w*)(?!\w)", re.IGNORECASE)
 
 
 def _doubts(source: str, translation: str) -> Iterator[str]:
@@ -1503,6 +1508,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation \
             and not _RETOLD_QUESTION.search(translation):
         yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
+    if "您" in source and "你" not in source and (familiar := _FAMILIAR.search(translation)) and not _POLITE.search(translation):
+        yield f"В оригинале вежливое 您, а в переводе «{familiar[0].lower()}». Проверьте, на «вы» ли говорят герои."
     ending, original = (ANCHOR.sub("", text).rstrip("»“”」』\"’)） ")[-1:] for text in (translation, source))
     if len(HAN.findall(source)) >= 8 and original in tuple("。！？!?…") and (ending.isalpha() or ending in tuple(",—–-:;")):
         yield "Перевод обрывается посреди фразы, а в оригинале она закончена."
