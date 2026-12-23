@@ -21,7 +21,7 @@ class RepeatedTextTests(TestCase):
             book = Path(directory).resolve() / "book.txt"
             book.write_text("\n\n".join(line for part in chapters for line in part) + "\n", encoding="utf-8")
             output = io.StringIO()
-            with redirect_stdout(output), redirect_stderr(output):
+            with redirect_stdout(output), redirect_stderr(io.StringIO()):
                 self.assertEqual(cli(["inspect", "--json-events", *arguments, str(book)]), 0, output.getvalue())
         events = [json.loads(line) for line in output.getvalue().splitlines()]
         return [event for event in events if event["event"] == "repeated"]

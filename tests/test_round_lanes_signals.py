@@ -77,6 +77,7 @@ class ProgressStreamTests(TestCase):
             raise BrokenPipeError
 
         connection = sqlite3.connect(":memory:", check_same_thread=False)
+        self.addCleanup(connection.close)
         with patch("ai_translator.pipeline.Codex", lambda timeout: Never()):
             requests = pipeline.Requests(connection, parse_config(""))
             with self.assertRaises(BrokenPipeError):

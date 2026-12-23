@@ -43,7 +43,7 @@ class ProjectionTests(TestCase):
             def run(command, *arguments):
                 output = io.StringIO()
                 with patch.object(pipeline, "provider_backend", lambda *_: Backend()), \
-                        redirect_stdout(output), redirect_stderr(output):
+                        redirect_stdout(output), redirect_stderr(io.StringIO()):
                     self.assertEqual(cli([command, "--json-events", "--no-auto-glossary", "--config", str(config), "--force",
                                           *arguments, str(book)]) or 0, 0, output.getvalue())
                 return next((event for event in map(json.loads, output.getvalue().splitlines())
