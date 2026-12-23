@@ -244,4 +244,4 @@ class DoubtsInTheWindowTests(TestCase):
         self.assertIsNone(_mendable(event))
         doubt = _mendable({**event, "remark": "Точнее."})
         self.assertEqual((doubt.place, doubt.translated, doubt.sure), ("Глава 1", "", True))
-        self.assertFalse(_mendable({**event, "remark": "Точнее.", "status": "unverified"}).sure)
+        self.assertFalse(_mendable({**event, "remark": "Точнее.", "status": "length_unusual", "sure": False}).sure)
