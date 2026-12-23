@@ -134,6 +134,14 @@ class CommandLineTests(TestCase):
         self.assertEqual(self.lines()[:2], ["Чэнь Вэй вошёл.", "Она заметила Чэня Вэя."])
         self.assertIn("Чэнь Вэй (陈伟)", self.lines()[-1])
 
+    def test_the_report_quotes_the_book(self):
+        with patch.dict(TEXTS, {"天亮了。": "Чен Вей сказал hello."}):
+            self.assertIn("Чен Вей сказал hello", self.run_cli("--proofreading")[0])
+            self.run_cli("--rename", "Чен Вей=Чэнь Вэй")
+            text, _ = self.run_cli("--proofreading")
+        self.assertIn("Чэнь Вэй сказал hello", text)
+        self.assertNotIn("Чен Вей сказал", text)
+
     def test_a_name_that_the_book_does_not_have(self):
         self.run_cli()
         self.assertIn("Имени «Ван Лин» в готовом переводе нет", self.run_cli("--rename", "Ван Лин=Ван Линь", code=1)[0])

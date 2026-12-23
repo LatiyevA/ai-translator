@@ -954,7 +954,14 @@ def _run(args: argparse.Namespace) -> None:
         proofreading = spool = None
         if proofreading_enabled:
             spool = stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8"))
-            proofreading = Proofreading(lambda row: spool.write(json.dumps(row, ensure_ascii=False) + "\n"))
+            respelled = Renames.stored(db)
+
+            def keep(row: dict) -> None:
+                # The checks read the names as the glossary has them; the reader sees those of the book. The remark is for the model.
+                shown = {key: respelled.apply(row[key], count=False) for key in ("reason", "translation_excerpt") if key in row}
+                spool.write(json.dumps({**row, **shown}, ensure_ascii=False) + "\n")
+
+            proofreading = Proofreading(keep)
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
         requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,

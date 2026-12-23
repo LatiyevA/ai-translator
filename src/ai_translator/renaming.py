@@ -4,6 +4,7 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 
 from .seal import seal, sealed
 
@@ -187,7 +188,13 @@ class Renames:
     def stored(cls, db: sqlite3.Connection) -> "Renames":
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'renames'").fetchone():
             return cls()
-        return cls({old: new for old, new, mark in db.execute("SELECT old, new, mac FROM renames") if sealed("rename", old, new, mark)})
+        pairs = {}
+        for old, new, mark in db.execute("SELECT old, new, mac FROM renames"):
+            # A later version may refuse what this one accepted, and that is no reason to stop a translation.
+            with suppress(ValueError):
+                if sealed("rename", old, new, mark):
+                    pairs.update([parse_rename(f"{old}={new}")])
+        return cls(pairs)
 
     def save(self, db: sqlite3.Connection) -> None:
         with db:
