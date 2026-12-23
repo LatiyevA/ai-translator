@@ -148,7 +148,7 @@ _PARAMETERS = {
     "--skip-site-lines": "skip_site_lines=true",
     "--fresh-context": "fresh_context=true", "--fix": "fix", "--unfix": "unfix", "--remark": "remark",
     "--fix-text": "fix_text", "--fix-file": "fix_file",
-    "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
+    "ai-translator join": "join_chapters", "--save-glossary": "save_glossary", "--start-batch": "start_batch", "--state": "state", "--txt-map": "txt_map",
     "--wait-for-limit": "wait_for_limit=true",
 }
 # A flag inside a path or a longer flag is left as it is.
@@ -187,6 +187,8 @@ def _absolute(value: str, what: str) -> Path:
 
 def existing_file(value: str, what: str) -> Path:
     path = _absolute(value, what)
+    if what == "книга" and path.is_dir():
+        raise ServerError(f"{path} — папка. Если в ней главы TXT, соберите их в одну книгу: join_chapters.")
     if not path.is_file():
         raise ServerError(f"Файл не найден ({what}): {path}")
     return path
@@ -454,6 +456,27 @@ class Translator:
         if "output" not in found:
             raise ServerError(found["notice"]["message"] if "notice" in found else "Готовая часть книги не сохранена.")
         return {"path": found["output"]["path"], **_fields(found["partial"])}
+
+    def join_chapters(self, folder: str, output: str | None = None, encoding: str | None = None,
+                      overwrite: bool = False) -> dict[str, Any]:
+        """One TXT from a folder where every chapter is a file."""
+        source = _absolute(folder, "папка")
+        if not source.is_dir():
+            raise ServerError(f"Папка с главами не найдена: {source}")
+        arguments = ["join", "--json-events"]
+        _optional_path(arguments, "-o", output, "выходной файл")
+        if encoding:
+            arguments += ["--encoding", encoding]
+        if overwrite:
+            arguments.append("--force")
+        code, events, stderr = self._quick([*arguments, "--", str(source)])
+        if code != 0:
+            raise ServerError(failure_message(code, events, stderr))
+        found = {event["event"]: event for event in events}
+        result = {"book": found["output"]["path"], **_fields(found["joined"])}
+        if "chapter_gaps" in found:
+            result["warning"] = found["chapter_gaps"]["message"]
+        return result
 
     def save_fixes(self, book: str, output: str, state: str | None = None, encoding: str | None = None,
                    txt_map: str | None = None, skip_site_lines: bool = False) -> dict[str, Any]:
@@ -966,6 +989,13 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.save_partial(book, provider, output, edit, review, parallel, auto_glossary, glossary,
                                                   config, state, encoding, txt_map, overwrite, leave_failed, character_notes,
                                                   fresh_context, skip_site_lines, bilingual))
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
+    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке, где каждая глава — свой файл TXT.")],
+                      output: OptionalFile = None, encoding: str | None = None,
+                      overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
+        """Собрать папку с главами TXT в одну книгу TXT по порядку номеров. Без output книга ложится рядом с папкой."""
+        return guarded(lambda: tools.join_chapters(folder, output, encoding, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     def save_fixes(book: Book, output: Annotated[str, Field(description="Абсолютный путь к новому файлу .txt.")],

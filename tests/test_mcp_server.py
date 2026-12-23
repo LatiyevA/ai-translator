@@ -444,7 +444,7 @@ class Wiring(TestCase):
                     return tools, chapters, relative, paid
 
         tools, chapters, relative, paid = asyncio.run(scenario())
-        self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "estimate_text", "save_partial", "save_fixes",
+        self.assertEqual(set(tools), {"check_provider", "list_chapters", "estimate", "estimate_text", "save_partial", "save_fixes", "join_chapters",
                                       "start_job", "translate_text", "job_status", "list_jobs", "cancel_job", "read_glossary", "update_glossary"})
         self.assertEqual(tools["start_job"].input_schema["properties"]["provider"]["enum"], list(PROVIDERS))
         self.assertTrue(tools["estimate"].annotations.read_only_hint)

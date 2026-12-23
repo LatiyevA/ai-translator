@@ -12,6 +12,7 @@ import test_fixes_desktop as base
 from ai_translator.cli import main as cli
 from ai_translator.formats import read_book
 from ai_translator.joining import _heading, _order
+from ai_translator.mcp_server import ServerError, Translator, client_words
 
 
 class JoinTests(TestCase):
@@ -109,3 +110,23 @@ class JoinInTheWindowTests(TestCase):
         self.assertEqual(self.window.source.text(), str(target))
         self.assertIn("файлов 2", self.window.status.text())
         self.assertEqual(target.read_text(encoding="utf-8"), "第1章\n他走了。\n\n第2章\n天亮了。\n")
+
+
+class JoinThroughMcpTests(TestCase):
+    def test_an_agent_joins_the_folder(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory).resolve() / "глава"
+            folder.mkdir()
+            for number in (1, 2, 5):
+                (folder / f"{number}.txt").write_text("他走了。", encoding="utf-8")
+            translator = Translator()
+            result = translator.join_chapters(str(folder))
+            self.assertEqual((result["book"], len(result["files"])), (str(folder.with_suffix(".txt")), 3))
+            self.assertIn("после 第2章 сразу 第5章", result["warning"])
+            with self.assertRaisesRegex(ServerError, "уже существует.*overwrite=true"):
+                translator.join_chapters(str(folder))
+            with self.assertRaisesRegex(ServerError, "папка.*join_chapters"):
+                translator.start_job("translate", str(folder), "codex")
+            with self.assertRaisesRegex(ServerError, "не найдена"):
+                translator.join_chapters(str(folder / "нет"))
+        self.assertIn("join_chapters", client_words("Главы соберёт команда ai-translator join."))
