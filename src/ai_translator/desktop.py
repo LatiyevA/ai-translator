@@ -4,6 +4,7 @@ import argparse
 import codecs
 import json
 import os
+import re
 import signal
 import sqlite3
 import sys
@@ -80,6 +81,8 @@ STYLES = {
     "Обращения по-китайски": "Обращения оставляй русскими буквами: шисюн, шицзе, шифу, гэгэ.",
     "Обращения по-русски": "Обращения переводи: старший брат, старшая сестра, наставник, господин.",
 }
+# What tells the volumes of a series apart in the names of their files.
+_VOLUME = re.compile(r"[0-9]+|[IVX]+(?![A-Za-z])|[一二三四五六七八九十上中下]")
 # The books of the queue that the window names.
 QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
@@ -1810,6 +1813,18 @@ class Window(QMainWindow):
         self.old_name.setText("; ".join(offered))
         self.new_name.setText("; ".join(offered.values()))
 
+    def _series_of(self, source: str) -> str:
+        """The file of names that an earlier run had for another volume: «Книга 1.epub» beside «Книга 2.epub»."""
+        book = Path(source)
+        if not source or not book.is_file():
+            return ""
+        for record in self._history():
+            series, other = record.get("series"), Path(record["source"])
+            if (isinstance(series, str) and series and "\x00" not in series and other.parent == book.parent and other != book
+                    and _VOLUME.sub("", other.stem) == _VOLUME.sub("", book.stem) and Path(series).is_file()):
+                return series
+        return ""
+
     def _renames(self) -> list[str]:
         """The pairs for --rename. Several names are parted by a semicolon in both fields; none on the right takes them back."""
         old = [name.strip() for name in self.old_name.text().split(";") if name.strip()] or [""]
@@ -1885,6 +1900,8 @@ class Window(QMainWindow):
                 self.series.setText(series)
                 self.glossary.setText(glossary)
                 self.save_glossary.setText(export)
+            if source not in self.glossary_paths and not self.series.text().strip():
+                self.series.setText(self._series_of(source))
             # A TXT encoding belongs to one book: keep it for that book and restore it when the reader returns.
             # The TXT map and the cache file belong to one book too: fixing a typo in the path keeps them.
             if previous_source:

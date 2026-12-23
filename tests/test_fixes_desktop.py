@@ -315,6 +315,34 @@ class DesktopFixTests(TestCase):
         window.queue_clear.click()
         self.assertEqual(window.queue, [])
 
+    def test_the_next_volume_takes_the_file_of_names(self):
+        volumes, _ = self._volumes(2)
+        series = self.directory / "серия.json"
+        self.window.source.setText(str(volumes[0]))
+        self.assertEqual(self.window.series.text(), "")
+        self.window.series.setText(str(series))
+        with patch("ai_translator.desktop.worker_command", _worker("")):
+            self.window.start("translate")
+            self._until(lambda: self.window.process is None)
+        self._close_window()
+        self.window = window = self._open_window()
+        # The first volume has not been finished yet, and there is no file.
+        window.source.setText(str(volumes[1]))
+        self.assertEqual(window.series.text(), "")
+        series.write_text("{}", encoding="utf-8")
+        for path, wanted in ((self.source, ""), (volumes[1], ""), (volumes[0], ""), (self.directory / "том 3.epub", str(series)),
+                             (self.directory / "другой том 3.epub", "")):
+            path.touch()
+            window.source.setText(str(path))
+            with self.subTest(path.name):
+                self.assertEqual(window.series.text(), wanted)
+        # A file that the user has taken off stays off.
+        window.source.setText(str(self.directory / "том 3.epub"))
+        window.series.clear()
+        window.source.setText(str(self.source))
+        window.source.setText(str(self.directory / "том 3.epub"))
+        self.assertEqual(window.series.text(), "")
+
     def test_the_queue_outlives_the_window(self):
         volumes, mime = self._volumes(3)
         self._drop(self.window.source, mime)
