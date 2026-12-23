@@ -257,7 +257,8 @@ class DesktopFixTests(TestCase):
         # The third book has its translation already, and nobody is there to answer a question about it.
         window._suggested_output(volumes[2], "translate", None).write_text("перевод", encoding="utf-8")
         budget = {"event": "request_budget", "message": "", "attempts": 1, "ceiling": 70}
-        names, started = self._run_queue(f"print(json.dumps({budget!r}), flush=True)")
+        report = {"event": "proofreading", "message": "Вычитка: 3.", "doubts": 3}
+        names, started = self._run_queue(f"print(json.dumps({budget!r}), flush=True)\nprint(json.dumps({report!r}), flush=True)")
         self.assertEqual(names, ["том 1.fb2", "том 2.fb2", "том 4.fb2"])
         self.assertTrue(all(f"--glossary={glossary}" in " ".join(map(str, args)) or str(glossary) in args for args in started))
         self.assertTrue(all(f"--series={series}" in args for args in started))
@@ -266,6 +267,7 @@ class DesktopFixTests(TestCase):
             self.assertEqual(args[args.index("--max-total-calls") + 1], "70")
         self.assertIn("Готовых книг: 4 из 4", window.status.text())
         self.assertIn("перевод уже есть", window.log.toPlainText())
+        self.assertIn("стоит проверить:\nтом 1.fb2: 3\nтом 2.fb2: 3\nтом 4.fb2: 3\n", window.log.toPlainText())
         self.assertFalse(window.queue_label.isVisibleTo(window))
 
     def test_several_books_chosen_in_the_dialog(self):

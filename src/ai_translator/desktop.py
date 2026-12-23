@@ -305,6 +305,8 @@ class Window(QMainWindow):
         self.queue: list[Path] = []
         self.queue_done: list[tuple[str, bool]] = []
         self.queue_limit: int | None = None
+        # The finished books of the queue and how many places in each are worth a look.
+        self.queue_doubts: dict[str, int] = {}
         self.queue_label = QLabel("")
         self.queue_label.setTextFormat(Qt.TextFormat.PlainText)
         self.queue_label.setWordWrap(True)
@@ -1974,10 +1976,11 @@ class Window(QMainWindow):
             failed = ", ".join(name for name, done in self.queue_done if not done)
             self.status.setText(f"Очередь закончена. Готовых книг: {ready} из {len(self.queue_done)}."
                                 + (f" Не переведены: {failed}. Причины в журнале." if failed else ""))
-            if self.proofreading.isChecked() and ready > 1:
-                self.log.appendPlainText("Вычитку каждой книги можно открыть снова: восстановите её запуск в «Недавние…» и "
-                                         "переведите ещё раз. Новых запросов не будет.")
-            self.queue_done = []
+            if len(self.queue_doubts) > 1:
+                listed = "\n".join(f"{name}: {doubts}" for name, doubts in self.queue_doubts.items())
+                self.log.appendPlainText(f"Мест, которые стоит проверить:\n{listed}\nВычитку книги можно открыть снова: восстановите "
+                                         "её запуск в «Недавние…» и переведите ещё раз. Новых запросов не будет.")
+            self.queue_done, self.queue_doubts = [], {}
 
     def _continue_queue(self, success: bool) -> None:
         """After a translation go on with the queue, unless the reason of a failure would stop the next book too."""
@@ -1990,6 +1993,8 @@ class Window(QMainWindow):
                 self.status.setText(f"{self.status.text()} Очередь ждёт, книг в ней: {len(self.queue)}.")
             return
         self.queue_done.append((self.job_book, success))
+        if success and type(doubts := self.job_events.get("proofreading", {}).get("doubts")) is int:
+            self.queue_doubts[self.job_book] = doubts
         if (budget := self.job_events.get("request_budget")) is not None:
             self.queue_limit = budget.get("ceiling")
         if not success:

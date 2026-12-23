@@ -83,7 +83,8 @@ class SeriesTests(TestCase):
         self.assertEqual(load_series(self.series), {"陈伟": "Чэнь Вэй", "林月": "Линь Юэ"})
         # The first volume again: it keeps the names it began with, so nothing is requested.
         code, stages, events = self.translate("1.txt")
-        self.assertEqual((code, stages, events["series_saved"]["added"]), (0, [], 0))
+        self.assertEqual((code, stages), (0, []))
+        self.assertNotIn("series_saved", events)
         self.assertEqual((events["series"]["names"], events["series"]["later"]), (0, 2))
         self.assertIn("Чэнь Вэй пришёл.", self.text("1.ru.txt"))
         # So do the plan and the finished part of the second one.

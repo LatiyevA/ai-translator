@@ -1132,8 +1132,9 @@ def _run(args: argparse.Namespace) -> None:
                 report("notice", f"Имена не добавлены в файл серии: {os_error(exc) if isinstance(exc, OSError) else exc} "
                        "Запустите перевод ещё раз, новых запросов не будет.", error_stream=True)
             else:
-                report("series_saved", f"Новых имён в файле серии: {added}. {args.series}", error_stream=True,
-                       path=str(args.series.resolve()), added=added)
+                if added:
+                    report("series_saved", f"Новых имён в файле серии: {added}. {args.series}", error_stream=True,
+                           path=str(args.series.resolve()), added=added)
         for path in outputs:
             # The extra --save-glossary file is told apart from the result, which may be missing.
             role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "result"
