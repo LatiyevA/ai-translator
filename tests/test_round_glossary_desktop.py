@@ -56,6 +56,35 @@ class CollectedGlossaryTests(TestCase):
         # The book and its cache stay protected.
         self.assertIn(book, window._protected_inputs())
 
+    def test_the_button_opens_the_names_of_the_series_when_there_is_no_glossary(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        series, own = directory / "серия.json", directory / "own.json"
+        series.write_text('{"李梅": "Ли Мей"}', encoding="utf-8")
+        own.write_text('{"王明": "Ван Мин"}', encoding="utf-8")
+        prefs = QSettings(str(directory / "desktop.ini"), QSettings.Format.IniFormat)
+        with patch("ai_translator.desktop.QSettings", return_value=prefs):
+            window = Window()
+        self.addCleanup(self._close, window)
+        window.series.setText(str(series))
+        opened = []
+
+        def save_in_place(dialog):
+            opened.append(dialog.path)
+            dialog._cell(0, 2).setText("Ли Мэй")
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(dialog.path), "")), \
+                    patch.object(desktop_dialogs, "_confirm_replace", return_value=True):
+                dialog._save()
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(desktop_dialogs.GlossaryDialog, "exec", save_in_place):
+            window._edit_glossary()
+            self.assertEqual((window.series.text(), window.glossary.text()), (str(series), ""))
+            self.assertEqual(json.loads(series.read_text(encoding="utf-8")), {"李梅": "Ли Мэй"})
+            self.assertIn("ещё не начаты", window.status.text())
+            window.glossary.setText(str(own))
+            window._edit_glossary()
+        self.assertEqual(opened, [series, own])
+
     def test_a_table_is_saved_as_json_beside_it(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         table = directory / "names.csv"

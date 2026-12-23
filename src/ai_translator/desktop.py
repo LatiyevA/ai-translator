@@ -96,6 +96,7 @@ WINDOW_WORDS = (
      "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
     ("В готовой книге имя без новых запросов меняет --rename ", "В готовой книге имя без новых запросов меняет действие «Заменить имя»: "),
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
+    ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
@@ -1006,6 +1007,10 @@ class Window(QMainWindow):
     def _edit_glossary(self, context=None):
         context = context or None
         current = self.glossary.text().strip()
+        # A term of the sample is corrected for this book; the button opens whichever list the run reads.
+        of_series = not current and context is None and bool(self.series.text().strip())
+        if of_series:
+            current = self.series.text().strip()
         try:
             protected = self._protected_inputs()
             if current:
@@ -1020,9 +1025,10 @@ class Window(QMainWindow):
             return
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted and dialog.saved_path is not None:
-                self.glossary.setText(str(dialog.saved_path))
+                (self.series if of_series else self.glossary).setText(str(dialog.saved_path))
                 self._invalidate_plan()
-                self.status.setText(f"Глоссарий сохранён · {dialog.saved_path.name}")
+                self.status.setText(f"Имена серии сохранены · {dialog.saved_path.name}. Они действуют в книгах, которые ещё не начаты."
+                                    if of_series else f"Глоссарий сохранён · {dialog.saved_path.name}")
         finally:
             dialog.deleteLater()
 
@@ -1968,6 +1974,9 @@ class Window(QMainWindow):
             failed = ", ".join(name for name, done in self.queue_done if not done)
             self.status.setText(f"Очередь закончена. Готовых книг: {ready} из {len(self.queue_done)}."
                                 + (f" Не переведены: {failed}. Причины в журнале." if failed else ""))
+            if self.proofreading.isChecked() and ready > 1:
+                self.log.appendPlainText("Вычитку каждой книги можно открыть снова: восстановите её запуск в «Недавние…» и "
+                                         "переведите ещё раз. Новых запросов не будет.")
             self.queue_done = []
 
     def _continue_queue(self, success: bool) -> None:
