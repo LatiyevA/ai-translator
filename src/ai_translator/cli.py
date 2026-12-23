@@ -29,6 +29,7 @@ from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
 from .formats import HAN, Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .names import name_doubts
 from .pace import Pace, rough_time
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -59,6 +60,7 @@ class _Terminated(KeyboardInterrupt):
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
+NAME_DOUBTS_SHOWN = 5
 
 _PROVIDER_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity"}
 
@@ -477,6 +479,13 @@ def _run(args: argparse.Namespace) -> None:
                             workers=settings.parallel, translating=operation != "glossary", book_groups=work_groups, first=offset if preview else 0,
                             skipped=None if requests.inspect_cache else lambda message: report(
                                 "glossary_skipped", message, error_stream=True))
+            if not requests.inspect_cache and (doubts := name_doubts(
+                    {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in terms.items()}, spellings)):
+                shown = "; ".join(map(str, doubts[:NAME_DOUBTS_SHOWN]))
+                more = f"; и ещё {len(doubts) - NAME_DOUBTS_SHOWN}" if len(doubts) > NAME_DOUBTS_SHOWN else ""
+                report("glossary_doubts", f"Проверьте имена, которые собрала модель: {shown}{more}. Исправить их можно в файле "
+                       "--save-glossary и передать его через --glossary.", error_stream=True, doubts=len(doubts),
+                       pairs=[[doubt.first, doubt.second] for doubt in doubts])
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
                 if operation == "translate":

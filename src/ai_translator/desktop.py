@@ -79,6 +79,8 @@ WINDOW_WORDS = (
     ("Уменьшите batch_chars в профиле", "Уменьшите «Символов в пакете»"),
     ("параметром --state", "в поле «Файл кеша»"),
     ("добавьте --skip-site-lines", "отметьте «Убрать из TXT вставки сайта»"),
+    ("Исправить их можно в файле --save-glossary и передать его через --glossary",
+     "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
@@ -2115,7 +2117,7 @@ class Window(QMainWindow):
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
-                    "glossary_skipped", "left_untranslated"}:
+                    "glossary_skipped", "glossary_doubts", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
             # A list has many paragraphs; «Итог» shows what became of each, the failed ones first.
@@ -2310,6 +2312,8 @@ class Window(QMainWindow):
             if "glossary_skipped" in events:
                 rows.append("Термины части пакетов собрать не удалось: пакеты названы во вкладке «Журнал». "
                             "Недостающие термины можно внести в глоссарий вручную.")
+            if "glossary_doubts" in events:
+                rows.append(window_words(events["glossary_doubts"]["message"]))
             if "fixes" in events:
                 rows.append(events["fixes"]["message"])
             if "fixes_outdated" in events:
