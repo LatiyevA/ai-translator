@@ -1703,6 +1703,8 @@ class Proofreading:
         self.settled: set[int] = set()
         # Original → translation of every short line: a chapter is known to the reader by its Russian title.
         self.titles: dict[str, str] = {}
+        # The characters without a note on their gender → for every slip, whether the book has them as a woman.
+        self.unsure_genders: dict[str, list[bool]] = {}
         self.known_latin: set[str] | None = None
         self.latin: dict[str, list[tuple[str, Piece, str]]] = {}
 
@@ -1796,6 +1798,8 @@ class Proofreading:
     def changed_genders(self) -> None:
         """Report the places where a character who is a woman in the rest of the book «сказал», or the other way."""
         for doubt in self.genders.doubts() if self.genders is not None else ():
+            if not doubt.noted and id(doubt.place.unit) not in self.settled:
+                self.unsure_genders.setdefault(doubt.name, []).append(not doubt.feminine)
             self.decision(doubt.place, "translate", "gender_changes", str(doubt),
                           f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}.", doubt.excerpt)
 

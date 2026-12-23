@@ -72,6 +72,13 @@ class GenderTests(TestCase):
         rows = self.rows(lines, {"李梅": {"ru": "Ли Мэй", "note": "юноша"}})
         self.assertEqual([(row["block"], row["remark"]) for row in rows], [(block, "Ли Мэй — мужчина.") for block in (1, 2, 3, 4)])
 
+    def test_a_character_with_many_slips_is_better_described_to_the_model(self):
+        lines = {f"李梅走了{'一二三四五六七八'[index]}步。": text for index, text in enumerate([*WOMAN, "Ли Мэй ушёл.", "Ли Мэй вздохнул.", "Ли Мэй молчал."])}
+        self.assertEqual(len(self.rows(lines, {"李梅": "Ли Мэй"})), 3)
+        self.assertIn("в нескольких местах: Ли Мэй — женщина. Напишите пол в поле note глоссария", self.output)
+        self.rows(lines, {"李梅": {"ru": "Ли Мэй", "note": "девушка"}})
+        self.assertNotIn("gender_advice", self.output)
+
     def rows(self, lines, glossary):
         class Backend:
             usage = Usage()
@@ -91,4 +98,5 @@ class GenderTests(TestCase):
                     redirect_stdout(output), redirect_stderr(io.StringIO()):
                 self.assertEqual(cli(["translate", "--no-auto-glossary", "--proofreading", "--json-events",
                                       "--glossary", str(terms), str(book)]) or 0, 0, output.getvalue()[-900:])
+        self.output = output.getvalue()
         return [event for event in map(json.loads, output.getvalue().splitlines()) if event.get("status") == "gender_changes"]
