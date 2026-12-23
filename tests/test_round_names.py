@@ -3,16 +3,26 @@
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
 import json
+import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipIf
 from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.names import misspelled, name_doubts
 from ai_translator.provider import Usage
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from ai_translator.desktop import QApplication
+    from ai_translator.desktop_dialogs import GlossaryDialog
+except ImportError:
+    if os.environ.get("AI_TRANSLATOR_REQUIRE_QT") == "1":
+        raise
+    QApplication = None
 
 
 class NameTests(TestCase):
@@ -57,6 +67,20 @@ class CommandLineTests(TestCase):
                 self.assertEqual(cli(["translate", str(book)]) or 0, 0, output.getvalue())
                 self.assertEqual(cli(["inspect", str(book)]) or 0, 0)
         self.assertEqual(output.getvalue().count("Проверьте имена, которые собрала модель: 王五 «Ван У», но 王六 «Вань Лю»."), 1)
+
+
+@skipIf(QApplication is None, "PySide6 не установлен")
+class EditorTests(TestCase):
+    def test_the_editor_names_the_doubts_of_the_terms_it_adds(self):
+        self.app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            path = Path(directory, "terms.json")
+            path.write_text(json.dumps({"张伟": "Чжан Вэй", "王五": "Ван У", "王六": "Вань Лю"}), encoding="utf-8")
+            dialog = GlossaryDialog(path, None, suggestions={"张三丰": {"ru": "Чжань Саньфэн", "note": "старик", "strict": False}, "李梅": "Ли Мэй"})
+            self.addCleanup(dialog.deleteLater)
+            dialog.add_found.click()
+        self.assertEqual(dialog.message.text(), "Добавлено терминов: 2. Проверьте переводы и сохраните глоссарий.\n"
+                         "Похоже на ошибку в именах: 张伟 «Чжан Вэй», но 张三丰 «Чжань Саньфэн».")
 
 
 class MisspelledTests(TestCase):

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from .desktop_panels import EnterSafeDialog
 from .errors import describe
+from .names import name_doubts
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
 
@@ -454,16 +455,20 @@ class GlossaryDialog(EnterSafeDialog):
         for row in range(self.table.rowCount()):
             present.add(self._cell(row, 0).text().strip())
             present.update(alias.strip() for alias in self._cell(row, 1).text().split(";") if alias.strip())
-        added = 0
+        added, found = 0, set()
         for term, entry in self.suggestions.items():
             if (not self._spellings(term, entry) & present
                     and (isinstance(entry, str) or isinstance(entry, dict) and isinstance(entry.get("ru"), str))):
                 self._add_entry(term, entry)
                 present |= self._spellings(term, entry)
+                found.add(term)
                 added += 1
         self.suggestions = {}
         self.add_found.hide()
-        self.message.setText(f"Добавлено терминов: {added}. Проверьте переводы и сохраните глоссарий.")
+        doubts = name_doubts({self._cell(row, 0).text(): self._cell(row, 2).text() for row in range(self.table.rowCount())}, present - found)
+        shown = "; ".join(map(str, doubts[:PLACES_SHOWN])) + (f" и ещё {len(doubts) - PLACES_SHOWN}" if len(doubts) > PLACES_SHOWN else "")
+        self.message.setText(f"Добавлено терминов: {added}. Проверьте переводы и сохраните глоссарий."
+                             + (f"\nПохоже на ошибку в именах: {shown}." if doubts else ""))
 
     def _snapshot(self):
         return tuple(
