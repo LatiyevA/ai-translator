@@ -228,7 +228,7 @@ def _parser() -> argparse.ArgumentParser:
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
             names.add_argument("--name-list", action="store_true",
-                             help="Добавить в конец книги главу «Имена и термины» по глоссарию. Новых запросов нет.")
+                             help="Добавить в конец книги главу «Имена и термины» по глоссарию, с пояснением слов вроде «шичэнь». Новых запросов нет.")
             finished.add_argument("--cover", type=Path, metavar="ФАЙЛ",
                              help="Обложка JPEG или PNG для книги EPUB или FB2 из TXT.")
             finished.add_argument("--bilingual", action="store_true",
@@ -537,11 +537,21 @@ def _run(args: argparse.Namespace) -> None:
     if preview and (offset < 0 or offset >= max(1, len(groups))):
         raise ValueError(f"--start-batch вне диапазона. Пакетов: {len(groups)}.")
 
+    # The originals with the text that the book gets, for the list at its end.
+    book_texts: list[tuple[str, str]] = []
+
     def process_book(requests: Requests, progress, groups_ready=None, proofreading=None, track=False, renames=None):
         work_groups = groups
         fixes = Fixes(requests.db, book, track=track, renames=renames)
         terms = glossary
         lookup = spellings
+
+        def placed(unit, text: str) -> str:
+            text = fixes.apply(unit, text)
+            if getattr(args, "name_list", False):
+                book_texts.append((unit.visible_text(unit.source), unit.visible_text(text)))
+            return text
+
         sample: list[SamplePair] | None = [] if preview else None
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else work_groups
@@ -593,7 +603,7 @@ def _run(args: argparse.Namespace) -> None:
                       notes=glossary_notes(terms), own_terms=spellings,
                       sample=sample, sample_versions=sample_versions, limit=limit if preview else None, start=offset,
                       review_edits=review_edits, repair_review=repair_review, proofreading=proofreading,
-                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply, fix_of=fixes.of,
+                      breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=placed, fix_of=fixes.of,
                       bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
                 proofreading.finish(lookup)
@@ -869,11 +879,11 @@ def _run(args: argparse.Namespace) -> None:
                original=unit.visible_text(unit.source), before=before, after=after)
 
     def add_name_list(terms, renames: Renames) -> None:
-        lines = [renames.apply(line, count=False) for line in name_lines(terms, (unit.source for section in book.sections for unit in section)) if not INVALID_TEXT.search(line)]
+        lines = [renames.apply(line, count=False) for line in name_lines(terms, (unit.source for section in book.sections for unit in section), book_texts) if not INVALID_TEXT.search(line)]
         if lines and book.append is not None:
             book.append(NAME_LIST_TITLE, lines)
         else:
-            report("notice", "В глоссарии нет имён, которые встречаются в книге: глава «Имена и термины» не добавлена.", error_stream=True)
+            report("notice", "В книге не нашлось имён из глоссария и слов, которые стоит пояснить: глава «Имена и термины» не добавлена.", error_stream=True)
 
     def report_renames(renames: Renames, undone: tuple[str, ...] | list[str] = ()) -> None:
         if undone:
@@ -965,7 +975,7 @@ def _run(args: argparse.Namespace) -> None:
                 fix_paragraphs(writable, fixes, terms)
         if fixes is not None:
             report_renames(fixes.renames, [old for old, new in renaming if not new])
-        if args.name_list and terms:
+        if args.name_list and terms is not None:
             add_name_list(terms, fixes.renames if fixes is not None else Renames())
         write_outputs([(output, book.writer(output, args.input))], overwrite)
         printing["saved"] = True

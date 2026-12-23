@@ -495,7 +495,8 @@ class Window(QMainWindow):
         self.bilingual.setToolTip("Двуязычная книга собирается из готового перевода без новых запросов.")
         form.addRow(self.bilingual)
         self.name_list = QCheckBox("Глава «Имена и термины» в конце книги")
-        self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария. Новых запросов нет.")
+        self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария, а также китайские меры, титулы и предметы, которые перевод\n"
+                                  "оставил русскими буквами: «шичэнь», «лян», «сюцай». Новых запросов нет.")
         form.addRow(self.name_list)
         self.text_heading = self._heading(form, "Исходный TXT")
         self.encoding = QLineEdit()
