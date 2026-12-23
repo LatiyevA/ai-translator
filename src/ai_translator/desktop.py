@@ -399,6 +399,10 @@ class Window(QMainWindow):
                                      "Проверка не обращается к модели.")
         self.proofreading.setChecked(True)
         form.addRow(self.proofreading)
+        self.mend = QCheckBox("Сразу исправлять явные ошибки")
+        self.mend.setToolTip("Имя не по глоссарию, сменившийся род героя и слово латиницей модель переведёт заново, "
+                             "по одному запросу на абзац.\nОстальные места останутся во вкладке «Вычитка».")
+        form.addRow(self.mend)
         self.chapter = QComboBox()
         self.chapter_revision = None
         self.chapter_model = ChapterListModel(self.chapter)
@@ -629,6 +633,7 @@ class Window(QMainWindow):
         self.output.textChanged.connect(self._show_output_format)
         self.book_format.activated.connect(self._format_chosen)
         self.bilingual.toggled.connect(self._update_form)
+        self.proofreading.toggled.connect(self._update_form)
         self.source.textChanged.connect(self._update_form)
         self.operation.currentIndexChanged.connect(self._update_form)
         self.chapter.currentIndexChanged.connect(self._update_form)
@@ -1010,7 +1015,7 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
-            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list,
+            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "mend": self.mend,
         }
 
     def _history(self):
@@ -1207,7 +1212,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False}
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1767,6 +1772,7 @@ class Window(QMainWindow):
         self.txt_map.setEnabled(is_txt)
         self.txt_map_editor.setEnabled(is_txt and self.process is None)
         self.proofreading.setEnabled(operation == "translate")
+        self.mend.setEnabled(operation == "translate" and self.proofreading.isChecked())
         self.chapter_search.setEnabled(operation == "sample" and bool(self.chapter_entries))
         self.chapter_multiple.setEnabled(operation == "sample" and bool(self.chapter_entries))
         self.chapter_boundaries.setEnabled(valid and operation == "sample" and self.process is None)
@@ -1919,6 +1925,8 @@ class Window(QMainWindow):
             args.append(f"--output={output}")
             if action == "translate" and self.proofreading.isChecked():
                 args.append("--proofreading")
+                if self.mend.isChecked():
+                    args.append("--mend")
             if self.wait_for_limit.isChecked():
                 args.append("--wait-for-limit")
             if self.budget.value() >= 0:
@@ -2244,7 +2252,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
-                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "proofreading", "kept_drafts",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "mending", "proofreading", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
@@ -2448,6 +2456,8 @@ class Window(QMainWindow):
                 rows.append(events["fixes"]["message"])
             if "fixes_outdated" in events:
                 rows.append(window_words(events["fixes_outdated"]["message"]))
+            if "mending" in events:
+                rows.append(events["mending"]["message"])
             if "proofreading" in events and success:
                 settled = self.pending_review.settled if self.pending_review is not None else 0
                 rows.append(events["proofreading"]["message"] + (f" Из них вы уже отметили как верные: {settled}." if settled else ""))

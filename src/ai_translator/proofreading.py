@@ -38,6 +38,8 @@ class Proofreading:
         "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
         "gender_changes": "род героя", "name_misspelled": "написание имени", "latin_left": "латиница",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
+    # The slips that --mend has translated again by itself: a new text shows at once whether they are gone.
+    MENDABLE = frozenset({"name_misspelled", "gender_changes", "latin_left"})
 
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
@@ -59,6 +61,12 @@ class Proofreading:
         self.unsure_genders: dict[str, list[bool]] = {}
         self.known_latin: set[str] | None = None
         self.latin: dict[str, list[tuple[str, Piece, str]]] = {}
+        # The paragraphs with remarks for the model, by the unit: the first part, the kinds of the rows and the remarks.
+        self.wishes: dict[int, tuple[Piece, list[str], list[str]]] = {}
+        # Whether the characters of a paragraph with a slip of gender are women.
+        self.women: dict[int, dict[str, bool]] = {}
+        # The addresses of the paragraphs that were mended: their earlier rows are out of date.
+        self.mended: set[tuple[int, int]] = set()
 
     def batch(self, group: Group, record: _GroupResult, fixes: list[str | None], glossary: Glossary, notes: dict[str, str] | None) -> None:
         """Look at one finished batch; ``fixes`` holds the reader's own text of every paragraph that has one."""
@@ -149,7 +157,7 @@ class Proofreading:
                 others = (other for entry in glossary.values() if (other := entry if isinstance(entry, str) else entry["ru"]) != name)
                 if (written := misspelled(name, translation, others)) is not None:
                     self.decision(piece, "translate", "name_misspelled",
-                          f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",
+                                  f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",
                                   f"Имя {term} пишется «{name}».", _place(translation, written))
 
     def latin_words(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
@@ -200,6 +208,7 @@ class Proofreading:
         for doubt in self.genders.doubts() if self.genders is not None else ():
             if not doubt.noted and id(doubt.place.unit) not in self.settled:
                 self.unsure_genders.setdefault(doubt.name, []).append(not doubt.feminine)
+            self.women.setdefault(id(doubt.place.unit), {})[doubt.name] = not doubt.feminine
             self.decision(doubt.place, "translate", "gender_changes", str(doubt),
                           f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}.", doubt.excerpt)
 
@@ -235,11 +244,49 @@ class Proofreading:
         self.findings += 1
         attention = status in self.ATTENTION
         self.doubts[status] += attention
+        if remark:
+            _, kinds, remarks = self.wishes.setdefault(id(piece.unit), (piece, [], []))
+            kinds.append(status)
+            remarks.append(remark)
         excerpt = " ".join(piece.unit.visible_text(piece.text).split())[:100]
         self.emit({"section": section, "block": block, "part": part, "original_excerpt": excerpt,
                    "stage": stage, "status": status, "reason": reason, "attention": attention,
                    **({"remark": remark} if remark else {}),
+                   **({"mended": True} if (section, block) in self.mended else {}),
                    **({"translation_excerpt": translated} if translated else {})})
+
+    def mendable(self) -> list[tuple[Piece, str]]:
+        """The paragraphs with a sure slip in the order of the book, each with all its remarks for the model."""
+        found = [(piece, " ".join(dict.fromkeys(remarks))) for piece, kinds, remarks in self.wishes.values()
+                 if not self.MENDABLE.isdisjoint(kinds)]
+        return sorted(found, key=lambda item: item[0].address or ())
+
+    def still_wrong(self, piece: Piece, text: str, glossary: Glossary) -> bool:
+        """Whether a new text of the paragraph has a sure slip as well."""
+        found: list[dict] = []
+        check = Proofreading(found.append)
+        source = [piece.unit.visible_text(piece.unit.source)]
+        check.spellings([piece], source, [text], glossary)
+        check.latin_words([piece], source, [text], glossary)
+        check.left_latin()
+        women = self.women.get(id(piece.unit), {})
+        genders = GenderUse[Piece](women, women)
+        genders.read(piece.unit.visible_text(text), piece)
+        return bool(found) or next(genders.doubts(), None) is not None
+
+    def replaced(self, piece: Piece, text: str, notes: list[str]) -> None:
+        """The paragraph has a new text: its rows go, and ``notes`` say what the reader should check in it."""
+        assert piece.address is not None
+        _, kinds, _ = self.wishes.pop(id(piece.unit))
+        self.findings -= len(kinds)
+        self.doubts.subtract(kind for kind in kinds if kind in self.ATTENTION)
+        self.mended.add(piece.address[:2])
+        for note in notes:
+            self.decision(piece, "edit", "unverified", note, note, _place(piece.unit.visible_text(text)))
+
+    def outdated(self, row: dict) -> bool:
+        """Whether an emitted row speaks of a text that is no longer in the book."""
+        return "remark" in row and not row.get("mended") and (row["section"], row["block"]) in self.mended
 
     def kinds(self) -> dict[str, int]:
         """How many rows of every kind ask for a look, in a fixed order."""

@@ -52,7 +52,7 @@ MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. �
 _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelled")
 # Events whose latest copy is enough to tell the client where a job stands.
 _LATEST_EVENTS = ("progress", "usage", "projection", "request_budget", "request_budget_update", "requests", "parallel", "settings",
-                  "plan", "inspection", "cache_replay", "new_requests", "kept_drafts", "fix", "fixes", "left_untranslated", "proofreading", "sample_range",
+                  "plan", "inspection", "cache_replay", "new_requests", "kept_drafts", "fix", "fixes", "left_untranslated", "mending", "proofreading", "sample_range",
                   "limit_wait")
 
 
@@ -142,7 +142,7 @@ _PARAMETERS = {
     "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
     "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-total-calls": "max_total_calls",
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
-    "--proofreading": "proofreading=true", "--provider": "provider", "--repair-review": "review=repair",
+    "--proofreading": "proofreading=true", "--mend": "mend=true", "--provider": "provider", "--repair-review": "review=repair",
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
     "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
     "--skip-site-lines": "skip_site_lines=true",
@@ -535,7 +535,7 @@ class Translator:
                   wait_for_limit: bool = False, leave_failed: bool = False, character_notes: bool = False,
                   fresh_context: bool = False, skip_site_lines: bool = False, fix: str | None = None, unfix: str | None = None,
                   remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None, bilingual: bool = False,
-                  fixes: list[dict[str, str]] | None = None, name_list: bool = False) -> dict[str, Any]:
+                  fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
@@ -546,8 +546,8 @@ class Translator:
         _check_parallel(parallel)
         if max_total_calls is not None and (type(max_total_calls) is not int or max_total_calls < -1):
             raise ServerError("max_total_calls должен быть целым числом не меньше 0, а -1 снимает общий лимит.")
-        if proofreading and action != "translate":
-            raise ServerError("Сводка вычитки (proofreading) есть только у перевода книги (action=translate).")
+        if (proofreading or mend) and action != "translate":
+            raise ServerError("Сводка вычитки (proofreading, mend) есть только у перевода книги (action=translate).")
         source = existing_file(book, "книга")
         arguments = [action, "--json-events"]
         _common(arguments, provider=provider, config=config, glossary=glossary, state=state, encoding=encoding,
@@ -561,6 +561,8 @@ class Translator:
                 arguments.append("--no-auto-glossary")
             if proofreading:
                 arguments.append("--proofreading")
+            if mend:
+                arguments.append("--mend")
         elif edit or review != "off":
             raise ServerError("Сбор глоссария не делает редактуру: уберите edit и review.")
         arguments += _request_arguments(action, leave_failed, character_notes, fresh_context, skip_site_lines)
@@ -760,7 +762,7 @@ class Translator:
                 status["error"] = job.error
             if job.notices:
                 status["notices"] = job.notices[-10:]
-            for kind in ("projection", "fix", "fixes", "kept_drafts", "left_untranslated", "proofreading", "plan", "limit_wait"):
+            for kind in ("projection", "fix", "fixes", "kept_drafts", "left_untranslated", "mending", "proofreading", "plan", "limit_wait"):
                 if kind in job.latest and (kind != "limit_wait" or job.state == "running"):
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":
@@ -1078,6 +1080,9 @@ def build_server(translator: Translator | None = None):
                   retry_kept_drafts: RetryDrafts = False,
                   proofreading: Annotated[bool, Field(description=(
                       "Собрать адресную сводку вычитки перевода; строки приходят в proofreading_items статуса."))] = False,
+                  mend: Annotated[bool, Field(description=(
+                      "Сразу исправить явные ошибки перевода: имя не по глоссарию, сменившийся род героя, слово латиницей. "
+                      "По одному запросу на абзац; остальное приходит в proofreading_items."))] = False,
                   max_total_calls: Annotated[int | None, Field(description=(
                       "Общий лимит запросов для этого кеша, сохраняется между запусками; -1 снимает его. Меняйте только "
                       "по решению пользователя."))] = None,
@@ -1108,7 +1113,7 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list))
+                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,
