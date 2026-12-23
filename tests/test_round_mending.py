@@ -11,6 +11,9 @@ from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
+from ai_translator.formats import Unit
+from ai_translator.pipeline import Piece
+from ai_translator.proofreading import Proofreading
 from ai_translator.provider import ProviderError, Usage
 
 TEXTS = {"李梅走了三十五步。": "Ли Мэй прошёл 35 шагов.", "张伟笑了。": "Чжан Вэй улыбнулся.", "张伟说好。": "Чжань Вэй согласился.",
@@ -87,6 +90,20 @@ class MendingTests(TestCase):
         text, remarks = self.run_cli({"他打开门。": "Он открыл дверь и вышел."}, "--mend", "--max-calls", "0")
         self.assertEqual(remarks, [])
         self.assertIn("Остальные ждут следующего запуска", text)
+
+    def test_every_place_of_a_slip_and_only_a_settled_gender(self):
+        report = Proofreading(lambda row: None)
+        glossary = {"李梅": "Ли Мэй", "张伟": "Чжан Вэй"}
+        texts = ["Ли Мэй сказала."] * 8 + ["Ли Мэй сказал.", "Он открыл door."] + ["Он закрыл door."] * 5 + ["Чжан Вэй сказал."] * 3 + ["Чжан Вэй сказала."] * 2
+        units = [Unit("他走了。", lambda text: None) for _ in texts]
+        group = [Piece(unit, unit.source, True, True, 0, 0, address=(1, number, 1)) for number, unit in enumerate(units, 1)]
+        report.characters(group, texts, glossary)
+        report.latin_words(group, [unit.source for unit in units], texts, glossary)
+        report.finish(glossary)
+        self.assertEqual([(piece.address[1], remark) for piece, remark in report.mendable()],
+                         [(9, "Ли Мэй — женщина."), *((number, "Напиши «door» по-русски.") for number in range(10, 16))])
+        self.assertFalse(report.still_wrong(group[8], "Ли Мэй сказала.", glossary))
+        self.assertTrue(report.still_wrong(group[8], "Ли Мэй ответил.", glossary))
 
     def test_it_has_no_meaning_for_a_finished_part(self):
         self.assertIn("--mend", self.run_cli({}, "--mend", "--partial", code=2)[0])

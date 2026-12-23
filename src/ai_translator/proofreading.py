@@ -4,6 +4,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from statistics import median
 
 from .excerpts import snippet
@@ -22,6 +23,8 @@ MEASURED_BLOCK = 40
 MEASURED_BLOCKS = 20
 # Real translations stay well within these bounds of the usual length; a lost or an added sentence does not.
 TOO_SHORT, TOO_LONG = 0.6, 1.7
+# The share of the usual gender from which the rest are taken for slips.
+SETTLED_GENDER = 0.8
 # No title of a chapter is longer.
 TITLE_LENGTH = 100
 
@@ -32,14 +35,23 @@ def _place(translation: str, word: str = "") -> str:
     return snippet(translation, start, start + len(word), 40 if word else 80)
 
 
+@dataclass
+class _Wishes:
+    """What to mend in a paragraph: the remarks for the model and the kinds of the rows that the report has about it."""
+
+    piece: Piece
+    remarks: dict[str, None] = field(default_factory=dict)
+    kinds: list[str] = field(default_factory=list)
+    # A new text of the paragraph shows at once whether such a slip is gone, so --mend asks for one by itself.
+    sure: bool = False
+
+
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
     ATTENTION: dict[str, str] = {
         "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
         "gender_changes": "род героя", "name_misspelled": "написание имени", "latin_left": "латиница",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
-    # The slips that --mend has translated again by itself: a new text shows at once whether they are gone.
-    MENDABLE = frozenset({"name_misspelled", "gender_changes", "latin_left"})
 
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
@@ -61,8 +73,8 @@ class Proofreading:
         self.unsure_genders: dict[str, list[bool]] = {}
         self.known_latin: set[str] | None = None
         self.latin: dict[str, list[tuple[str, Piece, str]]] = {}
-        # The paragraphs with remarks for the model, by the unit: the first part, the kinds of the rows and the remarks.
-        self.wishes: dict[int, tuple[Piece, list[str], list[str]]] = {}
+        # The paragraphs with remarks for the model, by the unit.
+        self.wishes: dict[int, _Wishes] = {}
         # Whether the characters of a paragraph with a slip of gender are women.
         self.women: dict[int, dict[str, bool]] = {}
         # The addresses of the paragraphs that were mended: their earlier rows are out of date.
@@ -156,6 +168,7 @@ class Proofreading:
                 assert isinstance(name, str)
                 others = (other for entry in glossary.values() if (other := entry if isinstance(entry, str) else entry["ru"]) != name)
                 if (written := misspelled(name, translation, others)) is not None:
+                    self.wish(piece, f"Имя {term} пишется «{name}».")
                     self.decision(piece, "translate", "name_misspelled",
                                   f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",
                                   f"Имя {term} пишется «{name}».", _place(translation, written))
@@ -179,7 +192,10 @@ class Proofreading:
         """Report the words in Latin letters: a name in pinyin or an English word that the model fell back on."""
         for places in self.latin.values():
             times = f" Таких абзацев {len(places)}." if len(places) > 1 else ""
-            for word, piece, place in places[:PLACES_SHOWN]:
+            for number, (word, piece, place) in enumerate(places):
+                self.wish(piece, f"Напиши «{word}» по-русски.")
+                if number >= PLACES_SHOWN:
+                    continue
                 self.decision(piece, "translate", "latin_left",
                               f"В переводе слово латиницей «{word}», а в оригинале его нет.{times}", f"Напиши «{word}» по-русски.", place)
 
@@ -205,12 +221,19 @@ class Proofreading:
 
     def changed_genders(self) -> None:
         """Report the places where a character who is a woman in the rest of the book «сказал», or the other way."""
-        for doubt in self.genders.doubts() if self.genders is not None else ():
+        shown: Counter[str] = Counter()
+        for doubt in self.genders.doubts(None) if self.genders is not None else ():
+            remark = f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}."
+            # Where the book itself wavers, only the reader knows which of the two the character is.
+            if doubt.noted or doubt.usual >= doubt.total * SETTLED_GENDER:
+                self.women.setdefault(id(doubt.place.unit), {})[doubt.name] = not doubt.feminine
+                self.wish(doubt.place, remark)
+            shown[doubt.name] += 1
+            if shown[doubt.name] > PLACES_SHOWN:
+                continue
             if not doubt.noted and id(doubt.place.unit) not in self.settled:
                 self.unsure_genders.setdefault(doubt.name, []).append(not doubt.feminine)
-            self.women.setdefault(id(doubt.place.unit), {})[doubt.name] = not doubt.feminine
-            self.decision(doubt.place, "translate", "gender_changes", str(doubt),
-                          f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}.", doubt.excerpt)
+            self.decision(doubt.place, "translate", "gender_changes", str(doubt), remark, doubt.excerpt)
 
     def measure(self, group: Group, source: list[str], result: list[str]) -> None:
         for piece, text, translation in zip(group, source, result):
@@ -245,9 +268,10 @@ class Proofreading:
         attention = status in self.ATTENTION
         self.doubts[status] += attention
         if remark:
-            _, kinds, remarks = self.wishes.setdefault(id(piece.unit), (piece, [], []))
-            kinds.append(status)
-            remarks.append(remark)
+            wishes = self.wishes.setdefault(id(piece.unit), _Wishes(piece))
+            wishes.kinds.append(status)
+            if status != "gender_changes":
+                wishes.remarks.setdefault(remark)
         excerpt = " ".join(piece.unit.visible_text(piece.text).split())[:100]
         self.emit({"section": section, "block": block, "part": part, "original_excerpt": excerpt,
                    "stage": stage, "status": status, "reason": reason, "attention": attention,
@@ -255,10 +279,16 @@ class Proofreading:
                    **({"mended": True} if (section, block) in self.mended else {}),
                    **({"translation_excerpt": translated} if translated else {})})
 
+    def wish(self, piece: Piece, remark: str) -> None:
+        """Keep a sure slip of the paragraph for --mend, also when the report does not show the place."""
+        wishes = self.wishes.setdefault(id(piece.unit), _Wishes(piece))
+        wishes.remarks.setdefault(remark)
+        wishes.sure = True
+
     def mendable(self) -> list[tuple[Piece, str]]:
         """The paragraphs with a sure slip in the order of the book, each with all its remarks for the model."""
-        found = [(piece, " ".join(dict.fromkeys(remarks))) for piece, kinds, remarks in self.wishes.values()
-                 if not self.MENDABLE.isdisjoint(kinds)]
+        found = [(wishes.piece, " ".join(wishes.remarks)) for wishes in self.wishes.values()
+                 if wishes.sure and id(wishes.piece.unit) not in self.settled]
         return sorted(found, key=lambda item: item[0].address or ())
 
     def still_wrong(self, piece: Piece, text: str, glossary: Glossary) -> bool:
@@ -277,7 +307,7 @@ class Proofreading:
     def replaced(self, piece: Piece, text: str, notes: list[str]) -> None:
         """The paragraph has a new text: its rows go, and ``notes`` say what the reader should check in it."""
         assert piece.address is not None
-        _, kinds, _ = self.wishes.pop(id(piece.unit))
+        kinds = self.wishes.pop(id(piece.unit)).kinds
         self.findings -= len(kinds)
         self.doubts.subtract(kind for kind in kinds if kind in self.ATTENTION)
         self.mended.add(piece.address[:2])
