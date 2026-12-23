@@ -61,6 +61,24 @@ class DoubtListTests(TestCase):
         self.assertEqual((code, self.asked), (0, [wish.remark]), output)
         self.assertIn("Ли Мэй долго думала: почему", (self.directory / "book.ru.txt").read_text(encoding="utf-8"))
 
+    def test_a_list_goes_on_where_a_spent_limit_stopped_it(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        wishes = self.directory / "list.txt"
+        wishes.write_text("李梅走了。 => Точнее.\n李梅笑了。\n", encoding="utf-8")
+        code, output = self.run_cli("--fix-file", str(wishes), "--max-calls", "1")
+        self.assertEqual((code != 0, self.asked), (True, ["Точнее."]), output)
+        code, output = self.run_cli("--fix-file", str(wishes))
+        self.assertEqual((code, self.asked), (0, ["Точнее.", ""]), output)
+        self.assertIn("Этот абзац уже исправлен по этому замечанию", output)
+        wishes.write_text("李梅走了。 => Живее.\n李梅笑了。\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("--fix-file", str(wishes))[0], 0)
+        # A single paragraph is always asked for: the reader wants another try.
+        self.assertEqual(self.run_cli("--fix", "李梅走了。", "--remark", "Живее.")[0], 0)
+        self.assertEqual(self.asked, ["Точнее.", "", "Живее.", "Живее."])
+        self.assertEqual(self.run_cli("--unfix", "李梅笑了。")[0], 0)
+        self.assertEqual(self.run_cli("--fix-file", str(wishes))[0], 0)
+        self.assertEqual(self.asked[4:], [""])
+
     def test_without_doubts_there_is_no_file(self):
         self.book.write_text("天亮了。", encoding="utf-8")
         doubts = self.directory / "doubts.txt"

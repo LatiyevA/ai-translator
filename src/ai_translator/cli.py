@@ -767,6 +767,10 @@ def _run(args: argparse.Namespace) -> None:
             report("fix", f"Этот абзац уже исправлен: «{before}» Чтобы изменить его снова, укажите фразу из нового текста.",
                    error_stream=True, original=unit.visible_text(unit.source), before=before, after=before)
             return
+        elif wish.text is None and fix_file is not None and fixes.done(unit, wish.remark):
+            report("fix", f"Этот абзац уже исправлен по этому замечанию: «{before}» Чтобы изменить его снова, измените замечание.",
+                   error_stream=True, original=unit.visible_text(unit.source), before=before, after=before)
+            return
         text = fixes.written(unit, wish.text) if wish.text is not None else None
         with open_state(state_path) as db:
             if text is None and not wish.undo:
@@ -780,6 +784,8 @@ def _run(args: argparse.Namespace) -> None:
                 finally:
                     fix_requests["calls"] += requests.calls
             fixes.save(db, unit, text)
+            if fix_file is not None and wish.text is None:
+                fixes.remember(db, unit, wish.remark)
         after = fixes.text(unit)
         note = " Модель оставила абзац без изменений: уточните замечание." if after == before and wish.text is None else ""
         report("fix", f"Было: {before}\nСтало: {after}{note}", error_stream=True,
