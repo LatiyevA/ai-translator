@@ -88,6 +88,25 @@ class ReadingTests(TestCase):
             shown.append((view.original(), view.found.text()))
         self.assertEqual(shown, [("雪", "1 из 2"), ("黑", "2 из 2"), ("雪", "1 из 2")])
 
+    def test_places_of_the_proofreading(self):
+        view = self.view([("Глава 1", "他抬起右手走了", "Он"), ("Глава 1", "雨", "Дождь"), ("Глава 2", "他说：“是。”", "Да")])
+        self.assertTrue(view.next_doubt.isHidden())
+        view.set_doubts([("是。", "Поздно", "Ответ."), ("他抬起…", "Рука", "Рука правая."), ("他抬起…", "Нога", "Рука правая."), ("没有", "Нет такого", "")])
+        self.assertEqual((view.doubts, view.next_doubt.isHidden()), ({0: "Рука\nНога", 2: "Поздно"}, False))
+        self.assertEqual((view.table.item(0, 1).toolTip(), view.table.item(1, 1).toolTip()), ("Рука\nНога", ""))
+        shown = []
+        for _ in range(3):
+            view.next_doubt.click()
+            shown.append((view.original(), view.found.text()))
+        self.assertEqual(shown, [("他抬起右手走了", "1 из 2"), ("他说：“是。”", "2 из 2"), ("他抬起右手走了", "1 из 2")])
+        self.assertEqual((view.reason.text(), view.reason.isHidden()), ("Рука\nНога", False))
+        self.assertEqual(view.remark(), "Рука правая.")
+        view.table.item(0, 1).setText("Он ушёл")
+        self.assertEqual(view.table.item(0, 1).toolTip(), "Ваш текст, в книге его ещё нет")
+        # A paragraph that has changed is judged anew by the next proofreading.
+        view.set_pairs([("Глава 1", "他抬起右手走了", "Он ушёл"), *view.pairs[1:]], keep_place=True)
+        self.assertEqual(view.doubts, {2: "Поздно"})
+
     def test_edits_in_the_table(self):
         view = self.view([("", "雪", "Снег"), ("", "雨", "Дождь"), ("", "风", "Ветер")])
         self.assertTrue(view.apply.isHidden())
@@ -145,6 +164,7 @@ class ReadingTests(TestCase):
         run("translate")
         self.assertEqual([pair[1:] for pair in window.reading.pairs], list(TEXTS.items()))
         self.assertEqual(window.reading.chapter.count(), 2)
+        self.assertEqual(list(window.reading.doubts), [3])
         # From a doubt to its place in the book, and from there to the fix of the paragraph.
         self.assertIn("他抬起右手", window.review_summary.rows.toPlainText())
         window.review_summary.read.click()
@@ -152,6 +172,7 @@ class ReadingTests(TestCase):
         self.assertEqual(window.reading.original(), "他抬起右手。")
         window.reading.fix.click()
         self.assertEqual((window.operation.currentData(), window.fix_phrase.text()), ("fix", "他抬起右手。"))
+        self.assertIn("右手", window.fix_remark.text())
         window.fix_text.setPlainText("Он поднял правую руку.")
         run("fix")
         self.assertEqual(window.reading.pairs[-1], ("Глава 2. Дождь", "他抬起右手。", "Он поднял правую руку."))

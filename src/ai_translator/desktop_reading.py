@@ -3,6 +3,7 @@
 from collections import Counter
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -13,6 +14,8 @@ from .fixes import _searched
 READING_EMPTY = "После перевода здесь можно читать книгу рядом с оригиналом."
 # Rows with wrapped text are measured one by one, so a long chapter is shown in parts.
 ROWS_SHOWN = 150
+# Seen on a light and on a dark table alike.
+DOUBTFUL = QColor(255, 170, 0, 60)
 
 
 class _ParagraphEditor(QStyledItemDelegate):
@@ -52,6 +55,9 @@ class ReadingView(QWidget):
         self.pairs: list[tuple[str, str, str]] = []
         # The reader's own texts that are not in the book yet, by the number of the pair.
         self.edits: dict[int, str] = {}
+        # What the proofreading says of the paragraphs, by the number of the pair.
+        self.doubts: dict[int, str] = {}
+        self.remarks: dict[int, str] = {}
         # The number of every pair among those with the same original, 0 for the only one; counted when first asked for.
         self.same: list[int] = []
         # Where the parts start and end among the pairs.
@@ -93,17 +99,27 @@ class ReadingView(QWidget):
         self.load = QPushButton("Открыть переведённую книгу")
         self.load.setToolTip("Показать готовый перевод из кеша. Новых запросов нет, файлы не меняются.")
         layout.addWidget(self.load, alignment=Qt.AlignmentFlag.AlignLeft)
-        top, bottom = QHBoxLayout(), QHBoxLayout()
+        top, middle, bottom = QHBoxLayout(), QHBoxLayout(), QHBoxLayout()
         top.addWidget(self.previous)
         top.addWidget(self.chapter, 1)
         top.addWidget(self.next)
         layout.addLayout(top)
         layout.addWidget(self.table, 1)
-        bottom.addWidget(self.search, 1)
-        bottom.addWidget(self.found)
+        self.reason = QLabel()
+        self.reason.setTextFormat(Qt.TextFormat.PlainText)
+        self.reason.setWordWrap(True)
+        layout.addWidget(self.reason)
+        middle.addWidget(self.search, 1)
+        middle.addWidget(self.found)
+        layout.addLayout(middle)
+        self.next_doubt = QPushButton("Следующее замечание")
+        self.next_doubt.setToolTip("Перейти к абзацу, который вычитка советует проверить")
+        self.next_doubt.clicked.connect(self.find_doubt)
         self.apply = QPushButton()
         self.apply.setToolTip("Записать ваши тексты абзацев в книгу. Новых запросов нет.")
         self.apply.clicked.connect(self.apply_edits)
+        bottom.addWidget(self.next_doubt)
+        bottom.addStretch()
         bottom.addWidget(self.fix)
         bottom.addWidget(self.apply)
         layout.addLayout(bottom)
@@ -117,7 +133,7 @@ class ReadingView(QWidget):
         self.next.clicked.connect(lambda: self.chapter.setCurrentIndex(self.chapter.currentIndex() + 1))
         self.search.returnPressed.connect(self.find_next)
         self.search.textChanged.connect(self.found.clear)
-        self.table.itemSelectionChanged.connect(lambda: self.fix.setEnabled(self.original() != ""))
+        self.table.itemSelectionChanged.connect(self._chosen)
         self.set_pairs([])
 
     def set_pairs(self, pairs: list[tuple[str, str, str]], *, keep_place: bool = False) -> None:
@@ -126,6 +142,8 @@ class ReadingView(QWidget):
         place = self._place() if same else 0
         # A text that has reached the book, or a paragraph that has changed since, is no edit any more.
         self.edits = {number: text for number, text in self.edits.items() if pairs[number] == self.pairs[number]} if same else {}
+        self.doubts = {number: reason for number, reason in self.doubts.items() if pairs[number] == self.pairs[number]} if same else {}
+        self.next_doubt.setVisible(bool(self.doubts))
         self.pairs, self.parts, self.same = pairs, [], []
         titles = []
         start = 0
@@ -152,6 +170,13 @@ class ReadingView(QWidget):
         part = self.chapter.currentIndex()
         return self.parts[part][0] + max(0, self.table.currentRow()) if 0 <= part < len(self.parts) else 0
 
+    def _chosen(self) -> None:
+        chosen = bool(self.table.selectedItems())
+        self.fix.setEnabled(chosen)
+        reason = self.doubts.get(self._place(), "") if chosen else ""
+        self.reason.setText(reason)
+        self.reason.setVisible(bool(reason))
+
     def _show_part(self, *_) -> None:
         part = self.chapter.currentIndex()
         self.previous.setEnabled(part > 0)
@@ -166,20 +191,50 @@ class ReadingView(QWidget):
                 item = QTableWidgetItem(text)
                 if not column:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self._mark(item, bool(column) and start + row in self.edits)
+                if column:
+                    self._mark(item, start + row)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
                 self.table.setItem(row, column, item)
         self.table.blockSignals(blocked)
         self.table.resizeRowsToContents()
         self.table.scrollToTop()
-        self.fix.setEnabled(False)
+        self._chosen()
 
-    @staticmethod
-    def _mark(item: QTableWidgetItem, edited: bool) -> None:
+    def _mark(self, item: QTableWidgetItem, place: int) -> None:
+        edited, doubt = place in self.edits, self.doubts.get(place, "")
         font = item.font()
         font.setItalic(edited)
         item.setFont(font)
-        item.setToolTip("Ваш текст, в книге его ещё нет" if edited else "")
+        item.setBackground(QBrush(DOUBTFUL) if doubt and not edited else QBrush())
+        item.setToolTip("Ваш текст, в книге его ещё нет" if edited else doubt)
+
+    def set_doubts(self, doubts: list[tuple[str, str, str]]) -> None:
+        """Mark the paragraphs of the proofreading: the opening of the original, what is wrong and the remark for the model."""
+        texts = [_searched(original) for _, original, _ in self.pairs] if doubts else []
+        found: dict[int, list[str]] = {}
+        remarks: dict[int, list[str]] = {}
+        for excerpt, reason, remark in doubts:
+            wanted = _searched(excerpt)
+            place = next((place for place, text in enumerate(texts) if text.startswith(wanted)), None) if wanted else None
+            if place is None and wanted:
+                place = next((place for place, text in enumerate(texts) if wanted in text), None)
+            if place is not None and reason not in found.setdefault(place, []):
+                found[place].append(reason)
+                remarks.setdefault(place, []).append(remark)
+        self.doubts = {place: "\n".join(reasons) for place, reasons in sorted(found.items())}
+        self.remarks = {place: " ".join(dict.fromkeys(texts)) for place, texts in remarks.items()}
+        self.next_doubt.setVisible(bool(self.doubts))
+        if self.pairs:
+            self._show_part()
+
+    def find_doubt(self) -> None:
+        """Go to the next paragraph with a remark of the proofreading, from the first one again after the last."""
+        chosen = self._place() if self.table.selectedItems() else -1
+        places = list(self.doubts)
+        if places:
+            place = next((place for place in places if place > chosen), places[0])
+            self._go_to(place)
+            self.found.setText(f"{places.index(place) + 1} из {len(places)}")
 
     def _edited(self, item: QTableWidgetItem) -> None:
         place = self.parts[self.chapter.currentIndex()][0] + item.row()
@@ -190,7 +245,7 @@ class ReadingView(QWidget):
             self.edits.pop(place, None)
         blocked = self.table.blockSignals(True)
         item.setText(self.edits.get(place, before))
-        self._mark(item, place in self.edits)
+        self._mark(item, place)
         self.table.blockSignals(blocked)
         self.table.resizeRowToContents(item.row())
         self._count_edits()
@@ -251,6 +306,11 @@ class ReadingView(QWidget):
     def original(self) -> str:
         """What names the chosen paragraph for a fix: its original, with a number among equal ones."""
         return self.phrase(self._place()) if self.chapter.currentIndex() >= 0 and self.table.selectedItems() else ""
+
+    def remark(self) -> str:
+        """What the proofreading suggests to tell the model about the chosen paragraph."""
+        place = self._place()
+        return self.remarks.get(place, "") if place in self.doubts else ""
 
     def phrase(self, place: int) -> str:
         if not self.same:

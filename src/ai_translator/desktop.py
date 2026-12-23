@@ -662,7 +662,7 @@ class Window(QMainWindow):
         self.review_summary.read.clicked.connect(self._read_reviewed)
         self.results.addTab(self.review_summary, "Вычитка")
         self.reading = ReadingView()
-        self.reading.fix.clicked.connect(lambda: self._prepare_fix(self.reading.original()))
+        self.reading.fix.clicked.connect(lambda: self._prepare_fix(self.reading.original(), self.reading.remark()))
         self.reading.apply_edits.connect(self._apply_edits)
         # Edits of the books that were closed before the edits reached them.
         self.left_edits: dict[str, list[tuple[str, str]]] = self._stored_edits()
@@ -1524,6 +1524,7 @@ class Window(QMainWindow):
             if dialog.outcome == "right":
                 keys = dialog.keys()
                 rows.settle(keys)
+                self._mark_doubts()
                 self.review_summary.refresh()
                 self.preferences.setValue("settledDoubts", json.dumps([*self._settled_doubts() - keys, *keys][-SETTLED_LIMIT:]))
                 self.status.setText(f"Больше не показываются места, где всё верно: {len(keys)}.")
@@ -1852,9 +1853,16 @@ class Window(QMainWindow):
             try:
                 self.reading.set_pairs(read_pairs(table), keep_place=True)
                 self.reading_book = self.source.text().strip()
+                if self.job_action == "read":
+                    self._mark_doubts()
                 self.reading.restore(self.left_edits.pop(self.reading_book, []))
             except (OSError, ValueError, csv.Error):
                 self.reading.set_pairs([])
+
+    def _mark_doubts(self) -> None:
+        """Show in the tab «Чтение» the places that the proofreading of this book asks to look at."""
+        rows = self.review_summary.items
+        self.reading.set_doubts([(doubt.original, doubt.reason, doubt.remark) for doubt in rows.mendable.values()] if rows is not None else [])
 
     def _stored_edits(self) -> dict[str, list[tuple[str, str]]]:
         try:
@@ -2929,6 +2937,7 @@ class Window(QMainWindow):
                 self.operation.setCurrentIndex(self.operation.findData("translate"))
             if self.job_action == "translate" and success:
                 self.review_summary.set_report(events.get("proofreading"), self._take_pending_review())
+                self._mark_doubts()
             if (rows := self._take_pending_review()) is not None:
                 rows.close()
             if success and self.review_read_error and "proofreading" in events:
