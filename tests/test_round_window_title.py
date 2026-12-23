@@ -1,6 +1,8 @@
 """Round 235: the title of the window tells how the work goes while the reader is in another program."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import json
+from datetime import datetime, timedelta
 from unittest import TestCase, skipIf
 from unittest.mock import patch
 
@@ -24,6 +26,13 @@ class WindowTitleTests(TestCase):
             window.start(action)
             self._until(lambda: window.process is None)
         return titles, alert.called
+
+    def test_a_wait_for_the_limit(self):
+        soon, later = (datetime.now().astimezone() + timedelta(days=days) for days in (0, 3))
+        for until, shown in ((soon, f"{soon:%H:%M}"), (later, f"{later:%d.%m %H:%M}")):
+            event = json.dumps({"event": "limit_wait", "message": "Лимит исчерпан.", "until": until.isoformat(timespec="seconds")})
+            titles, _ = self.run_worker(f"print({event!r}, flush=True)\n", active=True)
+            self.assertEqual(titles[0], f"Ждёт до {shown} · {self.source.name}")
 
     def test_progress_and_the_end(self):
         name = self.source.name

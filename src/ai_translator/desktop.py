@@ -2319,6 +2319,8 @@ class Window(QMainWindow):
         elif kind in ("retry", "limit_wait"):
             # The run waits before it asks again; without this the window would look stuck.
             self.status.setText(window_words(message))
+            if kind == "limit_wait":
+                self._show_wait(event.get("until"))
         elif kind in ("error", "cancelled", "budget", "authentication", "usage_error"):
             self.worker_error = window_words(message)
             # The batches that «Сохранить готовую часть» would put into the book.
@@ -2353,6 +2355,19 @@ class Window(QMainWindow):
                 self.pending_export = Path(path)
             else:
                 self.pending_output = Path(path)
+
+    def _show_wait(self, until) -> None:
+        """The end of the wait in the title, and in the estimate of the time left."""
+        try:
+            end = datetime.fromisoformat(until).astimezone()
+        except (TypeError, ValueError, OverflowError):
+            return
+        now = datetime.now().astimezone()
+        self.pace.wait((end - now).total_seconds(), monotonic())
+        self.setWindowTitle(f"Ждёт до {end:%H:%M} · {self.job_book}" if end.date() == now.date() else
+                            f"Ждёт до {end:%d.%m %H:%M} · {self.job_book}")
+        if self.last_progress is not None:
+            self._refresh_progress_label()
 
     def _show_progress(self, current: int, total: int, message: str, stage=None) -> None:
         """Show «Перевод 3/12» on the bar with the elapsed time and a rough estimate of the rest of the stage."""

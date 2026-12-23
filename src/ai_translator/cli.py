@@ -18,7 +18,7 @@ from datetime import datetime
 from itertools import filterfalse
 from pathlib import Path
 from tempfile import TemporaryFile
-from time import monotonic
+from time import monotonic, time
 from typing import IO, Iterator, NoReturn, TextIO
 
 from lxml import etree
@@ -790,6 +790,8 @@ def _run(args: argparse.Namespace) -> None:
 
     def wait(stage: str, end: float, error: ProviderError) -> None:
         until = datetime.fromtimestamp(end)
+        with pace_lock:
+            pace.wait(end - time(), monotonic())
         report("limit_wait", f"{error} Жду до {until:%d.%m %H:%M} и продолжу. Готовые ответы сохранены в кеше.",
                error_stream=True, stage=stage, until=until.astimezone().isoformat(timespec="seconds"))
 
