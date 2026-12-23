@@ -31,7 +31,27 @@ class NameTests(TestCase):
 
     def test_one_surname_has_one_spelling(self):
         self.assertEqual(self.doubts({"张三丰": "Чжань Саньфэн", "张伟": "Чжан Вэй", "張飛": "Чжан Фэй", "王五": "Ван У"}),
-                         ["张伟 «Чжан Вэй», но 张三丰 «Чжань Саньфэн»"])
+                         ["张三丰 «Чжань Саньфэн», обычно пишут «Чжан Саньфэн»"])
+        # 单 is read in several ways, so only the glossary itself can tell.
+        self.assertEqual(self.doubts({"单三丰": "Шан Саньфэн", "单伟": "Шань Вэй", "單飛": "Шань Фэй"}), ["单伟 «Шань Вэй», но 单三丰 «Шан Саньфэн»"])
+
+    def test_an_english_spelling_is_named_with_the_usual_one(self):
+        for term, written, usual in (
+            ("陈伟", "Чен Вей", "Чэнь Вэй"), ("張偉", "Жанг Вей", "Чжан Вэй"), ("孙悟空", "Сун Укун", "Сунь Укун"), ("萧炎", "Ксяо Янь", "Сяо Янь"),
+            ("李峰", "Ли Фенг", "Ли Фэн"), ("林黛玉", "Лин Дайюй", "Линь Дайюй"), ("陈默", "Чен Молчаливый", "Чэнь Молчаливый"),
+        ):
+            with self.subTest(term):
+                self.assertEqual(self.doubts({term: written}), [f"{term} «{written}», обычно пишут «{usual}»"])
+
+    def test_other_names_are_left_alone(self):
+        glossary = {"金成": "Ким Чен", "成龙": "Джеки Чан", "孙中山": "Сунь Ятсен", "白虎": "Белый Тигр", "欧阳锋": "Оуян Фэн", "夏侯惇": "Сяхоу Дунь",
+                    "徐长安": "Сюй Чанъань", "周恩来": "Чжоу Энь-лай", "蓝忘机": "Лань Ванцзи", "王雪": "Ван Снежинка", "李小龙": "Брюс Ли",
+                    "云梦": "Юньмэн Цзян", "黄河": "Река Хуанхэ", "石头": "Каменный Лис", "高山": "Высокая Гора", "谢怜": "Се Лянь"}
+        self.assertEqual(self.doubts(glossary), [])
+
+    def test_a_spelling_that_the_user_chose_stays_for_the_family(self):
+        self.assertEqual(self.doubts({"陈伟": "Чен Вэй", "陈明": "Чен Мин"}, {"陈伟"}), [])
+        self.assertEqual(self.doubts({"陈伟": "Чен Вэй", "陈明": "Чэнь Мин"}, {"陈伟"}), ["陈伟 «Чен Вэй», но 陈明 «Чэнь Мин»"])
 
     def test_two_people_do_not_share_a_name(self):
         self.assertEqual(self.doubts({"李明": "Ли Мин", "黎明": "Ли Мин"}), ["李明 и 黎明 — оба «Ли Мин»"])
@@ -66,7 +86,7 @@ class CommandLineTests(TestCase):
             with patch.object(pipeline, "provider_backend", lambda *_: Backend()), redirect_stdout(output), redirect_stderr(output):
                 self.assertEqual(cli(["translate", str(book)]) or 0, 0, output.getvalue())
                 self.assertEqual(cli(["inspect", str(book)]) or 0, 0)
-        self.assertEqual(output.getvalue().count("Проверьте имена, которые собрала модель: 王五 «Ван У», но 王六 «Вань Лю»."), 1)
+        self.assertEqual(output.getvalue().count("Проверьте имена, которые собрала модель: 王六 «Вань Лю», обычно пишут «Ван Лю»."), 1)
 
 
 @skipIf(QApplication is None, "PySide6 не установлен")
@@ -80,7 +100,7 @@ class EditorTests(TestCase):
             self.addCleanup(dialog.deleteLater)
             dialog.add_found.click()
         self.assertEqual(dialog.message.text(), "Добавлено терминов: 2. Проверьте переводы и сохраните глоссарий.\n"
-                         "Похоже на ошибку в именах: 张伟 «Чжан Вэй», но 张三丰 «Чжань Саньфэн».")
+                         "Похоже на ошибку в именах: 张三丰 «Чжань Саньфэн», обычно пишут «Чжан Саньфэн».")
 
 
 class MisspelledTests(TestCase):
