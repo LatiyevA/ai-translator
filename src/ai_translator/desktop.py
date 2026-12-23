@@ -24,7 +24,7 @@ from .fixes import saved_fixes, write_doubts, write_wishes
 from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
-from .renaming import parse_rename
+from .renaming import Renames, parse_rename
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -374,6 +374,11 @@ class Window(QMainWindow):
             field.setToolTip("Имя меняется во всей готовой книге, во всех падежах и без запросов к модели. Следующие запуски этой книги "
                              "тоже пишут новое.")
             form.addRow(label, field)
+        self.renamed = QLabel("")
+        self.renamed.setTextFormat(Qt.TextFormat.PlainText)
+        self.renamed.setWordWrap(True)
+        self.renamed.setAccessibleName("Уже заменённые имена")
+        form.addRow(self.renamed)
         self.fix_undo = QCheckBox("Вернуть абзацу прежний перевод")
         self.fix_undo.toggled.connect(self._update_fix)
         self.fix_text.textChanged.connect(self._update_fix)
@@ -1704,6 +1709,18 @@ class Window(QMainWindow):
         else:
             self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
+    def _renamed_names(self, source: Path) -> list[tuple[str, str]]:
+        """What this book's cache renames already."""
+        try:
+            typed = self.cache.text().strip()
+            state = state_for_reading(self._beside_book(typed) if typed else default_state_path(source))
+            if not state.is_file():
+                return []
+            with open_state_readonly(state, timeout=0.2) as db:
+                return sorted(Renames.stored(db).pairs.items())
+        except (OSError, ValueError, sqlite3.Error):
+            return []
+
     def _offer_rename(self, pairs) -> None:
         """Fill «Заменить имя» with the first name in an English spelling: 陈伟 «Чен Вей», usually «Чэнь Вэй»."""
         with suppress(TypeError, ValueError):
@@ -1823,6 +1840,9 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, operation == "fix")
         for control in (self.old_name, self.new_name):
             self.form.setRowVisible(control, operation == "rename")
+        renamed = self._renamed_names(Path(source)) if operation == "rename" and valid and self.process is None else []
+        self.renamed.setText("Уже заменены: " + "; ".join(f"«{old}» → «{new}»" for old, new in renamed) + ".")
+        self.form.setRowVisible(self.renamed, bool(renamed))
         for control in (self.chapter_row, self.chapter_actions, self.batches, self.start_batch, self.spread):
             self.form.setRowVisible(control, operation == "sample")
         for control in (self.chapter_search, self.chapter_count):

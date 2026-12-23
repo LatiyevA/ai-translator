@@ -11,6 +11,8 @@ import test_fixes_desktop as base
 from test_fixes_desktop import QApplication, _worker
 
 from ai_translator.mcp_server import ServerError, Translator
+from ai_translator.pipeline import default_state_path, open_state
+from ai_translator.renaming import Renames
 
 
 @skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
@@ -138,6 +140,18 @@ class FixInTheWindowTests(TestCase):
         self.assertIn("«Чен Вей» → «Чэнь Вэй» (3)", window.run_summary.toPlainText())
         window.new_name.clear()
         self.assertIn("--rename=Чен Вей=", window._arguments("rename", self.directory / "settings.toml", self.source, self.directory / "x.txt", []))
+
+    def test_the_window_shows_what_is_renamed_already(self):
+        window = self.window
+        window.operation.setCurrentIndex(window.operation.findData("rename"))
+        self.assertFalse(window.form.isRowVisible(window.renamed))
+        with open_state(default_state_path(self.source)) as db:
+            Renames({"Чен Вей": "Чэнь Вэй"}).save(db)
+        window._update_form()
+        self.assertTrue(window.form.isRowVisible(window.renamed))
+        self.assertEqual(window.renamed.text(), "Уже заменены: «Чен Вей» → «Чэнь Вэй».")
+        window.operation.setCurrentIndex(window.operation.findData("translate"))
+        self.assertFalse(window.form.isRowVisible(window.renamed))
 
     def test_a_doubtful_name_is_ready_to_be_replaced(self):
         window = self.window

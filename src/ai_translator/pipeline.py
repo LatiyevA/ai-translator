@@ -486,7 +486,7 @@ _CACHE_COLUMNS = {
     "responses": ("key", "body"), "corrections": ("key", "message"), "response_rejections": ("key", "reason"),
     "response_seals": ("key", "mac"), "correction_seals": ("key", "mac"), "kept_drafts": ("key", "reason", "mac"),
     "request_budget": ("id", "attempts", "ceiling"), "response_contexts": ("key", "answer"),
-    "fixes": ("key", "body", "mac"),
+    "fixes": ("key", "body", "mac"), "renames": ("old", "new", "mac"),
 }
 
 
