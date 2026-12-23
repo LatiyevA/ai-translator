@@ -33,6 +33,15 @@ class DoubtTests(TestCase):
             with self.subTest(source=source):
                 self.assertEqual(list(_doubts(source, translation)), [])
 
+    def test_a_phrase_said_twice_in_a_row(self):
+        twice = "Он долго стоял у двери. Он долго стоял у двери! Потом ушёл."
+        self.assertEqual(list(_doubts("他在门口站了很久，然后走了。", twice)),
+                         ["В переводе дважды подряд одна и та же фраза: «Он долго стоял у двери». В оригинале повтора нет."])
+        for source, translation in (("他在门口站了很久。他在门口站了很久。", twice), ("快跑，快跑，他喊。", twice), ("他走了。", "Нет. Нет. Он ушёл."),
+                                    ("他站了很久，又站了很久。", "Он долго стоял у двери. Ветер. Он долго стоял у двери.")):
+            with self.subTest(source=source):
+                self.assertEqual(list(_doubts(source, translation)), [])
+
     def test_the_note_is_made_only_for_the_report(self):
         unit = Unit("“走吧。”", lambda text: None)
         response = {"translations": [{"id": 1, "text": "Идём."}]}

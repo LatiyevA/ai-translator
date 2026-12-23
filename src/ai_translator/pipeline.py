@@ -1461,12 +1461,28 @@ _SPEECH = re.compile(r"^[“「『\"]|[：:]\s*[“「『]")
 _SPEECH_MARKS = re.compile("[«„“”\"—–]|(?:^|\n)\\s*-")
 
 
+_SENTENCES = re.compile(r"[^.!?…\n]+")
+_HAN_CLAUSES = re.compile("[^。！？!?…；，,\n]+")
+
+
+def _said_twice(translation: str, source: str) -> str | None:
+    """A sentence that the model wrote twice in a row; an original that repeats itself may do so for effect."""
+    sentences = [" ".join(re.findall(r"\w+", sentence)) for sentence in _SENTENCES.findall(translation)]
+    clauses = [clause.strip("“”「」『』\"’ ") for clause in _HAN_CLAUSES.findall(source)]
+    if any(one == other for one, other in zip(clauses, clauses[1:])):
+        return None
+    spoken = [sentence for sentence in sentences if sentence]
+    return next((one for one, other in zip(spoken, spoken[1:]) if len(one) >= 12 and one.casefold() == other.casefold()), None)
+
+
 def _doubts(source: str, translation: str) -> Iterator[str]:
-    """What a reader should compare with the original: speech or a question that seems to be gone."""
+    """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
     if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation):
         yield "В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит."
     if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation:
         yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
+    if (repeated := _said_twice(translation, source)) is not None:
+        yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
 
 
 def _tidy(text: str, source: str, spellings: list[str]) -> str:
