@@ -1478,9 +1478,10 @@ class Window(QMainWindow):
     def _fix_doubts(self):
         """Let the user choose among the doubtful places and translate the chosen ones again in one run."""
         source, rows = self.source.text().strip(), self.review_summary.items
-        if self.process is not None or rows is None or not rows.mendable:
+        doubts = rows.mendable_of(self.review_summary.chosen_kind()) if rows is not None else []
+        if self.process is not None or not doubts:
             return
-        dialog = dialogs.DoubtsDialog(list(rows.mendable.values()), self)
+        dialog = dialogs.DoubtsDialog(doubts, self)
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
@@ -2501,7 +2502,8 @@ class Window(QMainWindow):
                         self.destroyed.connect(self.pending_review.close)
                     mendable = _mendable(event)
                     self.pending_review.append(message, doubt=event.get("attention") is True, mendable=mendable,
-                                               settled=mendable is not None and mendable.key in self.settled_doubts)
+                                               settled=mendable is not None and mendable.key in self.settled_doubts,
+                                               kind=str(event.get("status", "")))
                 except OSError as exc:
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)

@@ -1,19 +1,21 @@
 import codecs
 import hashlib
 import shutil
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import NamedTuple
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt
 from PySide6.QtWidgets import (
-    QAbstractButton, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QAbstractButton, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
     QWidget,
 )
 
 from .errors import describe
 from .formats import txt_number_gaps
+from .proofreading import Proofreading
 
 
 def _input_dialog(parent, title: str, label: str) -> QInputDialog:
@@ -402,18 +404,21 @@ class ProofreadingRows:
         self.count = 0
         # Where the rows start that ask for a look at the text.
         self.doubts: list[int] = []
+        # The kind of each such row, by its start.
+        self.kinds: dict[int, str] = {}
         self.mendable: dict[str, Doubt] = {}
         self.places: dict[str, int] = {}
         # Doubts that the user has called right; they stay among all the rows.
         self.settled = 0
 
-    def append(self, row, *, doubt=False, mendable: Doubt | None = None, settled=False):
+    def append(self, row, *, doubt=False, mendable: Doubt | None = None, settled=False, kind=""):
         if settled:
             self.settled += 1
         elif mendable is not None:
             self.mendable[row], self.places[row] = mendable, self.file.tell()
         if doubt and not settled:
             self.doubts.append(self.file.tell())
+            self.kinds[self.file.tell()] = kind
         if not self.count % self.PAGE_SIZE:
             self.offsets.append(self.file.tell())
         self.file.write(row + "\n")
@@ -428,13 +433,20 @@ class ProofreadingRows:
         self.doubts = [place for place in self.doubts if place not in gone]
         self.settled += len(rows)
 
-    def pages(self, doubts=False):
-        return -(-len(self.doubts) // self.PAGE_SIZE) if doubts else len(self.offsets)
+    def of_kind(self, kind="") -> list[int]:
+        """The places to look at, all or those of one kind."""
+        return [place for place in self.doubts if self.kinds[place] == kind] if kind else self.doubts
 
-    def page(self, number, doubts=False):
+    def mendable_of(self, kind="") -> list[Doubt]:
+        return [doubt for row, doubt in self.mendable.items() if not kind or self.kinds.get(self.places[row]) == kind]
+
+    def pages(self, doubts=False, kind=""):
+        return -(-len(self.of_kind(kind)) // self.PAGE_SIZE) if doubts else len(self.offsets)
+
+    def page(self, number, doubts=False, kind=""):
         if doubts:
             rows = []
-            for offset in self.doubts[(number - 1) * self.PAGE_SIZE:number * self.PAGE_SIZE]:
+            for offset in self.of_kind(kind)[(number - 1) * self.PAGE_SIZE:number * self.PAGE_SIZE]:
                 self.file.seek(offset)
                 rows.append(self.file.readline())
             self.file.seek(0, 2)
@@ -474,7 +486,11 @@ class ProofreadingView(QWidget):
         layout = QVBoxLayout(self)
         self.save = QPushButton("Сохранить сводку…")
         top = QHBoxLayout()
+        self.kind = QComboBox()
+        self.kind.setAccessibleName("Вид замечаний")
+        self.kind.setToolTip("Показать и исправить списком замечания одного вида")
         top.addWidget(self.only_doubts, 1)
+        top.addWidget(self.kind)
         top.addWidget(self.save)
         layout.addWidget(self.summary)
         layout.addLayout(top)
@@ -490,6 +506,7 @@ class ProofreadingView(QWidget):
         layout.addLayout(bottom)
         self.page.valueChanged.connect(self._render)
         self.only_doubts.toggled.connect(self._show_pages)
+        self.kind.currentIndexChanged.connect(self._show_pages)
         self.items = None
         self.set_report(None, None)
 
@@ -519,13 +536,32 @@ class ProofreadingView(QWidget):
         self.only_doubts.setEnabled(some)
         self.only_doubts.setChecked(some)
         self.only_doubts.blockSignals(blocked)
+        self._list_kinds()
         self.save.setEnabled(bool(rows and rows.count))
         self.fix.setEnabled(bool(rows and rows.count))
-        self.fix_all.setEnabled(bool(rows and rows.mendable))
         self._show_pages()
 
+    def _list_kinds(self) -> None:
+        """Offer the kinds that the report has, and keep the chosen one while it has places left."""
+        amounts = Counter(self.items.kinds[place] for place in self.items.doubts) if self.items is not None else Counter()
+        chosen = self.kind.currentData()
+        blocked = self.kind.blockSignals(True)
+        self.kind.clear()
+        self.kind.addItem(f"Все виды · {amounts.total()}", "")
+        for kind, name in Proofreading.ATTENTION.items():
+            if amounts[kind]:
+                self.kind.addItem(f"{name[0].upper()}{name[1:]} · {amounts[kind]}", kind)
+        self.kind.setCurrentIndex(max(0, self.kind.findData(chosen)))
+        self.kind.blockSignals(blocked)
+        self.kind.setVisible(self.kind.count() > 2)
+
+    def chosen_kind(self) -> str:
+        return self.kind.currentData() or "" if self.only_doubts.isChecked() else ""
+
     def _show_pages(self):
-        pages = max(1, self.items.pages(self.only_doubts.isChecked())) if self.items is not None else 1
+        self.kind.setEnabled(self.only_doubts.isChecked())
+        self.fix_all.setEnabled(self.items is not None and bool(self.items.mendable_of(self.chosen_kind())))
+        pages = max(1, self.items.pages(self.only_doubts.isChecked(), self.chosen_kind())) if self.items is not None else 1
         self.page.setRange(1, pages)
         self.page.setSuffix(f" из {pages}")
         self.page.setEnabled(pages > 1)
@@ -542,4 +578,4 @@ class ProofreadingView(QWidget):
         return row.remark if row is not None else ""
 
     def _render(self, page):
-        self.rows.setPlainText(self.items.page(page, self.only_doubts.isChecked()) if self.items is not None else "")
+        self.rows.setPlainText(self.items.page(page, self.only_doubts.isChecked(), self.chosen_kind()) if self.items is not None else "")
