@@ -310,7 +310,8 @@ def term_places(paragraphs: list[str], spellings: list[str]) -> str:
     """«李梅 · в книге 34 раза · …李梅走了…»: the count over all spellings and the first two places."""
     # The longest spelling wins, so 李梅花 beside its short form 李梅 counts once.
     pattern = re.compile("|".join(map(re.escape, sorted(set(spellings), key=lambda spelling: (-len(spelling), spelling)))))
-    count, shown = 0, []
+    count = 0
+    shown: list[str] = []
     for paragraph in paragraphs:
         found = [match.span() for match in pattern.finditer(paragraph)]
         count += len(found)
