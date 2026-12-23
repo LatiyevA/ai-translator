@@ -3,7 +3,7 @@
 from collections import Counter
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -60,6 +60,7 @@ class ReadingView(QWidget):
         self.remarks: dict[int, str] = {}
         # The number of every pair among those with the same original, 0 for the only one; counted when first asked for.
         self.same: list[int] = []
+        self.words: list[str] = []
         # Where the parts start and end among the pairs.
         self.parts: list[tuple[int, int]] = []
         self.empty = QLabel(READING_EMPTY)
@@ -134,6 +135,10 @@ class ReadingView(QWidget):
         self.search.returnPressed.connect(self.find_next)
         self.search.textChanged.connect(self.found.clear)
         self.table.itemSelectionChanged.connect(self._chosen)
+        for key, act in ((QKeySequence.StandardKey.Find, self._start_search), (QKeySequence.StandardKey.FindNext, self.find_next)):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(act)
         self.set_pairs([])
 
     def set_pairs(self, pairs: list[tuple[str, str, str]], *, keep_place: bool = False) -> None:
@@ -144,7 +149,7 @@ class ReadingView(QWidget):
         self.edits = {number: text for number, text in self.edits.items() if pairs[number] == self.pairs[number]} if same else {}
         self.doubts = {number: reason for number, reason in self.doubts.items() if pairs[number] == self.pairs[number]} if same else {}
         self.next_doubt.setVisible(bool(self.doubts))
-        self.pairs, self.parts, self.same = pairs, [], []
+        self.pairs, self.parts, self.same, self.words = pairs, [], [], []
         titles = []
         start = 0
         for index in range(1, len(pairs) + 1):
@@ -210,7 +215,7 @@ class ReadingView(QWidget):
 
     def set_doubts(self, doubts: list[tuple[str, str, str]]) -> None:
         """Mark the paragraphs of the proofreading: the opening of the original, what is wrong and the remark for the model."""
-        texts = [_searched(original) for _, original, _ in self.pairs] if doubts else []
+        texts = self._words() if doubts else []
         found: dict[int, list[str]] = {}
         remarks: dict[int, list[str]] = {}
         for excerpt, reason, remark in doubts:
@@ -278,6 +283,10 @@ class ReadingView(QWidget):
         self.table.selectRow(row)
         self.table.scrollToItem(self.table.item(row, 1), QAbstractItemView.ScrollHint.PositionAtCenter)
 
+    def _start_search(self) -> None:
+        self.search.setFocus()
+        self.search.selectAll()
+
     def find_next(self) -> None:
         """Go to the next paragraph with the words, from the start again after the last one."""
         wanted = " ".join(self.search.text().split()).casefold().replace("ё", "е")
@@ -298,7 +307,7 @@ class ReadingView(QWidget):
     def show_original(self, phrase: str) -> bool:
         """Go to the first paragraph whose original has the phrase, such as the opening that the proofreading quotes."""
         wanted = _searched(phrase)
-        place = next((place for place, (_, original, _) in enumerate(self.pairs) if wanted and wanted in _searched(original)), None)
+        place = next((place for place, text in enumerate(self._words()) if wanted in text), None) if wanted else None
         if place is not None:
             self._go_to(place)
         return place is not None
@@ -312,9 +321,15 @@ class ReadingView(QWidget):
         place = self._place()
         return self.remarks.get(place, "") if place in self.doubts else ""
 
+    def _words(self) -> list[str]:
+        """The originals as phrases are compared with them."""
+        if len(self.words) != len(self.pairs):
+            self.words = [_searched(original) for _, original, _ in self.pairs]
+        return self.words
+
     def phrase(self, place: int) -> str:
         if not self.same:
-            words = [_searched(original) for _, original, _ in self.pairs]
+            words = self._words()
             seen: Counter[str] = Counter()
             for word in words:
                 seen[word] += 1

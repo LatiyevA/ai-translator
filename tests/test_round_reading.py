@@ -87,6 +87,14 @@ class ReadingTests(TestCase):
             view.find_next()
             shown.append((view.original(), view.found.text()))
         self.assertEqual(shown, [("雪", "1 из 2"), ("黑", "2 из 2"), ("雪", "1 из 2")])
+        view.show()
+        view.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(view))
+        view.table.setFocus()
+        QTest.keyClick(view.table, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        self.assertIs(view.focusWidget(), view.search)
+        QTest.keyClick(view.search, Qt.Key.Key_Return)
+        self.assertEqual(view.original(), "黑")
 
     def test_places_of_the_proofreading(self):
         view = self.view([("Глава 1", "他抬起右手走了", "Он"), ("Глава 1", "雨", "Дождь"), ("Глава 2", "他说：“是。”", "Да")])
