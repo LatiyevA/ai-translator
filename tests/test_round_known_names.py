@@ -3,7 +3,11 @@
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 from unittest import TestCase
 
-from ai_translator.known_names import _KNOWN, known_name_doubt
+from ai_translator.known_names import _KNOWN, known_names
+
+
+def known_name_doubt(source, text, approved=()):
+    return next(map(str, known_names(source, text, approved)), None)
 
 
 class KnownNamesTests(TestCase):
@@ -37,4 +41,4 @@ class KnownNamesTests(TestCase):
         for original, _, usual, others in _KNOWN:
             for text in (usual, f"{usual}а", f"{usual[:-1]}я", f"{usual[:-1]}и", f"{usual}ом"):
                 with self.subTest(original, text=text):
-                    self.assertIsNone(others.fullmatch(text))
+                    self.assertFalse([word for word, forms in others if forms.fullmatch(text)])

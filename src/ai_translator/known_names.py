@@ -1,7 +1,8 @@
 """Places and people that Russian books have always called in one way: 北京 is Пекин, not «Бэйцзин»."""
 
 import re
-from collections.abc import Container
+from collections.abc import Container, Iterator
+from dataclasses import dataclass
 
 # The original, its traditional spelling if there is one, the usual name, and what models write instead.
 _TABLE = """
@@ -33,8 +34,8 @@ _TABLE = """
 成吉思汗 | Чингисхан | Чэнцзисы Чэнгисы Чэнцзи Ченцзисы
 忽必烈 | Хубилай | Хубиле Хубилэ
 努尔哈赤 努爾哈赤 | Нурхаци | Нуэрхачи Нуэрхачжи Нурхачи
-蒋介石 蔣介石 | Чан Кайши | Цзян Цзеши Цзян\u00a0Цзеши Цзян Джеши
-孙中山 孫中山 | Сунь Ятсен | Сунь Чжуншан Сун Чжуншан
+蒋介石 蔣介石 | Чан Кайши | Цзян Цзеши, Цзян Джеши
+孙中山 孫中山 | Сунь Ятсен | Сунь Чжуншан, Сун Чжуншан
 释迦牟尼 釋迦牟尼 | Шакьямуни | Шицзямоуни Шицзямуни
 """
 
@@ -52,24 +53,40 @@ def _forms(word: str, usual: str) -> str:
 def _rows():
     for line in _TABLE.strip().splitlines():
         originals, usual, others = (part.strip() for part in line.split("|"))
-        # A name of two words holds the space inside it.
-        words = others.split(" ") if " " not in usual or usual == "Внутренняя Монголия" else re.findall(r"\S+[ \u00a0]\S+", others)
-        yield originals.split(), usual, words
+        # A comma parts the names of two words.
+        yield originals.split(), usual, re.split(", " if "," in others else " ", others)
 
 
-_KNOWN = [(original, originals, usual, re.compile(rf"(?<!\w)(?:{'|'.join(_forms(word, usual) for word in others)})(?!\w)"))
+_KNOWN = [(original, originals, usual, [(word, re.compile(rf"(?<!\w){_forms(word, usual)}(?!\w)")) for word in others])
           for originals, usual, others in _rows() for original in originals]
 
 
-def known_name_doubt(source: str, translation: str, approved: Container[str] = ()) -> str | None:
-    """Why a name should be looked at: the translation spells out what has a Russian name of its own.
+@dataclass(frozen=True)
+class KnownName:
+    original: str
+    usual: str
+    # What the translation has instead, as it stands there and in the nominative.
+    written: str
+    name: str
+
+    def __str__(self) -> str:
+        return f"{self.original} по-русски «{self.usual}», а в переводе «{self.written}»."
+
+
+def is_known(name: str) -> bool:
+    return any(name == usual for _, _, usual, _ in _KNOWN)
+
+
+def known_names(source: str, translation: str, approved: Container[str] = ()) -> Iterator[KnownName]:
+    """The names that the translation spells out although Russian has its own for them.
 
     A name that the reader's glossary has, ``approved``, is right as it stands there.
     """
     for original, originals, usual, others in _KNOWN:
-        if original in source and not any(term in approved for term in originals) and (written := others.search(translation)):
-            # 山西 and 陕西 in one paragraph hold both names.
-            if any(other in source and usual_other[:5] == written[0][:5] for other, _, usual_other, _ in _KNOWN if other != original):
-                continue
-            return f"{original} по-русски «{usual}», а в переводе «{written[0]}»."
-    return None
+        if original not in source or any(term in approved for term in originals):
+            continue
+        # 山西 and 陕西 in one paragraph hold both names.
+        beside = {name for other, terms, name, _ in _KNOWN if terms is not originals and other in source}
+        for name, forms in others:
+            if name not in beside and (written := forms.search(translation)) is not None:
+                yield KnownName(original, usual, written[0], name)

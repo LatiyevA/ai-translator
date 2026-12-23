@@ -10,6 +10,7 @@ from statistics import median
 from .excerpts import snippet
 from .formats import HAN, Unit
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
+from .known_names import is_known, known_names
 from .names import LearnedNames, Strangers, misspelled
 from .titles import Titles
 from .pipeline import (
@@ -87,6 +88,10 @@ class Proofreading:
         # The people whom the glossary lacks, as the book writes them.
         self.learned: dict[str, str] = {}
         self.named: Titles[tuple[Piece, str]] = Titles(_same_title)
+        # The names of the reader's --rename, which the book has in place of the model's.
+        self.respell: Callable[[str], str] = str
+        # The spelling in the translation and the usual Russian name → the number of paragraphs.
+        self.known: Counter[tuple[str, str]] = Counter()
         # The original of the batch before, which may name the person whom this one calls «he».
         self.source_before = ""
         self.known_latin: set[str] | None = None
@@ -123,6 +128,7 @@ class Proofreading:
         self.latin_words(group, record.source, texts, glossary)
         self.unexpected_names(group, record.source, texts, glossary)
         self.bracketed(group, record.source, texts)
+        self.known_names(group, record.source, texts, glossary)
         for key, stage, reason in record.notes:
             piece = group[key - 1]
             place = _place(piece.unit.visible_text(texts[key - 1]))
@@ -154,6 +160,20 @@ class Proofreading:
         self.left_latin()
         self.uneven_names()
         self.other_titles(glossary)
+
+    def known_names(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Report the places and people that Russian calls in its own way: 北京 as «Бэйцзин»."""
+        for piece, original, text in zip(group, source, result):
+            translation = self.respell(piece.unit.visible_text(text))
+            for found in known_names(original, translation, glossary):
+                self.known[found.name, found.usual] += 1
+                if self.known[found.name, found.usual] <= PLACES_SHOWN:
+                    self.decision(piece, "translate", "name_misspelled", str(found), f"{found.original} — «{found.usual}».",
+                                  _place(translation, found.written))
+
+    def renamable(self) -> list[tuple[str, str]]:
+        """What the whole book can have renamed, the most frequent first. «Шаньси» for 陕西 may be right elsewhere, for 山西."""
+        return [pair for pair, _ in self.known.most_common() if not is_known(pair[0])]
 
     def bracketed(self, group: Group, source: list[str], result: list[str]) -> None:
         for piece, original, text in zip(group, source, result):
@@ -221,7 +241,7 @@ class Proofreading:
                 name = relevant[term]
                 assert isinstance(name, str)
                 others = (other for entry in glossary.values() if (other := entry if isinstance(entry, str) else entry["ru"]) != name)
-                if (written := misspelled(name, translation, others)) is not None:
+                if (written := misspelled(name, translation, others)) is not None and written in self.respell(translation):
                     self.wish(piece, f"Имя {term} пишется «{name}».")
                     self.decision(piece, "translate", "name_misspelled",
                                   f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",

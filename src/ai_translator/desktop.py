@@ -95,6 +95,8 @@ WINDOW_WORDS = (
     ("Исправить их можно в файле --save-glossary и передать его через --glossary",
      "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
     ("В готовой книге имя без новых запросов меняет --rename ", "В готовой книге имя без новых запросов меняет действие «Заменить имя»: "),
+    ("принятое написание без новых запросов ставит --rename ", "принятое написание без новых запросов ставит действие «Заменить имя»: "),
+    (" --rename \"", " и \""),
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
@@ -2500,7 +2502,7 @@ class Window(QMainWindow):
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "kept_drafts",
-                    "glossary_skipped", "glossary_doubts", "gender_advice", "left_untranslated", "series", "series_saved"}:
+                    "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
             # A list has many paragraphs; «Итог» shows what became of each, the failed ones first.
@@ -2728,6 +2730,9 @@ class Window(QMainWindow):
             if "proofreading" in events and success:
                 settled = self.pending_review.settled if self.pending_review is not None else 0
                 rows.append(events["proofreading"]["message"] + (f" Из них вы уже отметили как верные: {settled}." if settled else ""))
+            if "rename_advice" in events:
+                rows.append(window_words(events["rename_advice"]["message"]))
+                self._offer_rename(events["rename_advice"].get("pairs"))
             if "gender_advice" in events:
                 rows.append(window_words(events["gender_advice"]["message"]))
             if "left_untranslated" in events:
