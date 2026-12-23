@@ -442,9 +442,12 @@ class ProofreadingView(QWidget):
         self.save = QPushButton("Сохранить сводку…")
         self.fix = QPushButton("Исправить абзац…")
         self.fix.setToolTip("Перевести заново абзац из строки, где стоит курсор")
+        self.fix_all = QPushButton("Исправить списком…")
+        self.fix_all.setToolTip("Сохранить места, которые стоит проверить, списком и перевести их заново")
         bottom = QHBoxLayout()
         bottom.addWidget(self.page, 1)
         bottom.addWidget(self.fix)
+        bottom.addWidget(self.fix_all)
         bottom.addWidget(self.save)
         layout.addLayout(bottom)
         self.page.valueChanged.connect(self._render)
@@ -475,6 +478,7 @@ class ProofreadingView(QWidget):
         self.only_doubts.blockSignals(blocked)
         self.save.setEnabled(bool(rows and rows.count))
         self.fix.setEnabled(bool(rows and rows.count))
+        self.fix_all.setEnabled(bool(rows and rows.remarks))
         self._show_pages()
 
     def _show_pages(self):
