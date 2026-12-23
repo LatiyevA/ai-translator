@@ -88,6 +88,7 @@ class CommandLineTests(TestCase):
                 self.assertEqual(cli(["translate", str(book)]) or 0, 0, output.getvalue())
                 self.assertEqual(cli(["inspect", str(book)]) or 0, 0)
         self.assertEqual(output.getvalue().count("Проверьте имена, которые собрала модель: 王六 «Вань Лю», обычно пишут «Ван Лю»."), 1)
+        self.assertIn('меняет --rename "Вань Лю=Ван Лю".', output.getvalue())
 
 
 @skipIf(QApplication is None, "PySide6 не установлен")

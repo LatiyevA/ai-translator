@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import zipfile
 import zlib
+from contextlib import suppress
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -91,6 +92,7 @@ WINDOW_WORDS = (
     ("добавьте --skip-site-lines", "отметьте «Убрать из TXT вставки сайта»"),
     ("Исправить их можно в файле --save-glossary и передать его через --glossary",
      "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
+    ("В готовой книге имя без новых запросов меняет --rename ", "В готовой книге имя без новых запросов меняет действие «Заменить имя»: "),
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
@@ -606,6 +608,8 @@ class Window(QMainWindow):
         self.budget_status.setTextFormat(Qt.TextFormat.PlainText)
         self.budget_status.hide()
         self.source.textChanged.connect(self.budget_status.hide)
+        for field in (self.old_name, self.new_name):
+            self.source.textChanged.connect(field.clear)
         self.cache.textChanged.connect(self.budget_status.hide)
         outer.addWidget(self.budget_status)
         self.progress = QProgressBar()
@@ -1700,6 +1704,14 @@ class Window(QMainWindow):
         else:
             self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
 
+    def _offer_rename(self, pairs) -> None:
+        """Fill «Заменить имя» with the first name in an English spelling: 陈伟 «Чен Вей», usually «Чэнь Вэй»."""
+        with suppress(TypeError, ValueError):
+            for (term, written), (other, usual) in pairs or ():
+                if term == other and not self.old_name.text().strip() and all(isinstance(name, str) for name in (written, usual)):
+                    self.old_name.setText(written)
+                    self.new_name.setText(usual)
+
     def _update_fix(self) -> None:
         undo, listed = self.fix_undo.isChecked(), bool(self.fix_file.text().strip())
         self.fix_phrase.setDisabled(listed)
@@ -2542,6 +2554,7 @@ class Window(QMainWindow):
                             "Недостающие термины можно внести в глоссарий вручную.")
             if "glossary_doubts" in events:
                 rows.append(window_words(events["glossary_doubts"]["message"]))
+                self._offer_rename(events["glossary_doubts"].get("pairs"))
             if "renames" in events:
                 rows.append(events["renames"]["message"])
             if "fixes" in events:

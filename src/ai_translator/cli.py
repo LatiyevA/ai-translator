@@ -530,8 +530,10 @@ def _run(args: argparse.Namespace) -> None:
                     {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in terms.items()}, spellings)):
                 shown = "; ".join(map(str, doubts[:NAME_DOUBTS_SHOWN]))
                 more = f"; и ещё {len(doubts) - NAME_DOUBTS_SHOWN}" if len(doubts) > NAME_DOUBTS_SHOWN else ""
+                slip = next((doubt for doubt in doubts if doubt.misspelled), None) if operation == "translate" else None
+                rename = f" В готовой книге имя без новых запросов меняет --rename \"{slip.first[1]}={slip.second[1]}\"." if slip is not None else ""
                 report("glossary_doubts", f"Проверьте имена, которые собрала модель: {shown}{more}. Исправить их можно в файле "
-                       "--save-glossary и передать его через --glossary.", error_stream=True, doubts=len(doubts),
+                       f"--save-glossary и передать его через --glossary.{rename}", error_stream=True, doubts=len(doubts),
                        pairs=[[doubt.first, doubt.second] for doubt in doubts])
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)

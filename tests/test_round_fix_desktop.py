@@ -139,6 +139,18 @@ class FixInTheWindowTests(TestCase):
         window.new_name.clear()
         self.assertIn("--rename=Чен Вей=", window._arguments("rename", self.directory / "settings.toml", self.source, self.directory / "x.txt", []))
 
+    def test_a_doubtful_name_is_ready_to_be_replaced(self):
+        window = self.window
+        event = {"event": "glossary_doubts", "message": "Проверьте имена. В готовой книге имя без новых запросов меняет --rename \"Чен=Чэнь\".",
+                 "pairs": [[["王五", "Ван У"], ["王六", "Вань Лю"]], [["陈伟", "Чен Вей"], ["陈伟", "Чэнь Вэй"]]]}
+        with patch("ai_translator.desktop.worker_command", _worker(f"print({json.dumps(event)!r}, flush=True)\n")):
+            window.start("translate")
+            self._until(lambda: window.process is None)
+        self.assertEqual((window.old_name.text(), window.new_name.text()), ("Чен Вей", "Чэнь Вэй"))
+        self.assertIn("меняет действие «Заменить имя»: \"Чен=Чэнь\"", window.run_summary.toPlainText())
+        window.source.setText(str(self.directory / "other.txt"))
+        self.assertEqual(window.old_name.text(), "")
+
     def test_a_list_of_fixes_takes_the_place_of_the_phrase(self):
         self.choose()
         window = self.window
