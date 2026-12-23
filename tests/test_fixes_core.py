@@ -23,8 +23,9 @@ from ai_translator.config import Model, parse_config
 from ai_translator.formats import Unit
 from ai_translator.numerals import equivalent_numeric, numeric_verdict
 from ai_translator.pipeline import (
-    InvalidAnswer, Piece, Proofreading, Requests, _split, _translate_group, _translations, translate,
+    InvalidAnswer, Piece, Requests, _split, _translate_group, _translations, translate,
 )
+from ai_translator.proofreading import Proofreading
 from ai_translator.provider import (
     CANCELLED, AuthenticationError, ProviderCancelled, ProviderError, Usage, _run_cli, redact_proxy_credentials,
 )

@@ -1,0 +1,251 @@
+"""What a reader should look at in the finished translation. The checks read the text, ask the model nothing and change nothing."""
+
+import re
+import unicodedata
+from collections import Counter
+from collections.abc import Callable
+from statistics import median
+
+from .excerpts import snippet
+from .formats import HAN, Unit
+from .gender import PLACES_SHOWN, GenderUse, noted_gender
+from .names import misspelled
+from .pipeline import (
+    CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders, _renders_short,
+)
+
+# A rendering missing from fewer batches than this may be a pronoun or a synonym in its place.
+RARELY_USED = 3
+# A paragraph of this many characters is compared in length with the others, once there are enough of them to tell
+# what is usual for this book and this model.
+MEASURED_BLOCK = 40
+MEASURED_BLOCKS = 20
+# Real translations stay well within these bounds of the usual length; a lost or an added sentence does not.
+TOO_SHORT, TOO_LONG = 0.6, 1.7
+# No title of a chapter is longer.
+TITLE_LENGTH = 100
+
+
+def _place(translation: str, word: str = "") -> str:
+    """The words around ``word`` in a translation, which a reader without Chinese can judge the row by."""
+    start = max(0, translation.replace("ё", "е").find(word))
+    return snippet(translation, start, start + len(word), 40 if word else 80)
+
+
+class Proofreading:
+    # The rows that ask the reader for a look at the text; the others tell what editing and review did.
+    ATTENTION: dict[str, str] = {
+        "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
+        "gender_changes": "род героя", "name_misspelled": "написание имени", "latin_left": "латиница",
+        "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
+
+    def __init__(self, emit: Callable[[dict], object]):
+        self.emit = emit
+        self.parts = 0
+        self.checked = 0
+        self.findings = 0
+        self.doubts: Counter[str] = Counter()
+        # Glossary term: batches of the original that hold it, batches whose translation lacks its rendering, the
+        # first such block.
+        self.term_use: dict[str, tuple[int, int, Piece | None]] = {}
+        # Russian letters per Chinese character in every long paragraph.
+        self.lengths: list[tuple[float, Piece, str]] = []
+        self.genders: GenderUse[Piece] | None = None
+        # The paragraphs with a fix of the reader's: nothing about their text is worth reporting again.
+        self.settled: set[int] = set()
+        # Original → translation of every short line: a chapter is known to the reader by its Russian title.
+        self.titles: dict[str, str] = {}
+        # The characters without a note on their gender → for every slip, whether the book has them as a woman.
+        self.unsure_genders: dict[str, list[bool]] = {}
+        self.known_latin: set[str] | None = None
+        self.latin: dict[str, list[tuple[str, Piece, str]]] = {}
+
+    def batch(self, group: Group, record: _GroupResult, fixes: list[str | None], glossary: Glossary, notes: dict[str, str] | None) -> None:
+        """Look at one finished batch; ``fixes`` holds the reader's own text of every paragraph that has one."""
+        # The report is about the text of the book, and the reader has seen to the paragraphs that they fixed.
+        self.settled.update(id(piece.unit) for piece, fix in zip(group, fixes) if fix is not None)
+        texts = [text if fix is None else fix if piece.first else ""
+                 for piece, text, fix in zip(group, record.result, fixes)]
+        if record.kept_draft is not None:
+            stage, reason = record.kept_draft
+            self.decision(group[0], stage, "draft_kept",
+                          f"Пакет начинается здесь. Оставлен черновой перевод. {reason}")
+        for key, reason in record.left.items():
+            self.decision(group[key - 1], "translate", "left_untranslated",
+                          f"Абзац остался на китайском. {reason}", "Переведи абзац на русский.")
+        for stage, reason in record.rejections:
+            self.decision(group[0], stage, "rejected_then_accepted",
+                          f"Пакет начинается здесь. Первый ответ отклонён: {reason}")
+        self.parts += len(group)
+        self.checked += len(record.checked)
+        self.terms(group, record.source, texts, glossary)
+        self.spellings(group, record.source, texts, glossary)
+        self.measure(group, record.source, texts)
+        self.characters(group, texts, glossary, notes)
+        self.latin_words(group, record.source, texts, glossary)
+        for key, stage, reason in record.notes:
+            self.decision(group[key - 1], stage, "unverified", reason, reason,
+                          _place(group[key - 1].unit.visible_text(texts[key - 1])))
+        for key, piece in enumerate(group, 1):
+            choice = record.choices.get(key)
+            edited_changed = record.edited is not None and record.draft[key - 1] != record.edited[key - 1]
+            if choice is not None and (choice == "repaired" or edited_changed):
+                reason = {"draft": "Сверка выбрала черновик.", "edited": "Сверка выбрала редактуру.",
+                          "repaired": "Сверка внесла исправление."}[choice]
+                self.decision(piece, "review", choice, reason)
+            elif edited_changed:
+                self.decision(piece, "edit", "changed_unreviewed", "Редактура изменила текст.")
+
+    def title(self, unit: Unit, text: str) -> None:
+        """Remember how the book words a short line: a chapter is known to the reader by its Russian title."""
+        if len(unit.source) <= TITLE_LENGTH:
+            self.titles.setdefault(" ".join(unit.visible_text(unit.source).split()), " ".join(unit.visible_text(text).split()))
+
+    def finish(self, glossary: Glossary) -> None:
+        """Report what only the whole book can tell."""
+        self.unused_terms(glossary)
+        self.unusual_lengths()
+        self.changed_genders()
+        self.left_latin()
+
+    def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Count the batches where the translation uses the rendering that the glossary gives for a term.
+
+        A name may become a pronoun, so one batch without it means nothing; ``unused_terms`` looks at the book.
+        Required terms are checked in every answer and need no counting.
+        """
+        relevant = {term: ru for term, ru in _relevant(glossary, source).items()
+                    if len(term) > 1 and HAN.search(term)}
+        if not relevant:
+            return
+        # The longest term wins: 青云门 is not a mention of 青云.
+        pattern = re.compile("|".join(map(re.escape, sorted(relevant, key=lambda term: (-len(term), term)))))
+        first: dict[str, Piece] = {}
+        for piece, text in zip(group, source):
+            for term in pattern.findall(text):
+                first.setdefault(term, piece)
+        translation = _normalize_form("\n".join(piece.unit.visible_text(text) for piece, text in zip(group, result)))
+        for term, piece in first.items():
+            rendering = relevant[term]
+            if isinstance(rendering, dict) or not (form := _normalize_form(rendering)):
+                continue
+            seen, missing, place = self.term_use.get(term, (0, 0, None))
+            used = _renders(form, translation) or _renders_short(form, translation)
+            self.term_use[term] = (seen + 1, missing + (not used), place if used else place or piece)
+
+    def spellings(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Report the paragraphs that call a character one letter differently from the glossary."""
+        relevant = {term: ru for term, ru in _relevant(glossary, source).items() if isinstance(ru, str) and len(term) > 1}
+        if not relevant:
+            return
+        pattern = re.compile("|".join(map(re.escape, sorted(relevant, key=lambda term: (-len(term), term)))))
+        for piece, text, translation in zip(group, source, result):
+            if not (terms := dict.fromkeys(pattern.findall(text))):
+                continue
+            translation = piece.unit.visible_text(translation)
+            for term in terms:
+                name = relevant[term]
+                assert isinstance(name, str)
+                others = (other for entry in glossary.values() if (other := entry if isinstance(entry, str) else entry["ru"]) != name)
+                if (written := misspelled(name, translation, others)) is not None:
+                    self.decision(piece, "translate", "name_misspelled",
+                          f"Вместо «{name}» ({term}) в переводе «{written}». Проверьте написание имени.",
+                                  f"Имя {term} пишется «{name}».", _place(translation, written))
+
+    def latin_words(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Note the words in Latin letters that neither the original nor the glossary has."""
+        if self.known_latin is None:
+            self.known_latin = {word.casefold() for entry in glossary.values() for form in
+                                ([entry] if isinstance(entry, str) else [entry["ru"], *entry["forms"]]) for word in LATIN_WORD.findall(form)}
+        for piece, text, translation in zip(group, source, result):
+            if not LATIN.search(translation) or not HAN.search(text):
+                continue
+            here = {word.casefold() for word in LATIN_WORD.findall(unicodedata.normalize("NFKC", text))}
+            for word in dict.fromkeys(LATIN_WORD.findall(piece.unit.visible_text(translation))):
+                # «XIV», «GB» and «ID» are signs more than words.
+                if len(word) > 3 or len(word) == 3 and not word.isupper():
+                    if (key := word.casefold()) not in here and key not in self.known_latin:
+                        self.latin.setdefault(key, []).append((word, piece, _place(piece.unit.visible_text(translation), word)))
+
+    def left_latin(self) -> None:
+        """Report the words in Latin letters: a name in pinyin or an English word that the model fell back on."""
+        for places in self.latin.values():
+            times = f" Таких абзацев {len(places)}." if len(places) > 1 else ""
+            for word, piece, place in places[:PLACES_SHOWN]:
+                self.decision(piece, "translate", "latin_left",
+                              f"В переводе слово латиницей «{word}», а в оригинале его нет.{times}", f"Напиши «{word}» по-русски.", place)
+
+    def unused_terms(self, glossary: Glossary) -> None:
+        """Report the terms whose rendering is absent from at least half of the batches that call for it."""
+        for term, (seen, missing, piece) in self.term_use.items():
+            if piece is not None and missing >= RARELY_USED and missing * 2 >= seen:
+                self.decision(piece, "translate", "glossary_unused",
+                              f"Термин {term} в глоссарии переведён как «{glossary[term]}», но в переводе этой формы "
+                              f"нет в {missing} из {seen} пакетов с этим термином. Здесь первый из них.")
+
+    def characters(self, group: Group, result: list[str], glossary: Glossary, notes: dict[str, str] | None = None) -> None:
+        """Note whether the text speaks of every character as a man or as a woman."""
+        if self.genders is None:
+            noted: dict[str, set[bool | None]] = {}
+            for term, note in (notes or {}).items():
+                if (entry := glossary.get(term)) is not None:
+                    noted.setdefault(entry if isinstance(entry, str) else entry["ru"], set()).add(noted_gender(note))
+            self.genders = GenderUse((entry if isinstance(entry, str) else entry["ru"] for entry in glossary.values()),
+                                     {name: woman for name, (woman, *more) in noted.items() if woman is not None and not more})
+        for piece, text in zip(group, result):
+            self.genders.read(piece.unit.visible_text(text), piece)
+
+    def changed_genders(self) -> None:
+        """Report the places where a character who is a woman in the rest of the book «сказал», or the other way."""
+        for doubt in self.genders.doubts() if self.genders is not None else ():
+            if not doubt.noted and id(doubt.place.unit) not in self.settled:
+                self.unsure_genders.setdefault(doubt.name, []).append(not doubt.feminine)
+            self.decision(doubt.place, "translate", "gender_changes", str(doubt),
+                          f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}.", doubt.excerpt)
+
+    def measure(self, group: Group, source: list[str], result: list[str]) -> None:
+        for piece, text, translation in zip(group, source, result):
+            characters, letters = len(HAN.findall(text)), len(CYRILLIC.findall(translation))
+            # A paragraph with much Latin text in it, or one left in Chinese, says nothing about the usual length.
+            if characters >= MEASURED_BLOCK and letters and len(LATIN.findall(text)) * 4 < characters:
+                self.lengths.append((letters / characters, piece, _place(piece.unit.visible_text(translation))))
+
+    def unusual_lengths(self) -> None:
+        """Report the paragraphs far shorter or longer than this book's usual: a sentence may be lost or added."""
+        if len(self.lengths) < MEASURED_BLOCKS:
+            return
+        usual = median(length for length, *_ in self.lengths)
+        for length, piece, place in self.lengths:
+            if length < usual * TOO_SHORT:
+                reason = "Перевод заметно короче обычного для этой книги. Проверьте, не пропущены ли фразы."
+                remark = "Переведи все фразы абзаца, ничего не пропуская."
+            elif length > usual * TOO_LONG:
+                reason = "Перевод заметно длиннее обычного для этой книги. Проверьте, нет ли в нём лишнего."
+                remark = "Переведи только то, что есть в оригинале, ничего не добавляя."
+            else:
+                continue
+            self.decision(piece, "translate", "length_unusual", reason, remark, place)
+
+    def decision(self, piece: Piece, stage: str, status: str, reason: str, remark: str = "", translated: str = "") -> None:
+        """``remark`` says to the model what to mend in a new translation; ``translated`` quotes the present one."""
+        assert piece.address is not None, "Адреса вычитки задаются при разбиении."
+        if remark and id(piece.unit) in self.settled:
+            return
+        section, block, part = piece.address
+        self.findings += 1
+        attention = status in self.ATTENTION
+        self.doubts[status] += attention
+        excerpt = " ".join(piece.unit.visible_text(piece.text).split())[:100]
+        self.emit({"section": section, "block": block, "part": part, "original_excerpt": excerpt,
+                   "stage": stage, "status": status, "reason": reason, "attention": attention,
+                   **({"remark": remark} if remark else {}),
+                   **({"translation_excerpt": translated} if translated else {})})
+
+    def kinds(self) -> dict[str, int]:
+        """How many rows of every kind ask for a look, in a fixed order."""
+        return {status: self.doubts[status] for status in self.ATTENTION if self.doubts[status]}
+
+    def rejection(self, requests: Requests, group: Group, stage: str) -> None:
+        if requests.last_rejection is not None:
+            self.decision(group[0], stage, "rejected_then_accepted",
+                          f"Пакет начинается здесь. Первый ответ отклонён: {requests.last_rejection}")

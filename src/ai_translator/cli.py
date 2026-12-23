@@ -34,12 +34,13 @@ from .pace import Pace, rough_time
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, Proofreading, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .fixes import Fixes, Wish, read_wishes, saved_fixes, write_doubts, write_wishes
 from .joining import join_folder, joined_name
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
+from .proofreading import Proofreading
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
 
@@ -531,10 +532,7 @@ def _run(args: argparse.Namespace) -> None:
                       breaks=breaks, workers=1 if requests.inspect_cache else settings.parallel, fixed=fixes.apply, fix_of=fixes.of,
                       bilingual=getattr(args, "bilingual", False))
             if proofreading is not None:
-                proofreading.unused_terms(lookup)
-                proofreading.unusual_lengths()
-                proofreading.changed_genders()
-                proofreading.left_latin()
+                proofreading.finish(lookup)
         return terms, sample, fixes
 
     if args.command == "inspect":
