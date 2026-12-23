@@ -2,11 +2,15 @@
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Container, Iterable, Mapping
+from collections.abc import Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from typing import Generic, TypeVar
 
+from .formats import HAN
 from .numerals import _simplified
+
+Place = TypeVar("Place")
 
 # The most common surnames, in Simplified characters; two thirds of all Chinese names begin with one of them.
 SURNAMES = frozenset(
@@ -161,3 +165,86 @@ class Strangers:
                     if _declined(given, known) and signs.isdisjoint(source):
                         found.setdefault(name, f"{surname} {given}")
         return list(found.items())
+
+
+# So many paragraphs with a name settle how it is written, and this many times fewer look like a slip.
+_SETTLED_NAME, _RARER = 5, 4
+# The share of these paragraphs whose original must have the characters that are taken for the name.
+_SAME_CHARACTERS = 0.8
+# Words that begin a sentence before a name and look like a Chinese syllable: «Но Сюй Фэн молчал».
+_OPENING = frozenset("А Во Вы Да До Же За И К Ко Мы На Не Ни Но Ну О Он Она Они Оно По Со Та Там Те То Ту Тут Ты У Уж Чей Чья Эй Эта Эти Это Я".split())
+
+
+@dataclass(frozen=True)
+class NameSlip(Generic[Place]):
+    place: Place
+    term: str
+    name: str
+    written: str
+    # Paragraphs with the usual spelling.
+    usual: int
+
+
+class LearnedNames(Generic[Place]):
+    """How the book itself writes the people whom its glossary lacks: «Сюй Фэн» in thirty places, «Сюй Фэнь» in one."""
+
+    def __init__(self, glossary: Mapping[str, str]) -> None:
+        self.glossary = glossary
+        self.known = {ru.replace("ё", "е") for ru in glossary.values()}
+        # The surname and the given name as written → the originals and the places of their paragraphs.
+        self.written: dict[tuple[str, str], list[tuple[str, Place]]] = defaultdict(list)
+        self.sources: list[str] = []
+
+    def read(self, text: str, source: str, place: Place) -> None:
+        self.sources.append(source)
+        here: set[tuple[str, str]] = set()
+        for match in _CAPITALISED.finditer(text):
+            run = _WORDS.split(match[0].replace("ё", "е"))
+            here.update(pair for pair in zip(run, run[1:]) if all(map(_SYLLABLES.fullmatch, pair)) and pair[0] not in _OPENING)
+        for pair in here:
+            self.written[pair].append((source, place))
+
+    def _characters(self, sources: list[str]) -> str | None:
+        """The Chinese name that these originals share."""
+        found: Counter[str] = Counter()
+        for source in sources:
+            found.update({source[start:start + length] for start, char in enumerate(source) for length in (2, 3)
+                          if _simplified(char).translate(_TRADITIONAL) in SURNAMES and start + length <= len(source)
+                          and all(map(HAN.fullmatch, source[start:start + length]))})
+        # What the rest of the book has as often is a companion of this person or a common word.
+        best = [term for term, amount in found.items() if amount >= len(sources) * _SAME_CHARACTERS
+                and amount * 2 >= sum(term in source for source in self.sources)]
+        # 徐峰 is in every place that has 徐峰说, and 徐子峰 says more than 徐子.
+        return max(best, key=lambda term: (found[term], len(term)), default=None)
+
+    def slips(self) -> Iterator[NameSlip[Place]]:
+        names = sorted(self.written, key=lambda pair: (-len(self.written[pair]), pair))
+        families: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for pair in names:
+            families[pair[0]].append(pair)
+        forms = {pair: [other for other in families[pair[0]] if _declined(other[1], pair[1])] for pair in names}
+        amounts = {pair: sum(len(self.written[form]) for form in forms[pair]) for pair in names}
+        # «Сюй Фэна» could be a name of its own, but beside «Сюй Фэн» it is one of its forms.
+        taken: set[tuple[str, str]] = set()
+        for pair in sorted(names, key=lambda pair: (-amounts[pair], -len(self.written[pair]), pair)):
+            name = " ".join(pair)
+            if amounts[pair] < _SETTLED_NAME or pair in taken:
+                continue
+            taken.update(forms[pair])
+            if name in self.known:
+                continue
+            rarer = [other for other in names if other not in forms[pair] and amounts[other] * _RARER <= amounts[pair]
+                     and (other[0] == pair[0] and _misheard(other[1], pair[1])
+                          # «Чжао» is a surname of its own in a book that has it more often.
+                          or _misheard(other[0], pair[0]) and _declined(other[1], pair[1])
+                          and sum(len(self.written[one]) for one in families[other[0]]) < _SETTLED_NAME
+                          and not any(ru.startswith(f"{other[0]} ") for ru in self.known))]
+            if not rarer:
+                continue
+            term = self._characters([source for form in forms[pair] for source, _ in self.written[form]])
+            if term is None or term in self.glossary:
+                continue
+            for other in rarer:
+                for source, place in self.written[other]:
+                    if term in source:
+                        yield NameSlip(place, term, name, " ".join(other), amounts[pair])
