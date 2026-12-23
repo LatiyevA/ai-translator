@@ -12,7 +12,8 @@ from .formats import HAN, Unit
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .names import LearnedNames, Strangers, misspelled
 from .pipeline import (
-    CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders, _renders_short,
+    BROKEN_OFF, CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders,
+    _renders_short, broken_off,
 )
 
 # A rendering missing from fewer batches than this may be a pronoun or a synonym in its place.
@@ -25,6 +26,8 @@ MEASURED_BLOCKS = 20
 TOO_SHORT, TOO_LONG = 0.6, 1.7
 # The share of the usual gender from which the rest are taken for slips.
 SETTLED_GENDER = 0.8
+# What to mend in a paragraph whose translation breaks off.
+WHOLE = "Перевод обрывается посреди фразы: переведи абзац до конца."
 # No title of a chapter is longer.
 TITLE_LENGTH = 100
 
@@ -112,8 +115,13 @@ class Proofreading:
         self.latin_words(group, record.source, texts, glossary)
         self.unexpected_names(group, record.source, texts, glossary)
         for key, stage, reason in record.notes:
-            self.decision(group[key - 1], stage, "unverified", reason, reason,
-                          _place(group[key - 1].unit.visible_text(texts[key - 1])))
+            piece = group[key - 1]
+            place = _place(piece.unit.visible_text(texts[key - 1]))
+            if reason == BROKEN_OFF:
+                self.wish(piece, WHOLE)
+                self.decision(piece, stage, "unverified", reason, WHOLE, place, sure=True)
+            else:
+                self.decision(piece, stage, "unverified", reason, reason, place)
         for key, piece in enumerate(group, 1):
             choice = record.choices.get(key)
             edited_changed = record.edited is not None and record.draft[key - 1] != record.edited[key - 1]
@@ -340,6 +348,8 @@ class Proofreading:
         check.spellings([piece], source, [text], {**self.learned, **glossary})
         check.latin_words([piece], source, [text], glossary)
         check.left_latin()
+        if broken_off(source[0], piece.unit.visible_text(text)):
+            return True
         women = self.women.get(id(piece.unit), {})
         genders = GenderUse[Piece](women, women)
         genders.read(piece.unit.visible_text(text), piece)
