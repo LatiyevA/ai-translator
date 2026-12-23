@@ -31,7 +31,28 @@ class NameTests(TestCase):
 
     def test_one_surname_has_one_spelling(self):
         self.assertEqual(self.doubts({"张三丰": "Чжань Саньфэн", "张伟": "Чжан Вэй", "張飛": "Чжан Фэй", "王五": "Ван У"}),
-                         ["张伟 «Чжан Вэй», но 张三丰 «Чжань Саньфэн»"])
+                         ["张三丰 «Чжань Саньфэн», обычно пишут «Чжан Саньфэн»"])
+        # 单 is read in several ways, so only the glossary itself can tell.
+        self.assertEqual(self.doubts({"单三丰": "Шан Саньфэн", "单伟": "Шань Вэй", "單飛": "Шань Фэй"}), ["单伟 «Шань Вэй», но 单三丰 «Шан Саньфэн»"])
+
+    def test_an_english_spelling_is_named_with_the_usual_one(self):
+        for term, written, usual in (
+            ("陈伟", "Чен Вей", "Чэнь Вэй"), ("張偉", "Жанг Вей", "Чжан Вэй"), ("孙悟空", "Сун Укун", "Сунь Укун"), ("萧炎", "Ксяо Янь", "Сяо Янь"),
+            ("李峰", "Ли Фенг", "Ли Фэн"), ("林黛玉", "Лин Дайюй", "Линь Дайюй"), ("陈默", "Чен Молчаливый", "Чэнь Молчаливый"),
+        ):
+            with self.subTest(term):
+                self.assertEqual(self.doubts({term: written}), [f"{term} «{written}», обычно пишут «{usual}»"])
+
+    def test_other_names_are_left_alone(self):
+        glossary = {"金成": "Ким Чен", "成龙": "Джеки Чан", "孙中山": "Сунь Ятсен", "白虎": "Белый Тигр", "欧阳锋": "Оуян Фэн", "夏侯惇": "Сяхоу Дунь",
+                    "徐长安": "Сюй Чанъань", "周恩来": "Чжоу Энь-лай", "蓝忘机": "Лань Ванцзи", "王雪": "Ван Снежинка", "李小龙": "Брюс Ли",
+                    "云梦": "Юньмэн Цзян", "黄河": "Река Хуанхэ", "石头": "Каменный Лис", "高山": "Высокая Гора", "谢怜": "Се Лянь",
+                    "白小纯": "Бай Сяочунь", "白龙": "Белый Дракон"}
+        self.assertEqual(self.doubts(glossary), [])
+
+    def test_a_spelling_that_the_user_chose_stays_for_the_family(self):
+        self.assertEqual(self.doubts({"陈伟": "Чен Вэй", "陈明": "Чен Мин"}, {"陈伟"}), [])
+        self.assertEqual(self.doubts({"陈伟": "Чен Вэй", "陈明": "Чэнь Мин"}, {"陈伟"}), ["陈伟 «Чен Вэй», но 陈明 «Чэнь Мин»"])
 
     def test_two_people_do_not_share_a_name(self):
         self.assertEqual(self.doubts({"李明": "Ли Мин", "黎明": "Ли Мин"}), ["李明 и 黎明 — оба «Ли Мин»"])
@@ -66,7 +87,7 @@ class CommandLineTests(TestCase):
             with patch.object(pipeline, "provider_backend", lambda *_: Backend()), redirect_stdout(output), redirect_stderr(output):
                 self.assertEqual(cli(["translate", str(book)]) or 0, 0, output.getvalue())
                 self.assertEqual(cli(["inspect", str(book)]) or 0, 0)
-        self.assertEqual(output.getvalue().count("Проверьте имена, которые собрала модель: 王五 «Ван У», но 王六 «Вань Лю»."), 1)
+        self.assertEqual(output.getvalue().count("Проверьте имена, которые собрала модель: 王六 «Вань Лю», обычно пишут «Ван Лю»."), 1)
 
 
 @skipIf(QApplication is None, "PySide6 не установлен")
@@ -80,7 +101,40 @@ class EditorTests(TestCase):
             self.addCleanup(dialog.deleteLater)
             dialog.add_found.click()
         self.assertEqual(dialog.message.text(), "Добавлено терминов: 2. Проверьте переводы и сохраните глоссарий.\n"
-                         "Похоже на ошибку в именах: 张伟 «Чжан Вэй», но 张三丰 «Чжань Саньфэн».")
+                         "Похоже на ошибку в именах: 张三丰 «Чжань Саньфэн», обычно пишут «Чжан Саньфэн».")
+
+
+@skipIf(QApplication is None, "PySide6 не установлен")
+class RepairTests(TestCase):
+    def open(self, glossary, **options):
+        self.app = QApplication.instance() or QApplication([])
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        path = Path(temporary.name, "terms.json")
+        path.write_text(json.dumps(glossary), encoding="utf-8")
+        dialog = GlossaryDialog(path, None, **options)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def test_one_button_writes_the_names_as_russian_books_do(self):
+        dialog = self.open({"陈伟": {"ru": "Чен Вей", "note": "юноша", "strict": False}, "李梅": "Ли Мэй",
+                            "张三": {"ru": "Жанг Сан", "forms": ["Жанга Сана"]}})
+        self.assertFalse(dialog.repair_names.isHidden())
+        self.assertEqual(dialog.repair_names.text(), "Исправить имена (1)")
+        self.assertIn("陈伟: «Чен Вей» → «Чэнь Вэй»", dialog.repair_names.toolTip())
+        self.assertEqual(json.loads(dialog._content())["陈伟"]["ru"], "Чен Вей")
+        dialog.repair_names.click()
+        self.assertEqual(dialog.message.text(), "Исправлено имён: 1. «Чен Вей» → «Чэнь Вэй».")
+        self.assertTrue(dialog.repair_names.isHidden())
+        saved = json.loads(dialog._content())
+        self.assertEqual(saved["陈伟"], {"ru": "Чэнь Вэй", "forms": [], "note": "юноша", "strict": False})
+        self.assertEqual(saved["张三"]["ru"], "Жанг Сан")
+
+    def test_the_button_appears_with_the_terms_that_need_it(self):
+        dialog = self.open({"李梅": "Ли Мэй"}, suggestions={"陈伟": "Чен Вей"})
+        self.assertTrue(dialog.repair_names.isHidden())
+        dialog.add_found.click()
+        self.assertFalse(dialog.repair_names.isHidden())
 
 
 class MisspelledTests(TestCase):

@@ -9,6 +9,7 @@ from typing import Generic, TypeVar
 
 from .formats import HAN
 from .numerals import _simplified
+from .palladius import transcription, usual_spelling
 
 Place = TypeVar("Place")
 
@@ -21,20 +22,26 @@ SURNAMES = frozenset(
 )
 _TRADITIONAL = str.maketrans("張劉陳楊黃趙吳孫馬鄭謝許韓馮鄧蕭葉蘇呂盧鍾譚陸賈韋鄒閻龍賀顧龔錢嚴萬喬龐顏莊聶魯歐關蘭寧單畢駱藍靳華雲蒼齊閆譚湯孔羅",
                              "张刘陈杨黄赵吴孙马郑谢许韩冯邓萧叶苏吕卢钟谭陆贾韦邹阎龙贺顾龚钱严万乔庞颜庄聂鲁欧关兰宁单毕骆蓝靳华云苍齐闫谭汤孔罗")
-# «Чжан» and «Чжань» are one surname heard twice; «Чжан» and «Старик» are a name and a word.
-_ALIKE = 0.6
+# «Чен» and «Чэнь» are one surname heard twice; «Чжан» and «Старик» are a name and a word.
+_ALIKE = 0.5
 
 
 @dataclass(frozen=True)
 class NameDoubt:
-    """Two entries of the glossary: one surname written in two ways, or two people under one Russian name."""
+    """Two entries of the glossary: one surname written in two ways, or two people under one Russian name.
+
+    With ``misspelled`` it is one entry, and ``second`` has its usual spelling.
+    """
 
     same_name: bool
     first: tuple[str, str]
     second: tuple[str, str]
+    misspelled: bool = False
 
     def __str__(self) -> str:
         (term, ru), (other, other_ru) = self.first, self.second
+        if self.misspelled:
+            return f"{term} «{ru}», обычно пишут «{other_ru}»"
         return (f"{term} и {other} — оба «{ru}»" if self.same_name else f"{term} «{ru}», но {other} «{other_ru}»")
 
 
@@ -51,12 +58,21 @@ def name_doubts(glossary: Mapping[str, str], approved: Container[str] = ()) -> l
     surnames: dict[str, dict[str, list[tuple[str, str]]]] = defaultdict(lambda: defaultdict(list))
     people: dict[str, tuple[str, str]] = {}
     doubts = []
+    persons = {term: _person(_simplified(term).translate(_TRADITIONAL), ru) for term, ru in glossary.items()}
+    # Another spelling than the usual one may be the choice of the user, who has the same surname in the glossary.
+    chosen = {person for term, person in persons.items() if term in approved}
     for term, ru in glossary.items():
         plain = _simplified(term).translate(_TRADITIONAL)
-        person = _person(plain, ru)
+        person = persons[term]
         if person is None:
             continue
-        surnames[person[0]][person[1]].append((term, ru))
+        if person not in chosen and (usual_name := usual_spelling(person[0], ru)) is not None:
+            doubts.append(NameDoubt(False, (term, ru), (term, usual_name), misspelled=True))
+            if usual_name.split()[0].casefold() != person[1]:
+                continue
+        # 白龙 «Белый Дракон» beside 白小纯 «Бай Сяочунь» is a translation, not another spelling.
+        if transcription(person[1].replace("ё", "е")) is not None:
+            surnames[person[0]][person[1]].append((term, ru))
         earlier = people.setdefault(ru.casefold(), (term, ru))
         if _simplified(earlier[0]).translate(_TRADITIONAL) != plain:
             doubts.append(NameDoubt(True, earlier, (term, ru)))

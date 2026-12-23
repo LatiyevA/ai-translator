@@ -1492,8 +1492,23 @@ def _said_twice(translation: str, source: str) -> str | None:
 # «Он спросил, правда ли это» keeps a question and a speaker without the marks of either.
 _RETOLD_SPEECH = re.compile(r"(?<!\w)(?:сказал|ответил|спросил|спрашивал|крикнул|воскликнул|вскрикнул|велел|приказал|попросил|пообещал|"
                             r"подумал|решил|заметил|предложил|поинтересовал)", re.IGNORECASE)
-_RETOLD_QUESTION = re.compile(r"(?<!\w)(?:(?-i:ли)|неужели|разве|кто\s+(?:его\s+)?знает|интересно|(?:с|по|рас)?прос\w*|спрашива\w*|поинтересова\w*|узнать)(?!\w)",
+_RETOLD_QUESTION = re.compile(r"(?<!\w)(?:(?-i:ли)|неужели|разве|кто\s+(?:его\s+)?знает|интересно|(?:с|по|рас)?прос\w*|спрашива\w*|поинтересова\w*|узнать|не\s+зна\w+|непонятно|неизвестно|неясно|недоумева\w*|гада\w*)(?!\w)",
                               re.IGNORECASE)
+
+
+# 您 is the polite «вы» said to one person. 你 may be either, so it says nothing.
+_FAMILIAR = re.compile(r"(?<!\w)(?:ты|теб[яе]|тобой|тобою|тво(?:й|[яёеию]|его|ему|им|[ёе]м|ей|ею|их|ими))(?!\w)", re.IGNORECASE)
+_POLITE = re.compile(r"(?<!\w)(?:вы|вас|вам|вами|ваш\w*)(?!\w)", re.IGNORECASE)
+
+
+BROKEN_OFF = "Перевод обрывается посреди фразы, а в оригинале она закончена."
+
+
+def broken_off(source: str, translation: str) -> bool:
+    """Whether the translation of a finished sentence ends with a letter or a comma."""
+    ending, original = (ANCHOR.sub("", text).rstrip("»“”」』\"’)） ")[-1:] for text in (translation, source))
+    return (len(HAN.findall(source)) >= 8 and original in tuple("。！？!?…")
+            and (ending.isalpha() or ending in tuple(",—–-:;")))
 
 
 def _doubts(source: str, translation: str) -> Iterator[str]:
@@ -1503,6 +1518,13 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation \
             and not _RETOLD_QUESTION.search(translation):
         yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
+    if "您" in source and "你" not in source and (familiar := _FAMILIAR.search(translation)) and not _POLITE.search(translation):
+        yield f"В оригинале вежливое 您, а в переводе «{familiar[0].lower()}». Проверьте, на «вы» ли говорят герои."
+    if broken_off(source, translation):
+        yield BROKEN_OFF
+    if translation.count("«") != translation.count("»") \
+            and all(source.count(first) == source.count(last) for first, last in (("“", "”"), ("「", "」"), ("『", "』"))):
+        yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
     if (repeated := _said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
 
@@ -2307,12 +2329,13 @@ def _translate_groups(
         for key in record.left:
             if fixes[key - 1] is None:
                 requests.left.append(_excerpt(group[key - 1]))
+        # The report quotes the text as the book has it, so a reader finds the place by the quotation.
+        record.result = [text if key in record.left else _tidy(text, source, spellings)
+                         for key, (text, source) in enumerate(zip(record.result, record.source), 1)]
         if proofreading is not None:
             proofreading.batch(group, record, fixes, glossary, notes)
         for key, (piece, text) in enumerate(zip(group, record.result), 1):
             source = record.source[key - 1]
-            if key not in record.left:
-                text = _tidy(text, source, spellings)
             if sample is not None:
                 if piece.first and piece.last:
                     text = fixed(piece.unit, text)

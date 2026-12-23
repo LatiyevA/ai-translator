@@ -81,6 +81,19 @@ class MendingTests(TestCase):
         text, remarks = self.run_cli({}, "--mend")
         self.assertEqual((remarks, self.lines()[2]), ([], "Чжань Вэй согласился."), text)
 
+    def test_a_text_that_breaks_off_is_finished(self):
+        source = "他在门口站了很久，然后走了。"
+        self.book.write_text(f"{source}\n天亮了。", encoding="utf-8")
+        with patch.dict(TEXTS, {source: "Он долго стоял у двери, а потом"}):
+            text, remarks = self.run_cli({source: "Он долго стоял у двери, а потом ушёл."}, "--mend")
+            self.assertEqual(remarks, ["Перевод обрывается посреди фразы: переведи абзац до конца."])
+            self.assertEqual(self.lines(), ["Он долго стоял у двери, а потом ушёл.", "Рассвело."], text)
+            self.assertIn("Явных ошибок: 1, исправлено сразу: 1.", text)
+            # A new answer that breaks off as well changes nothing.
+            state = str(self.folder / "other.sqlite3")
+            text, _ = self.run_cli({source: "Он стоял у двери и"}, "--mend", "--state", state)
+            self.assertEqual(self.lines()[0], "Он долго стоял у двери, а потом", text)
+
     def test_a_spent_limit_leaves_a_whole_book(self):
         fixes = {"李梅走了三十五步。": "Ли Мэй прошла 35 шагов.", "张伟说好。": ProviderError("Лимит исчерпан.")}
         text, remarks = self.run_cli(fixes, "--mend")

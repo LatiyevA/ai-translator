@@ -6,7 +6,7 @@ import io
 import json
 import re
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NoReturn
@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from .desktop_panels import Doubt, EnterSafeDialog
 from .errors import describe
 from .excerpts import snippet
-from .names import name_doubts
+from .names import NameDoubt, name_doubts
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
 from .term_table import table_entries, text_rows
@@ -338,6 +338,8 @@ class SamplePreview(QWidget):
 NOTE = 5
 # Under the table: how many places of a term are quoted and how much text around each.
 PLACES_SHOWN = 2
+# Names that the button «Исправить имена» and its result list.
+NAMES_SHOWN = 8
 PLACE_CONTEXT = 30
 
 
@@ -508,6 +510,8 @@ class GlossaryDialog(EnterSafeDialog):
         self.paste_terms = QPushButton("Вставить из буфера")
         self.paste_terms.setToolTip("Строки таблицы из Excel или текста: термин, перевод и, если есть, пояснение.")
         self.paste_terms.clicked.connect(self._paste)
+        self.repair_names = QPushButton()
+        self.repair_names.clicked.connect(self._repair_names)
         self.delete_term = QPushButton("Удалить выбранные")
         self.save = QPushButton("Сохранить…")
         cancel = QPushButton("Отмена")
@@ -524,7 +528,7 @@ class GlossaryDialog(EnterSafeDialog):
         self.save.clicked.connect(self._save)
         cancel.clicked.connect(self.reject)
         buttons = QHBoxLayout()
-        for button in (self.add_found, self.add_term, self.paste_terms, self.delete_term, self.save, cancel):
+        for button in (self.add_found, self.add_term, self.paste_terms, self.repair_names, self.delete_term, self.save, cancel):
             buttons.addWidget(button)
         layout = QVBoxLayout(self)
         guide = QLabel("Варианты оригинала и допустимые формы разделяются точкой с запятой. Флажок включает проверку форм. "
@@ -555,6 +559,7 @@ class GlossaryDialog(EnterSafeDialog):
         layout.addWidget(self.places)
         layout.addWidget(self.message)
         layout.addLayout(buttons)
+        self._offer_repair()
         self.initial = self._snapshot()
         self.table.itemSelectionChanged.connect(self._show_places)
 
@@ -583,6 +588,36 @@ class GlossaryDialog(EnterSafeDialog):
     def _spellings(term, entry) -> set:
         aliases = entry.get("aliases", []) if isinstance(entry, dict) else []
         return {term, *(alias for alias in aliases if isinstance(alias, str))} if isinstance(aliases, list) else {term}
+
+    def _names(self, approved: Container[str] = ()) -> list[NameDoubt]:
+        rows = range(self.table.rowCount())
+        return name_doubts({self._cell(row, 0).text().strip(): self._cell(row, 2).text().strip() for row in rows}, approved)
+
+    def _english_names(self) -> dict[tuple[str, str], str]:
+        """The term and its translation → the usual spelling. A row with forms of its own is left to the user."""
+        own = {self._cell(row, 0).text().strip() for row in range(self.table.rowCount()) if self._cell(row, 3).text().strip()}
+        return {doubt.first: doubt.second[1] for doubt in self._names() if doubt.misspelled and doubt.first[0] not in own}
+
+    def _offer_repair(self) -> None:
+        """A button for the names in an English spelling. The user may have meant them, so nothing changes by itself."""
+        found = self._english_names()
+        self.repair_names.setVisible(bool(found))
+        self.repair_names.setText(f"Исправить имена ({len(found)})")
+        self.repair_names.setToolTip("Записать по системе Палладия, как принято в русских книгах. Если книга уже переведена, пакеты с этими "
+                                     "именами будут запрошены заново.\n" + "\n".join(
+            f"{term}: «{written}» → «{usual}»" for (term, written), usual in list(found.items())[:NAMES_SHOWN])
+            + ("\n…" if len(found) > NAMES_SHOWN else ""))
+
+    def _repair_names(self) -> None:
+        usual = self._english_names()
+        for row in range(self.table.rowCount()):
+            name = usual.get((self._cell(row, 0).text().strip(), self._cell(row, 2).text().strip()))
+            if name is not None:
+                self._cell(row, 2).setText(name)
+        shown = "; ".join(f"«{written}» → «{name}»" for (_, written), name in list(usual.items())[:NAMES_SHOWN])
+        more = f" и ещё {len(usual) - NAMES_SHOWN}" if len(usual) > NAMES_SHOWN else ""
+        self.message.setText(f"Исправлено имён: {len(usual)}. {shown}{more}." if usual else "Имён в английской записи больше нет.")
+        self._offer_repair()
 
     def _add_suggestions(self):
         suggestions, self.suggestions = self.suggestions, {}
@@ -614,7 +649,8 @@ class GlossaryDialog(EnterSafeDialog):
                 present |= self._spellings(term, entry)
                 found.add(term)
                 added += 1
-        doubts = name_doubts({self._cell(row, 0).text(): self._cell(row, 2).text() for row in range(self.table.rowCount())}, present - found)
+        doubts = self._names(present - found)
+        self._offer_repair()
         shown = "; ".join(map(str, doubts[:PLACES_SHOWN])) + (f" и ещё {len(doubts) - PLACES_SHOWN}" if len(doubts) > PLACES_SHOWN else "")
         kept = f" Уже были в глоссарии и остались прежними: {len(terms) - added}." if len(terms) > added else ""
         self.message.setText(f"Добавлено терминов: {added}.{kept} Проверьте переводы и сохраните глоссарий."

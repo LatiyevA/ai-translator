@@ -12,6 +12,7 @@ class Pace:
     def __init__(self) -> None:
         # The step a stage reached last, the moment, and the latest steps that did work.
         self.stages: dict[tuple[str | None, int], tuple[int, float, list[tuple[float, int]]]] = {}
+        self.waiting_until = float("-inf")
 
     def step(self, stage: str | None, current: int, total: int, now: float) -> None:
         """The stage begins the step ``current``."""
@@ -19,6 +20,8 @@ class Pace:
         if entry is None or current <= entry[0]:
             entry = (current, now, [])
         previous, previous_at, samples = entry
+        # A wait may end sooner than announced.
+        now = max(now, previous_at)
         if current > previous:
             if samples:
                 # Parallel lanes report steps at the same moment; those steps did work too, so they stay in.
@@ -28,6 +31,17 @@ class Pace:
                 # did work, and later only the latest steps count, so the estimate follows the current speed.
                 samples = [(previous_at, previous), (now, current)]
         self.stages[stage, total] = (current, now, samples)
+
+    def wait(self, seconds: float, now: float) -> None:
+        """The run asks nothing for so long, such as until a limit is reset. The wait is no part of the speed."""
+        # Parallel chapters meet the same limit, and each says so.
+        added = now + seconds - max(now, self.waiting_until)
+        if added <= 0:
+            return
+        self.waiting_until = now + seconds
+        # Work before the wait moves next to the work after it, and until then the rest of the wait is time left.
+        self.stages = {key: (current, at + added, [(moment + added, step) for moment, step in samples])
+                       for key, (current, at, samples) in self.stages.items()}
 
     def remaining(self, stage: str | None, total: int, now: float) -> float | None:
         """Seconds to the end of the stage, or None while its speed is unknown. The time counts down between steps."""

@@ -4,6 +4,7 @@ import _isolation  # noqa: F401  # keeps the run away from the real cache key
 from unittest import TestCase
 
 from ai_translator.pipeline import _tidy
+from ai_translator.tidy import russian_spacing
 
 
 class SpacingTests(TestCase):
@@ -19,6 +20,26 @@ class SpacingTests(TestCase):
             with self.subTest(text=text):
                 self.assertEqual(_tidy(text, "他说。", []), expected)
                 self.assertEqual(_tidy(expected, "他说。", []), expected)
+
+    def test_a_word_written_twice(self):
+        for text, wanted in (("Он жил в в доме и и ждал.", "Он жил в доме и ждал."), ("На на столе", "На столе"),
+                             ("В-в воду!", "В-в воду!"), ("да да", "да да"), ("И… и он ушёл", "И… и он ушёл"), ("из избы", "из избы"), ("Он пришёл с С. Ли.", "Он пришёл с С. Ли.")):
+            with self.subTest(text):
+                self.assertEqual(russian_spacing(text, "他"), wanted)
+
+    def test_the_words_of_the_author_go_on_with_the_sentence(self):
+        for text, wanted in (
+            ("— Идём. — сказал он.", "— Идём, — сказал он."), ("— Идём, — Сказала она.", "— Идём, — сказала она."),
+            ("«Идём». — усмехнулась она.", "«Идём», — усмехнулась она."), ("— Ну да. — произнесла она. — Пора.", "— Ну да, — произнесла она. — Пора."),
+            ("— Да. — согласились они.", "— Да, — согласились они."), ("— Конечно. — согласились они.", "— Конечно, — согласились они."),
+        ):
+            with self.subTest(text):
+                self.assertEqual(russian_spacing(text, "他"), wanted)
+        for text in ("— Идём! — сказал он.", "— Идём. — Сказал он тебе?", "— И т. д. — сказал он.", "— Идём, — Сяо Мин улыбнулся.",
+                     "— Да, — Сказалось время.", "— Идём, — ОТВЕТИЛ он.", "Это год. — сказочный."):
+            with self.subTest(text):
+                self.assertEqual(russian_spacing(text, "他"), text)
+        self.assertEqual(russian_spacing("— Идём. — сказал он.", "A-1 — 他"), "— Идём. — сказал он.")
 
     def test_other_signs_stay(self):
         for text in ("Он улыбнулся :)", "Файл .txt и сайт пример.рф", "В 12:30, на 3,5 минуты", "Он вышел …и вернулся", "А-а-а!!!",
