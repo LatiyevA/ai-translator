@@ -85,6 +85,15 @@ class DoubtListTests(TestCase):
         self.assertEqual(self.run_cli("--fix-file", str(wishes))[0], 0)
         self.assertEqual(self.asked[4:], [""])
 
+    def test_a_separator_inside_the_original_does_not_cut_the_phrase(self):
+        line = "李梅 · 王五 · 你们去吗？"
+        self.book.write_text(line, encoding="utf-8")
+        with patch.dict(LINES, {line: "Ли Мэй, Ван У, вы пойдёте."}):
+            row = self.run_cli("--proofreading")[1].strip().splitlines()[-1]
+            phrase = row.rpartition(" · ")[2]
+            code, output = self.run_cli("--fix", phrase, "--remark", "Это вопрос.")
+        self.assertEqual((phrase, code, self.asked), ("李梅·王五·你们去吗？", 0, ["Это вопрос."]), output)
+
     def test_without_doubts_there_is_no_file(self):
         self.book.write_text("天亮了。", encoding="utf-8")
         doubts = self.directory / "doubts.txt"

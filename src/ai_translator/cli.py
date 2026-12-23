@@ -1022,8 +1022,10 @@ def _run(args: argparse.Namespace) -> None:
                     address += f" · {title[:60]}"
                 reason = " ".join(row["reason"].split())
                 quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
+                # The window takes the phrase for a fix from behind the last separator.
+                original = row["original_excerpt"].replace(" · ", "·")
                 report("proofreading_item",
-                       f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {quoted}{row['original_excerpt']}",
+                       f"{address} · {STAGE_NAMES.get(row['stage'], row['stage'])} · {reason} · {quoted}{original}",
                        revision=revision, **row)
 
 
