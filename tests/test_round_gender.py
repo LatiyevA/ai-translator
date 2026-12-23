@@ -32,7 +32,11 @@ class GenderTests(TestCase):
 
     def test_a_name_that_is_not_the_subject_says_nothing(self):
         self.assertEqual(self.doubts(*WOMAN, "За Ли Мэй пришёл отец.", "— Нет, — ответил он Ли Мэй.", "Отец Ли Мэй ушёл.",
-                                     "— Нет, — сказал Ли Мэй отец.", "Ли Мэй, стол накрыт.", "Ли Мэйлин сказал."), [])
+                                     "— Нет, — сказал Ли Мэй отец.", "Ли Мэй, стол накрыт.", "Ли Мэй пол подметала.", "Ли Мэйлин сказал."), [])
+
+    def test_words_that_look_like_a_verb_are_passed_over(self):
+        self.assertEqual(self.doubts("Ли Мин сначала подумал.", "Ли Мин едва не упал.", "Ли Мин сам пришёл.", "Ли Мин потом ушёл.",
+                                     "Ли Мин сначала ничего не сказала."), [(4, "Ли Мин", "сказала", True)])
 
     def test_few_mentions_or_an_even_split_settle_nothing(self):
         self.assertEqual(self.doubts("Ли Мэй ушла.", "Ли Мэй пришла.", "Ли Мэй сказал."), [])
