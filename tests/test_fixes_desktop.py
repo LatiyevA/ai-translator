@@ -270,6 +270,19 @@ class DesktopFixTests(TestCase):
         self.assertIn("стоит проверить:\nтом 1.fb2: 3\nтом 2.fb2: 3\nтом 4.fb2: 3\n", window.log.toPlainText())
         self.assertFalse(window.queue_label.isVisibleTo(window))
 
+    def test_ready_wishes_are_added_to_the_style(self):
+        window = self.window
+        guide = (Path(__file__).parents[1] / "docs" / "configuration.md").read_text(encoding="utf-8")
+        for name, wish in desktop.STYLES.items():
+            self.assertIn(f"| {name} | {wish} |", guide)
+        window.style_edit.setPlainText("Без сносок.")
+        first, second = window.style_examples.menu().actions()[:2]
+        for action in (first, second, first):
+            action.trigger()
+        wishes = list(desktop.STYLES.values())
+        self.assertEqual(window._style_text(), f"Без сносок.\n{wishes[0]}\n{wishes[1]}")
+        self.assertIn(wishes[1], window._profile_text())
+
     def test_several_books_chosen_in_the_dialog(self):
         window = self.window
         volumes, _ = self._volumes(2)

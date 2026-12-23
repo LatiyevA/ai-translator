@@ -42,7 +42,7 @@ try:
     from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextCursor
     from PySide6.QtWidgets import (
         QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-        QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+        QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
         QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
         QVBoxLayout, QWidget,
     )
@@ -70,6 +70,16 @@ except ImportError as exc:
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
 
 HISTORY_LIMIT = 20
+# Ready wishes for «Стиль», in words that the model follows; docs/configuration.md lists them for the profile.
+STYLES = {
+    "Классическая проза": "Плавная литературная речь, как в изданных переводах китайской классики: полные предложения, без современных словечек.",
+    "Уся и сянься": "Приподнятый тон старых легенд: сдержанный рассказ, учтивые обращения, без современных слов в речи героев.",
+    "Веб-новелла": "Живой быстрый рассказ: короткие фразы, разговорные диалоги, никакого канцелярита.",
+    "Современный роман": "Естественная современная речь: рассказ нейтрален, у каждого героя свой голос.",
+    "Для детей": "Простые ясные предложения и тёплый тон, без сложных слов и длинных оборотов.",
+    "Обращения по-китайски": "Обращения оставляй русскими буквами: шисюн, шицзе, шифу, гэгэ.",
+    "Обращения по-русски": "Обращения переводи: старший брат, старшая сестра, наставник, господин.",
+}
 # The books of the queue that the window names.
 QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
@@ -575,6 +585,15 @@ class Window(QMainWindow):
         self.style_edit.setMaximumHeight(105)
         model_form.addRow("Фэндом", self.fandom)
         model_form.addRow("Стиль", self.style_edit)
+        self.style_examples = QPushButton("Добавить готовое пожелание…")
+        menu = QMenu(self.style_examples)
+        menu.setToolTipsVisible(True)
+        for name, wish in STYLES.items():
+            action = menu.addAction(name)
+            action.setToolTip(wish)
+            action.triggered.connect(lambda _=False, wish=wish: self._add_style(wish))
+        self.style_examples.setMenu(menu)
+        model_form.addRow(self.style_examples)
         self.batch_size = self._spin(model_form, "Символов в пакете", 400, 12000, 2400)
         self.parallel = self._spin(model_form, "Глав одновременно", 1, MAX_PARALLEL, 1)
         # The text sent around each batch is part of every request, so a change means new answers, not cached ones.
@@ -1335,6 +1354,13 @@ class Window(QMainWindow):
     def _set_style(self, text: str) -> None:
         self.style_edit.setPlainText(text)
         self.imported_style = text
+
+    def _add_style(self, wish: str) -> None:
+        """Put a ready wish after the user's own words, once."""
+        text = self._style_text().rstrip()
+        if wish not in text:
+            self.style_edit.setPlainText(f"{text}\n{wish}" if text else wish)
+        self.style_edit.setFocus()
 
     def _style_text(self) -> str:
         if self.imported_style is not None:
