@@ -48,6 +48,16 @@ class HeadingTests(TestCase):
                  ("第四章 山", "Глава 4: Гора"), ("第五章 水", "Глава 5: Вода")]
         self.assertEqual(uniform(pairs), [None] * 5)
 
+    def test_a_title_without_a_full_stop_and_quotes_of_its_own(self):
+        pairs = [("第一章 风", "Глава 1. Ветер."), ("第二章 雨", "Глава 2. дождь"), ("第三章 雪", "Глава 3. «Снег»"), ("第四章 山", "Глава 4. Гора и т. д."),
+                 ("第五章 “水”", "Глава 5. «Вода»"), ("第六章 火。", "Глава 6. Огонь."), ("第七章 归", "Глава 7. Кто там?.."), ("第八章 归", "Глава 8. Дом «У реки»")]
+        self.assertEqual(uniform(pairs), ["Глава 1. Ветер", "Глава 2. Дождь", "Глава 3. Снег", None, None, None, None, None])
+        # A single chapter is mended as well, and a book that quotes its titles keeps the quotes.
+        self.assertEqual(uniform([("第一章 风", "Глава 1. ветер.")]), ["Глава 1. Ветер"])
+        pairs = [("第一章 风", "Глава 1. «Ветер»"), ("第二章 雨", "Глава 2. «Дождь»"), ("第三章 雪", "Глава 3. «Снег»"), ("第四章 山", "Глава 4. Гора"),
+                 ("第五章 水", "Глава 5. Дом «У реки»")]
+        self.assertEqual(uniform(pairs), [None, None, None, "Глава 4. «Гора»", None])
+
     def test_other_texts_are_not_headings(self):
         for source, text in (("第三天", "День 3"), ("第五章 水", "Глава 6. Вода"), ("第五章 水", "Вода"), ("第五章 水", "Глава 5"),
                              ("第五章 水", "Глава пятая вода"), ("他读完了第五章 水", "Глава 5. Вода"), ("第五章 水", "⟦A1⟧Глава 5. Вода")):
