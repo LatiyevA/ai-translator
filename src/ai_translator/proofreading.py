@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from statistics import median
 
+from .addresses import Addresses
 from .excerpts import snippet
 from .formats import HAN, Unit
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
@@ -87,6 +88,7 @@ class Proofreading:
         self.names: LearnedNames[Piece] | None = None
         # The people whom the glossary lacks, as the book writes them.
         self.learned: dict[str, str] = {}
+        self.addresses: Addresses[tuple[Piece, str]] = Addresses()
         self.named: Titles[tuple[Piece, str]] = Titles(_same_title)
         # The names of the reader's --rename, which the book has in place of the model's.
         self.respell: Callable[[str], str] = str
@@ -179,10 +181,18 @@ class Proofreading:
         for piece, original, text in zip(group, source, result):
             translation = piece.unit.visible_text(text)
             self.named.read(original, translation, (piece, translation))
+            self.addresses.read(original, translation, (piece, translation))
 
     def other_titles(self, glossary: Glossary) -> None:
-        """Report where the book gives another name to what it names in brackets: a book, a skill, a sign of the system."""
+        """Report where the book gives another name to what it names in brackets, or to a form of address."""
         shown: Counter[str] = Counter()
+        for address in self.addresses.others():
+            shown[address.original] += 1
+            if shown[address.original] <= PLACES_SHOWN:
+                piece, translation = address.place
+                self.decision(piece, "translate", "title_varies",
+                              f"{address.original} в книге обычно «{address.usual}» ({address.times}), а здесь «{address.written}».",
+                              f"{address.original} — «{address.usual}», как в остальной книге.", _place(translation, address.written))
         for slip in self.named.others():
             shown[slip.original] += 1
             # The rendering of a term is looked at with the glossary.
