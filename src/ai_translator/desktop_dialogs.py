@@ -24,6 +24,7 @@ from .excerpts import snippet
 from .names import name_doubts
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
+from .term_table import table_entries, text_rows
 
 
 def _html_text(text: str) -> str:
@@ -470,6 +471,9 @@ class GlossaryDialog(EnterSafeDialog):
         self.search.setAccessibleName("Поиск в глоссарии")
         self.search.textChanged.connect(self._filter)
         self.add_term = QPushButton("Добавить строку")
+        self.paste_terms = QPushButton("Вставить из буфера")
+        self.paste_terms.setToolTip("Строки таблицы из Excel или текста: термин, перевод и, если есть, пояснение.")
+        self.paste_terms.clicked.connect(self._paste)
         self.delete_term = QPushButton("Удалить выбранные")
         self.save = QPushButton("Сохранить…")
         cancel = QPushButton("Отмена")
@@ -486,7 +490,7 @@ class GlossaryDialog(EnterSafeDialog):
         self.save.clicked.connect(self._save)
         cancel.clicked.connect(self.reject)
         buttons = QHBoxLayout()
-        for button in (self.add_found, self.add_term, self.delete_term, self.save, cancel):
+        for button in (self.add_found, self.add_term, self.paste_terms, self.delete_term, self.save, cancel):
             buttons.addWidget(button)
         layout = QVBoxLayout(self)
         guide = QLabel("Варианты оригинала и допустимые формы разделяются точкой с запятой. Флажок включает проверку форм. "
@@ -547,24 +551,39 @@ class GlossaryDialog(EnterSafeDialog):
         return {term, *(alias for alias in aliases if isinstance(alias, str))} if isinstance(aliases, list) else {term}
 
     def _add_suggestions(self):
+        suggestions, self.suggestions = self.suggestions, {}
+        self.add_found.hide()
+        self._add_terms(suggestions)
+
+    def _paste(self):
+        """Add the terms copied from a spreadsheet, a chat or a JSON; a term that is here already stays as it is."""
+        text = QApplication.clipboard().text().strip()
+        if not text:
+            self.message.setText("В буфере обмена нет текста. Скопируйте строки таблицы: термин и перевод.")
+            return
+        try:
+            self._add_terms(parse_glossary(text) if text.startswith("{") else table_entries(text_rows(text)))
+        except (ValueError, RecursionError) as exc:
+            self.message.setText(f"Не удалось вставить термины. {describe(exc)}")
+
+    def _add_terms(self, terms: dict) -> None:
         self.search.clear()
         present = set()
         for row in range(self.table.rowCount()):
             present.add(self._cell(row, 0).text().strip())
             present.update(alias.strip() for alias in self._cell(row, 1).text().split(";") if alias.strip())
         added, found = 0, set()
-        for term, entry in self.suggestions.items():
+        for term, entry in terms.items():
             if (not self._spellings(term, entry) & present
                     and (isinstance(entry, str) or isinstance(entry, dict) and isinstance(entry.get("ru"), str))):
                 self._add_entry(term, entry)
                 present |= self._spellings(term, entry)
                 found.add(term)
                 added += 1
-        self.suggestions = {}
-        self.add_found.hide()
         doubts = name_doubts({self._cell(row, 0).text(): self._cell(row, 2).text() for row in range(self.table.rowCount())}, present - found)
         shown = "; ".join(map(str, doubts[:PLACES_SHOWN])) + (f" и ещё {len(doubts) - PLACES_SHOWN}" if len(doubts) > PLACES_SHOWN else "")
-        self.message.setText(f"Добавлено терминов: {added}. Проверьте переводы и сохраните глоссарий."
+        kept = f" Уже были в глоссарии и остались прежними: {len(terms) - added}." if len(terms) > added else ""
+        self.message.setText(f"Добавлено терминов: {added}.{kept} Проверьте переводы и сохраните глоссарий."
                              + (f"\nПохоже на ошибку в именах: {shown}." if doubts else ""))
 
     def _snapshot(self):

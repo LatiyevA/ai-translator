@@ -69,6 +69,26 @@ class CollectedGlossaryTests(TestCase):
                          {"李梅": {"ru": "Ли Мэй", "strict": False, "forms": [], "note": "девушка"}})
         self.assertTrue(table.exists())
 
+    def test_copied_rows_are_added(self):
+        dialog = desktop_dialogs.GlossaryDialog(None, None)
+        self.addCleanup(dialog.deleteLater)
+        clipboard = QApplication.clipboard()
+        self.addCleanup(clipboard.clear)
+        clipboard.setText("李梅\tЛи Мэй\tдевушка\n张伟\tЧжан Вэй\n")
+        dialog.paste_terms.click()
+        self.assertEqual([[dialog._cell(row, column).text() for column in (0, 2, 5)] for row in range(dialog.table.rowCount())],
+                         [["李梅", "Ли Мэй", "девушка"], ["张伟", "Чжан Вэй", ""]])
+        clipboard.setText(json.dumps({"张伟": "Чжан Уэй", "王五": "Ван У"}, ensure_ascii=False))
+        dialog.paste_terms.click()
+        self.assertEqual((dialog.table.rowCount(), dialog._cell(1, 2).text()), (3, "Чжан Вэй"))
+        self.assertIn("Добавлено терминов: 1. Уже были в глоссарии и остались прежними: 1.", dialog.message.text())
+        clipboard.setText("просто слова")
+        dialog.paste_terms.click()
+        self.assertIn("Не удалось вставить термины", dialog.message.text())
+        clipboard.clear()
+        dialog.paste_terms.click()
+        self.assertIn("нет текста", dialog.message.text())
+
     def test_the_editor_shows_where_the_book_has_the_term(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         prefs = QSettings(str(directory / "desktop.ini"), QSettings.Format.IniFormat)
