@@ -524,6 +524,7 @@ def _run(args: argparse.Namespace) -> None:
             if proofreading is not None:
                 proofreading.unused_terms(lookup)
                 proofreading.unusual_lengths()
+                proofreading.changed_genders()
         return terms, sample, fixes
 
     if args.command == "inspect":

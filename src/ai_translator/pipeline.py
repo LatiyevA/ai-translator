@@ -26,6 +26,7 @@ from typing import Any, NotRequired, TypedDict
 from .config import Settings
 from .errors import describe, json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
+from .gender import GenderUse
 from .headings import parse_heading, uniform_headings
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
@@ -1647,7 +1648,7 @@ TOO_SHORT, TOO_LONG = 0.6, 1.7
 
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
-    ATTENTION = frozenset(("unverified", "glossary_unused", "length_unusual", "left_untranslated", "draft_kept"))
+    ATTENTION = frozenset(("unverified", "glossary_unused", "length_unusual", "gender_changes", "left_untranslated", "draft_kept"))
 
     def __init__(self, emit: Callable[[dict], object]):
         self.emit = emit
@@ -1660,6 +1661,7 @@ class Proofreading:
         self.term_use: dict[str, tuple[int, int, Piece | None]] = {}
         # Russian letters per Chinese character in every long paragraph.
         self.lengths: list[tuple[float, Piece]] = []
+        self.genders: GenderUse[Piece] | None = None
 
     def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Count the batches where the translation uses the rendering that the glossary gives for a term.
@@ -1693,6 +1695,18 @@ class Proofreading:
                 self.decision(piece, "translate", "glossary_unused",
                               f"Термин {term} в глоссарии переведён как «{glossary[term]}», но в переводе этой формы "
                               f"нет в {missing} из {seen} пакетов с этим термином. Здесь первый из них.")
+
+    def characters(self, group: Group, result: list[str], glossary: Glossary) -> None:
+        """Note whether the text speaks of every character as a man or as a woman."""
+        if self.genders is None:
+            self.genders = GenderUse(entry if isinstance(entry, str) else entry["ru"] for entry in glossary.values())
+        for piece, text in zip(group, result):
+            self.genders.read(piece.unit.visible_text(text), piece)
+
+    def changed_genders(self) -> None:
+        """Report the places where a character who is a woman in the rest of the book «сказал», or the other way."""
+        for doubt in self.genders.doubts() if self.genders is not None else ():
+            self.decision(doubt.place, "translate", "gender_changes", str(doubt))
 
     def measure(self, group: Group, source: list[str], result: list[str]) -> None:
         for piece, text, translation in zip(group, source, result):
@@ -2372,6 +2386,7 @@ def _translate_groups(
             proofreading.checked += len(record.checked)
             proofreading.terms(group, record.source, record.result, glossary)
             proofreading.measure(group, record.source, record.result)
+            proofreading.characters(group, record.result, glossary)
             for key, stage, reason in record.notes:
                 proofreading.decision(group[key - 1], stage, "unverified", reason)
             for key, piece in enumerate(group, 1):
