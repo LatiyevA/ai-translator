@@ -1706,7 +1706,8 @@ class Proofreading:
     def changed_genders(self) -> None:
         """Report the places where a character who is a woman in the rest of the book «сказал», or the other way."""
         for doubt in self.genders.doubts() if self.genders is not None else ():
-            self.decision(doubt.place, "translate", "gender_changes", str(doubt))
+            self.decision(doubt.place, "translate", "gender_changes", str(doubt),
+                          f"{doubt.name} — {'мужчина' if doubt.feminine else 'женщина'}.")
 
     def measure(self, group: Group, source: list[str], result: list[str]) -> None:
         for piece, text, translation in zip(group, source, result):
@@ -1723,13 +1724,16 @@ class Proofreading:
         for length, piece in self.lengths:
             if length < usual * TOO_SHORT:
                 reason = "Перевод заметно короче обычного для этой книги. Проверьте, не пропущены ли фразы."
+                remark = "Переведи все фразы абзаца, ничего не пропуская."
             elif length > usual * TOO_LONG:
                 reason = "Перевод заметно длиннее обычного для этой книги. Проверьте, нет ли в нём лишнего."
+                remark = "Переведи только то, что есть в оригинале, ничего не добавляя."
             else:
                 continue
-            self.decision(piece, "translate", "length_unusual", reason)
+            self.decision(piece, "translate", "length_unusual", reason, remark)
 
-    def decision(self, piece: Piece, stage: str, status: str, reason: str) -> None:
+    def decision(self, piece: Piece, stage: str, status: str, reason: str, remark: str = "") -> None:
+        """``remark`` says to the model what to mend, for a new translation of this paragraph."""
         assert piece.address is not None, "Адреса вычитки задаются при разбиении."
         section, block, part = piece.address
         self.findings += 1
@@ -1737,7 +1741,8 @@ class Proofreading:
         self.doubts += attention
         excerpt = " ".join(piece.unit.visible_text(piece.text).split())[:100]
         self.emit({"section": section, "block": block, "part": part, "original_excerpt": excerpt,
-                   "stage": stage, "status": status, "reason": reason, "attention": attention})
+                   "stage": stage, "status": status, "reason": reason, "attention": attention,
+                   **({"remark": remark} if remark else {})})
 
     def rejection(self, requests: Requests, group: Group, stage: str) -> None:
         if requests.last_rejection is not None:
@@ -2388,7 +2393,7 @@ def _translate_groups(
             proofreading.measure(group, record.source, record.result)
             proofreading.characters(group, record.result, glossary)
             for key, stage, reason in record.notes:
-                proofreading.decision(group[key - 1], stage, "unverified", reason)
+                proofreading.decision(group[key - 1], stage, "unverified", reason, reason)
             for key, piece in enumerate(group, 1):
                 choice = record.choices.get(key)
                 edited_changed = record.edited is not None and record.draft[key - 1] != record.edited[key - 1]

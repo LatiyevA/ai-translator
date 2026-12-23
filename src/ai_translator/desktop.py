@@ -1573,11 +1573,13 @@ class Window(QMainWindow):
         self.fix_undo.setChecked(False)
         self.fix_file.clear()
         self.fix_phrase.setText(excerpt)
-        self.fix_remark.clear()
+        remark = self.review_summary.remark()
+        self.fix_remark.setText(remark)
         self.fix_text.clear()
         self.options.setCurrentIndex(0)
         self.fix_remark.setFocus()
-        self.status.setText("Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
+        self.status.setText("Проверьте замечание для модели и нажмите «Исправить абзац»." if remark
+                            else "Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
 
     def _formats_offered(self) -> bool:
         """Whether the current action writes a book that may have another format than its original."""
@@ -2110,7 +2112,9 @@ class Window(QMainWindow):
                     if self.pending_review is None:
                         self.pending_review = ProofreadingRows()
                         self.destroyed.connect(self.pending_review.close)
-                    self.pending_review.append(message, doubt=event.get("attention") is True)
+                    remark = event.get("remark")
+                    self.pending_review.append(message, doubt=event.get("attention") is True,
+                                               remark=remark if isinstance(remark, str) else "")
                 except OSError as exc:
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)

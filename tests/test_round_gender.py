@@ -61,5 +61,5 @@ class GenderTests(TestCase):
                 self.assertEqual(cli(["translate", "--no-auto-glossary", "--proofreading", "--json-events",
                                       "--glossary", str(terms), str(book)]) or 0, 0, output.getvalue()[-900:])
         row, = (event for event in map(json.loads, output.getvalue().splitlines()) if event.get("status") == "gender_changes")
-        self.assertEqual((row["block"], row["attention"]), (5, True))
+        self.assertEqual((row["block"], row["attention"], row["remark"]), (5, True, "Ли Мэй — женщина."))
         self.assertIn("«Ли Мэй» здесь сказано в мужском роде («ушёл»), а в книге обычно в женском: 4 из 5.", row["reason"])

@@ -383,8 +383,12 @@ class ProofreadingRows:
         self.count = 0
         # Where the rows start that ask for a look at the text.
         self.doubts: list[int] = []
+        # Row → what to tell the model when the paragraph is translated again.
+        self.remarks: dict[str, str] = {}
 
-    def append(self, row, *, doubt=False):
+    def append(self, row, *, doubt=False, remark=""):
+        if remark:
+            self.remarks[row] = remark
         if doubt:
             self.doubts.append(self.file.tell())
         if not self.count % self.PAGE_SIZE:
@@ -484,6 +488,10 @@ class ProofreadingView(QWidget):
     def excerpt(self) -> str:
         """The start of the original paragraph that the line with the cursor is about."""
         return self.rows.textCursor().block().text().rpartition(" · ")[2].strip()
+
+    def remark(self) -> str:
+        """What the report suggests to tell the model about that paragraph."""
+        return self.items.remarks.get(self.rows.textCursor().block().text(), "") if self.items is not None else ""
 
     def _render(self, page):
         self.rows.setPlainText(self.items.page(page, self.only_doubts.isChecked()) if self.items is not None else "")
