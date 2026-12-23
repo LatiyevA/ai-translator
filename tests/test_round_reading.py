@@ -11,9 +11,9 @@ from unittest.mock import patch
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 
 try:
-    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
+    from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QPlainTextEdit
     from ai_translator.desktop import Window
     from ai_translator.desktop_reading import ROWS_SHOWN, ReadingView
 except ModuleNotFoundError as exc:
@@ -88,6 +88,30 @@ class ReadingTests(TestCase):
             shown.append((view.original(), view.found.text()))
         self.assertEqual(shown, [("雪", "1 из 2"), ("黑", "2 из 2"), ("雪", "1 из 2")])
 
+    def test_edits_in_the_table(self):
+        view = self.view([("", "雪", "Снег"), ("", "雨", "Дождь"), ("", "风", "Ветер")])
+        self.assertTrue(view.apply.isHidden())
+        self.assertFalse(view.table.item(1, 0).flags() & Qt.ItemFlag.ItemIsEditable)
+        view.table.item(1, 1).setText("Ливень")
+        view.table.item(2, 1).setText("  Ветер ")
+        self.assertEqual((view.wishes(), view.apply.text(), view.apply.isHidden()), ([("雨", "Ливень")], "Применить правки · 1", False))
+        self.assertTrue(view.table.item(1, 1).font().italic())
+        view.table.item(0, 1).setText("")
+        self.assertEqual(view.table.item(0, 1).text(), "Снег")
+        view.table.item(0, 1).setText("Пурга")
+        # One edit has reached the book, the other has not.
+        view.set_pairs([("", "雪", "Снег"), ("", "雨", "Ливень"), ("", "风", "Ветер")], keep_place=True)
+        self.assertEqual((view.wishes(), view.table.item(0, 1).text(), view.table.item(1, 1).font().italic()), ([("雪", "Пурга")], "Пурга", False))
+        view.table.item(0, 1).setText("Снег")
+        self.assertEqual((view.wishes(), view.apply.isHidden()), ([], True))
+        # Enter ends the edit of a paragraph.
+        view.show()
+        view.table.editItem(view.table.item(2, 1))
+        editor = view.table.findChild(QPlainTextEdit)
+        editor.setPlainText("Сильный\nветер")
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        self.assertEqual(view.wishes(), [("风", "Сильный ветер")])
+
     def test_the_book_of_a_run(self):
         folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         book = folder / "book.txt"
@@ -104,7 +128,7 @@ class ReadingTests(TestCase):
             code = WORKER.replace("{TEXTS}", json.dumps(TEXTS, ensure_ascii=False))
             with patch("ai_translator.desktop.worker_command", lambda args: (sys.executable, ["-c", code, *args[args.index("ai_translator.cli") + 1:]])), \
                     patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
-                window.start(action)
+                window.reading.apply.click() if action == "apply" else window.start(action)
                 deadline = monotonic() + 30
                 while window.process is not None and monotonic() < deadline:
                     QTest.qWait(20)
@@ -126,6 +150,16 @@ class ReadingTests(TestCase):
         self.assertEqual(window.reading.pairs[-1], ("Глава 2. Дождь", "他抬起右手。", "Он поднял правую руку."))
         self.assertEqual(window.reading.original(), "他抬起右手。")
         self.assertEqual(sorted(path.name for path in folder.glob("*.csv")), [])
+        # Texts typed into the table go into the book in one run.
+        window.reading.chapter.setCurrentIndex(0)
+        window.reading.table.item(1, 1).setText("Ли Мэй вышла.")
+        window.source.setText("")
+        window.source.setText(str(book))
+        run("read")
+        self.assertEqual(window.reading.wishes(), [("李梅走了。", "Ли Мэй вышла.")])
+        run("apply")
+        self.assertEqual((window.reading.wishes(), window.reading.pairs[1][2]), ([], "Ли Мэй вышла."))
+        self.assertIn("Ли Мэй вышла.", (folder / "book.ru.txt").read_text(encoding="utf-8"))
         # Another book has nothing to read yet.
         other = folder / "other.txt"
         other.write_text("雪", encoding="utf-8")

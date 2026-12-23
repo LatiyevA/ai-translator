@@ -22,7 +22,7 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
 from .console import configure_output
 from .errors import describe
-from .fixes import saved_fixes, saved_renames, write_doubts, write_wishes
+from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
 from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
@@ -275,6 +275,7 @@ class Window(QMainWindow):
         self.pending_sample = []
         self.pending_review = None
         self.fix_lists: TemporaryDirectory | None = None
+        self.reading_book = ""
         self.settled_doubts: set[str] = set()
         self.output_paths = {}
         self.glossary_paths = {}
@@ -662,6 +663,9 @@ class Window(QMainWindow):
         self.results.addTab(self.review_summary, "Вычитка")
         self.reading = ReadingView()
         self.reading.fix.clicked.connect(lambda: self._prepare_fix(" ".join(self.reading.original().split())))
+        self.reading.apply_edits.connect(self._apply_edits)
+        # Edits of the books that were closed before the edits reached them.
+        self.left_edits: dict[str, list[tuple[str, str]]] = self._stored_edits()
         self.reading.load.clicked.connect(lambda: self.start("read"))
         self.results.addTab(self.reading, "Чтение")
 
@@ -1536,10 +1540,7 @@ class Window(QMainWindow):
             if not path.suffix:
                 path = path.with_suffix(".txt")
         else:
-            if self.fix_lists is None:
-                self.fix_lists = TemporaryDirectory(prefix="ai-translator-fix-", ignore_cleanup_errors=True)
-                self.destroyed.connect(self.fix_lists.cleanup)
-            path = Path(self.fix_lists.name, "doubts.txt").resolve()
+            path = self._fix_list("doubts.txt")
             path.unlink(missing_ok=True)
         try:
             validate_job_paths([*self._protected_inputs(), *([self.last_output] if self.last_output else [])], None, [path], force=True)
@@ -1550,17 +1551,9 @@ class Window(QMainWindow):
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось сохранить список. {describe(exc)}")
             return
-        self.operation.setCurrentIndex(self.operation.findData("fix"))
-        self.fix_undo.setChecked(False)
-        self.fix_phrase.clear()
-        self.fix_remark.clear()
-        self.fix_text.clear()
-        self.fix_file.setText(str(path))
-        self.options.setCurrentIndex(0)
+        self._start_fix_list(path, start=not keep)
         if keep:
             self.status.setText(f"Список сохранён · {path.name}. Чтобы перевести эти места заново, нажмите «Исправить абзац».")
-        else:
-            self.start("fix")
 
     def _save_review(self):
         source = self.source.text().strip()
@@ -1783,6 +1776,7 @@ class Window(QMainWindow):
         self.last_output = self.last_output_selection = None
         self.preview.set_pairs(None, [])
         self.review_summary.set_report(None, None)
+        self._leave_edits()
         self.reading.set_pairs([])
         self.run_summary.clear()
         self.plan_timer.stop()
@@ -1857,8 +1851,54 @@ class Window(QMainWindow):
         if table.is_file():
             try:
                 self.reading.set_pairs(read_pairs(table), keep_place=True)
+                self.reading_book = self.source.text().strip()
+                self.reading.restore(self.left_edits.pop(self.reading_book, []))
             except (OSError, ValueError, csv.Error):
                 self.reading.set_pairs([])
+
+    def _stored_edits(self) -> dict[str, list[tuple[str, str]]]:
+        try:
+            stored = json.loads(str(self.preferences.value("readingEdits", "{}")))
+            return {str(book): [(str(original), str(text)) for original, text in wishes] for book, wishes in stored.items()}
+        except (ValueError, TypeError, AttributeError):
+            return {}
+
+    def _leave_edits(self) -> None:
+        """Keep the edits that are not in the book yet until the book is opened again."""
+        if wishes := self.reading.wishes():
+            self.left_edits[self.reading_book] = wishes
+
+    def _apply_edits(self) -> None:
+        """Put the texts typed in the tab «Чтение» into the book, all in one run and without a request."""
+        wishes = [Wish(original, text=text) for original, text in self.reading.wishes()]
+        if self.process is not None or not wishes:
+            return
+        path = self._fix_list("edits.txt")
+        try:
+            path.unlink(missing_ok=True)
+            write_outputs([(path, lambda target: write_list(target, wishes))], force=False)
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Не удалось сохранить правки. {describe(exc)}")
+            return
+        self._start_fix_list(path)
+
+    def _fix_list(self, name: str) -> Path:
+        """A file for the fixes of one run."""
+        if self.fix_lists is None:
+            self.fix_lists = TemporaryDirectory(prefix="ai-translator-fix-", ignore_cleanup_errors=True)
+            self.destroyed.connect(self.fix_lists.cleanup)
+        return Path(self.fix_lists.name, name).resolve()
+
+    def _start_fix_list(self, path: Path, *, start: bool = True) -> None:
+        self.operation.setCurrentIndex(self.operation.findData("fix"))
+        self.fix_undo.setChecked(False)
+        self.fix_phrase.clear()
+        self.fix_remark.clear()
+        self.fix_text.clear()
+        self.fix_file.setText(str(path))
+        self.options.setCurrentIndex(0)
+        if start:
+            self.start("fix")
 
     def _read_reviewed(self) -> None:
         """Show the paragraph of a proofreading row in the book, among its neighbours."""
@@ -3016,7 +3056,8 @@ class Window(QMainWindow):
         self.job_snapshot = None
         success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
         if self.job_config is not None:
-            if success and self.job_matches_source:
+            if self.job_matches_source:
+                # Also after a run where some of the fixes failed: the table is there when the book was written.
                 self._show_book(Path(self.job_config.name, PAIRS_NAME))
             self.job_config.cleanup()
             self.job_config = None
@@ -3119,6 +3160,8 @@ class Window(QMainWindow):
         self._store_layout()
         if self.queue:
             self.preferences.setValue("queue", json.dumps(list(map(str, self.queue)), ensure_ascii=False))
+        self._leave_edits()
+        self.preferences.setValue("readingEdits", json.dumps(self.left_edits, ensure_ascii=False))
         self.review_summary.set_report(None, None)
         event.accept()
 
