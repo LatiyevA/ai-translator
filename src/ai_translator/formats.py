@@ -167,6 +167,27 @@ class Book:
     append: Callable[[str, list[str]], None] | None = None
     # For a book made of a TXT.
     cover: Cover | None = None
+    # Leaves so many paragraphs of a TXT in the file and drops the rest.
+    cut: Callable[[int], None] | None = None
+
+    def beyond(self, amount: int) -> set[int]:
+        """The ids of the units that only the chapters after the first ``amount`` need, their entries in the contents included."""
+        def units(chapters: Iterable[Chapter]) -> dict[int, str]:
+            return {id(unit): unit.source for chapter in chapters for section, start, end in chapter.spans for unit in self.sections[section][start:end]}
+
+        near = units(self.chapters[:amount])
+        far = {unit: text for unit, text in units(self.chapters[amount:]).items() if unit not in near}
+        elsewhere = set(far.values()) - set(near.values())
+        beyond = set(far)
+        for section in self.sections:
+            # The name of a page stands before its chapter and belongs to it.
+            coming = False
+            for unit in reversed(section):
+                if id(unit) in far or id(unit) in near:
+                    coming = id(unit) in far
+                elif coming or unit.source in elsewhere:
+                    beyond.add(id(unit))
+        return beyond
 
     def writer(self, output: Path, source: Path) -> Callable[[Path], None]:
         """What writes the translation into a file with the extension of ``output``."""
@@ -1347,12 +1368,17 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
             beside.__setitem__, start, source)))
 
     extra: list[tuple[str, list[str]]] = []
+    end = len(lines)
+
+    def cut(amount: int) -> None:
+        nonlocal end
+        end = [*segments, len(lines)][amount]
 
     def write(output: Path) -> None:
-        written = lines
+        written = lines[:end]
         if beside:
             written = []
-            for index, line in enumerate(lines):
+            for index, line in enumerate(lines[:end]):
                 text = line.rstrip("\r\n")
                 written.append(line)
                 if index in beside:
@@ -1373,7 +1399,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
             pairs[start:stop] = [(_txt_join([line.strip() for line in originals[start:stop]]), 
                                   "".join(lines[start:stop]) + (f"\n{beside[start]}" if start in beside else "")),
                                  *[("", "")] * (stop - start - 1)]
-        arranged = novel(pairs, _txt_headings(originals, segments, anchors), name, moment)
+        arranged = novel(pairs[:end], _txt_headings(originals, segments, anchors), name, moment)
         arranged.sections += [Section(title, 1, paragraphs) for title, paragraphs in extra]
         return arranged
 
@@ -1381,7 +1407,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     if with_chapters:
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
         chapters = _txt_catalog(len(units), starts, anchors is not None)
-    return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange,
+    return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange, cut=cut,
                 site_lines=tuple(originals[index].strip() for index in site_lines),
                 append=lambda title, paragraphs: extra.append((title, paragraphs)))
 

@@ -41,7 +41,8 @@ from .pairs import book_pairs, read_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    opening_chapters,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
 from .renaming import Renames, parse_rename
@@ -200,6 +201,10 @@ def _parser() -> argparse.ArgumentParser:
             run.add_argument("--parallel", type=int, metavar="N",
                              help=f"Переводить до N глав одновременно (1–{MAX_PARALLEL}). При N > 1 каждая глава "
                                   "начинается с китайского контекста вместо русского перевода предыдущей.")
+        if command != "sample":
+            place.add_argument("--until-chapter", type=_positive, metavar="N",
+                               help="Взять только первые N глав из списка inspect --list-chapters. Остальное можно перевести потом: "
+                                    "готовые главы возьмутся из кеша.")
         if command in ("sample", "inspect"):
             chapters = place.add_mutually_exclusive_group()
             chapters.add_argument("--chapter", type=_chapter_reference, action="append", metavar="N[@РЕВИЗИЯ]",
@@ -448,8 +453,11 @@ def _run(args: argparse.Namespace) -> None:
     fix_table = read_pairs(fix_file) if fix_file is not None and fix_file.suffix.lower() in (".csv", ".xlsx") else None
     wishes = ([] if fix_table is not None else read_wishes(fix_file) if fix_file is not None else [Wish(fix, remark or "", fix_text)] if fix is not None
               else [Wish(unfix, undo=True)] if unfix is not None else [])
-    with_chapters = list_chapters or bool(numbers)
-    needs_revision = with_chapters or proofreading_enabled or args.txt_map is not None
+    until = getattr(args, "until_chapter", None)
+    if until is not None and (preview or list_chapters):
+        raise UsageError("--until-chapter нельзя сочетать с пробой и --list-chapters.")
+    with_chapters = list_chapters or bool(numbers) or until is not None
+    needs_revision = list_chapters or bool(numbers) or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
     if (expected_revision is not None and expected_revision != revision
             or revisions and revisions != {(revision or "")[:16]}):
@@ -486,6 +494,22 @@ def _run(args: argparse.Namespace) -> None:
         if numbers[0] < 1 or numbers[-1] > len(book.chapters):
             raise ValueError(f"{chapter_flag} вне диапазона. Глав с китайским текстом: {len(book.chapters)}.")
         chapter = chapter_selection(book.chapters[number - 1] for number in numbers)
+    if until is not None:
+        if until > len(book.chapters):
+            raise ValueError(f"--until-chapter вне диапазона. Глав с китайским текстом: {len(book.chapters)}." if book.chapters else
+                             "--until-chapter: границы глав в книге не найдены. Для TXT их задаёт карта глав, --txt-map.")
+        report("chapters_taken", f"Берутся первые главы, {until} из {len(book.chapters)}. Последняя: {' '.join(book.chapters[until - 1].title.split())[:80]}.",
+               error_stream=True, chapters=until, total=len(book.chapters), last=book.chapters[until - 1].title)
+        beyond = book.beyond(until)
+        if book.cut is not None:
+            book.cut(sum(id(unit) not in beyond for unit in book.sections[0]))
+    else:
+        beyond = set()
+
+    def taken(groups: list[Group]) -> tuple[list[Group], tuple[list[Group], list[int]] | None]:
+        """The batches of the chapters that this run translates, with the book around them unless it takes the whole book."""
+        return opening_chapters(book, groups, until) if until is not None and beyond else (groups, None)
+
     glossary = load_glossary(args.glossary)
     series_names = None
     if args.series is not None:
@@ -506,6 +530,7 @@ def _run(args: argparse.Namespace) -> None:
     groups = list(batches(book, settings.batch_chars, tuple(spellings), chapter=chapter,
                           separate_gaps=len(numbers) > 1, addresses=proofreading_enabled,
                           split_chapters=settings.parallel > 1))
+    groups, around = taken(groups)
     state: Path | None = None if boundaries_only else args.state or default_state_path(args.input)
     if not boundaries_only and args.state is not None and not args.state.parent.is_dir():
         raise UsageError(f"Папка для файла кеша не существует: {args.state.parent}")
@@ -555,7 +580,7 @@ def _run(args: argparse.Namespace) -> None:
         return fixes.text(unit) if fixes is not None and id(unit) in fixes.paragraphs else book_texts.get(id(unit))
 
     def process_book(requests: Requests, progress, groups_ready=None, proofreading=None, track=False, renames=None):
-        work_groups = groups
+        work_groups, book_around = groups, around
         fixes = Fixes(requests.db, book, track=track, renames=renames)
         terms = glossary
         lookup = spellings
@@ -585,8 +610,8 @@ def _run(args: argparse.Namespace) -> None:
             if terms.keys() != glossary.keys():
                 lookup = expand_glossary(terms)
                 if operation == "translate":
-                    work_groups = list(batches(book, settings.batch_chars, tuple(lookup), addresses=proofreading_enabled,
-                                               split_chapters=settings.parallel > 1))
+                    work_groups, book_around = taken(list(batches(
+                        book, settings.batch_chars, tuple(lookup), addresses=proofreading_enabled, split_chapters=settings.parallel > 1)))
         if groups_ready is not None:
             groups_ready(len(work_groups))
         if operation != "glossary":
@@ -606,7 +631,7 @@ def _run(args: argparse.Namespace) -> None:
                            else "В книге одна глава. Перевод идёт последовательно." if book.chapters
                            else "Границы глав не найдены. Перевод идёт последовательно.")
                 report("parallel", message, error_stream=True, lanes=lanes, workers=workers)
-            surroundings = (book_groups, places) if places else None
+            surroundings = (book_groups, places) if places else book_around
             if chapter is not None and settings.parallel > 1:
                 # Chapters translate independently here, so with the text around it a sampled chapter sends the
                 # requests of the whole book, and the translation takes the sample's answers from the cache.
@@ -624,7 +649,7 @@ def _run(args: argparse.Namespace) -> None:
         return terms, sample, fixes
 
     if args.command == "inspect":
-        units = chapter.unit_count if chapter is not None else sum(map(len, book.sections))
+        units = chapter.unit_count if chapter is not None else sum(map(len, book.sections)) - len(beyond)
         initial_count = len(groups[offset:offset + limit]) if preview else len(groups)
         glossary_calls = initial_count if operation == "glossary" or not args.no_auto_glossary else 0
         group_label = "Пакетов до автоглоссария" if operation == "translate" and glossary_calls else "Пакетов"
@@ -791,7 +816,7 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix' if wishes or fix_table is not None else '--rename'} берёт готовый перевод из "
                          f"кеша: уберите {'' if partial else '--proofreading, '}--mend, --save-doubts, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
-                             bilingual=getattr(args, "bilingual", False))
+                             bilingual=getattr(args, "bilingual", False), until=until)
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
         # A folder is not a file name, so the format check below would only confuse.
         if given is not None and given.is_dir():
@@ -902,7 +927,7 @@ def _run(args: argparse.Namespace) -> None:
     def add_name_list(terms, fixes: Fixes | None) -> None:
         renames = fixes.renames if fixes is not None else Renames()
         written = [(unit.visible_text(unit.source), text) for section in book.sections for unit in section if (text := text_of(unit, fixes))]
-        lines = [renames.apply(line, count=False) for line in name_lines(terms, (unit.source for section in book.sections for unit in section), written) if not INVALID_TEXT.search(line)]
+        lines = [renames.apply(line, count=False) for line in name_lines(terms, (unit.source for section in book.sections for unit in section if id(unit) not in beyond), written) if not INVALID_TEXT.search(line)]
         if lines and book.append is not None:
             book.append(NAME_LIST_TITLE, lines)
         else:
