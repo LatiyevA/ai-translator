@@ -160,7 +160,7 @@ EXTRA_MODELS = {
     "claude-code": ("opus",),
     "openai-api": ("gpt-6.2-astra", "gpt-6.1-sol"),
     "antigravity": ("gemini-4-argon",),
-    "anthropic-api": ("claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"),
+    "anthropic-api": ("claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"),
 }
 EFFORT_OPTIONS = {
     "codex": ("low", "medium", "high", "xhigh", "max", "ultra"),

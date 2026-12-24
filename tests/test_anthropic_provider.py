@@ -189,6 +189,8 @@ class AnthropicProviderTests(TestCase):
             (streamed("", stop_reason="refusal"), ProviderRefusal),
             (streamed('{"result": "обрез', stop_reason="max_tokens"), AnswerTooLong),
             (streamed("не JSON"), InvalidStructuredOutput),
+            # A readable answer that the API itself calls unfinished is not kept either.
+            (streamed('{"result": "часть"}', stop_reason="schema_enforcement_failed"), InvalidStructuredOutput),
         ):
             with self.subTest(expected=expected.__name__):
                 self.api.script.append(response)
