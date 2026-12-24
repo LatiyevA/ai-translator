@@ -26,7 +26,7 @@ from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, w
 from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
-from .pairs import read_pairs
+from .pairs import read_pairs, write_pairs
 from .renaming import Renames, parse_rename
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -664,6 +664,7 @@ class Window(QMainWindow):
         self.reading = ReadingView()
         self.reading.fix.clicked.connect(lambda: self._prepare_fix(self.reading.original(), self.reading.remark()))
         self.reading.apply_edits.connect(self._apply_edits)
+        self.reading.save.clicked.connect(self._save_table)
         # Edits of the books that were closed before the edits reached them.
         self.left_edits: dict[str, list[tuple[str, str]]] = self._stored_edits()
         self.reading.load.clicked.connect(lambda: self.start("read"))
@@ -1583,6 +1584,29 @@ class Window(QMainWindow):
             self.status.setText(f"Не удалось сохранить сводку. {describe(exc)}")
             return
         self.status.setText(f"Сводка вычитки сохранена · {path.name}")
+
+    def _save_table(self) -> None:
+        """Save what the tab «Чтение» shows, with the edits that are not in the book yet, for a spreadsheet."""
+        source, rows = self.source.text().strip(), self.reading.rows()
+        if not rows:
+            return
+        filename, _ = QFileDialog.getSaveFileName(self, "Сохранить таблицу «оригинал и перевод»", str(Path(source).with_suffix(".table.xlsx")),
+                                                  "Таблица (*.xlsx *.csv)", options=QFileDialog.Option.DontConfirmOverwrite)
+        if not filename:
+            return
+        path = Path(filename)
+        if path.suffix.lower() not in (".xlsx", ".csv"):
+            path = path.with_name(f"{path.name}.xlsx")
+        try:
+            validate_job_paths([*self._protected_inputs(), *([self.last_output] if self.last_output else [])], None, [path], force=True)
+            force = path.exists() or path.is_symlink()
+            if force and not dialogs._confirm_replace(self, "Заменить таблицу?", str(path)):
+                return
+            write_outputs([(path, lambda target: write_pairs(target, iter(rows), path.suffix.lower() == ".xlsx"))], force=force)
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Не удалось сохранить таблицу. {describe(exc)}")
+            return
+        self.status.setText(f"Таблица сохранена · {path.name}. Исправленную таблицу примет поле «Или список исправлений».")
 
     def _map_path(self):
         value = self.txt_map.text().strip()

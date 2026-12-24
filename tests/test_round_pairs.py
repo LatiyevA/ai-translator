@@ -4,15 +4,19 @@ import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import csv
 import io
 import json
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from lxml import etree
+
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.formats import read_book
+from ai_translator.pairs import read_pairs
 from ai_translator.provider import Usage
 
 BOOK = "序\n第一章 雪\n李梅走了。\n“等等，”他说，\"别走！\"\n第二章 雨\n下雨了。"
@@ -71,7 +75,7 @@ class PairTests(TestCase):
         self.assertIn([HEADING, "李梅走了。", "Ли Мэй ушла."], rows)
 
     def test_wrong_paths(self):
-        self.assertIn("с расширением .csv", self.run_cli(self.book, "--save-pairs", "table.xlsx", code=2))
+        self.assertIn("с расширением .xlsx или .csv", self.run_cli(self.book, "--save-pairs", "table.ods", code=2))
         self.assertFalse((self.folder / "book.ru.txt").exists())
 
     def edited(self, delimiter=",", encoding="utf-8-sig", changes=()):
@@ -111,6 +115,22 @@ class PairTests(TestCase):
             output = self.run_cli(self.book, "--fix-file", str(self.table))
             self.assertIn("не нашлись в книге и пропущены: «是。»; «雪»", output)
             self.assertEqual(result.read_text(encoding="utf-8").split("\n"), ["Да.", "Угу.", "Ливень."])
+
+    def test_a_workbook_holds_the_same_rows(self):
+        path = self.folder / "table.xlsx"
+        with patch.dict(TEXTS, {"下雨了。": "=1 <дождь> & «снег»"}):
+            self.run_cli(self.book, "--save-pairs", str(self.table))
+            self.run_cli(self.book, "--save-pairs", str(path))
+        self.assertEqual(read_pairs(path), read_pairs(self.table))
+        self.assertEqual(read_pairs(path)[-1], (SECOND, "下雨了。", "=1 <дождь> & «снег»"))
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                etree.fromstring(archive.read(name))
+            sheet = archive.read("xl/worksheets/sheet1.xml").decode()
+            self.assertIn(">=1 &lt;дождь&gt; &amp; «снег»</t>", sheet)
+            # Text cells only, so nothing in a book can run as a formula.
+            self.assertNotIn("<f>", sheet)
+        self.assertIn("нет изменённых абзацев", self.run_cli(self.book, "--fix-file", str(path), code=1))
 
     def test_an_edited_workbook(self):
         from test_round_glossary_table import write_xlsx

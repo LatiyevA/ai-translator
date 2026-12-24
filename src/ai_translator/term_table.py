@@ -12,8 +12,8 @@ from .formats import HAN
 
 Row = tuple[int, list[str]]
 RUSSIAN = re.compile("[А-Яа-яЁё]")
-# A sheet of names is small; a larger file is something else.
-MAX_SHEET = 32 * 1024 * 1024
+# A book with its translation takes some tens of megabytes; a larger file is something else.
+MAX_SHEET = 128 * 1024 * 1024
 MAX_COLUMNS = 64
 _MARK = re.compile(r"\s*(?:=>|->|→|⇒|=|\s[-–—]\s|[:：])\s*")
 _CELL = re.compile("([A-Z]+)[0-9]+")

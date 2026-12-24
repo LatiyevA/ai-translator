@@ -1057,7 +1057,7 @@ def build_server(translator: Translator | None = None):
     NameList = Annotated[bool, Field(description=(
         "Добавить в конец книги главу «Имена и термины»: русские имена, их иероглифы и пояснения из глоссария, а также меры, титулы и предметы вроде «шичэнь». Новых запросов нет."))]
     SavePairs = Annotated[str | None, Field(description=(
-        "Сохранить вместе с книгой таблицу CSV «глава, оригинал, перевод» по этому абсолютному пути. Её читает read_pairs."))]
+        "Сохранить вместе с книгой таблицу XLSX или CSV «глава, оригинал, перевод» по этому абсолютному пути. Её читает read_pairs."))]
     FreshContext = Annotated[bool, Field(description=(
         "Запрашивать пакет заново и тогда, когда изменился только перевод перед ним. Обычно не нужно."))]
     LeaveFailed = Annotated[bool, Field(description=(
@@ -1162,7 +1162,7 @@ def build_server(translator: Translator | None = None):
                       "Готовый текст абзаца из fix вместо нового перевода; модель не вызывается."))] = None,
                   fix_file: Annotated[OptionalFile, Field(description=(
                       "Файл UTF-8 с исправлениями нескольких абзацев: в строке «фраза => замечание» или "
-                      "«фраза := свой текст»."))] = None,
+                      "«фраза := свой текст». Или таблица save_pairs, где изменён перевод."))] = None,
                   bilingual: Bilingual = False, name_list: NameList = False,
                   cover: Annotated[str | None, Field(description=(
                       "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB или FB2 из TXT."))] = None,

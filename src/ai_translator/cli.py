@@ -236,7 +236,7 @@ def _parser() -> argparse.ArgumentParser:
             finished.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             finished.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ",
-                             help="Сохранить таблицу CSV: глава, абзац оригинала и его перевод. Готовый перевод берётся из кеша.")
+                             help="Сохранить таблицу XLSX или CSV: глава, абзац оригинала и его перевод. Готовый перевод берётся из кеша.")
             fix = finished.add_mutually_exclusive_group()
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
@@ -385,8 +385,8 @@ def _run(args: argparse.Namespace) -> None:
     if save_doubts is not None and save_doubts.suffix.lower() != ".txt":
         raise UsageError("--save-doubts ждёт путь к файлу с расширением .txt.")
     save_pairs = getattr(args, "save_pairs", None)
-    if save_pairs is not None and save_pairs.suffix.lower() != ".csv":
-        raise UsageError("--save-pairs ждёт путь к файлу с расширением .csv.")
+    if save_pairs is not None and save_pairs.suffix.lower() not in (".xlsx", ".csv"):
+        raise UsageError("--save-pairs ждёт путь к файлу с расширением .xlsx или .csv.")
     boundaries_only = getattr(args, "sample_boundaries", False)
     if boundaries_only and (not preview or list_chapters):
         raise UsageError("--sample-boundaries применяется к inspect --for sample без --list-chapters.")
@@ -894,7 +894,9 @@ def _run(args: argparse.Namespace) -> None:
                original=unit.visible_text(unit.source), before=before, after=after)
 
     def table_writer(fixes: Fixes | None) -> Callable[[Path], None]:
-        return lambda path: write_pairs(path, book_pairs(book, lambda unit: text_of(unit, fixes)))
+        assert save_pairs is not None
+        workbook = save_pairs.suffix.lower() == ".xlsx"
+        return lambda path: write_pairs(path, book_pairs(book, lambda unit: text_of(unit, fixes)), workbook)
 
     def add_name_list(terms, fixes: Fixes | None) -> None:
         renames = fixes.renames if fixes is not None else Renames()

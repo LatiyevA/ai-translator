@@ -15,6 +15,7 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QPlainTextEdit
     from ai_translator.desktop import Window
+    from ai_translator.pairs import read_pairs
     from ai_translator.desktop_reading import ROWS_SHOWN, ReadingView
 except ModuleNotFoundError as exc:
     if exc.name not in {"PySide6", "shiboken6"}:
@@ -189,6 +190,10 @@ class ReadingTests(TestCase):
         # Texts typed into the table go into the book in one run.
         window.reading.chapter.setCurrentIndex(0)
         window.reading.table.item(1, 1).setText("Ли Мэй вышла.")
+        table = folder / "table.xlsx"
+        with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(folder / "table"), "")):
+            window.reading.save.click()
+        self.assertEqual([pair[2] for pair in read_pairs(table)], ["Глава 1. Снег", "Ли Мэй вышла.", "Глава 2. Дождь", "Он поднял правую руку."])
         window.source.setText("")
         window.source.setText(str(book))
         run("read")

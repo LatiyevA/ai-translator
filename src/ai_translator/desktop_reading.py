@@ -119,6 +119,9 @@ class ReadingView(QWidget):
         self.apply = QPushButton()
         self.apply.setToolTip("Записать ваши тексты абзацев в книгу. Новых запросов нет.")
         self.apply.clicked.connect(self.apply_edits)
+        self.save = QPushButton("Сохранить таблицей…")
+        self.save.setToolTip("Оригинал и перевод по абзацам, для Excel или редактора. Исправленную таблицу можно вернуть в книгу.")
+        bottom.addWidget(self.save)
         bottom.addWidget(self.next_doubt)
         bottom.addStretch()
         bottom.addWidget(self.fix)
@@ -165,7 +168,7 @@ class ReadingView(QWidget):
         self.search.clear()
         for widget in (self.empty, self.load):
             widget.setVisible(not pairs)
-        for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix):
+        for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix, self.save):
             widget.setVisible(bool(pairs))
         self._go_to(place) if place else self._show_part()
         self._count_edits()
@@ -258,6 +261,10 @@ class ReadingView(QWidget):
     def _count_edits(self) -> None:
         self.apply.setText(f"Применить правки · {len(self.edits)}")
         self.apply.setVisible(bool(self.edits))
+
+    def rows(self) -> list[tuple[str, str, str]]:
+        """The book as the table shows it."""
+        return [(chapter, original, self.edits.get(place, text)) for place, (chapter, original, text) in enumerate(self.pairs)]
 
     def wishes(self) -> list[tuple[str, str]]:
         """The originals of the paragraphs that the reader has edited, and the new texts."""
