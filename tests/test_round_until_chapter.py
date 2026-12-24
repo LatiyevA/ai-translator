@@ -7,7 +7,7 @@ import json
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipIf
 from unittest.mock import patch
 
 from ai_translator import pipeline
@@ -16,6 +16,16 @@ from ai_translator.formats import read_book
 from ai_translator.provider import Usage
 
 NAMES = {"一": "первая", "二": "вторая", "三": "третья"}
+
+
+try:
+    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
+    from PySide6.QtWidgets import QApplication
+    from ai_translator.desktop import Window
+except ModuleNotFoundError as exc:
+    if exc.name not in {"PySide6", "shiboken6"}:
+        raise
+    QApplication = None
 
 
 class Backend:
@@ -98,3 +108,34 @@ class UntilChapterTests(TestCase):
         self.assertIn("нельзя сочетать с пробой", self.run_cli("--until-chapter", 1, "--for", "sample", command="inspect")[1])
         self.book.write_text("雨一。\n", encoding="utf-8")
         self.assertIn("границы глав в книге не найдены", self.run_cli("--until-chapter", 1)[1])
+
+
+@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
+class FirstChaptersInTheWindowTests(TestCase):
+    def test_the_field(self):
+        app = QApplication.instance() or QApplication([])
+        folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        book, other, config = folder / "book.txt", folder / "other.txt", folder / "config.toml"
+        for path in (book, other):
+            path.write_text("第一章\n雨。\n", encoding="utf-8")
+        with patch("ai_translator.desktop.QSettings", return_value=QSettings(str(folder / "desktop.ini"), QSettings.Format.IniFormat)):
+            window = Window()
+        try:
+            window.source.setText(str(book))
+            self.assertEqual((window.until.text(), Path(window.output.placeholderText()).name), ("Вся книга", "book.ru.txt"))
+            self.assertNotIn("--until-chapter", " ".join(window._arguments("translate", config, book, folder / "x.txt", [])))
+            window.until.setValue(50)
+            self.assertEqual(Path(window.output.placeholderText()).name, "book.1-50.ru.txt")
+            for action in ("translate", "partial", "read", "inspect", "glossary"):
+                self.assertIn("--until-chapter=50", window._arguments(action, config, book, folder / "x.txt", []), action)
+            window.operation.setCurrentIndex(window.operation.findData("sample"))
+            self.assertTrue(window.until.isHidden())
+            self.assertNotIn("--until-chapter=50", window._arguments("sample", config, book, folder / "x.txt", []))
+            # Another book has another number of chapters.
+            window.source.setText(str(other))
+            self.assertEqual(window.until.value(), 0)
+        finally:
+            window.close()
+            window.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            app.processEvents()

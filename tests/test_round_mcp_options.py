@@ -61,6 +61,15 @@ class McpOptionTests(TestCase):
                     self.translator.start_job("sample", str(self.book), "codex", **{option: True})
 
 
+    def test_the_first_chapters_of_a_long_book(self):
+        with patch.object(Translator, "_plan", lambda self, action, arguments: arguments), \
+                patch.object(Translator, "_launch", lambda self, action, source, provider, arguments: arguments):
+            for arguments in (self.translator.estimate(str(self.book), until_chapter=5), self.translator.start_job("translate", str(self.book), "codex", until_chapter=5)):
+                self.assertEqual(_parser().parse_args(arguments).until_chapter, 5)
+            with self.assertRaisesRegex(ServerError, "целым числом от 1"):
+                self.translator.start_job("translate", str(self.book), "codex", until_chapter=0)
+
+
 if __name__ == "__main__":
     from unittest import main
     main()

@@ -357,6 +357,10 @@ class Window(QMainWindow):
         for key, label in OPERATIONS.items():
             self.operation.addItem(label, key)
         form.addRow("Действие", self.operation)
+        self.until = self._spin(form, "Первые главы", 0, 100000, 0)
+        self.until.setSpecialValueText("Вся книга")
+        self.until.setToolTip("Сколько глав взять с начала книги. Остальное можно перевести потом: увеличьте число и запустите ещё раз, "
+                              "готовые главы возьмутся из кеша. Предисловие в оглавлении считается главой.")
         self.chapter = QComboBox()
         self.chapter_revision = None
         self.chapter_model = ChapterListModel(self.chapter)
@@ -746,6 +750,7 @@ class Window(QMainWindow):
         self.operation.currentIndexChanged.connect(self._update_form)
         self.chapter.currentIndexChanged.connect(self._update_form)
         self.start_batch.valueChanged.connect(self._update_form)
+        self.until.valueChanged.connect(self._update_form)
         self.batches.valueChanged.connect(self._update_form)
         self.spread.toggled.connect(self._update_form)
         self.batch_size.valueChanged.connect(self._update_form)
@@ -754,7 +759,7 @@ class Window(QMainWindow):
         for signal_ in (
             self.source.textChanged, self.operation.currentIndexChanged, self.chapter.currentIndexChanged,
             self.encoding.textChanged, self.txt_map.textChanged, self.batches.valueChanged, self.start_batch.valueChanged, self.spread.toggled,
-            self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
+            self.until.valueChanged, self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
             self.context_before.valueChanged, self.context_after.valueChanged,
             self.glossary.textChanged, self.series.textChanged,
@@ -1155,7 +1160,7 @@ class Window(QMainWindow):
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
             "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "mend": self.mend,
-            "cover": self.cover, "spread": self.spread,
+            "cover": self.cover, "spread": self.spread, "until": self.until,
         }
 
     def _history(self):
@@ -1353,7 +1358,7 @@ class Window(QMainWindow):
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
                         "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": "",
-                        "spread": False, "series": ""}
+                        "spread": False, "series": "", "until": 0}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1822,6 +1827,8 @@ class Window(QMainWindow):
     def _clear_source_results(self):
         # Asked for one run of one book: another book's kept drafts would be requested again unasked.
         self.retry_kept_drafts.setChecked(False)
+        # So was the number of chapters: the next book is another length.
+        self.until.setValue(0)
         if self.job_action != "doctor":
             # Discard this worker's view data even if the reader returns to its source before it exits.
             self.job_matches_source = False
@@ -2031,7 +2038,7 @@ class Window(QMainWindow):
                        if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
         # The corrected paragraph goes into the translated book itself.
         return default_output(source, "translate" if action in ("fix", "rename") else action, chapter=chapter, book_format=book_format,
-                              bilingual=self.bilingual.isChecked())
+                              bilingual=self.bilingual.isChecked(), until=self.until.value() or None if action != "sample" else None)
 
     def _show_output_format(self, text: str) -> None:
         """A typed path names the format itself."""
@@ -2103,6 +2110,7 @@ class Window(QMainWindow):
         self.form.setRowVisible(self.cover_row, self._cover_wanted())
         for control in (self.book_heading, self.bilingual, self.name_list):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
+        self.form.setRowVisible(self.until, operation != "sample")
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
             self.form.setRowVisible(control, operation == "fix")
         for control in (self.old_name, self.new_name):
@@ -2364,6 +2372,8 @@ class Window(QMainWindow):
                     args.append("--repair-review" if self.repair_review.isChecked() else "--review-edits")
                 if self.retry_kept_drafts.isChecked() and selection not in (*CACHED_ACTIONS, "read"):
                     args.append("--retry-kept-drafts")
+        if self.until.value() and selection != "sample":
+            args.append(f"--until-chapter={self.until.value()}")
         if action in BOOK_ACTIONS and self.bilingual.isChecked():
             args.append("--bilingual")
         if action in BOOK_ACTIONS and self.name_list.isChecked():
