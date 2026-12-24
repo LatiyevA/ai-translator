@@ -1,6 +1,7 @@
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import patch
 from ai_translator.config import Model, load_config, parse_config
 from ai_translator.paths import CACHE_DIRECTORY, default_output, path_too_long
 from ai_translator.pipeline import Requests, default_state_path, load_glossary, open_state, read_request_budget
+from ai_translator.provider import _stop_cli_group
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
@@ -1428,6 +1430,13 @@ time.sleep(30)
             for process in (pid, child):
                 if _process_is_live(process):
                     os.kill(process, 9)
+
+    @skipIf(os.name != "posix", "Тест группы процессов POSIX")
+    def test_a_group_that_has_just_ended_is_no_error(self):
+        for error in (ProcessLookupError, PermissionError):
+            with self.subTest(error=error), patch("os.killpg", side_effect=error):
+                Window._signal_process_group(4321, signal.SIGINT)
+                _stop_cli_group(4321)
 
     @skipIf(os.name != "posix", "Тест группы процессов POSIX")
     def test_cancel_kills_remaining_process_after_worker_has_exited(self):

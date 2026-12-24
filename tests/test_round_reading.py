@@ -360,6 +360,10 @@ class ReadingTests(TestCase):
         window.source.setText(str(other))
         window.source.setText(str(book))
         run("read")
+        # The page is turned once the tab has been drawn.
+        deadline = monotonic() + 5
+        while window.reading.waiting is not None and monotonic() < deadline:
+            QTest.qWait(20)
         self.assertEqual(window.reading.chapter.currentIndex(), 1)
         window.closeEvent(QCloseEvent())
         self.assertEqual(json.loads(preferences.value("readingPlaces")), {str(book): 2})

@@ -3112,7 +3112,8 @@ class Window(QMainWindow):
     def _signal_process_group(group: int, sig: int) -> None:
         try:
             os.killpg(group, sig)
-        except ProcessLookupError:
+        # macOS refuses a group whose last process has ended and is not collected yet.
+        except (ProcessLookupError, PermissionError):
             pass
 
     def _process_error(self, error):
