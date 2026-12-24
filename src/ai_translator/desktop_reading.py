@@ -1,6 +1,8 @@
 """The finished book in the window: the original beside the translation, a chapter at a time."""
 
+import re
 from collections import Counter
+from collections.abc import Iterable
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QGuiApplication, QKeySequence, QShortcut
@@ -16,6 +18,17 @@ READING_EMPTY = "После перевода здесь можно читать 
 ROWS_SHOWN = 150
 # Seen on a light and on a dark table alike.
 DOUBTFUL = QColor(255, 170, 0, 60)
+
+
+def _written(text: str) -> re.Pattern:
+    """Finds the words of ``text`` as the search does, though only whole ones: «кот» is not in «который».
+
+    Capital letters typed on purpose count, so the replacement of «Лев» leaves the animal alone.
+    """
+    words = r"\s+".join("".join("[её]" if letter in "её" else "[ЕЁ]" if letter in "ЕЁ" else re.escape(letter) for letter in word) for word in text.split())
+    # A word that stands beside a sign of its own ends there: «— Да» needs no break before the dash.
+    first, last = (r"\b" if letter.isalnum() else "" for letter in (text.strip()[0], text.strip()[-1]))
+    return re.compile(f"{first}{words}{last}", 0 if text != text.lower() else re.IGNORECASE)
 
 
 class _ParagraphEditor(QStyledItemDelegate):
@@ -77,6 +90,15 @@ class ReadingView(QWidget):
         self.search.setAccessibleName("Поиск в книге")
         self.search.setPlaceholderText("Найти в переводе или оригинале, Enter — дальше")
         self.search.setClearButtonEnabled(True)
+        self.replacing = QPushButton("Замена")
+        self.replacing.setCheckable(True)
+        self.replacing.setToolTip("Заменить найденные слова в переводе")
+        self.replacement = QLineEdit()
+        self.replacement.setAccessibleName("Заменить на")
+        self.replacement.setPlaceholderText("Заменить на")
+        self.replace_one, self.replace_all = QPushButton("Заменить"), QPushButton("Заменить везде")
+        self.replace_one.setToolTip("Заменить в выбранном абзаце и перейти к следующему")
+        self.replace_all.setToolTip("Меняются целые слова во всём переводе. Другие формы слова замените отдельно, а для имён есть действие «Заменить имя».")
         self.fix = QPushButton("Исправить абзац…")
         self.fix.setToolTip("Перевести заново выбранный абзац")
         self.found = QLabel()
@@ -116,21 +138,45 @@ class ReadingView(QWidget):
         layout.addWidget(self.reason)
         middle.addWidget(self.search, 1)
         middle.addWidget(self.found)
+        middle.addWidget(self.replacing)
         layout.addLayout(middle)
+        self.replace_row = QWidget()
+        row = QHBoxLayout(self.replace_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.replacement, 1)
+        row.addWidget(self.replace_one)
+        row.addWidget(self.replace_all)
+        self.replace_row.hide()
+        layout.addWidget(self.replace_row)
+        self.replacing.toggled.connect(self.replace_row.setVisible)
+        self.replacement.returnPressed.connect(self.replace_here)
+        self.replace_one.clicked.connect(self.replace_here)
+        self.replace_all.clicked.connect(self.replace_everywhere)
+        for field in (self.search, self.replacement):
+            field.textChanged.connect(self._can_replace)
+        self._can_replace()
         self.next_doubt = QPushButton("Следующее замечание")
         self.next_doubt.setToolTip("Перейти к абзацу, который вычитка советует проверить")
         self.next_doubt.clicked.connect(self.find_doubt)
         self.apply = QPushButton()
         self.apply.setToolTip("Записать ваши тексты абзацев в книгу. Новых запросов нет.")
         self.apply.clicked.connect(self.apply_edits)
+        self.drop_edits = QPushButton("Отменить правки")
+        self.drop_edits.setToolTip("Убрать ваши тексты, которых ещё нет в книге")
+        self.drop_edits.clicked.connect(self._drop_edits)
         self.save = QPushButton("Сохранить таблицей…")
         self.save.setToolTip("Оригинал и перевод по абзацам, для Excel или редактора. Исправленную таблицу можно вернуть в книгу.")
         bottom.addWidget(self.save)
         bottom.addWidget(self.next_doubt)
         bottom.addStretch()
         bottom.addWidget(self.fix)
-        bottom.addWidget(self.apply)
         layout.addLayout(bottom)
+        # A line of their own, so the window does not grow wider with the first edit.
+        edits = QHBoxLayout()
+        edits.addStretch()
+        edits.addWidget(self.drop_edits)
+        edits.addWidget(self.apply)
+        layout.addLayout(edits)
         # Keeps the line and the button at the top while there is no book.
         layout.addStretch()
         self.measure = QTimer(self, singleShot=True, interval=50)
@@ -142,7 +188,8 @@ class ReadingView(QWidget):
         self.search.returnPressed.connect(self.find_next)
         self.search.textChanged.connect(self.found.clear)
         self.table.itemSelectionChanged.connect(self._chosen)
-        for key, act in ((QKeySequence.StandardKey.Find, self._start_search), (QKeySequence.StandardKey.FindNext, self.find_next)):
+        for key, act in ((QKeySequence.StandardKey.Find, self._start_search), (QKeySequence.StandardKey.FindNext, self.find_next),
+                         (QKeySequence.StandardKey.Replace, self._start_replacing)):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(act)
@@ -172,8 +219,9 @@ class ReadingView(QWidget):
         self.search.clear()
         for widget in (self.empty, self.load):
             widget.setVisible(not pairs)
-        for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix, self.save):
+        for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix, self.save, self.replacing):
             widget.setVisible(bool(pairs))
+        self.replacing.setChecked(bool(pairs) and self.replacing.isChecked())
         self._go_to(place) if place else self._show_part()
         self._count_edits()
 
@@ -284,6 +332,64 @@ class ReadingView(QWidget):
     def _count_edits(self) -> None:
         self.apply.setText(f"Применить правки · {len(self.edits)}")
         self.apply.setVisible(bool(self.edits))
+        self.drop_edits.setVisible(bool(self.edits))
+
+    def _drop_edits(self) -> None:
+        self.edits = {}
+        self._redraw()
+
+    def _redraw(self) -> None:
+        """Show the page anew after edits that were not typed into it; the reader stays where they are."""
+        place, chosen = self._place(), bool(self.table.selectedItems())
+        self._show_part()
+        if chosen:
+            self._go_to(place)
+        self._count_edits()
+
+    def _can_replace(self) -> None:
+        possible = bool(self.search.text().strip())
+        for button in (self.replace_one, self.replace_all):
+            button.setEnabled(possible)
+
+    def _start_replacing(self) -> None:
+        self.replacing.setChecked(True)
+        (self.replacement if self.search.text() else self.search).setFocus()
+
+    def _replace(self, places: Iterable[int]) -> int:
+        """Put the replacement into the paragraphs as edits of the reader; says how many places have changed."""
+        wanted, new, changed = self.search.text(), " ".join(self.replacement.text().split()), 0
+        pattern, typed_small = _written(wanted), wanted == wanted.lower()
+
+        def put(found: re.Match) -> str:
+            return new[:1].upper() + new[1:] if typed_small and found[0][0].isupper() else new
+
+        for place in places:
+            before = self.pairs[place][2]
+            text, count = pattern.subn(put, self.edits.get(place, before))
+            # A word taken out leaves two spaces, and a paragraph is never emptied.
+            text = " ".join(text.split()) if not new else text
+            if not count or not text:
+                continue
+            changed += count
+            if text.split() != before.split():
+                self.edits[place] = text
+            else:
+                self.edits.pop(place, None)
+        return changed
+
+    def replace_here(self) -> None:
+        if not self.pairs or not self.search.text().strip():
+            return
+        if self.table.selectedItems() and self._replace([self._place()]):
+            self._redraw()
+        self.find_next()
+
+    def replace_everywhere(self) -> None:
+        if not self.pairs or not self.search.text().strip():
+            return
+        changed = self._replace(range(len(self.pairs)))
+        self._redraw()
+        self.found.setText(f"Заменено: {changed}" if changed else "Такого слова нет")
 
     def rows(self) -> list[tuple[str, str, str]]:
         """The book as the table shows it."""

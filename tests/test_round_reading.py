@@ -147,6 +147,42 @@ class ReadingTests(TestCase):
         QTest.keyClick(editor, Qt.Key.Key_Return)
         self.assertEqual(view.wishes(), [("风", "Сильный ветер")])
 
+    def test_words_replaced_in_the_book(self):
+        view = self.view([("", "猫", "Кот спал. Который кот?"), ("", "狮子", "Лев и лев,\xa0ещё чёрный лев"), ("Глава 2", "花猫！", "Кот!"), ("Глава 2", "雪", "— Да")])
+        self.assertTrue(view.replace_row.isHidden())
+        view.replacing.click()
+        self.assertEqual((view.replace_row.isHidden(), view.replace_all.isEnabled()), (False, False))
+
+        def replaced(wanted, new):
+            view.search.setText(wanted)
+            view.replacement.setText(new)
+            view.replace_all.click()
+            texts = [text for _, _, text in view.rows()]
+            view.drop_edits.click()
+            return view.found.text(), texts
+
+        view.table.selectRow(1)
+        self.assertEqual(replaced("кот", "пёс")[1], ["Пёс спал. Который пёс?", "Лев и лев,\xa0ещё чёрный лев", "Пёс!", "— Да"])
+        self.assertEqual((view.found.text(), view.edits, view.drop_edits.isHidden(), view.original()), ("Заменено: 3", {}, True, "狮子"))
+        self.assertEqual(replaced("Лев", "Лео")[1][1], "Лео и лев,\xa0ещё чёрный лев")
+        self.assertEqual(replaced("лев, еще  черный", "лев да")[1][1], "Лев и лев да лев")
+        self.assertEqual(replaced("— да", "— нет")[1][3], "— нет")
+        self.assertEqual(replaced("спал.", "")[1][0], "Кот Который кот?")
+        self.assertEqual(replaced("кто", "что")[0], "Такого слова нет")
+        # The whole paragraph is never taken out.
+        self.assertEqual(replaced("— да", "")[1][3], "— Да")
+        # One at a time: the first press finds the place, the next ones replace and go on.
+        view.table.clearSelection()
+        view.search.setText("кот")
+        view.replacement.setText("пёс")
+        view.replace_one.click()
+        self.assertEqual((view.original(), view.edits), ("花猫！", {}))
+        view.replace_one.click()
+        self.assertEqual((view.original(), view.edits), ("猫", {2: "Пёс!"}))
+        self.assertEqual(view.apply.text(), "Применить правки · 1")
+        view.set_pairs([])
+        self.assertTrue(view.replace_row.isHidden())
+
     def test_the_book_of_a_run(self):
         folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         book = folder / "book.txt"
