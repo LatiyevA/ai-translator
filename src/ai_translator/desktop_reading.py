@@ -77,6 +77,8 @@ class ReadingView(QWidget):
     # The reader wants the model's own translation of the chosen paragraph back.
     take_back = Signal()
     zoomed = Signal(int)
+    # The reader has looked at the marked paragraph and finds it right.
+    is_right = Signal()
     # The reader wants to choose a table with another translation of the book.
     choose_table = Signal()
 
@@ -88,6 +90,8 @@ class ReadingView(QWidget):
         # What the proofreading says of the paragraphs, by the number of the pair.
         self.doubts: dict[int, str] = {}
         self.remarks: dict[int, str] = {}
+        # Which rows of the report speak of a paragraph.
+        self.rows_of: dict[int, list[int]] = {}
         # The number of every pair among those with the same original, 0 for the only one; counted when first asked for.
         self.same: list[int] = []
         self.words: list[str] = []
@@ -158,7 +162,13 @@ class ReadingView(QWidget):
         self.reason = QLabel()
         self.reason.setTextFormat(Qt.TextFormat.PlainText)
         self.reason.setWordWrap(True)
-        layout.addWidget(self.reason)
+        self.right = QPushButton("Здесь всё верно")
+        self.right.setToolTip("Больше не отмечать это место, пока его перевод не изменится")
+        self.right.clicked.connect(self.is_right)
+        doubt = QHBoxLayout()
+        doubt.addWidget(self.reason, 1)
+        doubt.addWidget(self.right)
+        layout.addLayout(doubt)
         middle.addWidget(self.search, 1)
         middle.addWidget(self.found)
         middle.addWidget(self.replacing)
@@ -362,7 +372,8 @@ class ReadingView(QWidget):
         self.fix.setEnabled(chosen)
         reason = self.doubts.get(self._place(), "") if chosen else ""
         self.reason.setText(reason)
-        self.reason.setVisible(bool(reason))
+        for widget in (self.reason, self.right):
+            widget.setVisible(bool(reason))
 
     def menu(self) -> QMenu:
         """What can be done with the chosen paragraph."""
@@ -429,11 +440,14 @@ class ReadingView(QWidget):
         texts = self._words() if doubts else []
         found: dict[int, list[str]] = {}
         remarks: dict[int, list[str]] = {}
-        for excerpt, reason, remark in doubts:
+        self.rows_of = {}
+        for row, (excerpt, reason, remark) in enumerate(doubts):
             wanted = _searched(excerpt)
             place = next((place for place, text in enumerate(texts) if text.startswith(wanted)), None) if wanted else None
             if place is None and wanted:
                 place = next((place for place, text in enumerate(texts) if wanted in text), None)
+            if place is not None:
+                self.rows_of.setdefault(place, []).append(row)
             if place is not None and reason not in found.setdefault(place, []):
                 found[place].append(reason)
                 remarks.setdefault(place, []).append(remark)
@@ -591,6 +605,11 @@ class ReadingView(QWidget):
     def original(self) -> str:
         """What names the chosen paragraph for a fix: its original, with a number among equal ones."""
         return self.phrase(self._place()) if self.chapter.currentIndex() >= 0 and self.table.selectedItems() else ""
+
+    def report_rows(self) -> list[int]:
+        """The numbers of the rows given to ``set_doubts`` that speak of the chosen paragraph."""
+        place = self._place()
+        return self.rows_of.get(place, []) if place in self.doubts else []
 
     def remark(self) -> str:
         """What the proofreading suggests to tell the model about the chosen paragraph."""

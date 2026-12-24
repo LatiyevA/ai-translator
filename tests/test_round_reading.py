@@ -278,6 +278,17 @@ class ReadingTests(TestCase):
         window.source.setText(str(book))
         run("read")
         self.assertEqual((list(window.reading.doubts), window.review_summary.items.count), ([3], 1))
+        # The reader may call the place right, and then change their mind.
+        window.reading.next_doubt.click()
+        self.assertFalse(window.reading.right.isHidden())
+        window.reading.right.click()
+        self.assertEqual((window.reading.doubts, window.review_summary.items.doubts, window.reading.right.isHidden(), window.reading.original()),
+                         ({}, [], True, "他抬起右手。"))
+        run("read")
+        self.assertEqual(window.reading.doubts, {})
+        preferences.remove("settledDoubts")
+        run("read")
+        self.assertEqual(list(window.reading.doubts), [3])
         # From a doubt to its place in the book, and from there to the fix of the paragraph.
         self.assertIn("他抬起右手", window.review_summary.rows.toPlainText())
         window.review_summary.read.click()

@@ -669,6 +669,7 @@ class Window(QMainWindow):
         self.reading.save.clicked.connect(self._save_table)
         self.reading.choose_table.connect(self._compare_table)
         self.reading.take_back.connect(self._take_back)
+        self.reading.is_right.connect(self._right_in_reading)
         # Edits of the books that were closed before the edits reached them.
         self.left_edits: dict[str, list[tuple[str, str]]] = self._stored_edits()
         self.left_places = self._stored_places()
@@ -1519,6 +1520,21 @@ class Window(QMainWindow):
             return set()
         return {key for key in keys if isinstance(key, str)} if isinstance(keys, list) else set()
 
+    def _settle_doubts(self, keys: set[str]) -> None:
+        """Take the places that the user finds right out of the report, also for the next runs."""
+        self.review_summary.items.settle(keys)
+        self._mark_doubts()
+        self.review_summary.refresh()
+        self.preferences.setValue("settledDoubts", json.dumps([*self._settled_doubts() - keys, *keys][-SETTLED_LIMIT:]))
+        self.status.setText(f"Больше не показываются места, где всё верно: {len(keys)}.")
+
+    def _right_in_reading(self) -> None:
+        """The paragraph chosen in the tab «Чтение» is right, whatever the proofreading says."""
+        rows = self.review_summary.items
+        if rows is not None and self.process is None:
+            doubts = list(rows.mendable.values())
+            self._settle_doubts({doubts[row].key for row in self.reading.report_rows()})
+
     def _fix_doubts(self):
         """Let the user choose among the doubtful places and translate the chosen ones again in one run."""
         source, rows = self.source.text().strip(), self.review_summary.items
@@ -1531,12 +1547,7 @@ class Window(QMainWindow):
                 return
             doubts, keep = dialog.chosen(), dialog.outcome == "keep"
             if dialog.outcome == "right":
-                keys = dialog.keys()
-                rows.settle(keys)
-                self._mark_doubts()
-                self.review_summary.refresh()
-                self.preferences.setValue("settledDoubts", json.dumps([*self._settled_doubts() - keys, *keys][-SETTLED_LIMIT:]))
-                self.status.setText(f"Больше не показываются места, где всё верно: {len(keys)}.")
+                self._settle_doubts(dialog.keys())
                 return
         finally:
             dialog.deleteLater()
