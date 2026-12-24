@@ -1,7 +1,6 @@
 """The finished book in the window: the original beside the translation, a chapter at a time."""
 
 import re
-from collections import Counter
 from collections.abc import Iterable
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
@@ -11,7 +10,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .fixes import _searched
+from .fixes import _searched, equal_numbers, other_texts
 
 READING_EMPTY = "После перевода здесь можно читать книгу рядом с оригиналом."
 # Rows with wrapped text are measured one by one, so a long chapter is shown in parts.
@@ -31,16 +30,6 @@ def _written(text: str) -> re.Pattern:
     # A word that stands beside a sign of its own ends there: «— Да» needs no break before the dash.
     first, last = (r"\b" if letter.isalnum() else "" for letter in (text.strip()[0], text.strip()[-1]))
     return re.compile(f"{first}{words}{last}", 0 if text != text.lower() else re.IGNORECASE)
-
-
-def _numbers(words: list[str]) -> list[int]:
-    """The number of every paragraph among those with the same words, 0 for the only one."""
-    seen: Counter[str] = Counter()
-    numbers = []
-    for word in words:
-        seen[word] += 1
-        numbers.append(seen[word])
-    return [number if seen[word] > 1 else 0 for word, number in zip(words, numbers)]
 
 
 class _ParagraphEditor(QStyledItemDelegate):
@@ -299,14 +288,7 @@ class ReadingView(QWidget):
         return len(self.other)
 
     def _set_other(self) -> None:
-        self.other = {}
-        if self.rival and self.pairs:
-            words = [_searched(original) for _, original, _ in self.rival]
-            texts = {key: text for key, (_, _, text) in zip(zip(words, _numbers(words)), self.rival)}
-            words = self._words()
-            for place, (key, (_, _, text)) in enumerate(zip(zip(words, _numbers(words)), self.pairs)):
-                if (other := texts.get(key, "").strip()) and other.split() != text.split():
-                    self.other[place] = other
+        self.other = other_texts(self.pairs, self.rival) if self.rival else {}
         self.next_other.setVisible(bool(self.other))
         blocked = self.table.blockSignals(True)
         self.table.setColumnCount(3 if self.rival else 2)
@@ -624,6 +606,6 @@ class ReadingView(QWidget):
 
     def phrase(self, place: int) -> str:
         if not self.same:
-            self.same = _numbers(self._words())
+            self.same = equal_numbers(self._words())
         original = " ".join(self.pairs[place][1].split())
         return f"{original} #{self.same[place]}" if self.same[place] else original

@@ -892,25 +892,36 @@ class Translator:
     # Glossary files -----------------------------------------------------------------------------------------
 
     @staticmethod
-    def read_pairs(path: str, find: str | None = None, since: int = 0) -> dict[str, Any]:
-        """A page of the table that --save-pairs made, all of it or the paragraphs with the words."""
-        from .fixes import _searched
+    def read_pairs(path: str, find: str | None = None, since: int = 0, other: str | None = None) -> dict[str, Any]:
+        """A page of the table that --save-pairs made: all of it, the paragraphs with the words or those that differ in ``other``."""
+        from .fixes import _searched, equal_numbers, other_texts
         from .pairs import read_pairs
 
-        file = existing_file(path, "таблица")
-        try:
-            rows = list(enumerate(read_pairs(file), 1))
-        except (ValueError, csv.Error):
-            raise ServerError(f"{file} — не таблица «оригинал и перевод». Её создаёт save_pairs у start_job и save_partial.") from None
-        except OSError as exc:
-            from .errors import os_error
-            raise ServerError(f"Не удалось прочитать таблицу: {os_error(exc)}") from None
+        def table(name: str) -> list[tuple[str, str, str]]:
+            file = existing_file(name, "таблица")
+            try:
+                return read_pairs(file)
+            except (ValueError, csv.Error):
+                raise ServerError(f"{file} — не таблица «оригинал и перевод». Её создаёт save_pairs у start_job и save_partial.") from None
+            except OSError as exc:
+                from .errors import os_error
+                raise ServerError(f"Не удалось прочитать таблицу: {os_error(exc)}") from None
+
+        pairs = table(path)
+        rows = list(enumerate(pairs, 1))
+        # Equal paragraphs are told apart by their number, as a fix names them.
+        same = equal_numbers([_searched(original) for _, original, _ in pairs])
+        differing = other_texts(pairs, table(other)) if other is not None else {}
+        if other is not None:
+            rows = [row for row in rows if row[0] - 1 in differing]
         if find is not None:
             if not (wanted := _searched(find)):
                 raise ServerError("find: укажите слова из перевода или оригинала.")
             rows = [row for row in rows if any(wanted in _searched(text) for text in row[1][1:])]
         first = max(0, since)
-        page = [{"number": number, "chapter": chapter, "original": original, "translation": translation}
+        page = [{"number": number, "chapter": chapter, "original": original, "translation": translation,
+                 **({"phrase": f"{' '.join(original.split())} #{same[number - 1]}"} if same[number - 1] else {}),
+                 **({"other": differing[number - 1]} if number - 1 in differing else {})}
                 for number, (chapter, original, translation) in rows[first:first + ROW_PAGE]]
         return {"total": len(rows), "pairs": page, "next_since": first + ROW_PAGE if first + ROW_PAGE < len(rows) else None}
 
@@ -1237,11 +1248,15 @@ def build_server(translator: Translator | None = None):
     @server.tool(annotations=read_only)
     def read_pairs(path: Annotated[str, Field(description="Абсолютный путь к таблице, которую создал save_pairs.")],
                    find: Annotated[str | None, Field(description="Только абзацы с этими словами, русскими или китайскими.")] = None,
-                   since: Annotated[int, Field(description="С какой строки продолжить (next_since прошлого ответа).")] = 0) -> dict[str, Any]:
+                   since: Annotated[int, Field(description="С какой строки продолжить (next_since прошлого ответа).")] = 0,
+                   other: Annotated[str | None, Field(description=(
+                       "Таблица с другим переводом той же книги: останутся абзацы, которые звучат иначе, с полем other."))] = None,
+                   ) -> dict[str, Any]:
         """Прочитать готовый перевод рядом с оригиналом, по абзацам: глава, оригинал, перевод.
 
-        Абзац с ошибкой исправляет start_job: original подходит как fix или как phrase в fixes."""
-        return guarded(lambda: tools.read_pairs(path, find, since))
+        Абзац с ошибкой исправляет start_job: original подходит как fix или как phrase в fixes. Если у строки есть phrase,
+        таких абзацев несколько, и называть нужно её."""
+        return guarded(lambda: tools.read_pairs(path, find, since, other))
 
     @server.tool(annotations=read_only)
     def read_glossary(path: Annotated[str, Field(description="Абсолютный путь к глоссарию: JSON, таблица CSV или XLSX.")]) -> dict[str, Any]:
