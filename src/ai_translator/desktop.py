@@ -425,8 +425,8 @@ class Window(QMainWindow):
         self.fix_undo.toggled.connect(self._update_fix)
         self.fix_text.textChanged.connect(self._update_fix)
         form.addRow(self.fix_undo)
-        self.fix_file = self._path_field(form, "Или список исправлений", "Текст (*.txt)")
-        self.fix_file.setPlaceholderText("Файл с фразами и замечаниями")
+        self.fix_file = self._path_field(form, "Или список исправлений", "Список или таблица (*.txt *.csv *.xlsx)")
+        self.fix_file.setPlaceholderText("Файл с замечаниями или исправленная таблица")
         self.fix_file.textChanged.connect(self._update_fix)
         self.fix_file_row = self.last_browse_row
         self.save_fixes = QPushButton("Сохранить сделанные исправления…")
@@ -2877,7 +2877,8 @@ class Window(QMainWindow):
                 self.results.setCurrentWidget(self.reading)
         elif self.job_action in OPERATIONS:
             rows = [OPERATIONS[self.job_action]]
-            if "notice" in events and success:
+            # A book with a remark about a name or a row that was not found is still a book.
+            if "notice" in events and success and (self.pending_output is None or self.job_action == "glossary"):
                 self.status.setText("Готовой части пока нет." if self.job_action == "partial"
                                     else "Китайский текст не найден.")
             rows.append(self.status.text())

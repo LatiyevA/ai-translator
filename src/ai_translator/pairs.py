@@ -1,6 +1,7 @@
 """The finished book as a table: every paragraph of the original beside its translation."""
 
 import csv
+import io
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -72,14 +73,35 @@ def write_pairs(path: Path, rows: Iterator[tuple[str, str, str]]) -> None:
 
 
 def read_pairs(path: Path) -> list[tuple[str, str, str]]:
-    """The rows of a table that ``write_pairs`` made, with the texts as the book has them."""
-    # A paragraph may be longer than the limit that the module sets for a cell.
-    csv.field_size_limit(MAX_CELL)
-    with path.open(encoding="utf-8-sig", newline="") as source:
-        rows = csv.reader(source)
-        if tuple(next(rows, ())) != COLUMNS:
-            raise ValueError("Это другая таблица.")
-        return [(chapter, original, translation) for chapter, original, translation in (map(_text, row) for row in rows)]
+    """The rows of a table that ``write_pairs`` made, with the texts as the book has them.
+
+    A spreadsheet may have saved it since: with other delimiters, columns of its own or as XLSX.
+    """
+    data = path.read_bytes()
+    if data[:2] == b"PK":
+        from .term_table import workbook_rows
+
+        rows = [cells for _, cells in workbook_rows(data)]
+    else:
+        # A paragraph may be longer than the limit that the module sets for a cell.
+        csv.field_size_limit(MAX_CELL)
+        try:
+            text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+        except UnicodeDecodeError:
+            raise ValueError(f"Сохраните таблицу {path.name} как «CSV UTF-8» или XLSX: в другой кодировке иероглифы теряются.") from None
+        # A spreadsheet may save the file with the delimiter of its own language.
+        rows = max((list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)) for delimiter in ",;\t"),
+                   key=lambda rows: len(set(rows[0]) & set(COLUMNS)) if rows else 0)
+    heading = [cell.strip() for cell in rows[0]] if rows else []
+    if not {"Оригинал", "Перевод"} <= set(heading):
+        raise ValueError(f"В таблице {path.name} нет столбцов «Оригинал» и «Перевод».")
+    places = [heading.index(name) if name in heading else len(heading) for name in COLUMNS]
+    found = []
+    for row in rows[1:]:
+        chapter, original, translation = (_text(row[place]) if place < len(row) else "" for place in places)
+        if original:
+            found.append((chapter, original, translation))
+    return found
 
 
 def _text(cell: str) -> str:

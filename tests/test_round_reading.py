@@ -211,3 +211,15 @@ class ReadingTests(TestCase):
         self.assertIs(window.results.currentWidget(), window.reading)
         self.assertEqual({path: path.stat().st_mtime_ns for path in folder.iterdir() if path.suffix in (".txt", ".sqlite")}, before)
         self.assertEqual(window.reading.pairs[-1][2], "Он поднял правую руку.")
+
+    def test_a_remark_about_a_missing_row_is_no_failure(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        with patch("ai_translator.desktop.QSettings", return_value=QSettings(str(folder / "desktop.ini"), QSettings.Format.IniFormat)):
+            view = Window()
+        self.addCleanup(self.drop, view)
+        view.job_action, view.pending_output = "fix", Path("book.ru.txt")
+        view.job_events = {"notice": {"message": "Строки таблицы не нашлись в книге и пропущены: «雪»."}}
+        view.status.setText("Готово.")
+        view._finish_summary(True)
+        self.assertEqual(view.status.text(), "Готово.")
+        self.assertIn("не нашлись в книге", view.run_summary.toPlainText())

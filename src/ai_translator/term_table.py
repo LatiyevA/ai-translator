@@ -56,7 +56,7 @@ def workbook_rows(data: bytes) -> list[Row]:
     """The first sheet of an XLSX."""
     def tree(name: str) -> etree._Element:
         if archive.getinfo(name).file_size > MAX_SHEET:
-            raise ValueError("Таблица слишком большая для глоссария.")
+            raise ValueError("Таблица слишком большая.")
         parser = etree.XMLParser(resolve_entities=False, no_network=True)
         return etree.fromstring(archive.read(name), parser)
 
