@@ -266,7 +266,9 @@ class ReadingView(QWidget):
         for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix, self.save, self.replacing, self.compare):
             widget.setVisible(bool(pairs))
         self.replacing.setChecked(bool(pairs) and self.replacing.isChecked())
-        self._go_to(place) if place else self._show_part()
+        self._show_part()
+        if place:
+            self._go_to(place)
         self._count_edits()
 
     def _place(self) -> int:
@@ -553,8 +555,6 @@ class ReadingView(QWidget):
         part = next(number for number, (start, end) in enumerate(self.parts) if start <= place < end)
         if part != self.chapter.currentIndex():
             self.chapter.setCurrentIndex(part)
-        elif not self.table.rowCount():
-            self._show_part()
         row = place - self.parts[part][0]
         self.table.selectRow(row)
         self.table.scrollToItem(self.table.item(row, 1), QAbstractItemView.ScrollHint.PositionAtCenter)

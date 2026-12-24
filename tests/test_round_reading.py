@@ -70,6 +70,17 @@ class ReadingTests(TestCase):
         # The reader stays at the paragraph when the book is written again.
         view.set_pairs([(chapter, original, text.upper()) for chapter, original, text in view.pairs], keep_place=True)
         self.assertEqual((view.original(), view.table.item(view.table.currentRow(), 1).text()), ("第152行", "СТРОКА 152"))
+        # The first part of the book is drawn anew as well.
+        view.chapter.setCurrentIndex(1)
+        view.table.selectRow(2)
+        view.set_pairs([(chapter, original, text.lower()) for chapter, original, text in view.pairs], keep_place=True)
+        self.assertEqual(view.table.item(2, 1).text(), "строка 2")
+        view.set_pairs(view.pairs[1:])
+        view.table.selectRow(2)
+        view.set_pairs([(chapter, original, text.upper()) for chapter, original, text in view.pairs], keep_place=True)
+        self.assertEqual((view.original(), view.table.item(2, 1).text()), ("第2行", "СТРОКА 2"))
+        view.set_pairs([("", "序", "ПРОЛОГ"), *view.pairs])
+        view.chapter.setCurrentIndex(2)
         view.search.setText("нет такого")
         view.find_next()
         self.assertEqual(view.found.text(), "Не найдено")
