@@ -317,13 +317,17 @@ class Job:
             elif kind == "sample_pair":
                 self.sample_pairs.append(_fields(event))
             elif kind == "proofreading_item":
-                self.findings.append({key: value for key, value in _fields(event).items() if key != "revision"})
+                self.findings.append(_finding(event))
             elif kind in ("notice", "glossary_skipped", "fix_failed", "fixes_outdated", "series", "series_saved") and isinstance(message, str):
                 self.notices.append(message)
             elif kind in ("glossary_doubts", "gender_advice", "rename_advice") and isinstance(message, str):
                 self.notices.append(client_words(message))
             if kind in _FAILURE_EVENTS:
                 self.events.append(event)
+
+
+def _finding(event: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in _fields(event).items() if key != "revision"}
 
 
 def _fix_list(fixes: list[dict[str, str]]) -> Path:
@@ -462,7 +466,8 @@ class Translator:
                      encoding: str | None = None, txt_map: str | None = None, overwrite: bool = False,
                      leave_failed: bool = False, character_notes: bool = False,
                      fresh_context: bool = False, skip_site_lines: bool = False, bilingual: bool = False,
-                     name_list: bool = False, series: str | None = None, save_pairs: str | None = None) -> dict[str, Any]:
+                     name_list: bool = False, series: str | None = None, save_pairs: str | None = None,
+                     proofreading: bool = False) -> dict[str, Any]:
         """The finished part of a book, written from the cache; a running job on the book does not get in the way."""
         _check_parallel(parallel)
         arguments = ["translate", "--json-events", "--partial"]
@@ -478,6 +483,8 @@ class Translator:
             arguments.append("--bilingual")
         if name_list:
             arguments.append("--name-list")
+        if proofreading:
+            arguments.append("--proofreading")
         if parallel is not None:
             arguments += ["--parallel", str(parallel)]
         _optional_path(arguments, "-o", output, "выходной файл")
@@ -492,7 +499,13 @@ class Translator:
             raise ServerError(found["notice"]["message"] if "notice" in found else "Готовая часть книги не сохранена.")
         paths = {event.get("role"): event["path"] for event in events if event["event"] == "output"}
         table = {"pairs": paths.pop("pairs")} if "pairs" in paths else {}
-        return {"path": next(iter(paths.values())), **table, **_fields(found["partial"])}
+        result = {"path": next(iter(paths.values())), **table, **_fields(found["partial"])}
+        if "proofreading" in found:
+            result["proofreading"] = _fields(found["proofreading"])
+            rows = [_finding(event) for event in events if event["event"] == "proofreading_item" and event.get("attention")]
+            if rows:
+                result.update(proofreading_items_total=len(rows), proofreading_items=rows[:ROW_PAGE])
+        return result
 
     def join_chapters(self, folder: str, output: str | None = None, encoding: str | None = None,
                       overwrite: bool = False) -> dict[str, Any]:
@@ -1096,13 +1109,16 @@ def build_server(translator: Translator | None = None):
                      fresh_context: FreshContext = False, skip_site_lines: SkipSiteLines = False,
                      bilingual: Bilingual = False, name_list: NameList = False, series: Series = None,
                      save_pairs: SavePairs = None,
+                     proofreading: Annotated[bool, Field(description=(
+                         "Проверить готовую часть: места, которые стоит посмотреть, приходят в proofreading_items, первые 50."))] = False,
                      ) -> dict[str, Any]:
         """Сохранить уже переведённую часть книги из кеша, не обращаясь к модели; остальное останется на китайском.
 
         Работает и во время идущего перевода. Параметры задавайте те же, что у start_job."""
         return guarded(lambda: tools.save_partial(book, provider, output, edit, review, parallel, auto_glossary, glossary,
                                                   config, state, encoding, txt_map, overwrite, leave_failed, character_notes,
-                                                  fresh_context, skip_site_lines, bilingual, name_list, series, save_pairs))
+                                                  fresh_context, skip_site_lines, bilingual, name_list, series, save_pairs,
+                                                  proofreading))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке, где каждая глава — свой файл TXT.")],

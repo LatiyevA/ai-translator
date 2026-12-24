@@ -459,6 +459,12 @@ class Passages(TestCase):
             wait(self.translator, job["job_id"])
             saved = self.translator.save_partial(str(book), "openai-api", auto_glossary=False)
         self.assertEqual({**saved, "path": Path(saved["path"]).name}, {"path": "book.part.ru.txt", "finished": 1, "batches": 3})
+        book.write_text("窗外下着雨吗？\n窗外下着雨。\n", encoding="utf-8")
+        wait(self.translator, self.translator.start_job("translate", str(book), "openai-api", auto_glossary=False, max_calls=1)["job_id"])
+        with patch("ai_translator.mcp_server.QUICK_TIMEOUT", 60):
+            saved = self.translator.save_partial(str(book), "openai-api", auto_glossary=False, overwrite=True, proofreading=True)
+        self.assertEqual((saved["proofreading"]["doubts"], saved["proofreading_items_total"]), (1, 1), saved)
+        self.assertEqual(saved["proofreading_items"][0]["original_excerpt"], "窗外下着雨吗？")
 
     def test_the_book_is_read_beside_its_original(self):
         book, table = Path(self.folder.name, "book.txt"), Path(self.folder.name, "table.csv")
