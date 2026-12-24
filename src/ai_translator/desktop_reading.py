@@ -3,9 +3,9 @@
 from collections import Counter
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QBrush, QColor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -49,6 +49,8 @@ class _ParagraphEditor(QStyledItemDelegate):
 class ReadingView(QWidget):
     # The reader wants the texts typed into the table put into the book.
     apply_edits = Signal()
+    # The reader wants the model's own translation of the chosen paragraph back.
+    take_back = Signal()
 
     def __init__(self):
         super().__init__()
@@ -90,6 +92,8 @@ class ReadingView(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed)
         self.table.setItemDelegate(_ParagraphEditor(self.table))
         self.table.itemChanged.connect(self._edited)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(lambda point: self._show_menu(self.table.viewport().mapToGlobal(point)))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -184,6 +188,25 @@ class ReadingView(QWidget):
         reason = self.doubts.get(self._place(), "") if chosen else ""
         self.reason.setText(reason)
         self.reason.setVisible(bool(reason))
+
+    def menu(self) -> QMenu:
+        """What can be done with the chosen paragraph."""
+        menu, row = QMenu(self), self.table.currentRow()
+        for name, act in (
+            ("Вписать свой текст", lambda: self.table.editItem(self.table.item(row, 1))),
+            ("Исправить абзац…", self.fix.click),
+            ("Вернуть прежний перевод", self.take_back.emit),
+            ("Копировать перевод", lambda: QGuiApplication.clipboard().setText(self.table.item(row, 1).text())),
+            ("Копировать оригинал", lambda: QGuiApplication.clipboard().setText(self.table.item(row, 0).text())),
+        ):
+            menu.addAction(name, act)
+        return menu
+
+    def _show_menu(self, place) -> None:
+        if self.table.selectedItems():
+            menu = self.menu()
+            menu.exec(place)
+            menu.deleteLater()
 
     def _show_part(self, *_) -> None:
         part = self.chapter.currentIndex()

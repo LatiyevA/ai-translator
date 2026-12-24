@@ -665,6 +665,7 @@ class Window(QMainWindow):
         self.reading.fix.clicked.connect(lambda: self._prepare_fix(self.reading.original(), self.reading.remark()))
         self.reading.apply_edits.connect(self._apply_edits)
         self.reading.save.clicked.connect(self._save_table)
+        self.reading.take_back.connect(self._take_back)
         # Edits of the books that were closed before the edits reached them.
         self.left_edits: dict[str, list[tuple[str, str]]] = self._stored_edits()
         self.reading.load.clicked.connect(lambda: self.start("read"))
@@ -1914,6 +1915,14 @@ class Window(QMainWindow):
             return
         self._start_fix_list(path)
 
+    def _take_back(self) -> None:
+        """Return the chosen paragraph of the tab «Чтение» to the translation that a fix has replaced."""
+        phrase = self.reading.original()
+        if self.process is None and phrase:
+            self._prepare_fix(phrase)
+            self.fix_undo.setChecked(True)
+            self.start("fix")
+
     def _fix_list(self, name: str) -> Path:
         """A file for the fixes of one run."""
         if self.fix_lists is None:
@@ -2955,6 +2964,9 @@ class Window(QMainWindow):
                 # Also when the book had no Chinese text and only the glossary was written.
                 rows.extend(([] if self.pending_output is not None else [""]) + [f"Глоссарий · {self.pending_export}"])
             self.run_summary.setPlainText("\n".join(rows))
+            if self.job_action == "fix" and success:
+                # The next phrase is one to fix again, not to take back.
+                self.fix_undo.setChecked(False)
             if (self.job_action == "fix" and success and self.fix_lists is not None
                     and Path(self.fix_file.text().strip()).parent == Path(self.fix_lists.name).resolve()):
                 # The list was made for this one run. After a spent limit it stays, and the same button goes on with it.

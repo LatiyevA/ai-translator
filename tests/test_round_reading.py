@@ -163,7 +163,7 @@ class ReadingTests(TestCase):
             code = WORKER.replace("{TEXTS}", json.dumps(TEXTS, ensure_ascii=False))
             with patch("ai_translator.desktop.worker_command", lambda args: (sys.executable, ["-c", code, *args[args.index("ai_translator.cli") + 1:]])), \
                     patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
-                window.reading.apply.click() if action == "apply" else window.start(action)
+                action() if callable(action) else window.start(action)
                 deadline = monotonic() + 30
                 while window.process is not None and monotonic() < deadline:
                     QTest.qWait(20)
@@ -198,9 +198,19 @@ class ReadingTests(TestCase):
         window.source.setText(str(book))
         run("read")
         self.assertEqual(window.reading.wishes(), [("李梅走了。", "Ли Мэй вышла.")])
-        run("apply")
+        run(window.reading.apply.click)
         self.assertEqual((window.reading.wishes(), window.reading.pairs[1][2]), ([], "Ли Мэй вышла."))
         self.assertIn("Ли Мэй вышла.", (folder / "book.ru.txt").read_text(encoding="utf-8"))
+        # The menu of a paragraph takes the fix back.
+        window.reading.chapter.setCurrentIndex(0)
+        window.reading.table.selectRow(1)
+        actions = {action.text(): action for action in window.reading.menu().actions()}
+        actions["Копировать перевод"].trigger()
+        self.assertEqual(QApplication.clipboard().text(), "Ли Мэй вышла.")
+        actions["Копировать оригинал"].trigger()
+        self.assertEqual(QApplication.clipboard().text(), "李梅走了。")
+        run(actions["Вернуть прежний перевод"].trigger)
+        self.assertEqual(window.reading.pairs[1][2], "Ли Мэй ушла.")
         # Another book has nothing to read yet.
         other = folder / "other.txt"
         other.write_text("雪", encoding="utf-8")
