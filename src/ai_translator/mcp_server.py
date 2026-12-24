@@ -139,7 +139,7 @@ def parse_events(text: str) -> list[dict[str, Any]]:
 
 # The command line names its flags in messages; an MCP client has parameters of its own.
 _PARAMETERS = {
-    "--batches": "batches", "--spread": "spread=true", "--chapter": "chapters", "--config": "config", "--edit": "edit=true",
+    "--batches": "batches", "--spread": "spread=true", "--until-chapter": "until_chapter", "--chapter": "chapters", "--config": "config", "--edit": "edit=true",
     "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
     "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-total-calls": "max_total_calls",
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
@@ -251,7 +251,8 @@ def _retry_arguments(retry_kept_drafts: bool, edit: bool) -> list[str]:
 
 
 def _common(arguments: list[str], *, provider: str | None, config: str | None, glossary: str | None,
-            state: str | None, encoding: str | None, txt_map: str | None, series: str | None = None) -> None:
+            state: str | None, encoding: str | None, txt_map: str | None, series: str | None = None,
+            until_chapter: int | None = None) -> None:
     _check_provider(provider)
     if provider:
         arguments += ["--provider", provider]
@@ -262,6 +263,10 @@ def _common(arguments: list[str], *, provider: str | None, config: str | None, g
     _optional_file(arguments, "--txt-map", txt_map, "карта границ TXT")
     if encoding:
         arguments += ["--encoding", encoding]
+    if until_chapter is not None:
+        if type(until_chapter) is not int or until_chapter < 1:
+            raise ServerError("until_chapter должен быть целым числом от 1.")
+        arguments += ["--until-chapter", str(until_chapter)]
 
 
 def _utc(moment: float | None) -> str | None:
@@ -404,13 +409,13 @@ class Translator:
                  encoding: str | None = None, txt_map: str | None = None,
                  retry_kept_drafts: bool = False, leave_failed: bool = False, character_notes: bool = False,
                  fresh_context: bool = False, skip_site_lines: bool = False, spread: bool = False,
-                 series: str | None = None) -> dict[str, Any]:
+                 series: str | None = None, until_chapter: int | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         _check_parallel(parallel)
         arguments = ["inspect", "--json-events", "--for", action]
         _common(arguments, provider=provider, config=config, glossary=glossary, state=state, encoding=encoding,
-                txt_map=txt_map, series=series)
+                txt_map=txt_map, series=series, until_chapter=until_chapter)
         if action != "glossary":
             if edit:
                 arguments.append("--edit")
@@ -467,12 +472,12 @@ class Translator:
                      leave_failed: bool = False, character_notes: bool = False,
                      fresh_context: bool = False, skip_site_lines: bool = False, bilingual: bool = False,
                      name_list: bool = False, series: str | None = None, save_pairs: str | None = None,
-                     proofreading: bool = False) -> dict[str, Any]:
+                     proofreading: bool = False, until_chapter: int | None = None) -> dict[str, Any]:
         """The finished part of a book, written from the cache; a running job on the book does not get in the way."""
         _check_parallel(parallel)
         arguments = ["translate", "--json-events", "--partial"]
         _common(arguments, provider=provider, config=config, glossary=glossary, state=state, encoding=encoding,
-                txt_map=txt_map, series=series)
+                txt_map=txt_map, series=series, until_chapter=until_chapter)
         if edit:
             arguments.append("--edit")
         arguments += _review_arguments(review, edit)
@@ -558,7 +563,7 @@ class Translator:
                   remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None, bilingual: bool = False,
                   fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False,
                   cover: str | None = None, spread: bool = False, rename: dict[str, str] | None = None,
-                  series: str | None = None, save_pairs: str | None = None) -> dict[str, Any]:
+                  series: str | None = None, save_pairs: str | None = None, until_chapter: int | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
@@ -571,10 +576,12 @@ class Translator:
             raise ServerError("max_total_calls должен быть целым числом не меньше 0, а -1 снимает общий лимит.")
         if (proofreading or mend) and action != "translate":
             raise ServerError("Сводка вычитки (proofreading, mend) есть только у перевода книги (action=translate).")
+        if until_chapter is not None and action == "sample":
+            raise ServerError("until_chapter берёт первые главы для перевода и глоссария; главы пробы задаёт chapters.")
         source = existing_file(book, "книга")
         arguments = [action, "--json-events"]
         _common(arguments, provider=provider, config=config, glossary=glossary, state=state, encoding=encoding,
-                txt_map=txt_map, series=series)
+                txt_map=txt_map, series=series, until_chapter=until_chapter)
         if action != "glossary":
             if edit:
                 arguments.append("--edit")
@@ -1091,6 +1098,9 @@ def build_server(translator: Translator | None = None):
     Series = Annotated[str | None, Field(description=(
         "Общие имена томов одной серии: абсолютный путь к .json. Каждый переведённый том дополняет файл, следующий берёт "
         "имена из него; для первого тома файла может не быть."))]
+    UntilChapter = Annotated[int | None, Field(description=(
+        "Взять только первые N глав (номер из list_chapters, предисловие тоже считается), не для пробы. Позже то же с большим N "
+        "переведёт следующие главы, готовые возьмутся из кеша."))]
 
     @server.tool(annotations=read_only)
     def estimate(book: Book, action: Action = "translate", provider: Provider | None = None, edit: bool = False,
@@ -1100,13 +1110,14 @@ def build_server(translator: Translator | None = None):
                  encoding: str | None = None, txt_map: OptionalFile = None,
                  retry_kept_drafts: RetryDrafts = False, leave_failed: LeaveFailed = False,
                  character_notes: CharacterNotes = False, fresh_context: FreshContext = False,
-                 skip_site_lines: SkipSiteLines = False, spread: Spread = False, series: Series = None) -> dict[str, Any]:
+                 skip_site_lines: SkipSiteLines = False, spread: Spread = False, series: Series = None,
+                 until_chapter: UntilChapter = None) -> dict[str, Any]:
         """Посчитать запросы к модели по этапам и ответы в кеше, не обращаясь к модели (ai-translator inspect).
 
         Показывает число запросов, а не деньги: токены провайдер сообщает только после запуска."""
         return guarded(lambda: tools.estimate(book, action, provider, edit, review, parallel, chapters, batches,
                                               start_batch, auto_glossary, glossary, config, state, encoding, txt_map,
-                                              retry_kept_drafts, leave_failed, character_notes, fresh_context, skip_site_lines, spread, series))
+                                              retry_kept_drafts, leave_failed, character_notes, fresh_context, skip_site_lines, spread, series, until_chapter))
 
     WaitForLimit = Annotated[bool, Field(description=(
         "Дождаться сброса лимита подписки и продолжить, а не останавливаться. Время ожидания видно в limit_wait статуса."))]
@@ -1122,6 +1133,7 @@ def build_server(translator: Translator | None = None):
                      save_pairs: SavePairs = None,
                      proofreading: Annotated[bool, Field(description=(
                          "Проверить готовую часть: места, которые стоит посмотреть, приходят в proofreading_items, первые 50."))] = False,
+                     until_chapter: UntilChapter = None,
                      ) -> dict[str, Any]:
         """Сохранить уже переведённую часть книги из кеша, не обращаясь к модели; остальное останется на китайском.
 
@@ -1129,7 +1141,7 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.save_partial(book, provider, output, edit, review, parallel, auto_glossary, glossary,
                                                   config, state, encoding, txt_map, overwrite, leave_failed, character_notes,
                                                   fresh_context, skip_site_lines, bilingual, name_list, series, save_pairs,
-                                                  proofreading))
+                                                  proofreading, until_chapter))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке, где каждая глава — свой файл TXT.")],
@@ -1202,7 +1214,7 @@ def build_server(translator: Translator | None = None):
                       "Исправить несколько абзацев за один запуск, без файла: список {phrase, remark} или {phrase, text}. "
                       "Из строки proofreading_items подходят original_excerpt как phrase и её remark. Каждый абзац с remark — "
                       "один запрос."))] = None,
-                  series: Series = None, save_pairs: SavePairs = None,
+                  series: Series = None, save_pairs: SavePairs = None, until_chapter: UntilChapter = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -1212,7 +1224,8 @@ def build_server(translator: Translator | None = None):
                                                batches, start_batch, auto_glossary, glossary, save_glossary, config,
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
-                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread, rename, series, save_pairs))
+                                               character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread, rename, series, save_pairs,
+                                               until_chapter))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,

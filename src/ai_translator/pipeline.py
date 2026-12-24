@@ -1999,6 +1999,31 @@ def lane_count(groups: list[Group], breaks: frozenset[int], selected: range) -> 
     return len(_selected_lanes(groups, breaks, selected)) or 1
 
 
+def opening_chapters(book: Book, groups: list[Group], amount: int) -> tuple[list[Group], tuple[list[Group], list[int]]]:
+    """The batches of the first chapters, and what ``translate`` needs to know of the book around them.
+
+    A batch that runs into the next chapter is cut in two, so nothing beyond the chosen chapters is asked for. All the
+    others send the requests of the whole book, which later takes their answers from the cache. Text outside the
+    chapters, such as the title of the book, belongs to the choice.
+    """
+    beyond, owner = book.beyond(amount), _chapter_owners(book)
+    chosen: list[Group] = []
+    around: list[Group] = []
+    positions: list[int] = []
+    for group in groups:
+        near = [piece for piece in group if id(piece.unit) not in beyond]
+        if near and not any(id(piece.unit) in beyond and id(piece.unit) in owner for piece in group):
+            # The name of the next page, or an entry of the contents, is cheaper to translate along than to cut out.
+            near = group
+        if near:
+            positions.append(len(around))
+            chosen.append(near)
+            around.append(near)
+        if len(near) < len(group):
+            around.append([piece for piece in group if id(piece.unit) in beyond])
+    return chosen, (around, positions)
+
+
 def chapter_breaks(book: Book, groups: list[Group]) -> frozenset[int]:
     """Batch positions that start a new chapter lane: the first batch that opens inside a new chapter."""
     owner = _chapter_owners(book)
