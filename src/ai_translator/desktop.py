@@ -667,6 +667,7 @@ class Window(QMainWindow):
         self.reading.fix.clicked.connect(lambda: self._prepare_fix(self.reading.original(), self.reading.remark()))
         self.reading.apply_edits.connect(self._apply_edits)
         self.reading.save.clicked.connect(self._save_table)
+        self.reading.choose_table.connect(self._compare_table)
         self.reading.take_back.connect(self._take_back)
         # Edits of the books that were closed before the edits reached them.
         self.left_edits: dict[str, list[tuple[str, str]]] = self._stored_edits()
@@ -1615,6 +1616,21 @@ class Window(QMainWindow):
             return
         self.status.setText(f"Таблица сохранена · {path.name}. Исправленную таблицу примет поле «Или список исправлений».")
 
+    def _compare_table(self) -> None:
+        """Show another translation of the book, saved as a table, beside the one in the tab «Чтение»."""
+        source = self.source.text().strip()
+        filename, _ = QFileDialog.getOpenFileName(self, "Таблица с другим переводом", str(Path(source).parent), "Таблица (*.xlsx *.csv)")
+        if not filename:
+            return
+        try:
+            pairs = read_pairs(Path(filename))
+        except (OSError, ValueError, csv.Error) as exc:
+            self.status.setText(f"Не удалось открыть таблицу. {describe(exc)}")
+            return
+        count = self.reading.compare_with(pairs)
+        self.status.setText(f"Другой перевод показан рядом, отличий: {count}." if count else
+                            "Этот перевод не отличается, или таблица сделана для другой книги.")
+
     def _map_path(self):
         value = self.txt_map.text().strip()
         return self._beside_book(value) if value and Path(self.source.text().strip()).suffix.lower() == ".txt" else None
@@ -1882,8 +1898,11 @@ class Window(QMainWindow):
         """Fill the tab «Чтение» with the book that the run has written, if it has written one."""
         if table.is_file():
             try:
-                opened = not self.reading.pairs
-                self.reading.set_pairs(read_pairs(table), keep_place=True)
+                before, pairs = self.reading.pairs, read_pairs(table)
+                opened = not before
+                self.reading.set_pairs(pairs, keep_place=True)
+                if before and self.job_action in ("translate", "read") and pairs != before:
+                    self.reading.earlier = before
                 self.reading_book = self.source.text().strip()
                 self.reading.restore(self.left_edits.pop(self.reading_book, []))
                 if opened:

@@ -33,6 +33,16 @@ def _written(text: str) -> re.Pattern:
     return re.compile(f"{first}{words}{last}", 0 if text != text.lower() else re.IGNORECASE)
 
 
+def _numbers(words: list[str]) -> list[int]:
+    """The number of every paragraph among those with the same words, 0 for the only one."""
+    seen: Counter[str] = Counter()
+    numbers = []
+    for word in words:
+        seen[word] += 1
+        numbers.append(seen[word])
+    return [number if seen[word] > 1 else 0 for word, number in zip(words, numbers)]
+
+
 class _ParagraphEditor(QStyledItemDelegate):
     """Edits a paragraph with its lines wrapped as the reader sees them; Enter ends the edit, as in a table."""
 
@@ -67,6 +77,8 @@ class ReadingView(QWidget):
     # The reader wants the model's own translation of the chosen paragraph back.
     take_back = Signal()
     zoomed = Signal(int)
+    # The reader wants to choose a table with another translation of the book.
+    choose_table = Signal()
 
     def __init__(self):
         super().__init__()
@@ -80,6 +92,11 @@ class ReadingView(QWidget):
         self.same: list[int] = []
         self.words: list[str] = []
         self.zoom = 0
+        # The translation that an earlier run in this window has shown, and the one that stands beside the book now.
+        self.earlier: list[tuple[str, str, str]] = []
+        self.rival: list[tuple[str, str, str]] = []
+        # What the other translation says where it differs, by the number of the pair.
+        self.other: dict[int, str] = {}
         # Where the reader stopped the last time, until the page is on the screen and can be scrolled there.
         self.waiting: int | None = None
         # Where the parts start and end among the pairs.
@@ -172,13 +189,28 @@ class ReadingView(QWidget):
         self.drop_edits.clicked.connect(self._drop_edits)
         self.save = QPushButton("Сохранить таблицей…")
         self.save.setToolTip("Оригинал и перевод по абзацам, для Excel или редактора. Исправленную таблицу можно вернуть в книгу.")
+        self.compare = QPushButton("Сравнить")
+        self.compare.setToolTip("Показать рядом другой перевод этой книги и взять из него лучшие абзацы")
+        choices = QMenu(self.compare)
+        self.compare_earlier = choices.addAction("С прежним переводом", lambda: self.compare_with(self.earlier))
+        self.compare_table = choices.addAction("С таблицей…", self.choose_table.emit)
+        self.compare_end = choices.addAction("Убрать сравнение", lambda: self.compare_with([]))
+        self.compare.setMenu(choices)
+        choices.aboutToShow.connect(self._compare_choices)
+        self.next_other = QPushButton("Следующее отличие")
+        self.next_other.setToolTip("Перейти к абзацу, который в другом переводе звучит иначе. Двойной щелчок по нему берёт его в книгу.")
+        self.next_other.clicked.connect(lambda: self._find_among(list(self.other)))
+        self.next_other.hide()
+        self.table.cellDoubleClicked.connect(lambda row, column: self.take_other() if column == 2 else None)
         bottom.addWidget(self.save)
+        bottom.addWidget(self.compare)
         bottom.addWidget(self.next_doubt)
         bottom.addStretch()
         bottom.addWidget(self.fix)
         layout.addLayout(bottom)
         # A line of their own, so the window does not grow wider with the first edit.
         edits = QHBoxLayout()
+        edits.addWidget(self.next_other)
         edits.addStretch()
         edits.addWidget(self.drop_edits)
         edits.addWidget(self.apply)
@@ -188,7 +220,7 @@ class ReadingView(QWidget):
         self.measure = QTimer(self, singleShot=True, interval=50)
         self.measure.timeout.connect(self.table.resizeRowsToContents)
         self.table.horizontalHeader().sectionResized.connect(lambda *_: self.measure.start())
-        self.chapter.currentIndexChanged.connect(self._show_part)
+        self.chapter.currentIndexChanged.connect(self._turned)
         self.previous.clicked.connect(lambda: self.chapter.setCurrentIndex(self.chapter.currentIndex() - 1))
         self.next.clicked.connect(lambda: self.chapter.setCurrentIndex(self.chapter.currentIndex() + 1))
         self.search.returnPressed.connect(self.find_next)
@@ -213,6 +245,9 @@ class ReadingView(QWidget):
         self.doubts = {number: reason for number, reason in self.doubts.items() if pairs[number] == self.pairs[number]} if same else {}
         self.next_doubt.setVisible(bool(self.doubts))
         self.pairs, self.parts, self.same, self.words = pairs, [], [], []
+        if not keep_place:
+            self.earlier, self.rival = [], []
+        self._set_other()
         titles = []
         start = 0
         for index in range(1, len(pairs) + 1):
@@ -228,7 +263,7 @@ class ReadingView(QWidget):
         self.search.clear()
         for widget in (self.empty, self.load):
             widget.setVisible(not pairs)
-        for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix, self.save, self.replacing):
+        for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix, self.save, self.replacing, self.compare):
             widget.setVisible(bool(pairs))
         self.replacing.setChecked(bool(pairs) and self.replacing.isChecked())
         self._go_to(place) if place else self._show_part()
@@ -238,6 +273,40 @@ class ReadingView(QWidget):
         """The number of the chosen pair, or of the first one on the page."""
         part = self.chapter.currentIndex()
         return self.parts[part][0] + max(0, self.table.currentRow()) if 0 <= part < len(self.parts) else 0
+
+    def _compare_choices(self) -> None:
+        self.compare_earlier.setEnabled(bool(self.earlier))
+        self.compare_end.setEnabled(bool(self.rival))
+
+    def compare_with(self, pairs: list[tuple[str, str, str]]) -> int:
+        """Put another translation of the book beside this one; says how many paragraphs differ."""
+        self.rival = pairs
+        self._set_other()
+        self._redraw()
+        self.found.setText(f"Отличий: {len(self.other)}" if pairs else "")
+        return len(self.other)
+
+    def _set_other(self) -> None:
+        self.other = {}
+        if self.rival and self.pairs:
+            words = [_searched(original) for _, original, _ in self.rival]
+            texts = {key: text for key, (_, _, text) in zip(zip(words, _numbers(words)), self.rival)}
+            words = self._words()
+            for place, (key, (_, _, text)) in enumerate(zip(zip(words, _numbers(words)), self.pairs)):
+                if (other := texts.get(key, "").strip()) and other.split() != text.split():
+                    self.other[place] = other
+        self.next_other.setVisible(bool(self.other))
+        blocked = self.table.blockSignals(True)
+        self.table.setColumnCount(3 if self.rival else 2)
+        if self.rival:
+            self.table.setHorizontalHeaderLabels(("Оригинал", "Перевод", "Другой перевод"))
+        self.table.blockSignals(blocked)
+
+    def take_other(self) -> None:
+        """Put the paragraph of the other translation into the book as an edit of the reader."""
+        row = self.table.currentRow()
+        if row >= 0 and (text := self.other.get(self._place())):
+            self.table.item(row, 1).setText(text)
 
     def set_zoom(self, points: int) -> None:
         """Make the text larger by so many points, or smaller."""
@@ -304,6 +373,8 @@ class ReadingView(QWidget):
             ("Копировать оригинал", lambda: QGuiApplication.clipboard().setText(self.table.item(row, 0).text())),
         ):
             menu.addAction(name, act)
+        if self._place() in self.other:
+            menu.addAction("Взять другой перевод", self.take_other)
         menu.addSeparator()
         menu.addAction("Текст крупнее · Ctrl++", lambda: self.set_zoom(self.zoom + 1))
         menu.addAction("Текст мельче · Ctrl+-", lambda: self.set_zoom(self.zoom - 1))
@@ -315,7 +386,12 @@ class ReadingView(QWidget):
             menu.exec(place)
             menu.deleteLater()
 
-    def _show_part(self, *_) -> None:
+    def _turned(self) -> None:
+        # A chapter chosen by the reader matters more than the page of the last time.
+        self.waiting = None
+        self._show_part()
+
+    def _show_part(self) -> None:
         part = self.chapter.currentIndex()
         self.previous.setEnabled(part > 0)
         self.next.setEnabled(part + 1 < len(self.parts))
@@ -325,12 +401,12 @@ class ReadingView(QWidget):
         self.table.setCurrentCell(-1, -1)
         self.table.setRowCount(end - start)
         for row, pair in enumerate(self.pairs[start:end]):
-            for column, text in enumerate((pair[1], self.edits.get(start + row, pair[2]))):
+            for column, text in enumerate((pair[1], self.edits.get(start + row, pair[2]), self.other.get(start + row, ""))[:self.table.columnCount()]):
                 item = QTableWidgetItem(text)
-                if not column:
-                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                if column:
+                if column == 1:
                     self._mark(item, start + row)
+                else:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
                 self.table.setItem(row, column, item)
         self.table.blockSignals(blocked)
@@ -366,9 +442,12 @@ class ReadingView(QWidget):
             self._redraw()
 
     def find_doubt(self) -> None:
-        """Go to the next paragraph with a remark of the proofreading, from the first one again after the last."""
+        """Go to the next paragraph with a remark of the proofreading."""
+        self._find_among(list(self.doubts))
+
+    def _find_among(self, places: list[int]) -> None:
+        """Go to the next of these paragraphs, from the first one again after the last."""
         chosen = self._place() if self.table.selectedItems() else -1
-        places = list(self.doubts)
         if places:
             place = next((place for place in places if place > chosen), places[0])
             self._go_to(place)
@@ -526,11 +605,6 @@ class ReadingView(QWidget):
 
     def phrase(self, place: int) -> str:
         if not self.same:
-            words = self._words()
-            seen: Counter[str] = Counter()
-            for word in words:
-                seen[word] += 1
-                self.same.append(seen[word])
-            self.same = [number if seen[word] > 1 else 0 for word, number in zip(words, self.same)]
+            self.same = _numbers(self._words())
         original = " ".join(self.pairs[place][1].split())
         return f"{original} #{self.same[place]}" if self.same[place] else original

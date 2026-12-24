@@ -179,6 +179,26 @@ class ReadingTests(TestCase):
         QTest.qWait(100)
         self.assertEqual((other.top(), other.chapter.currentIndex(), other.waiting, other.original()), (90, 1, None, ""))
 
+    def test_two_translations_side_by_side(self):
+        view = self.view([("", "雪", "Снег"), ("", "雨", "Дождь"), ("", "是", "Да"), ("", "是", "Да")])
+        self.assertEqual((view.table.columnCount(), view.compare_with([])), (2, 0))
+        view._compare_choices()
+        self.assertEqual((view.compare_earlier.isEnabled(), view.compare_end.isEnabled()), (False, False))
+        # The other book lacks one paragraph, and its second «是» differs.
+        self.assertEqual(view.compare_with([("", "雨", "Ливень"), ("", "是", " Да "), ("", "是", "Так"), ("", "风", "Ветер")]), 2)
+        shown = [[view.table.item(row, column).text() for column in range(3)] for row in range(4)]
+        self.assertEqual(shown, [["雪", "Снег", ""], ["雨", "Дождь", "Ливень"], ["是", "Да", ""], ["是", "Да", "Так"]])
+        view.next_other.click()
+        self.assertEqual((view.original(), view.found.text()), ("雨", "1 из 2"))
+        self.assertIn("Взять другой перевод", [action.text() for action in view.menu().actions()])
+        view.table.cellDoubleClicked.emit(1, 2)
+        self.assertEqual((view.wishes(), view.table.item(1, 1).text()), ([("雨", "Ливень")], "Ливень"))
+        view.next_other.click()
+        self.assertEqual(view.original(), "是 #2")
+        view._compare_choices()
+        view.compare_end.trigger()
+        self.assertEqual((view.table.columnCount(), view.next_other.isHidden(), view.table.item(1, 1).text()), (2, True, "Ливень"))
+
     def test_words_replaced_in_the_book(self):
         view = self.view([("", "猫", "Кот спал. Который кот?"), ("", "狮子", "Лев и лев,\xa0ещё чёрный лев"), ("Глава 2", "花猫！", "Кот!"), ("Глава 2", "雪", "— Да")])
         self.assertTrue(view.replace_row.isHidden())
@@ -284,6 +304,22 @@ class ReadingTests(TestCase):
         self.assertEqual(QApplication.clipboard().text(), "李梅走了。")
         run(actions["Вернуть прежний перевод"].trigger)
         self.assertEqual(window.reading.pairs[1][2], "Ли Мэй ушла.")
+        # The book of a run with other settings stands beside the one from before, or beside a table.
+        old = TEXTS.copy()
+        with patch.dict(TEXTS, {"他抬起右手。": "Он вскинул правую руку.", "李梅走了。": "Ли Мэй ушла прочь."}):
+            window.style_edit.setPlainText("Живее.")
+            run("translate")
+        window.reading.compare_earlier.trigger()
+        self.assertEqual(list(window.reading.other.values()), [old["李梅走了。"]])
+        with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(table), "")):
+            window.reading.compare_table.trigger()
+        self.assertEqual((list(window.reading.other.values()), window.status.text()),
+                         (["Ли Мэй вышла."], "Другой перевод показан рядом, отличий: 1."))
+        with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(book), "")):
+            window.reading.compare_table.trigger()
+        self.assertIn("Не удалось открыть таблицу. В таблице book.txt нет столбцов", window.status.text())
+        window.style_edit.setPlainText("")
+        run("translate")
         # Another book has nothing to read yet.
         other = folder / "other.txt"
         other.write_text("雪", encoding="utf-8")
