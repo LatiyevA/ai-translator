@@ -1493,6 +1493,18 @@ def _said_twice(translation: str, source: str) -> str | None:
     return next((one for one, other in zip(spoken, spoken[1:]) if len(one) >= 12 and one.casefold() == other.casefold()), None)
 
 
+def said_nearby(source: str, translation: str, other_source: str, other_translation: str) -> str | None:
+    """A sentence that two paragraphs share although their originals have nothing in common: a text put in the wrong place."""
+    said = {" ".join(re.findall(r"\w+", sentence)).casefold() for sentence in _SENTENCES.findall(other_translation)}
+    found = next((sentence.strip() for sentence in _SENTENCES.findall(translation)
+                  if len(words := " ".join(re.findall(r"\w+", sentence)).casefold()) >= 24 and words.count(" ") >= 3 and words in said), None)
+    if found is None:
+        return None
+    # Two originals that share three characters in a row may well say the same.
+    parts = {source[start:start + 3] for start in range(max(1, len(source) - 2))}
+    return None if any(HAN.search(part) and part in other_source for part in parts) else found
+
+
 # «Он был был дома»; «да да» and 看看 may be repeated for effect.
 _DOUBLE_WORD = re.compile(r"(?<![\w-])([а-яё]{2,})[ \u00a0]+\1(?![\w-])", re.IGNORECASE)
 _DOUBLE_HAN = re.compile("([\u4e00-\u9fff]{1,4})[，、！!… ]*\\1")

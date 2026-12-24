@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from statistics import median
@@ -16,7 +16,7 @@ from .names import LearnedNames, Strangers, misspelled
 from .titles import Titles
 from .pipeline import (
     BROKEN_OFF, CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders,
-    _renders_short, broken_off,
+    _renders_short, broken_off, said_nearby,
 )
 
 # A rendering missing from fewer batches than this may be a pronoun or a synonym in its place.
@@ -131,6 +131,7 @@ class Proofreading:
         self.unexpected_names(group, record.source, texts, glossary)
         self.bracketed(group, record.source, texts)
         self.known_names(group, record.source, texts, glossary)
+        self.misplaced(group, record.source, texts)
         for key, stage, reason in record.notes:
             piece = group[key - 1]
             place = _place(piece.unit.visible_text(texts[key - 1]))
@@ -172,6 +173,18 @@ class Proofreading:
                 if self.known[found.name, found.usual] <= PLACES_SHOWN:
                     self.decision(piece, "translate", "name_misspelled", str(found), f"{found.original} — «{found.usual}».",
                                   _place(translation, found.written))
+
+    def misplaced(self, group: Group, source: list[str], result: list[str]) -> None:
+        """Report a paragraph that says what the translation of a paragraph just before it in the same answer says already."""
+        last: deque[tuple[str, str]] = deque(maxlen=3)
+        for piece, original, text in zip(group, source, result):
+            translation = piece.unit.visible_text(text)
+            repeated = next((found for before in last if (found := said_nearby(original, translation, *before)) is not None), None)
+            if repeated is not None:
+                self.decision(piece, "translate", "unverified",
+                              "Та же фраза уже стоит в переводе соседнего абзаца, а оригиналы разные. Проверьте, не попал ли сюда чужой текст.",
+                              "Переведи именно этот абзац: в прошлом переводе в нём стояла фраза из соседнего.", snippet(repeated, 0, 0, 80))
+            last.append((original, translation))
 
     def renamable(self) -> list[tuple[str, str]]:
         """What the whole book can have renamed, the most frequent first. «Шаньси» for 陕西 may be right elsewhere, for 山西."""
