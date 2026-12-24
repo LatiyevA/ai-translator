@@ -12,8 +12,8 @@ from .formats import HAN
 
 Row = tuple[int, list[str]]
 RUSSIAN = re.compile("[А-Яа-яЁё]")
-# A sheet of names is small; a larger file is something else.
-MAX_SHEET = 32 * 1024 * 1024
+# A book with its translation takes some tens of megabytes; a larger file is something else.
+MAX_SHEET = 128 * 1024 * 1024
 MAX_COLUMNS = 64
 _MARK = re.compile(r"\s*(?:=>|->|→|⇒|=|\s[-–—]\s|[:：])\s*")
 _CELL = re.compile("([A-Z]+)[0-9]+")
@@ -56,7 +56,7 @@ def workbook_rows(data: bytes) -> list[Row]:
     """The first sheet of an XLSX."""
     def tree(name: str) -> etree._Element:
         if archive.getinfo(name).file_size > MAX_SHEET:
-            raise ValueError("Таблица слишком большая для глоссария.")
+            raise ValueError("Таблица слишком большая.")
         parser = etree.XMLParser(resolve_entities=False, no_network=True)
         return etree.fromstring(archive.read(name), parser)
 

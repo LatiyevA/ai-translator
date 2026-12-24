@@ -99,10 +99,31 @@ class FixTests(TestCase):
         self.assertEqual(code, 1)
         self.assertIn("не исправлялся", output)
 
+    def test_equal_paragraphs_are_told_apart_by_a_number(self):
+        self.run_cli()
+        for phrase, text in (("Он ушёл. #2", "Его не стало."), ("他走了。 #1", "Он вышел.")):
+            code, output = self.run_cli("--fix", phrase, "--fix-text", text, "--force")
+            self.assertEqual(code, 0, output)
+        self.assertEqual((self.translated()[1], self.translated()[5]), ("Он вышел.", "Его не стало."))
+        code, output = self.run_cli("--fix", "他走了。 #3", "--fix-text", "Нет", "--force")
+        self.assertEqual(code, 1)
+        self.assertIn("в книге 2, а указан № 3", output)
+        # The list of the fixes finds them again in another cache.
+        listed = self.folder / "fixes.txt"
+        self.run_cli("--save-fixes", str(listed), command="inspect")
+        self.assertIn("他走了。 #1 := Он вышел.\n他走了。 #2 := Его не стало.\n", listed.read_text(encoding="utf-8"))
+        state = ("--state", str(self.folder / "other.sqlite"), "--force")
+        self.run_cli(*state)
+        self.assertEqual(self.translated()[1], "Он ушёл.")
+        self.assertEqual(self.run_cli(*state, "--fix-file", str(listed))[0], 0)
+        self.assertEqual((self.translated()[1], self.translated()[5]), ("Он вышел.", "Его не стало."))
+        self.assertEqual(self.run_cli("--unfix", "他走了。 #2", "--force")[0], 0)
+        self.assertEqual((self.translated()[1], self.translated()[5]), ("Он вышел.", "Он ушёл."))
+
     def test_an_unclear_phrase_changes_nothing(self):
         self.run_cli()
         before, paid = self.translated(), self.backend.requests
-        for phrase, message in (("ушёл", "в нескольких абзацах"), ("Он ушёл.", "По фразе их не различить"),
+        for phrase, message in (("ушёл", "в нескольких абзацах"), ("Он ушёл.", "например: Он ушёл. #2"),
                                 ("дракон", "не найдена")):
             with self.subTest(phrase=phrase):
                 code, output = self.run_cli("--fix", phrase, "--force")

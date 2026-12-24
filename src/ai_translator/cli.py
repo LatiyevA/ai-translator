@@ -36,7 +36,7 @@ from .names import name_doubts
 from .mending import mend
 from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
-from .pairs import book_pairs, translated_title, write_pairs
+from .pairs import book_pairs, read_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -236,13 +236,14 @@ def _parser() -> argparse.ArgumentParser:
             finished.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             finished.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ",
-                             help="Сохранить таблицу CSV: глава, абзац оригинала и его перевод. Готовый перевод берётся из кеша.")
+                             help="Сохранить таблицу XLSX или CSV: глава, абзац оригинала и его перевод. Готовый перевод берётся из кеша.")
             fix = finished.add_mutually_exclusive_group()
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
                                   "Новый текст запоминается для следующих запусков.")
             fix.add_argument("--fix-file", type=Path, metavar="ФАЙЛ",
-                             help="Исправить несколько абзацев: в каждой строке «фраза => замечание» или «фраза := свой текст».")
+                             help="Исправить несколько абзацев: в каждой строке «фраза => замечание» или «фраза := свой текст». "
+                                  "Подходит и таблица --save-pairs, CSV или XLSX, где вы изменили перевод.")
             fix.add_argument("--unfix", metavar="ФРАЗА", help="Вернуть абзацу с этой фразой прежний перевод.")
             names.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
                              help="Заменить имя во всей готовой книге, во всех падежах и без новых запросов: \"Чен Вей=Чэнь Вэй\". "
@@ -384,8 +385,8 @@ def _run(args: argparse.Namespace) -> None:
     if save_doubts is not None and save_doubts.suffix.lower() != ".txt":
         raise UsageError("--save-doubts ждёт путь к файлу с расширением .txt.")
     save_pairs = getattr(args, "save_pairs", None)
-    if save_pairs is not None and save_pairs.suffix.lower() != ".csv":
-        raise UsageError("--save-pairs ждёт путь к файлу с расширением .csv.")
+    if save_pairs is not None and save_pairs.suffix.lower() not in (".xlsx", ".csv"):
+        raise UsageError("--save-pairs ждёт путь к файлу с расширением .xlsx или .csv.")
     boundaries_only = getattr(args, "sample_boundaries", False)
     if boundaries_only and (not preview or list_chapters):
         raise UsageError("--sample-boundaries применяется к inspect --for sample без --list-chapters.")
@@ -442,7 +443,9 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError(f"--rename: {exc}") from None
     if renaming and (partial or (fix, unfix, fix_file) != (None, None, None)):
         raise UsageError("--rename нельзя сочетать с --partial, --fix, --fix-file и --unfix.")
-    wishes = (read_wishes(fix_file) if fix_file is not None else [Wish(fix, remark or "", fix_text)] if fix is not None
+    # The table of --save-pairs, edited by the reader, says which paragraphs changed only beside the book itself.
+    fix_table = read_pairs(fix_file) if fix_file is not None and fix_file.suffix.lower() in (".csv", ".xlsx") else None
+    wishes = ([] if fix_table is not None else read_wishes(fix_file) if fix_file is not None else [Wish(fix, remark or "", fix_text)] if fix is not None
               else [Wish(unfix, undo=True)] if unfix is not None else [])
     with_chapters = list_chapters or bool(numbers)
     needs_revision = with_chapters or proofreading_enabled or args.txt_map is not None
@@ -781,10 +784,10 @@ def _run(args: argparse.Namespace) -> None:
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
-    fixing = bool(wishes or renaming)
+    fixing = bool(wishes or renaming or fix_table is not None)
     if (partial or fixing) and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
                                 or args.tighten_total_calls is not None):
-        raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix' if wishes else '--rename'} берёт готовый перевод из "
+        raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix' if wishes or fix_table is not None else '--rename'} берёт готовый перевод из "
                          "кеша: уберите --proofreading, --mend, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
                              bilingual=getattr(args, "bilingual", False))
@@ -854,7 +857,7 @@ def _run(args: argparse.Namespace) -> None:
 
     def fix_paragraph(state_path: Path, fixes: Fixes, terms, wish: Wish) -> None:
         """Ask for the paragraph again, or return it to the model's own translation, and remember the outcome."""
-        unit, replaced = fixes.find(wish.phrase)
+        unit, replaced = (wish.unit, False) if wish.unit is not None else fixes.find(wish.phrase)
         before = fixes.text(unit)
         if wish.undo:
             if fixes.own(unit) == fixes.paragraphs[id(unit)].text:
@@ -891,7 +894,9 @@ def _run(args: argparse.Namespace) -> None:
                original=unit.visible_text(unit.source), before=before, after=after)
 
     def table_writer(fixes: Fixes | None) -> Callable[[Path], None]:
-        return lambda path: write_pairs(path, book_pairs(book, lambda unit: text_of(unit, fixes)))
+        assert save_pairs is not None
+        workbook = save_pairs.suffix.lower() == ".xlsx"
+        return lambda path: write_pairs(path, book_pairs(book, lambda unit: text_of(unit, fixes)), workbook)
 
     def add_name_list(terms, fixes: Fixes | None) -> None:
         renames = fixes.renames if fixes is not None else Renames()
@@ -915,6 +920,16 @@ def _run(args: argparse.Namespace) -> None:
 
     def fix_paragraphs(state_path: Path, fixes: Fixes, terms) -> None:
         failed = 0
+        if fix_table is not None:
+            changed, strange = fixes.table_wishes(fix_table)
+            wishes.extend(changed)
+            if strange:
+                shown = "; ".join(f"«{original[:40]}»" for original in strange[:NAME_DOUBTS_SHOWN])
+                more = f" и ещё {len(strange) - NAME_DOUBTS_SHOWN}" if len(strange) > NAME_DOUBTS_SHOWN else ""
+                report("notice", f"Строки таблицы не нашлись в книге и пропущены: {shown}{more}. Столбец «Оригинал» менять не нужно.",
+                       error_stream=True)
+            if not wishes:
+                raise ValueError("В таблице нет изменённых абзацев: перевод в ней тот же, что в книге.")
         try:
             for wish in wishes:
                 try:

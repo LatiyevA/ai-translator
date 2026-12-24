@@ -11,10 +11,11 @@ from unittest.mock import patch
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 
 try:
-    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
+    from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QPlainTextEdit
     from ai_translator.desktop import Window
+    from ai_translator.pairs import read_pairs
     from ai_translator.desktop_reading import ROWS_SHOWN, ReadingView
 except ModuleNotFoundError as exc:
     if exc.name not in {"PySide6", "shiboken6"}:
@@ -87,6 +88,64 @@ class ReadingTests(TestCase):
             view.find_next()
             shown.append((view.original(), view.found.text()))
         self.assertEqual(shown, [("雪", "1 из 2"), ("黑", "2 из 2"), ("雪", "1 из 2")])
+        view.show()
+        view.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(view))
+        view.table.setFocus()
+        QTest.keyClick(view.table, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        self.assertIs(view.focusWidget(), view.search)
+        QTest.keyClick(view.search, Qt.Key.Key_Return)
+        self.assertEqual(view.original(), "黑")
+
+    def test_places_of_the_proofreading(self):
+        view = self.view([("Глава 1", "他抬起右手走了", "Он"), ("Глава 1", "雨", "Дождь"), ("Глава 2", "他说：“是。”", "Да")])
+        self.assertTrue(view.next_doubt.isHidden())
+        view.set_doubts([("是。", "Поздно", "Ответ."), ("他抬起…", "Рука", "Рука правая."), ("他抬起…", "Нога", "Рука правая."), ("没有", "Нет такого", "")])
+        self.assertEqual((view.doubts, view.next_doubt.isHidden()), ({0: "Рука\nНога", 2: "Поздно"}, False))
+        self.assertEqual((view.table.item(0, 1).toolTip(), view.table.item(1, 1).toolTip()), ("Рука\nНога", ""))
+        shown = []
+        for _ in range(3):
+            view.next_doubt.click()
+            shown.append((view.original(), view.found.text()))
+        self.assertEqual(shown, [("他抬起右手走了", "1 из 2"), ("他说：“是。”", "2 из 2"), ("他抬起右手走了", "1 из 2")])
+        self.assertEqual((view.reason.text(), view.reason.isHidden()), ("Рука\nНога", False))
+        self.assertEqual(view.remark(), "Рука правая.")
+        view.table.item(0, 1).setText("Он ушёл")
+        self.assertEqual(view.table.item(0, 1).toolTip(), "Ваш текст, в книге его ещё нет")
+        # A paragraph that has changed is judged anew by the next proofreading.
+        view.set_pairs([("Глава 1", "他抬起右手走了", "Он ушёл"), *view.pairs[1:]], keep_place=True)
+        self.assertEqual(view.doubts, {2: "Поздно"})
+
+    def test_edits_in_the_table(self):
+        view = self.view([("", "雪", "Снег"), ("", "雨", "Дождь"), ("", "风", "Ветер")])
+        self.assertTrue(view.apply.isHidden())
+        self.assertFalse(view.table.item(1, 0).flags() & Qt.ItemFlag.ItemIsEditable)
+        view.table.item(1, 1).setText("Ливень")
+        view.table.item(2, 1).setText("  Ветер ")
+        self.assertEqual((view.wishes(), view.apply.text(), view.apply.isHidden()), ([("雨", "Ливень")], "Применить правки · 1", False))
+        self.assertTrue(view.table.item(1, 1).font().italic())
+        view.table.item(0, 1).setText("")
+        self.assertEqual(view.table.item(0, 1).text(), "Снег")
+        view.table.item(0, 1).setText("Пурга")
+        # One edit has reached the book, the other has not.
+        view.set_pairs([("", "雪", "Снег"), ("", "雨", "Ливень"), ("", "风", "Ветер")], keep_place=True)
+        self.assertEqual((view.wishes(), view.table.item(0, 1).text(), view.table.item(1, 1).font().italic()), ([("雪", "Пурга")], "Пурга", False))
+        view.table.item(0, 1).setText("Снег")
+        self.assertEqual((view.wishes(), view.apply.isHidden()), ([], True))
+        view.set_pairs([("", "是。", "Да."), ("", "雨", "Дождь"), ("", "“是！”", "Да!")])
+        view.table.item(2, 1).setText("Ага!")
+        self.assertEqual(view.wishes(), [("“是！” #2", "Ага!")])
+        view.set_pairs(view.pairs)
+        view.restore([("“是！” #2", "Ага!"), ("没有", "Нет")])
+        self.assertEqual(view.edits, {2: "Ага!"})
+        view.set_pairs([("", "雪", "Снег"), ("", "雨", "Ливень"), ("", "风", "Ветер")])
+        # Enter ends the edit of a paragraph.
+        view.show()
+        view.table.editItem(view.table.item(2, 1))
+        editor = view.table.findChild(QPlainTextEdit)
+        editor.setPlainText("Сильный\nветер")
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        self.assertEqual(view.wishes(), [("风", "Сильный ветер")])
 
     def test_the_book_of_a_run(self):
         folder = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -104,16 +163,17 @@ class ReadingTests(TestCase):
             code = WORKER.replace("{TEXTS}", json.dumps(TEXTS, ensure_ascii=False))
             with patch("ai_translator.desktop.worker_command", lambda args: (sys.executable, ["-c", code, *args[args.index("ai_translator.cli") + 1:]])), \
                     patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
-                window.start(action)
+                action() if callable(action) else window.start(action)
                 deadline = monotonic() + 30
                 while window.process is not None and monotonic() < deadline:
                     QTest.qWait(20)
             self.assertIsNone(window.process)
-            self.assertIn("Готово", window.status.text(), window.log.toPlainText())
+            self.assertIn("Готово" if action != "read" else "", window.status.text(), window.log.toPlainText())
 
         run("translate")
         self.assertEqual([pair[1:] for pair in window.reading.pairs], list(TEXTS.items()))
         self.assertEqual(window.reading.chapter.count(), 2)
+        self.assertEqual(list(window.reading.doubts), [3])
         # From a doubt to its place in the book, and from there to the fix of the paragraph.
         self.assertIn("他抬起右手", window.review_summary.rows.toPlainText())
         window.review_summary.read.click()
@@ -121,13 +181,60 @@ class ReadingTests(TestCase):
         self.assertEqual(window.reading.original(), "他抬起右手。")
         window.reading.fix.click()
         self.assertEqual((window.operation.currentData(), window.fix_phrase.text()), ("fix", "他抬起右手。"))
+        self.assertIn("右手", window.fix_remark.text())
         window.fix_text.setPlainText("Он поднял правую руку.")
         run("fix")
         self.assertEqual(window.reading.pairs[-1], ("Глава 2. Дождь", "他抬起右手。", "Он поднял правую руку."))
         self.assertEqual(window.reading.original(), "他抬起右手。")
         self.assertEqual(sorted(path.name for path in folder.glob("*.csv")), [])
+        # Texts typed into the table go into the book in one run.
+        window.reading.chapter.setCurrentIndex(0)
+        window.reading.table.item(1, 1).setText("Ли Мэй вышла.")
+        table = folder / "table.xlsx"
+        with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(folder / "table"), "")):
+            window.reading.save.click()
+        self.assertEqual([pair[2] for pair in read_pairs(table)], ["Глава 1. Снег", "Ли Мэй вышла.", "Глава 2. Дождь", "Он поднял правую руку."])
+        window.source.setText("")
+        window.source.setText(str(book))
+        run("read")
+        self.assertEqual(window.reading.wishes(), [("李梅走了。", "Ли Мэй вышла.")])
+        run(window.reading.apply.click)
+        self.assertEqual((window.reading.wishes(), window.reading.pairs[1][2]), ([], "Ли Мэй вышла."))
+        self.assertIn("Ли Мэй вышла.", (folder / "book.ru.txt").read_text(encoding="utf-8"))
+        # The menu of a paragraph takes the fix back.
+        window.reading.chapter.setCurrentIndex(0)
+        window.reading.table.selectRow(1)
+        actions = {action.text(): action for action in window.reading.menu().actions()}
+        actions["Копировать перевод"].trigger()
+        self.assertEqual(QApplication.clipboard().text(), "Ли Мэй вышла.")
+        actions["Копировать оригинал"].trigger()
+        self.assertEqual(QApplication.clipboard().text(), "李梅走了。")
+        run(actions["Вернуть прежний перевод"].trigger)
+        self.assertEqual(window.reading.pairs[1][2], "Ли Мэй ушла.")
         # Another book has nothing to read yet.
         other = folder / "other.txt"
         other.write_text("雪", encoding="utf-8")
         window.source.setText(str(other))
         self.assertEqual(window.reading.pairs, [])
+        run("read")
+        self.assertIn("В кеше нет перевода этой книги", window.status.text())
+        # The first book comes back from its cache, and no file changes.
+        window.source.setText(str(book))
+        before = {path: path.stat().st_mtime_ns for path in folder.iterdir() if path.suffix in (".txt", ".sqlite")}
+        run("read")
+        self.assertEqual((window.status.text(), len(window.reading.pairs)), ("Книга открыта для чтения.", 4))
+        self.assertIs(window.results.currentWidget(), window.reading)
+        self.assertEqual({path: path.stat().st_mtime_ns for path in folder.iterdir() if path.suffix in (".txt", ".sqlite")}, before)
+        self.assertEqual(window.reading.pairs[-1][2], "Он поднял правую руку.")
+
+    def test_a_remark_about_a_missing_row_is_no_failure(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        with patch("ai_translator.desktop.QSettings", return_value=QSettings(str(folder / "desktop.ini"), QSettings.Format.IniFormat)):
+            view = Window()
+        self.addCleanup(self.drop, view)
+        view.job_action, view.pending_output = "fix", Path("book.ru.txt")
+        view.job_events = {"notice": {"message": "Строки таблицы не нашлись в книге и пропущены: «雪»."}}
+        view.status.setText("Готово.")
+        view._finish_summary(True)
+        self.assertEqual(view.status.text(), "Готово.")
+        self.assertIn("не нашлись в книге", view.run_summary.toPlainText())

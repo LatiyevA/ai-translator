@@ -1,21 +1,68 @@
 """The finished book in the window: the original beside the translation, a chapter at a time."""
 
-from PySide6.QtCore import Qt, QTimer
+from collections import Counter
+
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from .fixes import _searched
 
-READING_EMPTY = "После перевода здесь можно читать книгу рядом с оригиналом. Для уже переведённой книги повторите запуск, новых запросов не будет."
+READING_EMPTY = "После перевода здесь можно читать книгу рядом с оригиналом."
 # Rows with wrapped text are measured one by one, so a long chapter is shown in parts.
 ROWS_SHOWN = 150
+# Seen on a light and on a dark table alike.
+DOUBTFUL = QColor(255, 170, 0, 60)
+
+
+class _ParagraphEditor(QStyledItemDelegate):
+    """Edits a paragraph with its lines wrapped as the reader sees them; Enter ends the edit, as in a table."""
+
+    def createEditor(self, parent, option, index):  # noqa: N802
+        editor = QPlainTextEdit(parent)
+        editor.setTabChangesFocus(True)
+        return editor
+
+    def setEditorData(self, editor, index):  # noqa: N802
+        editor.setPlainText(index.data())
+        editor.selectAll()
+        editor.moveCursor(editor.textCursor().MoveOperation.End)
+
+    def setModelData(self, editor, model, index):  # noqa: N802
+        model.setData(index, " ".join(editor.toPlainText().split()))
+
+    def updateEditorGeometry(self, editor, option, index):  # noqa: N802
+        # Room for a longer text and the frame of the field.
+        editor.setGeometry(option.rect.adjusted(0, 0, 0, 40))
+
+    def eventFilter(self, editor, event):  # noqa: N802
+        if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.commitData.emit(editor)
+            self.closeEditor.emit(editor)
+            return True
+        return super().eventFilter(editor, event)
 
 
 class ReadingView(QWidget):
+    # The reader wants the texts typed into the table put into the book.
+    apply_edits = Signal()
+    # The reader wants the model's own translation of the chosen paragraph back.
+    take_back = Signal()
+
     def __init__(self):
         super().__init__()
         self.pairs: list[tuple[str, str, str]] = []
+        # The reader's own texts that are not in the book yet, by the number of the pair.
+        self.edits: dict[int, str] = {}
+        # What the proofreading says of the paragraphs, by the number of the pair.
+        self.doubts: dict[int, str] = {}
+        self.remarks: dict[int, str] = {}
+        # The number of every pair among those with the same original, 0 for the only one; counted when first asked for.
+        self.same: list[int] = []
+        self.words: list[str] = []
         # Where the parts start and end among the pairs.
         self.parts: list[tuple[int, int]] = []
         self.empty = QLabel(READING_EMPTY)
@@ -41,7 +88,12 @@ class ReadingView(QWidget):
         self.table.setWordWrap(True)
         self.table.setStyleSheet("QTableView::item { padding: 5px; }")
         self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setToolTip("Чтобы исправить перевод, дважды щёлкните по нему")
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed)
+        self.table.setItemDelegate(_ParagraphEditor(self.table))
+        self.table.itemChanged.connect(self._edited)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(lambda point: self._show_menu(self.table.viewport().mapToGlobal(point)))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -49,16 +101,38 @@ class ReadingView(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         layout = QVBoxLayout(self)
         layout.addWidget(self.empty)
-        top, bottom = QHBoxLayout(), QHBoxLayout()
+        self.load = QPushButton("Открыть переведённую книгу")
+        self.load.setToolTip("Показать готовый перевод из кеша. Новых запросов нет, файлы не меняются.")
+        layout.addWidget(self.load, alignment=Qt.AlignmentFlag.AlignLeft)
+        top, middle, bottom = QHBoxLayout(), QHBoxLayout(), QHBoxLayout()
         top.addWidget(self.previous)
         top.addWidget(self.chapter, 1)
         top.addWidget(self.next)
         layout.addLayout(top)
         layout.addWidget(self.table, 1)
-        bottom.addWidget(self.search, 1)
-        bottom.addWidget(self.found)
+        self.reason = QLabel()
+        self.reason.setTextFormat(Qt.TextFormat.PlainText)
+        self.reason.setWordWrap(True)
+        layout.addWidget(self.reason)
+        middle.addWidget(self.search, 1)
+        middle.addWidget(self.found)
+        layout.addLayout(middle)
+        self.next_doubt = QPushButton("Следующее замечание")
+        self.next_doubt.setToolTip("Перейти к абзацу, который вычитка советует проверить")
+        self.next_doubt.clicked.connect(self.find_doubt)
+        self.apply = QPushButton()
+        self.apply.setToolTip("Записать ваши тексты абзацев в книгу. Новых запросов нет.")
+        self.apply.clicked.connect(self.apply_edits)
+        self.save = QPushButton("Сохранить таблицей…")
+        self.save.setToolTip("Оригинал и перевод по абзацам, для Excel или редактора. Исправленную таблицу можно вернуть в книгу.")
+        bottom.addWidget(self.save)
+        bottom.addWidget(self.next_doubt)
+        bottom.addStretch()
         bottom.addWidget(self.fix)
+        bottom.addWidget(self.apply)
         layout.addLayout(bottom)
+        # Keeps the line and the button at the top while there is no book.
+        layout.addStretch()
         self.measure = QTimer(self, singleShot=True, interval=50)
         self.measure.timeout.connect(self.table.resizeRowsToContents)
         self.table.horizontalHeader().sectionResized.connect(lambda *_: self.measure.start())
@@ -67,13 +141,22 @@ class ReadingView(QWidget):
         self.next.clicked.connect(lambda: self.chapter.setCurrentIndex(self.chapter.currentIndex() + 1))
         self.search.returnPressed.connect(self.find_next)
         self.search.textChanged.connect(self.found.clear)
-        self.table.itemSelectionChanged.connect(lambda: self.fix.setEnabled(self.original() != ""))
+        self.table.itemSelectionChanged.connect(self._chosen)
+        for key, act in ((QKeySequence.StandardKey.Find, self._start_search), (QKeySequence.StandardKey.FindNext, self.find_next)):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(act)
         self.set_pairs([])
 
     def set_pairs(self, pairs: list[tuple[str, str, str]], *, keep_place: bool = False) -> None:
         """Show a book; with ``keep_place`` the reader stays at the row, as after the fix of one paragraph."""
-        place = self._place() if keep_place and len(pairs) == len(self.pairs) else 0
-        self.pairs, self.parts = pairs, []
+        same = keep_place and len(pairs) == len(self.pairs)
+        place = self._place() if same else 0
+        # A text that has reached the book, or a paragraph that has changed since, is no edit any more.
+        self.edits = {number: text for number, text in self.edits.items() if pairs[number] == self.pairs[number]} if same else {}
+        self.doubts = {number: reason for number, reason in self.doubts.items() if pairs[number] == self.pairs[number]} if same else {}
+        self.next_doubt.setVisible(bool(self.doubts))
+        self.pairs, self.parts, self.same, self.words = pairs, [], [], []
         titles = []
         start = 0
         for index in range(1, len(pairs) + 1):
@@ -87,32 +170,138 @@ class ReadingView(QWidget):
         self.chapter.addItems(titles)
         self.chapter.blockSignals(blocked)
         self.search.clear()
-        self.empty.setVisible(not pairs)
-        for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix):
+        for widget in (self.empty, self.load):
+            widget.setVisible(not pairs)
+        for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix, self.save):
             widget.setVisible(bool(pairs))
         self._go_to(place) if place else self._show_part()
+        self._count_edits()
 
     def _place(self) -> int:
         """The number of the chosen pair, or of the first one on the page."""
         part = self.chapter.currentIndex()
         return self.parts[part][0] + max(0, self.table.currentRow()) if 0 <= part < len(self.parts) else 0
 
+    def _chosen(self) -> None:
+        chosen = bool(self.table.selectedItems())
+        self.fix.setEnabled(chosen)
+        reason = self.doubts.get(self._place(), "") if chosen else ""
+        self.reason.setText(reason)
+        self.reason.setVisible(bool(reason))
+
+    def menu(self) -> QMenu:
+        """What can be done with the chosen paragraph."""
+        menu, row = QMenu(self), self.table.currentRow()
+        for name, act in (
+            ("Вписать свой текст", lambda: self.table.editItem(self.table.item(row, 1))),
+            ("Исправить абзац…", self.fix.click),
+            ("Вернуть прежний перевод", self.take_back.emit),
+            ("Копировать перевод", lambda: QGuiApplication.clipboard().setText(self.table.item(row, 1).text())),
+            ("Копировать оригинал", lambda: QGuiApplication.clipboard().setText(self.table.item(row, 0).text())),
+        ):
+            menu.addAction(name, act)
+        return menu
+
+    def _show_menu(self, place) -> None:
+        if self.table.selectedItems():
+            menu = self.menu()
+            menu.exec(place)
+            menu.deleteLater()
+
     def _show_part(self, *_) -> None:
         part = self.chapter.currentIndex()
         self.previous.setEnabled(part > 0)
         self.next.setEnabled(part + 1 < len(self.parts))
         start, end = self.parts[part] if part >= 0 else (0, 0)
+        blocked = self.table.blockSignals(True)
         self.table.clearContents()
         self.table.setCurrentCell(-1, -1)
         self.table.setRowCount(end - start)
         for row, pair in enumerate(self.pairs[start:end]):
-            for column, text in enumerate(pair[1:]):
+            for column, text in enumerate((pair[1], self.edits.get(start + row, pair[2]))):
                 item = QTableWidgetItem(text)
+                if not column:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                if column:
+                    self._mark(item, start + row)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
                 self.table.setItem(row, column, item)
+        self.table.blockSignals(blocked)
         self.table.resizeRowsToContents()
         self.table.scrollToTop()
-        self.fix.setEnabled(False)
+        self._chosen()
+
+    def _mark(self, item: QTableWidgetItem, place: int) -> None:
+        edited, doubt = place in self.edits, self.doubts.get(place, "")
+        font = item.font()
+        font.setItalic(edited)
+        item.setFont(font)
+        item.setBackground(QBrush(DOUBTFUL) if doubt and not edited else QBrush())
+        item.setToolTip("Ваш текст, в книге его ещё нет" if edited else doubt)
+
+    def set_doubts(self, doubts: list[tuple[str, str, str]]) -> None:
+        """Mark the paragraphs of the proofreading: the opening of the original, what is wrong and the remark for the model."""
+        texts = self._words() if doubts else []
+        found: dict[int, list[str]] = {}
+        remarks: dict[int, list[str]] = {}
+        for excerpt, reason, remark in doubts:
+            wanted = _searched(excerpt)
+            place = next((place for place, text in enumerate(texts) if text.startswith(wanted)), None) if wanted else None
+            if place is None and wanted:
+                place = next((place for place, text in enumerate(texts) if wanted in text), None)
+            if place is not None and reason not in found.setdefault(place, []):
+                found[place].append(reason)
+                remarks.setdefault(place, []).append(remark)
+        self.doubts = {place: "\n".join(reasons) for place, reasons in sorted(found.items())}
+        self.remarks = {place: " ".join(dict.fromkeys(texts)) for place, texts in remarks.items()}
+        self.next_doubt.setVisible(bool(self.doubts))
+        if self.pairs:
+            self._show_part()
+
+    def find_doubt(self) -> None:
+        """Go to the next paragraph with a remark of the proofreading, from the first one again after the last."""
+        chosen = self._place() if self.table.selectedItems() else -1
+        places = list(self.doubts)
+        if places:
+            place = next((place for place in places if place > chosen), places[0])
+            self._go_to(place)
+            self.found.setText(f"{places.index(place) + 1} из {len(places)}")
+
+    def _edited(self, item: QTableWidgetItem) -> None:
+        place = self.parts[self.chapter.currentIndex()][0] + item.row()
+        text, before = item.text().strip(), self.pairs[place][2]
+        if text and text.split() != before.split():
+            self.edits[place] = text
+        else:
+            self.edits.pop(place, None)
+        blocked = self.table.blockSignals(True)
+        item.setText(self.edits.get(place, before))
+        self._mark(item, place)
+        self.table.blockSignals(blocked)
+        self.table.resizeRowToContents(item.row())
+        self._count_edits()
+
+    def _count_edits(self) -> None:
+        self.apply.setText(f"Применить правки · {len(self.edits)}")
+        self.apply.setVisible(bool(self.edits))
+
+    def rows(self) -> list[tuple[str, str, str]]:
+        """The book as the table shows it."""
+        return [(chapter, original, self.edits.get(place, text)) for place, (chapter, original, text) in enumerate(self.pairs)]
+
+    def wishes(self) -> list[tuple[str, str]]:
+        """The originals of the paragraphs that the reader has edited, and the new texts."""
+        return [(self.phrase(place), text) for place, text in sorted(self.edits.items())]
+
+    def restore(self, wishes: list[tuple[str, str]]) -> None:
+        """Bring back the edits of this book that were left before it was closed."""
+        places = {self.phrase(place): place for place in range(len(self.pairs))} if wishes else {}
+        for original, text in wishes:
+            if (place := places.get(original)) is not None and self.pairs[place][2] != text:
+                self.edits[place] = text
+        if self.edits:
+            self._show_part()
+            self._count_edits()
 
     def _go_to(self, place: int) -> None:
         part = next(number for number, (start, end) in enumerate(self.parts) if start <= place < end)
@@ -124,6 +313,10 @@ class ReadingView(QWidget):
         self.table.selectRow(row)
         self.table.scrollToItem(self.table.item(row, 1), QAbstractItemView.ScrollHint.PositionAtCenter)
 
+    def _start_search(self) -> None:
+        self.search.setFocus()
+        self.search.selectAll()
+
     def find_next(self) -> None:
         """Go to the next paragraph with the words, from the start again after the last one."""
         wanted = " ".join(self.search.text().split()).casefold().replace("ё", "е")
@@ -132,7 +325,8 @@ class ReadingView(QWidget):
         chosen = self.table.currentRow() >= 0 and self.table.selectedItems()
         first = self._place() + (1 if chosen else 0)
         found = [place for place, (_, original, translation) in enumerate(self.pairs)
-                 if any(wanted in " ".join(text.split()).casefold().replace("ё", "е") for text in (original, translation))]
+                 if any(wanted in " ".join(text.split()).casefold().replace("ё", "е")
+                        for text in (original, self.edits.get(place, translation)))]
         if not found:
             self.found.setText("Не найдено")
             return
@@ -143,12 +337,33 @@ class ReadingView(QWidget):
     def show_original(self, phrase: str) -> bool:
         """Go to the first paragraph whose original has the phrase, such as the opening that the proofreading quotes."""
         wanted = _searched(phrase)
-        place = next((place for place, (_, original, _) in enumerate(self.pairs) if wanted and wanted in _searched(original)), None)
+        place = next((place for place, text in enumerate(self._words()) if wanted in text), None) if wanted else None
         if place is not None:
             self._go_to(place)
         return place is not None
 
     def original(self) -> str:
-        """The original of the chosen paragraph."""
-        part, row = self.chapter.currentIndex(), self.table.currentRow()
-        return self.pairs[self.parts[part][0] + row][1] if part >= 0 and row >= 0 and self.table.selectedItems() else ""
+        """What names the chosen paragraph for a fix: its original, with a number among equal ones."""
+        return self.phrase(self._place()) if self.chapter.currentIndex() >= 0 and self.table.selectedItems() else ""
+
+    def remark(self) -> str:
+        """What the proofreading suggests to tell the model about the chosen paragraph."""
+        place = self._place()
+        return self.remarks.get(place, "") if place in self.doubts else ""
+
+    def _words(self) -> list[str]:
+        """The originals as phrases are compared with them."""
+        if len(self.words) != len(self.pairs):
+            self.words = [_searched(original) for _, original, _ in self.pairs]
+        return self.words
+
+    def phrase(self, place: int) -> str:
+        if not self.same:
+            words = self._words()
+            seen: Counter[str] = Counter()
+            for word in words:
+                seen[word] += 1
+                self.same.append(seen[word])
+            self.same = [number if seen[word] > 1 else 0 for word, number in zip(words, self.same)]
+        original = " ".join(self.pairs[place][1].split())
+        return f"{original} #{self.same[place]}" if self.same[place] else original

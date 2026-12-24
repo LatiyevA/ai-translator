@@ -17,6 +17,7 @@ from .pipeline import (
     INVALID_TEXT, TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _RequiredTerms, _blocks, _context_text, _normalize_form, _relevant, _tidy,
     _translations, changed_by_tidying, open_state_readonly,
 )
+from .pairs import book_paragraphs
 from .renaming import Renames
 from .seal import seal, sealed
 
@@ -29,6 +30,10 @@ FIX_PROMPT = """Читатель недоволен русским перево�
 Метки вида ⟦A1⟧ — границы разметки. Сохрани их число, вид и порядок. Каждая пара в link_labels указывает границы
 непустой подписи ссылки. null означает край блока."""
 SHOWN = 3
+# Excel keeps so many characters of a cell.
+MAX_SHEET_CELL = 32_000
+# «是。 #2»: one of the paragraphs with the same text.
+_NUMBERED = re.compile(r"(.*\S)\s+#([1-9][0-9]{0,4})", re.DOTALL)
 # Stands for a remark where the reader took a new translation back.
 UNFIXED = "--unfix"
 _SENTENCE_END = tuple("。！？!?…”」』")
@@ -42,6 +47,8 @@ class Wish:
     remark: str = ""
     text: str | None = None
     undo: bool = False
+    # Already known for a row of a table, so the phrase only names it for the reader.
+    unit: Unit | None = None
 
 
 def read_wishes(path: Path) -> list[Wish]:
@@ -148,6 +155,7 @@ class Fixes:
         self.applied: set[str] = set()
         self.paragraphs: dict[int, _Paragraph] = {}
         self._keys: dict[int, str] = {}
+        self._searched: dict[str, str] = {}
         if self.stored or track:
             # The place of the paragraph may move when the book gets new chapters, so the text names it.
             seen: Counter[str] = Counter()
@@ -175,12 +183,20 @@ class Fixes:
     def entries(self) -> list[tuple[str, str]]:
         """The original and the text of every fixed paragraph in the order of the book, a repeated title once."""
         entries: dict[str, tuple[str, str]] = {}
+        # One of several paragraphs with the same text needs its number to be found again.
+        texts = [(id(unit), _searched(unit.visible_text(unit.source))) for _, _, unit, repeats in book_paragraphs(self.book) if not repeats]
+        amounts, seen, numbers = Counter(text for _, text in texts), Counter[str](), {}
+        for identity, text in texts:
+            seen[text] += 1
+            if amounts[text] > 1:
+                numbers[identity] = f" #{seen[text]}"
         for section in self.book.sections:
             for unit in section:
                 key = self._keys.get(id(unit), "")
                 if (fixed := self.stored.get(key)) is not None:
-                    entries.setdefault(_title(unit) or key, (ANCHOR.sub("", unit.visible_text(unit.source)),
-                                                                   ANCHOR.sub("", unit.visible_text(fixed))))
+                    title = _title(unit)
+                    entries.setdefault(title or key, (ANCHOR.sub("", unit.visible_text(unit.source)) + (numbers.get(id(unit), "") if title is None else ""),
+                                                      ANCHOR.sub("", unit.visible_text(fixed))))
         return list(entries.values())
 
     def without_terms(self, glossary: Glossary) -> list[str]:
@@ -203,8 +219,13 @@ class Fixes:
     def find(self, phrase: str) -> tuple[Unit, bool]:
         """The only paragraph with the phrase, and whether the phrase is only in what a fix has replaced already.
 
-        A Chinese phrase, as the proofreading report quotes it, is looked for in the original.
+        A Chinese phrase, as the proofreading report quotes it, is looked for in the original. «是。 #2» is the second
+        of several paragraphs that are all just that.
         """
+        if (numbered := _NUMBERED.fullmatch(phrase.strip())) is not None and (same := self._same(numbered[1])):
+            if (number := int(numbered[2])) > len(same):
+                raise ValueError(f"Абзацев с текстом «{_excerpt(numbered[1])}» в книге {len(same)}, а указан № {number}.")
+            return same[number - 1], False
         wanted = _searched(phrase)
         if not wanted:
             raise ValueError("Укажите фразу из перевода.")
@@ -212,7 +233,7 @@ class Fixes:
         for replaced in (False,) if original else (False, True):
             found = [(paragraph.unit, text) for paragraph in self.paragraphs.values()
                      if (not replaced or paragraph.own != paragraph.text)
-                     and wanted in (text := _searched(paragraph.unit.visible_text(
+                     and wanted in (text := self._compared(paragraph.unit.visible_text(
                          paragraph.unit.source if original else paragraph.own if replaced else paragraph.text)))]
             if len(found) > 1:
                 found = [(unit, text) for unit, text in found if text == wanted] or found
@@ -220,7 +241,8 @@ class Fixes:
                 # One title above the chapter, in the tables of contents and in the page's own header.
                 found = [max(found, key=lambda item: (len(item[0].markup_markers), self._in_the_text(item[0])))]
             if len(found) > 1 and len({text for _, text in found}) == 1 and found[0][1] == wanted:
-                raise ValueError(f"Абзацев с этим самым текстом в книге несколько: {len(found)}. По фразе их не различить.")
+                raise ValueError(f"Абзацев с этим самым текстом в книге несколько: {len(found)}. "
+                                 f"Добавьте к фразе номер нужного по порядку в книге, например: {_excerpt(phrase)} #2")
             if len(found) > 1:
                 places = "; ".join(f"«{_excerpt(self.text(unit))}»" for unit, _ in found[:SHOWN])
                 more = f" и ещё {len(found) - SHOWN}" if len(found) > SHOWN else ""
@@ -230,6 +252,41 @@ class Fixes:
                 return found[0][0], replaced
         raise ValueError("Фраза не найдена в готовом переводе. Скопируйте её из книги без изменений, из одного абзаца. "
                          "Параметры запуска должны быть теми же, что при переводе.")
+
+    def table_wishes(self, rows: list[tuple[str, str, str]]) -> tuple[list[Wish], list[str]]:
+        """The paragraphs that the reader has changed in the table of --save-pairs, and the originals the book does not have."""
+        book: dict[str, list[Unit]] = {}
+        for _, _, unit, repeats in book_paragraphs(self.book):
+            if not repeats and id(unit) in self.paragraphs:
+                book.setdefault(self._compared(unit.visible_text(unit.source)), []).append(unit)
+        table: dict[str, list[tuple[str, str]]] = {}
+        for _, original, translation in rows:
+            table.setdefault(self._compared(original), []).append((original, _typed(translation)))
+        wishes, strange = [], []
+        for key, cells in table.items():
+            units = book.get(key, [])
+            texts = [_typed(self.text(unit)) for unit in units]
+            if len(cells) != len(texts):
+                # Nobody can tell which of the equal paragraphs is gone from the table.
+                strange += [original for original, translation in cells if translation and translation not in texts]
+                continue
+            for number, ((original, translation), text, unit) in enumerate(zip(cells, texts, units), 1):
+                # A spreadsheet cuts a long cell off.
+                if translation and translation != text and not (len(translation) > MAX_SHEET_CELL and text.startswith(translation[:MAX_SHEET_CELL])):
+                    wishes.append(Wish(f"{original} #{number}" if len(cells) > 1 else original, text=translation, unit=unit))
+        return wishes, strange
+
+    def _compared(self, text: str) -> str:
+        """``_searched``, kept for the next phrase of a list."""
+        if (found := self._searched.get(text)) is None:
+            found = self._searched[text] = _searched(text)
+        return found
+
+    def _same(self, phrase: str) -> list[Unit]:
+        """The paragraphs whose whole text is the phrase, in the order of the book."""
+        wanted, original = _searched(phrase), HAN.search(phrase) is not None
+        return [unit for _, _, unit, repeats in book_paragraphs(self.book) if not repeats and id(unit) in self.paragraphs and wanted
+                and self._compared(unit.visible_text(unit.source) if original else self.text(unit)) == wanted]
 
     def _in_the_text(self, unit: Unit) -> bool:
         return any(unit is other for section in self.book.narrative_sections for other in self.book.sections[section])
