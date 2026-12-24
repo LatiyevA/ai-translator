@@ -174,6 +174,11 @@ class ReadingTests(TestCase):
         self.assertEqual([pair[1:] for pair in window.reading.pairs], list(TEXTS.items()))
         self.assertEqual(window.reading.chapter.count(), 2)
         self.assertEqual(list(window.reading.doubts), [3])
+        # The places come with a book opened again as well.
+        window.source.setText("")
+        window.source.setText(str(book))
+        run("read")
+        self.assertEqual((list(window.reading.doubts), window.review_summary.items.count), ([3], 1))
         # From a doubt to its place in the book, and from there to the fix of the paragraph.
         self.assertIn("他抬起右手", window.review_summary.rows.toPlainText())
         window.review_summary.read.click()
@@ -223,6 +228,7 @@ class ReadingTests(TestCase):
         before = {path: path.stat().st_mtime_ns for path in folder.iterdir() if path.suffix in (".txt", ".sqlite")}
         run("read")
         self.assertEqual((window.status.text(), len(window.reading.pairs)), ("Книга открыта для чтения.", 4))
+        self.assertEqual(list(window.reading.doubts), [])
         self.assertIs(window.results.currentWidget(), window.reading)
         self.assertEqual({path: path.stat().st_mtime_ns for path in folder.iterdir() if path.suffix in (".txt", ".sqlite")}, before)
         self.assertEqual(window.reading.pairs[-1][2], "Он поднял правую руку.")

@@ -1878,8 +1878,6 @@ class Window(QMainWindow):
             try:
                 self.reading.set_pairs(read_pairs(table), keep_place=True)
                 self.reading_book = self.source.text().strip()
-                if self.job_action == "read":
-                    self._mark_doubts()
                 self.reading.restore(self.left_edits.pop(self.reading_book, []))
             except (OSError, ValueError, csv.Error):
                 self.reading.set_pairs([])
@@ -2326,7 +2324,7 @@ class Window(QMainWindow):
             args.append(f"--cover={self._beside_book(cover)}")
         if action == "read":
             # The book itself is not wanted, only the table; both go with the folder of the run.
-            args += ["--partial", f"--output={config.with_name('book' + book_suffix(source))}"]
+            args += ["--partial", f"--output={config.with_name('book' + book_suffix(source))}", *(["--proofreading"] if self.proofreading.isChecked() else [])]
         elif action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "rename":
@@ -2907,6 +2905,9 @@ class Window(QMainWindow):
                 partial = events["partial"]
                 self.status.setText("Книга открыта для чтения." if partial["finished"] == partial["batches"] else
                                     f"Открыта готовая часть: пакетов {partial['finished']} из {partial['batches']}.")
+                if "proofreading" in events:
+                    self.review_summary.set_report(events["proofreading"], self._take_pending_review())
+                    self._mark_doubts()
                 self.results.setCurrentWidget(self.reading)
         elif self.job_action in OPERATIONS:
             rows = [OPERATIONS[self.job_action]]
