@@ -47,6 +47,8 @@ class Wish:
     remark: str = ""
     text: str | None = None
     undo: bool = False
+    # Already known for a row of a table, so the phrase only names it for the reader.
+    unit: Unit | None = None
 
 
 def read_wishes(path: Path) -> list[Wish]:
@@ -262,15 +264,16 @@ class Fixes:
             table.setdefault(self._compared(original), []).append((original, _typed(translation)))
         wishes, strange = [], []
         for key, cells in table.items():
-            texts = [_typed(self.text(unit)) for unit in book.get(key, [])]
+            units = book.get(key, [])
+            texts = [_typed(self.text(unit)) for unit in units]
             if len(cells) != len(texts):
                 # Nobody can tell which of the equal paragraphs is gone from the table.
                 strange += [original for original, translation in cells if translation and translation not in texts]
                 continue
-            for number, ((original, translation), text) in enumerate(zip(cells, texts), 1):
+            for number, ((original, translation), text, unit) in enumerate(zip(cells, texts, units), 1):
                 # A spreadsheet cuts a long cell off.
                 if translation and translation != text and not (len(translation) > MAX_SHEET_CELL and text.startswith(translation[:MAX_SHEET_CELL])):
-                    wishes.append(Wish(f"{original} #{number}" if len(cells) > 1 else original, text=translation))
+                    wishes.append(Wish(f"{original} #{number}" if len(cells) > 1 else original, text=translation, unit=unit))
         return wishes, strange
 
     def _compared(self, text: str) -> str:

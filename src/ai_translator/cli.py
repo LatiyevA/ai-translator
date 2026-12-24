@@ -857,7 +857,7 @@ def _run(args: argparse.Namespace) -> None:
 
     def fix_paragraph(state_path: Path, fixes: Fixes, terms, wish: Wish) -> None:
         """Ask for the paragraph again, or return it to the model's own translation, and remember the outcome."""
-        unit, replaced = fixes.find(wish.phrase)
+        unit, replaced = (wish.unit, False) if wish.unit is not None else fixes.find(wish.phrase)
         before = fixes.text(unit)
         if wish.undo:
             if fixes.own(unit) == fixes.paragraphs[id(unit)].text:
