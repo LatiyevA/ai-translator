@@ -456,6 +456,30 @@ def _searched(text: str) -> str:
     return " ".join("".join(char if char.isalnum() else " " for char in _normalize_form(text)).split())
 
 
+def equal_numbers(words: list[str]) -> list[int]:
+    """The number of every paragraph among those with the same words, 0 for the only one."""
+    seen: Counter[str] = Counter()
+    numbers = []
+    for word in words:
+        seen[word] += 1
+        numbers.append(seen[word])
+    return [number if seen[word] > 1 else 0 for word, number in zip(words, numbers)]
+
+
+Pairs = list[tuple[str, str, str]]
+
+
+def other_texts(pairs: Pairs, rival: Pairs) -> dict[int, str]:
+    """What another translation of the book says where it differs, by the number of the pair."""
+    def keys(rows: Pairs) -> list[tuple[str, int]]:
+        words = [_searched(original) for _, original, _ in rows]
+        return list(zip(words, equal_numbers(words)))
+
+    texts = {key: text.strip() for key, (_, _, text) in zip(keys(rival), rival)}
+    return {place: other for place, (key, (_, _, text)) in enumerate(zip(keys(pairs), pairs))
+            if (other := texts.get(key)) and other.split() != text.split()}
+
+
 def _excerpt(text: str, limit: int = 60) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"

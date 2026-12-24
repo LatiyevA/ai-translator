@@ -421,6 +421,9 @@ class AnthropicAPI:
         self.usage.add(_usage(message.usage))
         if message.stop_reason == "refusal":
             raise ProviderRefusal("Claude API отклонил запрос.")
+        if message.stop_reason == "schema_enforcement_failed":
+            # What came out may be empty, cut short or even valid JSON with a part missing, so none of it is used.
+            raise InvalidStructuredOutput("Ответ Claude API не сложился по заданной схеме.")
         if message.stop_reason == "max_tokens":
             raise AnswerTooLong("Ответ Claude API обрезан по лимиту длины. Уменьшите batch_chars в профиле.")
         if message.stop_reason == "model_context_window_exceeded":

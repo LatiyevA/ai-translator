@@ -86,8 +86,20 @@ class PartialBookTests(TestCase):
             self.run_cli("--max-calls", "1")
         self.assertFalse(self.output.exists())
 
+    def test_the_finished_part_is_proofread(self):
+        with patch.dict(NAMES, {"乙": "второй второй строки"}):
+            self.assertEqual(self.run_cli("--max-calls", "2")[0], 3)
+            status, text = self.run_cli("--partial", "--proofreading")
+            self.assertEqual(status, 0, text)
+            self.assertIn("сверено частей 0 из 2.\n", text)
+            self.assertIn("1/2/1 · перевод\n    ", text)
+            self.assertNotIn("1/3/1", text)
+            # The report of the whole book is the same with the flag and without it.
+            whole = self.run_cli("--proofreading")[1]
+            self.assertEqual(self.run_cli("--partial", "--force", "--proofreading")[1].partition("Вычитка:")[2], whole.partition("Вычитка:")[2])
+
     def test_options_that_write_are_refused(self):
-        for arguments in (("--proofreading",), ("--max-total-calls", "5"), ("--save-glossary", "g.json")):
+        for arguments in (("--mend",), ("--proofreading", "--save-doubts", "d.txt"), ("--max-total-calls", "5"), ("--save-glossary", "g.json")):
             with self.subTest(arguments):
                 self.assertEqual(self.run_cli("--partial", *arguments)[0], 2)
 

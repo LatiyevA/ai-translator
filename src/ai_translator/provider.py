@@ -365,7 +365,8 @@ def _cli_exited(process: subprocess.Popen, *, own_group: bool) -> bool:
 def _stop_cli_group(group: int) -> None:
     try:
         os.killpg(group, signal.SIGKILL)
-    except ProcessLookupError:
+    # macOS refuses a group whose last process has ended and is not collected yet.
+    except (ProcessLookupError, PermissionError):
         pass
 
 

@@ -89,6 +89,8 @@ _VOLUME = re.compile(r"[0-9]+|[IVX]+(?![A-Za-z])|[一二三四五六七八九十
 # The books of the queue that the window names.
 QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
+# The books whose page in the tab «Чтение» is remembered.
+READING_PLACES = 50
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
 FIRST_STEPS = """С чего начать
@@ -160,7 +162,7 @@ EXTRA_MODELS = {
     "claude-code": ("opus",),
     "openai-api": ("gpt-6.2-astra", "gpt-6.1-sol"),
     "antigravity": ("gemini-4-argon",),
-    "anthropic-api": ("claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"),
+    "anthropic-api": ("claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"),
 }
 EFFORT_OPTIONS = {
     "codex": ("low", "medium", "high", "xhigh", "max", "ultra"),
@@ -665,9 +667,15 @@ class Window(QMainWindow):
         self.reading.fix.clicked.connect(lambda: self._prepare_fix(self.reading.original(), self.reading.remark()))
         self.reading.apply_edits.connect(self._apply_edits)
         self.reading.save.clicked.connect(self._save_table)
+        self.reading.choose_table.connect(self._compare_table)
         self.reading.take_back.connect(self._take_back)
+        self.reading.is_right.connect(self._right_in_reading)
         # Edits of the books that were closed before the edits reached them.
         self.left_edits: dict[str, list[tuple[str, str]]] = self._stored_edits()
+        self.left_places = self._stored_places()
+        with suppress(TypeError, ValueError):
+            self.reading.set_zoom(int(self.preferences.value("readingZoom", 0)))
+        self.reading.zoomed.connect(lambda points: self.preferences.setValue("readingZoom", points))
         self.reading.load.clicked.connect(lambda: self.start("read"))
         self.results.addTab(self.reading, "Чтение")
 
@@ -1512,6 +1520,21 @@ class Window(QMainWindow):
             return set()
         return {key for key in keys if isinstance(key, str)} if isinstance(keys, list) else set()
 
+    def _settle_doubts(self, keys: set[str]) -> None:
+        """Take the places that the user finds right out of the report, also for the next runs."""
+        self.review_summary.items.settle(keys)
+        self._mark_doubts()
+        self.review_summary.refresh()
+        self.preferences.setValue("settledDoubts", json.dumps([*self._settled_doubts() - keys, *keys][-SETTLED_LIMIT:]))
+        self.status.setText(f"Больше не показываются места, где всё верно: {len(keys)}.")
+
+    def _right_in_reading(self) -> None:
+        """The paragraph chosen in the tab «Чтение» is right, whatever the proofreading says."""
+        rows = self.review_summary.items
+        if rows is not None and self.process is None:
+            doubts = list(rows.mendable.values())
+            self._settle_doubts({doubts[row].key for row in self.reading.report_rows()})
+
     def _fix_doubts(self):
         """Let the user choose among the doubtful places and translate the chosen ones again in one run."""
         source, rows = self.source.text().strip(), self.review_summary.items
@@ -1524,12 +1547,7 @@ class Window(QMainWindow):
                 return
             doubts, keep = dialog.chosen(), dialog.outcome == "keep"
             if dialog.outcome == "right":
-                keys = dialog.keys()
-                rows.settle(keys)
-                self._mark_doubts()
-                self.review_summary.refresh()
-                self.preferences.setValue("settledDoubts", json.dumps([*self._settled_doubts() - keys, *keys][-SETTLED_LIMIT:]))
-                self.status.setText(f"Больше не показываются места, где всё верно: {len(keys)}.")
+                self._settle_doubts(dialog.keys())
                 return
         finally:
             dialog.deleteLater()
@@ -1608,6 +1626,21 @@ class Window(QMainWindow):
             self.status.setText(f"Не удалось сохранить таблицу. {describe(exc)}")
             return
         self.status.setText(f"Таблица сохранена · {path.name}. Исправленную таблицу примет поле «Или список исправлений».")
+
+    def _compare_table(self) -> None:
+        """Show another translation of the book, saved as a table, beside the one in the tab «Чтение»."""
+        source = self.source.text().strip()
+        filename, _ = QFileDialog.getOpenFileName(self, "Таблица с другим переводом", str(Path(source).parent), "Таблица (*.xlsx *.csv)")
+        if not filename:
+            return
+        try:
+            pairs = read_pairs(Path(filename))
+        except (OSError, ValueError, csv.Error) as exc:
+            self.status.setText(f"Не удалось открыть таблицу. {describe(exc)}")
+            return
+        count = self.reading.compare_with(pairs)
+        self.status.setText(f"Другой перевод показан рядом, отличий: {count}." if count else
+                            "Этот перевод не отличается, или таблица сделана для другой книги.")
 
     def _map_path(self):
         value = self.txt_map.text().strip()
@@ -1876,11 +1909,15 @@ class Window(QMainWindow):
         """Fill the tab «Чтение» with the book that the run has written, if it has written one."""
         if table.is_file():
             try:
-                self.reading.set_pairs(read_pairs(table), keep_place=True)
+                before, pairs = self.reading.pairs, read_pairs(table)
+                opened = not before
+                self.reading.set_pairs(pairs, keep_place=True)
+                if before and self.job_action in ("translate", "read") and pairs != before:
+                    self.reading.earlier = before
                 self.reading_book = self.source.text().strip()
-                if self.job_action == "read":
-                    self._mark_doubts()
                 self.reading.restore(self.left_edits.pop(self.reading_book, []))
+                if opened:
+                    self.reading.go_back_to(self.left_places.get(self.reading_book, 0))
             except (OSError, ValueError, csv.Error):
                 self.reading.set_pairs([])
 
@@ -1896,8 +1933,19 @@ class Window(QMainWindow):
         except (ValueError, TypeError, AttributeError):
             return {}
 
+    def _stored_places(self) -> dict[str, int]:
+        try:
+            stored = json.loads(str(self.preferences.value("readingPlaces", "{}")))
+            return {str(book): int(place) for book, place in stored.items()}
+        except (ValueError, TypeError, AttributeError):
+            return {}
+
     def _leave_edits(self) -> None:
-        """Keep the edits that are not in the book yet until the book is opened again."""
+        """Keep the edits that are not in the book yet, and the place where the reader stopped, until the book is opened again."""
+        if self.reading.pairs:
+            self.left_places.pop(self.reading_book, None)
+            if place := self.reading.top():
+                self.left_places[self.reading_book] = place
         if wishes := self.reading.wishes():
             self.left_edits[self.reading_book] = wishes
 
@@ -2326,7 +2374,7 @@ class Window(QMainWindow):
             args.append(f"--cover={self._beside_book(cover)}")
         if action == "read":
             # The book itself is not wanted, only the table; both go with the folder of the run.
-            args += ["--partial", f"--output={config.with_name('book' + book_suffix(source))}"]
+            args += ["--partial", f"--output={config.with_name('book' + book_suffix(source))}", *(["--proofreading"] if self.proofreading.isChecked() else [])]
         elif action == "partial":
             args += ["--partial", f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif action == "rename":
@@ -2907,6 +2955,9 @@ class Window(QMainWindow):
                 partial = events["partial"]
                 self.status.setText("Книга открыта для чтения." if partial["finished"] == partial["batches"] else
                                     f"Открыта готовая часть: пакетов {partial['finished']} из {partial['batches']}.")
+                if "proofreading" in events:
+                    self.review_summary.set_report(events["proofreading"], self._take_pending_review())
+                    self._mark_doubts()
                 self.results.setCurrentWidget(self.reading)
         elif self.job_action in OPERATIONS:
             rows = [OPERATIONS[self.job_action]]
@@ -3061,7 +3112,8 @@ class Window(QMainWindow):
     def _signal_process_group(group: int, sig: int) -> None:
         try:
             os.killpg(group, sig)
-        except ProcessLookupError:
+        # macOS refuses a group whose last process has ended and is not collected yet.
+        except (ProcessLookupError, PermissionError):
             pass
 
     def _process_error(self, error):
@@ -3208,6 +3260,8 @@ class Window(QMainWindow):
             self.preferences.setValue("queue", json.dumps(list(map(str, self.queue)), ensure_ascii=False))
         self._leave_edits()
         self.preferences.setValue("readingEdits", json.dumps(self.left_edits, ensure_ascii=False))
+        places = dict(list(self.left_places.items())[-READING_PLACES:])
+        self.preferences.setValue("readingPlaces", json.dumps(places, ensure_ascii=False))
         self.review_summary.set_report(None, None)
         event.accept()
 

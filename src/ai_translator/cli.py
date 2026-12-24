@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 import os
 import re
@@ -220,7 +221,7 @@ def _parser() -> argparse.ArgumentParser:
                              help="Сохранить исправленные абзацы списком для --fix-file, например для другого компьютера.")
             continue
         if command == "translate":
-            quality.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги.")
+            quality.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги, с --partial — по её готовой части.")
             quality.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
                              help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
             quality.add_argument("--mend", action="store_true",
@@ -785,10 +786,10 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
     fixing = bool(wishes or renaming or fix_table is not None)
-    if (partial or fixing) and (proofreading_enabled or args.save_glossary is not None or args.max_total_calls is not None
+    if (partial or fixing) and (proofreading_enabled and not partial or mending or save_doubts is not None or args.save_glossary is not None or args.max_total_calls is not None
                                 or args.tighten_total_calls is not None):
         raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix' if wishes or fix_table is not None else '--rename'} берёт готовый перевод из "
-                         "кеша: уберите --proofreading, --mend, --save-glossary и общий лимит запросов.")
+                         f"кеша: уберите {'' if partial else '--proofreading, '}--mend, --save-doubts, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
                              bilingual=getattr(args, "bilingual", False))
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
@@ -958,11 +959,72 @@ def _run(args: argparse.Namespace) -> None:
             report("mending", f"Явных ошибок: {result.found}, исправлено сразу: {result.mended}.{stopped}", error_stream=True,
                    found=result.found, mended=result.mended)
 
+    def proofread(spool: IO[str], respelled: Renames) -> Proofreading:
+        def keep(row: dict) -> None:
+            # The checks read the names as the glossary has them; the reader sees those of the book. The remark is for the model.
+            shown = {key: respelled.apply(row[key], count=False) for key in ("reason", "translation_excerpt") if key in row}
+            spool.write(json.dumps({**row, **shown}, ensure_ascii=False) + "\n")
+
+        proofreading = Proofreading(keep)
+        proofreading.respell = lambda text: respelled.apply(text, count=False)
+        return proofreading
+
+    def report_proofreading(proofreading: Proofreading, spool: IO[str]) -> None:
+        kinds = proofreading.kinds()
+        listed = ", ".join(f"{Proofreading.ATTENTION[status]} {count}" for status, count in kinds.items())
+        report("proofreading", f"Вычитка: замечаний {proofreading.findings}, стоит проверить {sum(kinds.values())}"
+               f"{f' ({listed})' if listed else ''}, "
+               f"сверено частей {proofreading.checked} из {proofreading.parts}.",
+               revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
+               parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
+               doubts=sum(kinds.values()), kinds=kinds,
+               review_mode="repair" if repair_review else "changes" if review_edits else "off")
+        if unsure := [f"{name} — {'женщина' if women[0] else 'мужчина'}" for name, women in proofreading.unsure_genders.items()
+                      if len(women) >= UNSURE_GENDER]:
+            more = f" и ещё {len(unsure) - NAME_DOUBTS_SHOWN}" if len(unsure) > NAME_DOUBTS_SHOWN else ""
+            report("gender_advice", f"Род этих героев меняется в нескольких местах: {', '.join(unsure[:NAME_DOUBTS_SHOWN])}{more}. Напишите "
+                   "пол в поле note глоссария, и модель будет его знать. Пакеты с этими именами тогда переведутся заново.",
+                   error_stream=True, characters=len(unsure))
+        pairs = []
+        for written, usual in proofreading.renamable()[:NAME_DOUBTS_SHOWN]:
+            # «Нэймэнгу» is one word, and «Внутренняя Монголия» two.
+            with suppress(ValueError):
+                pairs.append(parse_rename(f"{written}={usual}"))
+        if pairs:
+            options = " ".join(f'--rename "{written}={usual}"' for written, usual in pairs)
+            report("rename_advice", f"Во всей готовой книге принятое написание без новых запросов ставит {options}.", error_stream=True,
+                   pairs=[[["", written], ["", usual]] for written, usual in pairs])
+        starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
+                        for section, start, end in entry.spans)
+        for row in filterfalse(proofreading.outdated, _book_order(spool)):
+            address = f"{row['section']}/{row['block']}/{row['part']}"
+            # The block numbers count only Chinese text, so the chapter is the quickest way to the place.
+            place = bisect_right(starts, (row["section"] - 1, row["block"] - 1, sys.maxsize)) - 1
+            if place >= 0 and starts[place][0] == row["section"] - 1 and row["block"] - 1 < starts[place][2]:
+                number = starts[place][3]
+                title = " ".join(book.chapters[number - 1].title.split())
+                row.update(chapter=number, chapter_title=title)
+                if (russian := translated_title(title, proofreading.titles)) != title:
+                    row["chapter_translation"] = title = russian
+                address += f" · {title[:60]}"
+            reason = " ".join(row["reason"].split())
+            quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
+            # The window takes the phrase for a fix from behind the last separator.
+            original = row["original_excerpt"].replace(" · ", "·")
+            stage = STAGE_NAMES.get(row["stage"], row["stage"])
+            if args.json_events:
+                message = f"{address} · {stage} · {reason} · {quoted}{original}"
+            else:
+                lines = (f"\n{address} · {stage}", reason, quoted.removesuffix(" · "), original)
+                message = "\n    ".join(filter(None, lines))
+            report("proofreading_item", message, revision=revision, **row)
+
     if partial or fixing:
         # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
         writable, state = state, state_for_reading(state)
         batch_count, reader = len(groups), None
         fixes = terms = respelled = None
+        proofreading, found = None, io.StringIO()
 
         def count_batches(amount: int) -> None:
             nonlocal batch_count
@@ -974,9 +1036,11 @@ def _run(args: argparse.Namespace) -> None:
                 source.close()
                 respelled = Renames.stored(db).changed(renaming)
                 reader = Requests(db, settings, inspect_cache=True, fresh_context=args.fresh_context,
-                                  leave_failed=args.leave_failed)
+                                  leave_failed=args.leave_failed, report_rejections=proofreading_enabled)
+                if proofreading_enabled:
+                    proofreading = proofread(found, respelled)
                 with suppress(CacheMiss):
-                    terms, _, fixes = process_book(reader, lambda *_: None, count_batches, track=fixing, renames=respelled)
+                    terms, _, fixes = process_book(reader, lambda *_: None, count_batches, proofreading=proofreading, track=fixing, renames=respelled)
         if fixing and (reader is None or not reader.finished):
             raise ValueError("В кеше нет перевода этой книги с такими параметрами запуска, исправлять нечего. Сначала "
                              "переведите книгу или повторите параметры, с которыми она переводилась.")
@@ -1019,6 +1083,8 @@ def _run(args: argparse.Namespace) -> None:
         report("output", str(output), path=str(output.resolve()), role="result")
         if save_pairs is not None:
             report("output", str(save_pairs), path=str(save_pairs.resolve()), role="pairs")
+        if proofreading is not None:
+            report_proofreading(proofreading, found)
         return
     update_limit = args.max_total_calls is not None or args.tighten_total_calls is not None
     if not groups and glossary_output is None and not update_limit:
@@ -1032,15 +1098,7 @@ def _run(args: argparse.Namespace) -> None:
         proofreading = spool = None
         if proofreading_enabled:
             spool = stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8"))
-            respelled = Renames.stored(db)
-
-            def keep(row: dict) -> None:
-                # The checks read the names as the glossary has them; the reader sees those of the book. The remark is for the model.
-                shown = {key: respelled.apply(row[key], count=False) for key in ("reason", "translation_excerpt") if key in row}
-                spool.write(json.dumps({**row, **shown}, ensure_ascii=False) + "\n")
-
-            proofreading = Proofreading(keep)
-            proofreading.respell = lambda text: respelled.apply(text, count=False)
+            proofreading = proofread(spool, Renames.stored(db))
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
         requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
@@ -1191,56 +1249,8 @@ def _run(args: argparse.Namespace) -> None:
             # The extra --save-glossary file is told apart from the result, which may be missing.
             role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "pairs" if path == save_pairs else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
-        if proofreading is not None and groups:
-            kinds = proofreading.kinds()
-            listed = ", ".join(f"{Proofreading.ATTENTION[status]} {count}" for status, count in kinds.items())
-            report("proofreading", f"Вычитка: замечаний {proofreading.findings}, стоит проверить {sum(kinds.values())}"
-                   f"{f' ({listed})' if listed else ''}, "
-                   f"сверено частей {proofreading.checked} из {proofreading.parts}.",
-                   revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
-                   parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
-                   doubts=sum(kinds.values()), kinds=kinds,
-                   review_mode="repair" if repair_review else "changes" if review_edits else "off")
-            if unsure := [f"{name} — {'женщина' if women[0] else 'мужчина'}" for name, women in proofreading.unsure_genders.items()
-                          if len(women) >= UNSURE_GENDER]:
-                more = f" и ещё {len(unsure) - NAME_DOUBTS_SHOWN}" if len(unsure) > NAME_DOUBTS_SHOWN else ""
-                report("gender_advice", f"Род этих героев меняется в нескольких местах: {', '.join(unsure[:NAME_DOUBTS_SHOWN])}{more}. Напишите "
-                       "пол в поле note глоссария, и модель будет его знать. Пакеты с этими именами тогда переведутся заново.",
-                       error_stream=True, characters=len(unsure))
-            pairs = []
-            for written, usual in proofreading.renamable()[:NAME_DOUBTS_SHOWN]:
-                # «Нэймэнгу» is one word, and «Внутренняя Монголия» two.
-                with suppress(ValueError):
-                    pairs.append(parse_rename(f"{written}={usual}"))
-            if pairs:
-                options = " ".join(f'--rename "{written}={usual}"' for written, usual in pairs)
-                report("rename_advice", f"Во всей готовой книге принятое написание без новых запросов ставит {options}.", error_stream=True,
-                       pairs=[[["", written], ["", usual]] for written, usual in pairs])
-            assert spool is not None
-            starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
-                            for section, start, end in entry.spans)
-            for row in filterfalse(proofreading.outdated, _book_order(spool)):
-                address = f"{row['section']}/{row['block']}/{row['part']}"
-                # The block numbers count only Chinese text, so the chapter is the quickest way to the place.
-                place = bisect_right(starts, (row["section"] - 1, row["block"] - 1, sys.maxsize)) - 1
-                if place >= 0 and starts[place][0] == row["section"] - 1 and row["block"] - 1 < starts[place][2]:
-                    number = starts[place][3]
-                    title = " ".join(book.chapters[number - 1].title.split())
-                    row.update(chapter=number, chapter_title=title)
-                    if (russian := translated_title(title, proofreading.titles)) != title:
-                        row["chapter_translation"] = title = russian
-                    address += f" · {title[:60]}"
-                reason = " ".join(row["reason"].split())
-                quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
-                # The window takes the phrase for a fix from behind the last separator.
-                original = row["original_excerpt"].replace(" · ", "·")
-                stage = STAGE_NAMES.get(row["stage"], row["stage"])
-                if args.json_events:
-                    message = f"{address} · {stage} · {reason} · {quoted}{original}"
-                else:
-                    lines = (f"\n{address} · {stage}", reason, quoted.removesuffix(" · "), original)
-                    message = "\n    ".join(filter(None, lines))
-                report("proofreading_item", message, revision=revision, **row)
+        if proofreading is not None and spool is not None and groups:
+            report_proofreading(proofreading, spool)
 
 
 _STAGE_ORDER = {"glossary": 0, "translate": 1, "edit": 2, "review": 3}

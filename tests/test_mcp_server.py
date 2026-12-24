@@ -16,6 +16,7 @@ from unittest.mock import patch
 from ai_translator.config import DEFAULT_MODELS
 from ai_translator.fixes import read_wishes
 from ai_translator.mcp_server import PROVIDERS, ServerError, Translator, client_words, failure_message, parse_events
+from ai_translator.pairs import write_pairs
 from ai_translator.seal import KEY_FILE_ENV
 
 try:
@@ -459,6 +460,12 @@ class Passages(TestCase):
             wait(self.translator, job["job_id"])
             saved = self.translator.save_partial(str(book), "openai-api", auto_glossary=False)
         self.assertEqual({**saved, "path": Path(saved["path"]).name}, {"path": "book.part.ru.txt", "finished": 1, "batches": 3})
+        book.write_text("窗外下着雨吗？\n窗外下着雨。\n", encoding="utf-8")
+        wait(self.translator, self.translator.start_job("translate", str(book), "openai-api", auto_glossary=False, max_calls=1)["job_id"])
+        with patch("ai_translator.mcp_server.QUICK_TIMEOUT", 60):
+            saved = self.translator.save_partial(str(book), "openai-api", auto_glossary=False, overwrite=True, proofreading=True)
+        self.assertEqual((saved["proofreading"]["doubts"], saved["proofreading_items_total"]), (1, 1), saved)
+        self.assertEqual(saved["proofreading_items"][0]["original_excerpt"], "窗外下着雨吗？")
 
     def test_the_book_is_read_beside_its_original(self):
         book, table = Path(self.folder.name, "book.txt"), Path(self.folder.name, "table.csv")
@@ -467,7 +474,11 @@ class Passages(TestCase):
         self.assertEqual({output["role"] for output in wait(self.translator, started["job_id"])["outputs"]}, {"result", "pairs"})
         page = Translator.read_pairs(str(table))
         self.assertEqual((page["total"], len(page["pairs"]), page["next_since"]), (61, 50, 50))
-        self.assertEqual(page["pairs"][0], {"number": 1, "chapter": "", "original": "雨。", "translation": "За окном шёл дождь."})
+        self.assertEqual(page["pairs"][1], {"number": 2, "chapter": "", "original": "雨。", "translation": "За окном шёл дождь.", "phrase": "雨。 #2"})
+        other = Path(self.folder.name, "other.csv")
+        write_pairs(other, iter([("", "雨。", "За окном шёл дождь."), ("", "雨。", "Лило."), ("", "雪。", "Шёл снег.")]))
+        self.assertEqual([(row["number"], row["other"]) for row in Translator.read_pairs(str(table), other=str(other))["pairs"]],
+                         [(2, "Лило."), (61, "Шёл снег.")])
         rest = Translator.read_pairs(str(table), since=page["next_since"])
         self.assertEqual((rest["pairs"][-1]["number"], rest["next_since"]), (61, None))
         found = Translator.read_pairs(str(table), find="雪")

@@ -12,7 +12,8 @@ from unittest.mock import patch
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.formats import Unit
-from ai_translator.pipeline import Piece, _doubts, _translations
+from ai_translator.pipeline import Piece, _doubts, _translations, said_nearby
+from ai_translator.proofreading import Proofreading
 from ai_translator.provider import Usage
 
 
@@ -34,6 +35,22 @@ class DoubtTests(TestCase):
         ):
             with self.subTest(source=source):
                 self.assertEqual(list(_doubts(source, translation)), [])
+
+    def test_the_text_of_another_paragraph(self):
+        source, translation = "李梅推开门，风雪扑面而来。", "Ли Мэй распахнула дверь, и метель ударила ей в лицо. Было холодно."
+        for other, text, found in (
+            ("张伟坐在火炉旁边。", "Он сидел. Ли Мэй распахнула дверь — и метель ударила ей в лицо!", True), ("李梅推开门，又关上。", translation, False),
+            (source, translation, False), ("张伟坐在火炉旁边。", "Было холодно.", False), ("甲", translation, True), ("……", "Чжан Вэй грелся у очага.", False),
+        ):
+            with self.subTest(other=other, text=text):
+                self.assertEqual(said_nearby(other, text, source, translation) is not None, found)
+        rows = []
+        report = Proofreading(rows.append)
+        units = [Unit(text, lambda text: None) for text in (source, "张伟坐在火炉旁边。")]
+        report.misplaced([Piece(unit, unit.source, True, True, 0, 0, address=(1, number, 1)) for number, unit in enumerate(units, 1)],
+                         [unit.source for unit in units], [translation, translation])
+        self.assertEqual([(row["block"], row["status"], row["attention"], row["translation_excerpt"]) for row in rows],
+                         [(2, "unverified", True, "Ли Мэй распахнула дверь, и метель ударила ей в лицо")])
 
     def test_a_text_that_breaks_off(self):
         source = "他在门口站了很久，然后走了。"
