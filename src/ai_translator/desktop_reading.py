@@ -18,6 +18,8 @@ READING_EMPTY = "После перевода здесь можно читать 
 ROWS_SHOWN = 150
 # Seen on a light and on a dark table alike.
 DOUBTFUL = QColor(255, 170, 0, 60)
+# The points a reader may add to the size of the text, or take from it.
+ZOOM = range(-3, 13)
 
 
 def _written(text: str) -> re.Pattern:
@@ -64,6 +66,7 @@ class ReadingView(QWidget):
     apply_edits = Signal()
     # The reader wants the model's own translation of the chosen paragraph back.
     take_back = Signal()
+    zoomed = Signal(int)
 
     def __init__(self):
         super().__init__()
@@ -76,6 +79,9 @@ class ReadingView(QWidget):
         # The number of every pair among those with the same original, 0 for the only one; counted when first asked for.
         self.same: list[int] = []
         self.words: list[str] = []
+        self.zoom = 0
+        # Where the reader stopped the last time, until the page is on the screen and can be scrolled there.
+        self.waiting: int | None = None
         # Where the parts start and end among the pairs.
         self.parts: list[tuple[int, int]] = []
         self.empty = QLabel(READING_EMPTY)
@@ -189,7 +195,9 @@ class ReadingView(QWidget):
         self.search.textChanged.connect(self.found.clear)
         self.table.itemSelectionChanged.connect(self._chosen)
         for key, act in ((QKeySequence.StandardKey.Find, self._start_search), (QKeySequence.StandardKey.FindNext, self.find_next),
-                         (QKeySequence.StandardKey.Replace, self._start_replacing)):
+                         (QKeySequence.StandardKey.Replace, self._start_replacing), ("Ctrl++", lambda: self.set_zoom(self.zoom + 1)),
+                         ("Ctrl+=", lambda: self.set_zoom(self.zoom + 1)), ("Ctrl+-", lambda: self.set_zoom(self.zoom - 1)),
+                         ("Ctrl+0", lambda: self.set_zoom(0))):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(act)
@@ -197,6 +205,7 @@ class ReadingView(QWidget):
 
     def set_pairs(self, pairs: list[tuple[str, str, str]], *, keep_place: bool = False) -> None:
         """Show a book; with ``keep_place`` the reader stays at the row, as after the fix of one paragraph."""
+        self.waiting = None
         same = keep_place and len(pairs) == len(self.pairs)
         place = self._place() if same else 0
         # A text that has reached the book, or a paragraph that has changed since, is no edit any more.
@@ -230,6 +239,53 @@ class ReadingView(QWidget):
         part = self.chapter.currentIndex()
         return self.parts[part][0] + max(0, self.table.currentRow()) if 0 <= part < len(self.parts) else 0
 
+    def set_zoom(self, points: int) -> None:
+        """Make the text larger by so many points, or smaller."""
+        points = min(max(points, ZOOM[0]), ZOOM[-1])
+        if points == self.zoom:
+            return
+        top = self.top()
+        self.zoom = points
+        font = self.font()
+        font.setPointSizeF(max(5.0, font.pointSizeF() + points))
+        self.table.setFont(font)
+        self.table.resizeRowsToContents()
+        if self.waiting is None:
+            self._scroll_to(top)
+        self.zoomed.emit(points)
+
+    def top(self) -> int:
+        """The number of the pair at the top of the page."""
+        if self.waiting is not None:
+            return self.waiting
+        part = self.chapter.currentIndex()
+        return self.parts[part][0] + max(0, self.table.rowAt(0)) if 0 <= part < len(self.parts) else 0
+
+    def go_back_to(self, place: int) -> None:
+        """Open the page where the reader stopped the last time, as soon as it is shown."""
+        if 0 < place < len(self.pairs):
+            self.waiting = place
+            if self.table.isVisible():
+                self._scroll_to(place)
+
+    def _scroll_to(self, place: int) -> None:
+        self.waiting = None
+        for number, (start, end) in enumerate(self.parts):
+            if start <= place < end:
+                self.chapter.setCurrentIndex(number)
+                self.table.scrollToItem(self.table.item(place - start, 1), QAbstractItemView.ScrollHint.PositionAtTop)
+
+    def showEvent(self, event):  # noqa: N802
+        super().showEvent(event)
+        # The rows get their heights once the table has its width.
+        QTimer.singleShot(0, self, self._shown)
+
+    def _shown(self) -> None:
+        if self.waiting is not None and self.table.isVisible():
+            place = self.waiting
+            self.table.resizeRowsToContents()
+            self._scroll_to(place)
+
     def _chosen(self) -> None:
         chosen = bool(self.table.selectedItems())
         self.fix.setEnabled(chosen)
@@ -248,6 +304,9 @@ class ReadingView(QWidget):
             ("Копировать оригинал", lambda: QGuiApplication.clipboard().setText(self.table.item(row, 0).text())),
         ):
             menu.addAction(name, act)
+        menu.addSeparator()
+        menu.addAction("Текст крупнее · Ctrl++", lambda: self.set_zoom(self.zoom + 1))
+        menu.addAction("Текст мельче · Ctrl+-", lambda: self.set_zoom(self.zoom - 1))
         return menu
 
     def _show_menu(self, place) -> None:
@@ -304,7 +363,7 @@ class ReadingView(QWidget):
         self.remarks = {place: " ".join(dict.fromkeys(texts)) for place, texts in remarks.items()}
         self.next_doubt.setVisible(bool(self.doubts))
         if self.pairs:
-            self._show_part()
+            self._redraw()
 
     def find_doubt(self) -> None:
         """Go to the next paragraph with a remark of the proofreading, from the first one again after the last."""
@@ -340,10 +399,12 @@ class ReadingView(QWidget):
 
     def _redraw(self) -> None:
         """Show the page anew after edits that were not typed into it; the reader stays where they are."""
-        place, chosen = self._place(), bool(self.table.selectedItems())
+        place, top, chosen = self._place(), self.top(), bool(self.table.selectedItems())
         self._show_part()
         if chosen:
             self._go_to(place)
+        elif self.waiting is None:
+            self._scroll_to(top)
         self._count_edits()
 
     def _can_replace(self) -> None:
@@ -406,10 +467,10 @@ class ReadingView(QWidget):
             if (place := places.get(original)) is not None and self.pairs[place][2] != text:
                 self.edits[place] = text
         if self.edits:
-            self._show_part()
-            self._count_edits()
+            self._redraw()
 
     def _go_to(self, place: int) -> None:
+        self.waiting = None
         part = next(number for number, (start, end) in enumerate(self.parts) if start <= place < end)
         if part != self.chapter.currentIndex():
             self.chapter.setCurrentIndex(part)

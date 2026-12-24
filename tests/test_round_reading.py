@@ -12,6 +12,7 @@ import _isolation  # noqa: F401  # keeps the run away from the real cache key
 
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
+    from PySide6.QtGui import QCloseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QPlainTextEdit
     from ai_translator.desktop import Window
@@ -147,6 +148,37 @@ class ReadingTests(TestCase):
         QTest.keyClick(editor, Qt.Key.Key_Return)
         self.assertEqual(view.wishes(), [("风", "Сильный ветер")])
 
+    def test_the_page_is_remembered(self):
+        view = self.view([("Глава 1", f"第{n}行", "Слово " * 40) for n in range(60)] + [("Глава 2", f"二{n}", "Слово " * 40) for n in range(60)])
+        view.resize(700, 500)
+        view.show()
+        self.assertTrue(QTest.qWaitForWindowExposed(view))
+        QTest.qWait(100)
+        self.assertEqual(view.top(), 0)
+        view.next.click()
+        view.table.scrollToItem(view.table.item(30, 0), view.table.ScrollHint.PositionAtTop)
+        self.assertEqual(view.top(), 90)
+        # Marks that come later and a larger text leave the page where it is.
+        view.set_doubts([("二2", "Рука", "")])
+        self.assertEqual(view.top(), 90)
+        zoomed = []
+        view.zoomed.connect(zoomed.append)
+        height = view.table.rowHeight(30)
+        QTest.keyClick(view.table, Qt.Key.Key_Equal, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual((view.top(), zoomed, view.table.rowHeight(30) > height), (90, [1], True))
+        view.set_zoom(100)
+        view.set_zoom(0)
+        self.assertEqual((zoomed, view.table.rowHeight(30)), ([1, 12, 0], height))
+        # A book opened while another tab is in front goes there once it is shown.
+        other = self.view(view.pairs)
+        other.resize(700, 500)
+        other.go_back_to(90)
+        self.assertEqual(other.top(), 90)
+        other.show()
+        self.assertTrue(QTest.qWaitForWindowExposed(other))
+        QTest.qWait(100)
+        self.assertEqual((other.top(), other.chapter.currentIndex(), other.waiting, other.original()), (90, 1, None, ""))
+
     def test_words_replaced_in_the_book(self):
         view = self.view([("", "猫", "Кот спал. Который кот?"), ("", "狮子", "Лев и лев,\xa0ещё чёрный лев"), ("Глава 2", "花猫！", "Кот!"), ("Глава 2", "雪", "— Да")])
         self.assertTrue(view.replace_row.isHidden())
@@ -265,6 +297,14 @@ class ReadingTests(TestCase):
         run("read")
         self.assertEqual((window.status.text(), len(window.reading.pairs)), ("Книга открыта для чтения.", 4))
         self.assertEqual(list(window.reading.doubts), [])
+        # The page is remembered between the books and after the window is closed.
+        window.reading.chapter.setCurrentIndex(1)
+        window.source.setText(str(other))
+        window.source.setText(str(book))
+        run("read")
+        self.assertEqual(window.reading.chapter.currentIndex(), 1)
+        window.closeEvent(QCloseEvent())
+        self.assertEqual(json.loads(preferences.value("readingPlaces")), {str(book): 2})
         self.assertIs(window.results.currentWidget(), window.reading)
         self.assertEqual({path: path.stat().st_mtime_ns for path in folder.iterdir() if path.suffix in (".txt", ".sqlite")}, before)
         self.assertEqual(window.reading.pairs[-1][2], "Он поднял правую руку.")

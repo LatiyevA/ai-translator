@@ -89,6 +89,8 @@ _VOLUME = re.compile(r"[0-9]+|[IVX]+(?![A-Za-z])|[一二三四五六七八九十
 # The books of the queue that the window names.
 QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
+# The books whose page in the tab «Чтение» is remembered.
+READING_PLACES = 50
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
 FIRST_STEPS = """С чего начать
@@ -668,6 +670,10 @@ class Window(QMainWindow):
         self.reading.take_back.connect(self._take_back)
         # Edits of the books that were closed before the edits reached them.
         self.left_edits: dict[str, list[tuple[str, str]]] = self._stored_edits()
+        self.left_places = self._stored_places()
+        with suppress(TypeError, ValueError):
+            self.reading.set_zoom(int(self.preferences.value("readingZoom", 0)))
+        self.reading.zoomed.connect(lambda points: self.preferences.setValue("readingZoom", points))
         self.reading.load.clicked.connect(lambda: self.start("read"))
         self.results.addTab(self.reading, "Чтение")
 
@@ -1876,9 +1882,12 @@ class Window(QMainWindow):
         """Fill the tab «Чтение» with the book that the run has written, if it has written one."""
         if table.is_file():
             try:
+                opened = not self.reading.pairs
                 self.reading.set_pairs(read_pairs(table), keep_place=True)
                 self.reading_book = self.source.text().strip()
                 self.reading.restore(self.left_edits.pop(self.reading_book, []))
+                if opened:
+                    self.reading.go_back_to(self.left_places.get(self.reading_book, 0))
             except (OSError, ValueError, csv.Error):
                 self.reading.set_pairs([])
 
@@ -1894,8 +1903,19 @@ class Window(QMainWindow):
         except (ValueError, TypeError, AttributeError):
             return {}
 
+    def _stored_places(self) -> dict[str, int]:
+        try:
+            stored = json.loads(str(self.preferences.value("readingPlaces", "{}")))
+            return {str(book): int(place) for book, place in stored.items()}
+        except (ValueError, TypeError, AttributeError):
+            return {}
+
     def _leave_edits(self) -> None:
-        """Keep the edits that are not in the book yet until the book is opened again."""
+        """Keep the edits that are not in the book yet, and the place where the reader stopped, until the book is opened again."""
+        if self.reading.pairs:
+            self.left_places.pop(self.reading_book, None)
+            if place := self.reading.top():
+                self.left_places[self.reading_book] = place
         if wishes := self.reading.wishes():
             self.left_edits[self.reading_book] = wishes
 
@@ -3209,6 +3229,8 @@ class Window(QMainWindow):
             self.preferences.setValue("queue", json.dumps(list(map(str, self.queue)), ensure_ascii=False))
         self._leave_edits()
         self.preferences.setValue("readingEdits", json.dumps(self.left_edits, ensure_ascii=False))
+        places = dict(list(self.left_places.items())[-READING_PLACES:])
+        self.preferences.setValue("readingPlaces", json.dumps(places, ensure_ascii=False))
         self.review_summary.set_report(None, None)
         event.accept()
 
