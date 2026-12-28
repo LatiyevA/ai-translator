@@ -197,7 +197,7 @@ def _parser() -> argparse.ArgumentParser:
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     join = commands.add_parser("join", help="Собрать главы TXT, страницы HTML или документы Word в одну книгу TXT.")
-    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT, HTML или DOCX, либо одна книга DOCX, MOBI или AZW3.")
+    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT, HTML или DOCX, либо одна книга DOCX, PDF, MOBI или AZW3.")
     join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
     join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
     join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
@@ -205,7 +205,7 @@ def _parser() -> argparse.ArgumentParser:
     check = commands.add_parser("check", help="Сверить готовый перевод с оригиналом без обращения к модели.",
                                 description="Сверить любой готовый перевод с китайским оригиналом: числа, имена вещей, отрицания, потерянные абзацы. "
                                             "Модель не нужна, поэтому проверка бесплатна.")
-    check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, MOBI или AZW3.")
+    check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, PDF, MOBI или AZW3.")
     check.add_argument("translation", type=Path, metavar="ПЕРЕВОД", help="Её русский перевод в любом из этих форматов.")
     check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, XLSX или CSV.")
     check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
@@ -429,7 +429,7 @@ def _run(args: argparse.Namespace) -> None:
         archive = is_archive(args.folder)
         single = args.folder.suffix.lower() in PAGE_SUFFIXES and args.folder.is_file()
         if not archive and not single and not args.folder.is_dir():
-            raise UsageError(f"Команда join ждёт папку с файлами TXT, архив ZIP, документ Word или книгу Kindle: {args.folder}")
+            raise UsageError(f"Команда join ждёт папку с файлами TXT, архив ZIP, документ Word, PDF или книгу Kindle: {args.folder}")
         folder = args.folder.resolve()
         output = args.output or joined_name(folder)
         if output.suffix.lower() != ".txt" or output.is_dir():

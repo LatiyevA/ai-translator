@@ -92,7 +92,7 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     elif suffix == ".fb2.zip":
         novel = novel_from_fb2_zip(path, "", moment)
     else:
-        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, MOBI или AZW3.")
+        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, PDF, MOBI или AZW3.")
     found = []
     for section in novel.sections:
         if section.title:

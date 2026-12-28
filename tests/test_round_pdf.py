@@ -1,0 +1,154 @@
+"""Round 459: a PDF with a text becomes paragraphs, without the numbers of pages and the running heads."""
+
+import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import base64
+import io
+import zlib
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from ai_translator.checking import read_paragraphs
+from ai_translator.cli import main as cli
+from ai_translator.formats import unsupported_format
+from ai_translator.pdf import pdf_lines
+
+LONG = "他推开了门，雪落在肩上。她抬起头，看见远处的灯火，心里忽然安静下来，一句话也没有说。"
+BOOK = ["第一章 雪", LONG + LONG, "“走！”", "老人说：“天冷，进来坐吧。”", LONG + "他走了。", "第二章 夜", LONG, "她笑了。", LONG + LONG + LONG]
+WIDTH = 20
+
+
+def typeset(paragraphs, indent=2, head="", height=12):
+    """The lines of every page as a printer sets them: where a line begins, its height on the page and the text."""
+    lines = []
+    for text in paragraphs:
+        chapter = text.startswith("第")
+        shift = 0 if chapter else indent
+        first = WIDTH - shift
+        parts = [text[:first], *(text[start:start + WIDTH] for start in range(first, len(text), WIDTH))]
+        lines += [(50 + 10 * (shift if number == 0 else 0), part) for number, part in enumerate(parts) if part]
+    pages = []
+    for start in range(0, len(lines), height):
+        number = start // height + 1
+        page = [(50, 560, head)] if head else []
+        page += [(x, 530 - 16 * row, text) for row, (x, text) in enumerate(lines[start:start + height])]
+        pages.append([*page, (140, 20, f"- {number} -")])
+    return pages
+
+
+def pdf(pages, encoding=None, packed=False, wrap=None, tail="", scale=False, box="[0 0 300 595]", twice=False):
+    """A PDF with one font. ``encoding`` is the name of a Chinese one instead of a table of its own."""
+    letters = sorted({character for page in pages for _, _, text in page for character in text})
+    codes = {character: number for number, character in enumerate(letters, 1)}
+    objects = {}
+
+    def stream(data, entries=""):
+        kind = ""
+        if wrap == "flate":
+            data, kind = zlib.compress(data), "/Filter /FlateDecode"
+        elif wrap == "ascii":
+            data, kind = base64.a85encode(zlib.compress(data)) + b"~>", "/Filter [/ASCII85Decode /FlateDecode]"
+        return f"<< /Length {len(data)} {kind} {entries} >>\nstream\n".encode() + data + b"\nendstream"
+
+    def coded(text):
+        if encoding is None:
+            return "".join(f"{codes[character]:04X}" for character in text)
+        return text.encode("gb18030" if encoding.startswith("GB") else "utf-16-be").hex()
+
+    chars = "".join(f"<{code:04X}> <{character.encode('utf-16-be').hex()}>\n" for character, code in codes.items())
+    objects[4] = stream(f"begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange {len(codes)} beginbfchar\n{chars}endbfchar endcmap".encode())
+    table = "/Encoding /Identity-H /ToUnicode 4 0 R" if encoding is None else f"/Encoding /{encoding}"
+    objects[3] = f"<< /Type /Font /Subtype /Type0 /BaseFont /A#20B {table} >>".encode()
+    kids = []
+    for number, page in enumerate(pages):
+        where = "1 0 0 1 {} {} Tm" if not scale else "10 0 0 10 {} {} Tm"
+        text = "".join(f"BT /F1 {1 if scale else 10} Tf {where.format(x, y)} <{coded(line)}> Tj ET\n" * (2 if twice else 1) for x, y, line in page)
+        objects[10 + 2 * number] = stream(text.encode())
+        objects[11 + 2 * number] = f"<< /Type /Page /Parent 2 0 R /Contents {10 + 2 * number} 0 R >>".encode()
+        kids.append(f"{11 + 2 * number} 0 R")
+    objects[2] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} /MediaBox {box} /Resources << /Font << /F1 3 0 R >> >> >>".encode()
+    objects[1] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    out = b"%PDF-1.7\n"
+    if packed:
+        plain = {number: data for number, data in objects.items() if b"stream" not in data}
+        places, body = [], b""
+        for number, data in plain.items():
+            places.append(f"{number} {len(body)}")
+            body += data + b" "
+        first = " ".join(places).encode() + b" "
+        # The rows of the table, each told by its difference from the row above.
+        rows = (first + body).ljust((len(first + body) + 7) // 8 * 8)
+        data, above = b"", bytes(8)
+        for start in range(0, len(rows), 8):
+            row = rows[start:start + 8]
+            data += b"\x02" + bytes(one - other & 0xFF for one, other in zip(row, above))
+            above = row
+        data = zlib.compress(data)
+        objects = {number: data for number, data in objects.items() if number not in plain}
+        objects[90] = (f"<< /Type /ObjStm /N {len(plain)} /First {len(first)} /Length {len(data)} /Filter /FlateDecode "
+                       "/DecodeParms << /Predictor 12 /Columns 8 >> >>\nstream\n").encode() + data + b"\nendstream"
+        objects[91] = f"<< /Type /XRef /Root 1 0 R {tail} /Length 0 >>\nstream\n\nendstream".encode()
+    for number, data in objects.items():
+        out += f"{number} 0 obj\n".encode() + data + b"\nendobj\n"
+    return out if packed else out + f"trailer\n<< /Root 1 0 R {tail} >>\nstartxref\n0\n%%EOF".encode()
+
+
+class PdfTests(TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+
+    def write(self, *arguments, name="雪夜.pdf", **options):
+        path = self.folder / name
+        path.write_bytes(pdf(*arguments, **options))
+        return path
+
+    def run_cli(self, *arguments, code=0):
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            self.assertEqual(cli([*map(str, arguments)]) or 0, code, output.getvalue())
+        return output.getvalue()
+
+    def test_lines_become_paragraphs(self):
+        for options in ({}, {"wrap": "flate"}, {"wrap": "ascii"}, {"packed": True}, {"packed": True, "wrap": "flate"}, {"encoding": "GBK-EUC-H"},
+                        {"encoding": "UniGB-UCS2-H"}, {"scale": True}, {"twice": True}, {"tail": "/Encrypt null"}):
+            with self.subTest(options):
+                self.assertEqual(pdf_lines(self.write(typeset(BOOK), **options)), BOOK)
+
+    def test_heads_and_numbers_are_left_out(self):
+        self.assertEqual(pdf_lines(self.write(typeset(BOOK * 4, head="雪夜行 · 林某 著"))), BOOK * 4)
+        # The heading of the chapter stands above every page of it, and the numbers of the pages change.
+        pages = [[(50, 560, f"第{number}章 雪"), (140, 20, f"第 {number} 页"), (50, 530, LONG[:WIDTH]), (50, 514, LONG[WIDTH:2 * WIDTH])] for number in (1, 1, 2, 2, 3)]
+        self.assertEqual([line for line in pdf_lines(self.write(pages)) if "章" in line], ["第1章 雪", "第2章 雪", "第3章 雪"])
+
+    def test_paragraphs_set_apart_by_a_gap(self):
+        whole = LONG[:WIDTH - 1] + "。"
+        pages = [[(50, 500, whole), (50, 470, whole), (50, 440, LONG[:WIDTH]), (50, 424, LONG[WIDTH:]), (50, 394, whole), (50, 378, LONG[:9])]]
+        self.assertEqual(pdf_lines(self.write(pages)), [whole, whole, LONG, whole + LONG[:9]])
+
+    def test_what_lies_beyond_the_paper_is_not_read(self):
+        pages = [[(50, 500, "他来了。"), (50, -20, "她走了。")], [(50, 700, "他来了。"), (50, 500, "她走了。"), (50, 484, LONG[:WIDTH])]]
+        self.assertEqual(pdf_lines(self.write(pages)), ["他来了。", "她走了。", LONG[:WIDTH]])
+
+    def test_a_translation_in_russian(self):
+        pages = [[(50, 500, "Глава 1. Снег"), (70, 480, "Он толкнул дверь, и снег упал ему на пле-"), (50, 464, "чи. Она подняла голову и увидела вдалеке"),
+                  (50, 448, "огни."), (70, 432, "— Идём, — сказал старик.")]]
+        self.assertEqual([(item.text, item.opens) for item in read_paragraphs(self.write(pages))],
+                         [("Глава 1. Снег", 1), ("Он толкнул дверь, и снег упал ему на плечи. Она подняла голову и увидела вдалеке огни.", None), ("— Идём, — сказал старик.", None)])
+
+    def test_the_book_becomes_a_txt(self):
+        self.assertIn("Текст взят из файла «雪夜.pdf»", self.run_cli("join", self.write(typeset(BOOK))))
+        self.assertEqual((self.folder / "雪夜.txt").read_text(encoding="utf-8").split(), " ".join(BOOK).split())
+
+    def test_what_cannot_be_read_is_said(self):
+        self.assertIn("закрыт паролем", self.run_cli("join", self.write(typeset(BOOK), tail="/Encrypt << /Filter /Standard >>"), code=1))
+        self.assertIn("картинки страниц", self.run_cli("join", self.write([[]]), code=1))
+        self.assertIn("какие это иероглифы", self.run_cli("join", self.write(typeset(BOOK), encoding="Identity-H"), code=1))
+        broken = self.write(typeset(BOOK))
+        broken.write_bytes(broken.read_bytes().replace(b"/Kids", b"/Kinds"))
+        self.assertIn("какие это иероглифы", self.run_cli("join", broken, code=1))
+        broken.write_bytes(broken.read_bytes().replace(b"/Type /Page ", b"/Type /Page /Resources << /Font << /F1 3 0 R >> >> "))
+        self.assertEqual(pdf_lines(broken), BOOK)
+        (self.folder / "a.pdf").write_bytes(b"<html>")
+        self.assertIn("не похож на PDF", self.run_cli("join", self.folder / "a.pdf", code=1))
+        self.assertIn("ai-translator join", unsupported_format(Path("book.pdf")))
