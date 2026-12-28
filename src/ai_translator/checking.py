@@ -19,10 +19,11 @@ from .learning import learned_glossary
 from .pairs import TABLES, read_pairs, write_pairs
 from .paths import book_suffix
 from .pipeline import Glossary, Piece, _GroupResult, expand_glossary, glossary_notes, load_glossary, paragraph_doubts
-from .proofreading import Proofreading
+from .proofreading import Proofreading, same_title
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .sentence_numbers import russian_numbers
 from .term_table import write_glossary
+from .titles import Titles
 from .txt_reading import read_txt_document
 from .txt_structure import txt_auto_titles
 from .webpage import PAGE_SUFFIXES, every_line, story_lines
@@ -335,8 +336,13 @@ class Check:
 
     @cached_property
     def names(self) -> dict[str, str]:
-        """The names that the glossary lacks, as this translation writes them."""
-        return learned_glossary(((pair.source, pair.translation) for pair in self.pairs if pair.source and pair.translation), self.terms)
+        """The names that the glossary lacks, as this translation writes them, then what stands in brackets: 《九阳真经》 and 【系统】."""
+        both = [pair for pair in self.pairs if pair.source and pair.translation]
+        named: Titles[int] = Titles(same_title)
+        for place, pair in enumerate(both):
+            named.read(pair.source, pair.translation, place)
+        found = learned_glossary(((pair.source, pair.translation) for pair in both), self.terms)
+        return found | {term: name for term, name in named.settled() if term not in found and term not in self.terms}
 
     @property
     def unfinished(self) -> str | None:

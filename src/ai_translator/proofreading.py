@@ -44,7 +44,7 @@ def _place(translation: str, word: str = "") -> str:
     return snippet(translation, start, start + len(word), 40 if word else 80)
 
 
-def _same_title(one: str, other: str) -> bool:
+def same_title(one: str, other: str) -> bool:
     one, other = _normalize_form(one), _normalize_form(other)
     return len(one.split()) == len(other.split()) and (_renders(one, other) or _renders(other, one))
 
@@ -94,7 +94,7 @@ class Proofreading:
         # The people whom the glossary lacks, as the book writes them.
         self.learned: dict[str, str] = {}
         self.addresses: Addresses[tuple[Piece, str]] = Addresses()
-        self.named: Titles[tuple[Piece, str]] = Titles(_same_title)
+        self.named: Titles[tuple[Piece, str]] = Titles(same_title)
         # The names of the reader's --rename, which the book has in place of the model's.
         self.respell: Callable[[str], str] = str
         # The spelling in the translation and the usual Russian name → the number of paragraphs.

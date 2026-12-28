@@ -9,7 +9,7 @@ from .names import CAPITALISED, OPENING, SYLLABLES, WORDS, declined
 from .numerals import _simplified
 from .palladius import syllable_counts, transcription
 
-_SENTENCE_START = re.compile(r"(?:^|[.!?…:]|[—–«„“\"(])\s*$")
+_SENTENCE_START = re.compile(r"(?:^|[.!?…:]|[—–«„“\"(\[【《*])\s*$")
 # A name in so many paragraphs is not a chance, and the original must have the characters in this share of them.
 _OFTEN, _TOGETHER = 3, 0.75
 # The translation may say «он», but a word that it leaves out nearly everywhere is another word.

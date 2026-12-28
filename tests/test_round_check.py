@@ -155,6 +155,18 @@ class LearnedGlossaryTests(_Checked):
             self.assertEqual(json.loads(target.read_text(encoding="utf-8")), wanted)
             self.assertIn("Найдено имён и названий: 4 (", printed)
 
+    def test_what_stands_in_brackets_is_learned_too(self):
+        source, translation = self.book()
+        for place, (original, text) in enumerate((("他在读《九阳真经》。", "Он читал «Канон Девяти Солнц»."), ("【叮！获得经验值】", "[Дзинь! Получен опыт]"), ("【新手村】", "[Деревня новичков]"), ("【获得经验10点】", "[Получено 10 очков опыта]"))):
+            for step in range(4):
+                source.insert(5 + 6 * step + place, original)
+                translation.insert(5 + 6 * step + place, text)
+        target = self.folder / "имена.json"
+        self.check(translation, "--save-glossary", target, original=source)
+        found = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual({term: found[term] for term in found if term not in {name for name, *_ in PEOPLE}},
+                         {"九阳真经": "Канон Девяти Солнц", "新手村": "Деревня новичков"})
+
     def test_the_given_glossary_stays_and_checks_the_names(self):
         source, translation = self.book()
         given, target = self.folder / "свой.json", self.folder / "имена.json"
