@@ -952,7 +952,7 @@ def _run(args: argparse.Namespace) -> None:
                          else f"Перевод TXT сохраняется в одном из форматов: {', '.join(formats)}.")
     cover = getattr(args, "cover", None)
     for option in ("cover", "title", "author"):
-        if getattr(args, option, None) is not None and (len(formats) == 1 or book_suffix(output) == ".txt"):
+        if getattr(args, option, None) is not None and (len(formats) == 1 or book_suffix(output) in (".txt", ".zip")):
             own = {"cover": "обложка уже своя", "title": "название уже своё", "author": "автор уже свой"}[option]
             raise UsageError(f"--{option} нужен книге EPUB или FB2, собранной из TXT: задайте её в --output, например -o книга.epub." if len(formats) > 1
                              else f"--{option} нужен только книге из TXT: у EPUB и FB2 {own}.")

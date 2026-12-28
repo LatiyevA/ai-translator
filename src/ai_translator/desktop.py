@@ -468,9 +468,9 @@ class Window(QMainWindow):
         form.addRow(self.save_fixes)
         self.book_format = QComboBox()
         self.book_format.setAccessibleName("Формат перевода")
-        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением.")
+        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением или архив, где каждая глава — свой файл TXT.")
         for extension in output_suffixes(Path("book.txt")):
-            self.book_format.addItem(extension[1:].upper(), extension)
+            self.book_format.addItem("Главы отдельными файлами, ZIP" if extension == ".zip" else extension[1:].upper(), extension)
         form.addRow("Формат", self.book_format)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.cover = self._path_field(form, "Обложка", "Картинки (*.jpg *.jpeg *.png)")
@@ -2105,7 +2105,7 @@ class Window(QMainWindow):
 
     def _cover_wanted(self) -> bool:
         """Whether the run makes an EPUB or an FB2 out of a TXT; other books bring their own cover."""
-        return self._formats_offered() and self.book_format.currentData() != ".txt"
+        return self._formats_offered() and self.book_format.currentData() not in (".txt", ".zip")
 
     def _suggested_output(self, source: Path, action: str, chapter) -> Path:
         book_format = (self.book_format.currentData()
