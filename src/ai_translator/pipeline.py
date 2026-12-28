@@ -37,6 +37,7 @@ from .provider import (
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .measures import measure_doubt
+from .negations import lost_negation
 from .opposites import opposite_doubt
 from .sentence_numbers import number_doubt
 from . import seal as seal_key
@@ -1557,6 +1558,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield measured
     if (opposite := opposite_doubt(source, translation)) is not None:
         yield opposite
+    if (lost := lost_negation(source, translation)) is not None:
+        yield lost
     if (double := _DOUBLE_WORD.search(translation)) is not None and _DOUBLE_HAN.search(source) is None:
         yield f"В переводе слово написано дважды: «{double[0]}»."
     if (repeated := _said_twice(translation, source)) is not None:

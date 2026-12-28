@@ -8,9 +8,14 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from lxml import etree
+
+from . import __version__
 from .formats import Book, Unit
 
 COLUMNS = ("Глава", "Оригинал", "Перевод")
+# The formats of the table: for Excel, for any program and for the translation memory of a CAT tool.
+TABLES = (".xlsx", ".csv", ".tmx")
 MAX_CELL = 2 ** 31 - 1
 # Excel takes no longer text in a cell.
 SHEET_CELL = 32_767
@@ -122,9 +127,48 @@ def _write_workbook(path: Path, rows: Iterator[tuple[str, str, str]]) -> None:
             target.write(b"</sheetData></worksheet>")
 
 
-def write_pairs(path: Path, rows: Iterator[tuple[str, str, str]], workbook: bool = False) -> None:
-    if workbook:
+def _write_memory(path: Path, rows: Iterator[tuple[str, str, str]]) -> None:
+    """TMX 1.4, which translation programs read as a memory: every paragraph is a unit in two languages."""
+    def text(value: str) -> str:
+        return escape(_UNWRITABLE.sub("", value))
+
+    with path.open("w", encoding="utf-8", newline="\n") as target:
+        target.write(_HEAD + f'<tmx version="1.4">\n<header creationtool="ai-translator" creationtoolversion="{__version__}" segtype="paragraph" '
+                     'o-tmf="ai-translator" adminlang="ru" srclang="zh-CN" datatype="plaintext"/>\n<body>\n')
+        for chapter, original, translation in rows:
+            note = f'<prop type="x-chapter">{text(chapter)}</prop>' if chapter else ""
+            target.write(f'<tu>{note}<tuv xml:lang="zh-CN"><seg>{text(original)}</seg></tuv><tuv xml:lang="ru-RU"><seg>{text(translation)}</seg></tuv></tu>\n')
+        target.write("</body>\n</tmx>\n")
+
+
+def _read_memory(data: bytes, name: str) -> list[tuple[str, str, str]]:
+    found = []
+    try:
+        root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
+        if etree.QName(root).localname != "tmx":
+            raise ValueError
+    except (etree.XMLSyntaxError, ValueError):
+        raise ValueError(f"Файл {name} не похож на TMX.") from None
+    for unit in root.iterfind("body/tu"):
+        texts = {}
+        for version in unit.iterfind("tuv"):
+            language = (version.get("{http://www.w3.org/XML/1998/namespace}lang") or version.get("lang") or "").lower()[:2]
+            if (segment := version.find("seg")) is not None:
+                texts[language] = "".join(segment.itertext()).strip()
+        if texts.get("zh"):
+            found.append(((unit.findtext("prop[@type='x-chapter']") or "").strip(), texts["zh"], texts.get("ru", "")))
+    if not found:
+        raise ValueError(f"В файле {name} нет пар на китайском и русском.")
+    return found
+
+
+def write_pairs(path: Path, rows: Iterator[tuple[str, str, str]], kind: str = ".csv") -> None:
+    """``kind`` is one of ``TABLES``; ``path`` may be a temporary file with another name."""
+    if kind == ".xlsx":
         _write_workbook(path, rows)
+        return
+    if kind == ".tmx":
+        _write_memory(path, rows)
         return
     # Excel needs the mark at the start to read the Chinese and the Russian text.
     with path.open("w", encoding="utf-8-sig", newline="") as target:
@@ -136,13 +180,16 @@ def write_pairs(path: Path, rows: Iterator[tuple[str, str, str]], workbook: bool
 def read_pairs(path: Path) -> list[tuple[str, str, str]]:
     """The rows of a table that ``write_pairs`` made, with the texts as the book has them.
 
-    A spreadsheet may have saved it since: with other delimiters, columns of its own or as XLSX.
+    A spreadsheet may have saved it since: with other delimiters, columns of its own or as XLSX. A TMX may come from
+    a translation program.
     """
     data = path.read_bytes()
     if data[:2] == b"PK":
         from .term_table import workbook_rows
 
         rows = [cells for _, cells in workbook_rows(data)]
+    elif path.suffix.lower() == ".tmx":
+        return _read_memory(data, path.name)
     else:
         # A paragraph may be longer than the limit that the module sets for a cell.
         csv.field_size_limit(MAX_CELL)

@@ -51,6 +51,24 @@ class PairTests(TestCase):
         with self.table.open(encoding="utf-8-sig", newline="") as file:
             return list(csv.reader(file))
 
+    def test_a_translation_memory(self):
+        memory = self.folder / "memory.tmx"
+        self.run_cli(self.book, "--save-pairs", str(memory))
+        root = etree.parse(memory).getroot()
+        self.assertEqual((root.get("version"), root.find("header").get("srclang"), len(root.findall("body/tu"))), ("1.4", "zh-CN", 6))
+        self.run_cli(self.book, "--save-pairs", str(self.table))
+        self.assertEqual(read_pairs(memory), read_pairs(self.table))
+        # A translation program sends it back with the texts in another order of languages, and with marks inside a segment.
+        text = memory.read_text(encoding="utf-8").replace('xml:lang="zh-CN"', 'lang="ZH"').replace("Ли Мэй ушла.", 'Ли Мэй <bpt i="1"/>вышла.')
+        memory.write_text(text, encoding="utf-8")
+        output = self.run_cli(self.book, "--fix-file", str(memory))
+        self.assertIn("Стало: Ли Мэй вышла.", output)
+        self.assertIn("Ли Мэй вышла.", self.folder.joinpath("book.ru.txt").read_text(encoding="utf-8"))
+        for content, message in (("<html/>", "не похож на TMX"), ("雪;Снег", "не похож на TMX"), ('<tmx><body><tu><tuv lang="en"><seg>x</seg></tuv></tu></body></tmx>', "нет пар")):
+            memory.write_text(content, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, message):
+                read_pairs(memory)
+
     def test_every_paragraph_has_a_row(self):
         wanted = [["Глава", "Оригинал", "Перевод"], [FIRST, "序", "Пролог"], [FIRST, "第一章 雪", HEADING], [FIRST, "李梅走了。", "Ли Мэй ушла."],
                   [FIRST, "“等等，”他说，\"别走！\"", "— Подожди, — сказал он. — Не уходи!"], [SECOND, "第二章 雨", SECOND], [SECOND, "下雨了。", "Пошёл дождь."]]
@@ -75,7 +93,7 @@ class PairTests(TestCase):
         self.assertIn([HEADING, "李梅走了。", "Ли Мэй ушла."], rows)
 
     def test_wrong_paths(self):
-        self.assertIn("с расширением .xlsx или .csv", self.run_cli(self.book, "--save-pairs", "table.ods", code=2))
+        self.assertIn("с расширением .xlsx, .csv или .tmx", self.run_cli(self.book, "--save-pairs", "table.ods", code=2))
         self.assertFalse((self.folder / "book.ru.txt").exists())
 
     def edited(self, delimiter=",", encoding="utf-8-sig", changes=()):

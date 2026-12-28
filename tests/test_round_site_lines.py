@@ -74,3 +74,48 @@ class SiteLineTests(TestCase):
         run("translate", "--skip-site-lines")
         self.assertNotIn("(本章完)", seen)
         self.assertEqual(len(seen), 4)
+
+    def test_words_to_the_readers_and_page_buttons(self):
+        for line in (
+            "（本章完）", "本章未完，请点击下一页继续阅读", "手机用户请浏览m.biquge.com阅读，更优质的阅读体验。", "最新网址：www.biquge.com", "请记住本书首发域名：www.xx.com。手机版阅读网址：m.xx.com",
+            "天才一秒记住本站地址：[笔趣阁] https://www.biqu.com最快更新！无广告！", "一秒记住【笔趣阁】www.biquge.info，精彩小说无弹窗免费阅读！", "求月票！求推荐票！", "求收藏，求推荐，求月票！！！", "PS：求月票！",
+            "ps:今天有事，晚点更新。", "PS：第二更送到，求推荐票。", "作者有话说：今天写得少，抱歉。", "作者有话要说：", "感谢“书友123”的打赏！", "感谢书友2019的500起点币打赏", "未完待续。", "（未完待续）", "未完待续……",
+            "【未完待续】", "（第三更）", "推荐一本好书《仙路》，作者大大很勤奋。", "本书由起点中文网首发", "更多精彩小说请访问 www.txt80.com", "本站所有小说均由网友上传", "txt小说下载", "免费TXT小说下载 www.xx.net",
+            "本文来自晋江文学城", "[收藏本章节]", "上一章 目录 下一章", "上一页 返回目录 下一页", "→→点击下一页继续阅读", "加入书签", "温馨提示：方向键左右(← →)前后翻页", "小说网友请提示:长时间阅读请注意眼睛的休息。",
+            "推荐阅读：《大主宰》《斗破苍穹》", "手机阅读更方便，扫描二维码", "https://www.69shu.com/txt/1234/5678", "本章字数：3021", "字数：3021", "更新时间：2015-03-02 12:00",
+            "章节错误,点此举报(免注册)", "喜欢斗破请大家收藏：(www.xx.com)斗破小说网更新速度全网最快。", "内容更新后，请重新刷新页面，即可获取最新更新！", "您可以在百度里搜索“仙逆 笔趣阁”查找最新章节！", "亲,点击进去,给个好评呗,分数越高更新越快",
+            "新书上传，求支持！", "新书《XX》已发布，求收藏！", "明天恢复两更。", "今天请假一天。", "（求订阅！）", "（感谢各位的支持）", "Ps.今日一更",
+        ):
+            with self.subTest(line):
+                self.assertTrue(site_line(line))
+        for line in (
+            "今天请假一天，他想陪陪孩子，于是一早就给老板打了电话，说自己病了。", "“今天请假一天。”他说。", "第二更时分，外面有人敲门。", "第三更天，他醒了。", "二更！", "求求你，放过我！", "求推荐信的人排成长队。", "感谢上苍！", "感谢你的支持。",
+            "感谢大家的支持！他举起酒杯。", "感谢各位的支持！", "他是作者。", "作者说得对。", "作者已经死了。", "明天三更，城外见。", "明日三更，城隍庙见！", "今天三更，不见不散。", "今夜三更时分动手。", "目录上写着他的名字。",
+            "他打开下一页。", "下一章的内容让他吃惊。", "点击鼠标，他打开了邮件。", "温馨提示：请带好随身物品。", "新书上架，他的名字排在第一。", "新书发布会开始了。", "推荐一本书吧。", "推荐一本好书给我。",
+            "你可以在百度上搜索他的名字，看看他是什么人。", "内容更新后他又看了一遍。", "手机阅读器坏了。", "本书由他一人写成。", "本文来自一位老兵的日记。", "字数：三千", "时间：2015年", "PS游戏机坏了。", "ps, 我爱你",
+            "收藏本书的人不多。", "书签", "目录", "下载", "小说下载完了，他关上电脑。", "章节错误让老师很生气。", "亲，点击这里。", "（今天第一次更衣）", "【第三更夫】",
+            "→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→",
+            " |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  | ",
+        ):
+            with self.subTest(line):
+                self.assertFalse(site_line(line))
+
+    def test_an_epub_and_an_fb2(self):
+        folder = self.book.parent
+        book = read_book(self.book)
+        for suffix in (".epub", ".fb2"):
+            source, target = folder / f"book{suffix}", folder / f"out{suffix}"
+            book.writer(source, self.book)(source)
+            with self.subTest(suffix):
+                whole = read_book(source, with_chapters=True)
+                self.assertEqual(whole.site_lines, ("(本章完)", "求月票！"))
+                kept = read_book(source, with_chapters=True, skip_site_lines=True)
+                self.assertEqual([unit.source for section in kept.sections for unit in section],
+                                 [unit.source for section in whole.sections for unit in section if unit.source not in whole.site_lines])
+                self.assertEqual([[unit.source for index, start, end in chapter.spans for unit in kept.sections[index][start:end]] for chapter in kept.chapters],
+                                 [[unit.source for index, start, end in chapter.spans for unit in whole.sections[index][start:end] if unit.source not in whole.site_lines]
+                                  for chapter in whole.chapters])
+                kept.write(target)
+                again = read_book(target)
+                self.assertEqual(again.site_lines, ())
+                self.assertEqual([unit.source for section in again.sections for unit in section], [unit.source for section in kept.sections for unit in section])

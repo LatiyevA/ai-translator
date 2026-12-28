@@ -37,7 +37,7 @@ from .names import name_doubts
 from .mending import mend
 from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
-from .pairs import book_pairs, read_pairs, translated_title, write_pairs
+from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
@@ -174,7 +174,7 @@ def _parser() -> argparse.ArgumentParser:
         names.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
         book.add_argument("--skip-site-lines", action="store_true",
-                         help="Убрать из TXT строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
+                         help="Убрать из книги строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
         run.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
             names.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
@@ -242,14 +242,14 @@ def _parser() -> argparse.ArgumentParser:
             finished.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             finished.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ",
-                             help="Сохранить таблицу XLSX или CSV: глава, абзац оригинала и его перевод. Готовый перевод берётся из кеша.")
+                             help="Сохранить таблицу XLSX, CSV или TMX: глава, абзац оригинала и его перевод. Готовый перевод берётся из кеша.")
             fix = finished.add_mutually_exclusive_group()
             fix.add_argument("--fix", metavar="ФРАЗА",
                              help="Перевести заново один абзац готовой книги с этой фразой, русской или китайской, и сохранить книгу. "
                                   "Новый текст запоминается для следующих запусков.")
             fix.add_argument("--fix-file", type=Path, metavar="ФАЙЛ",
                              help="Исправить несколько абзацев: в каждой строке «фраза => замечание» или «фраза := свой текст». "
-                                  "Подходит и таблица --save-pairs, CSV или XLSX, где вы изменили перевод.")
+                                  "Подходит и таблица --save-pairs, CSV, XLSX или TMX, где вы изменили перевод.")
             fix.add_argument("--unfix", metavar="ФРАЗА", help="Вернуть абзацу с этой фразой прежний перевод.")
             names.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
                              help="Заменить имя во всей готовой книге, во всех падежах и без новых запросов: \"Чен Вей=Чэнь Вэй\". "
@@ -391,8 +391,8 @@ def _run(args: argparse.Namespace) -> None:
     if save_doubts is not None and save_doubts.suffix.lower() != ".txt":
         raise UsageError("--save-doubts ждёт путь к файлу с расширением .txt.")
     save_pairs = getattr(args, "save_pairs", None)
-    if save_pairs is not None and save_pairs.suffix.lower() not in (".xlsx", ".csv"):
-        raise UsageError("--save-pairs ждёт путь к файлу с расширением .xlsx или .csv.")
+    if save_pairs is not None and save_pairs.suffix.lower() not in TABLES:
+        raise UsageError("--save-pairs ждёт путь к файлу с расширением .xlsx, .csv или .tmx.")
     boundaries_only = getattr(args, "sample_boundaries", False)
     if boundaries_only and (not preview or list_chapters):
         raise UsageError("--sample-boundaries применяется к inspect --for sample без --list-chapters.")
@@ -450,7 +450,7 @@ def _run(args: argparse.Namespace) -> None:
     if renaming and (partial or (fix, unfix, fix_file) != (None, None, None)):
         raise UsageError("--rename нельзя сочетать с --partial, --fix, --fix-file и --unfix.")
     # The table of --save-pairs, edited by the reader, says which paragraphs changed only beside the book itself.
-    fix_table = read_pairs(fix_file) if fix_file is not None and fix_file.suffix.lower() in (".csv", ".xlsx") else None
+    fix_table = read_pairs(fix_file) if fix_file is not None and fix_file.suffix.lower() in TABLES else None
     wishes = ([] if fix_table is not None else read_wishes(fix_file) if fix_file is not None else [Wish(fix, remark or "", fix_text)] if fix is not None
               else [Wish(unfix, undo=True)] if unfix is not None else [])
     until = getattr(args, "until_chapter", None)
@@ -921,8 +921,8 @@ def _run(args: argparse.Namespace) -> None:
 
     def table_writer(fixes: Fixes | None) -> Callable[[Path], None]:
         assert save_pairs is not None
-        workbook = save_pairs.suffix.lower() == ".xlsx"
-        return lambda path: write_pairs(path, book_pairs(book, lambda unit: text_of(unit, fixes)), workbook)
+        kind = save_pairs.suffix.lower()
+        return lambda path: write_pairs(path, book_pairs(book, lambda unit: text_of(unit, fixes)), kind)
 
     def add_name_list(terms, fixes: Fixes | None) -> None:
         renames = fixes.renames if fixes is not None else Renames()
@@ -1274,6 +1274,10 @@ def _run(args: argparse.Namespace) -> None:
             # The extra --save-glossary file is told apart from the result, which may be missing.
             role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "pairs" if path == save_pairs else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
+        if until is not None and args.command == "translate" and (left := len(book.chapters) - until) > 0:
+            report("chapters_left", f"Осталось глав: {left}. Чтобы читать дальше, повторите команду "
+                   + (f"с --until-chapter {2 * until}." if left > until else "без --until-chapter."),
+                   error_stream=True, left=left, next=2 * until if left > until else None)
         if proofreading is not None and spool is not None and groups:
             report_proofreading(proofreading, spool)
 

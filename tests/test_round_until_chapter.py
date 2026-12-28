@@ -64,6 +64,7 @@ class UntilChapterTests(TestCase):
         status, text = self.run_cli("--until-chapter", 2, "--save-pairs", self.directory / "pairs.csv")
         self.assertEqual(status, 0, text)
         self.assertIn("Берутся первые главы, 2 из 3. Последняя: 第二章.", text)
+        self.assertIn("Осталось глав: 1. Чтобы читать дальше, повторите команду без --until-chapter.", text)
         # One batch holds the whole of this book, and what lies beyond the choice is cut off it.
         self.assertEqual(self.backend.asked, ["第一章雨一。雪一。第二章雨二。雪二。"])
         self.assertEqual(self.read("book.1-2.ru.txt"), "Глава первая\n\nСтрока первая.\nСтрока первая.\n\nГлава вторая\n\nСтрока вторая.\nСтрока вторая.\n\n")
@@ -90,6 +91,7 @@ class UntilChapterTests(TestCase):
 
     def test_other_formats(self):
         status, text = self.run_cli("--until-chapter", 1, "-o", self.directory / "part.epub")
+        self.assertIn("Осталось глав: 2. Чтобы читать дальше, повторите команду с --until-chapter 2.", text)
         self.assertEqual(status, 0, text)
         self.assertEqual([chapter.title for chapter in read_book(self.directory / "part.epub", with_chapters=True).chapters], [])
         source = self.directory / "zh.epub"

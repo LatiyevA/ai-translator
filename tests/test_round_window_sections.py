@@ -35,7 +35,7 @@ class SectionTests(TestCase):
         self.assertEqual(self.shown("chapter_search", "chapter_count"), ["chapter_search", "chapter_count"])
 
     def test_the_settings_of_a_txt_go_with_the_txt(self):
-        names = ("text_heading", "encoding", "txt_map_row", "txt_map_editor", "skip_site_lines")
+        names = ("text_heading", "encoding", "txt_map_row", "txt_map_editor")
         self.assertEqual(self.shown(*names), list(names))
         self.window.source.setText(str(self.directory / "book.epub"))
         self.assertEqual(self.shown(*names), [])

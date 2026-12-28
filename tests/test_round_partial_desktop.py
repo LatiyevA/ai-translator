@@ -81,6 +81,36 @@ class PartialBookTests(TestCase):
                     self._until(lambda: self.window.process is None)
                 self.assertEqual("«Сохранить готовую часть»" in self.window.status.text(), bool(finished))
 
+    def _run_chapters(self, chapters, total=120):
+        name = self.window.output.placeholderText()
+        return self._run([{"event": "chapters_taken", "message": f"Берутся первые главы, {chapters} из {total}.", "chapters": chapters, "total": total},
+                          {"event": "output", "path": name, "role": "result", "message": name}], "translate")
+
+    def test_the_following_chapters_of_a_long_book(self):
+        window = self.window
+        self.assertTrue(window.following.isHidden())
+        window.until.setValue(50)
+        self._run_chapters(50)
+        self.assertEqual((window.following.isHidden(), window.following.text()), (False, "Перевести ещё глав: 50"))
+        self.assertIn("50 из 120", window.run_summary.toPlainText())
+        # The offer belongs to this book and to the number of chapters that is ready.
+        window.until.setValue(60)
+        self.assertTrue(window.following.isHidden())
+        window.until.setValue(50)
+        self.assertFalse(window.following.isHidden())
+        with patch.object(window, "start") as start:
+            window.following.click()
+        start.assert_called_once_with("translate")
+        self.assertEqual(window.until.value(), 100)
+        self._run_chapters(100)
+        self.assertEqual(window.following.text(), "Перевести остальное")
+        with patch.object(window, "start"):
+            window.following.click()
+        self.assertEqual(window.until.value(), 0)
+        output = window.output.placeholderText()
+        self._run([{"event": "output", "path": output, "role": "result", "message": output}], "translate")
+        self.assertTrue(window.following.isHidden())
+
     def test_nothing_ready_is_not_called_a_book_without_chinese(self):
         self._choose()
         message = "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан."

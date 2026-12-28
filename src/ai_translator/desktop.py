@@ -23,10 +23,10 @@ from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelS
 from .console import configure_output
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
-from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
+from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_titles, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
-from .pairs import read_pairs, write_pairs
+from .pairs import TABLES, read_pairs, write_pairs
 from .renaming import Renames, parse_rename
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -272,6 +272,8 @@ class Window(QMainWindow):
         self.close_when_finished = False
         self.last_output = None
         self.last_output_selection = None
+        # Chapters that the last run took, all the chapters of its book, and how many to add each time.
+        self.taken_chapters: tuple[int, int, int] | None = None
         self.pending_output = None
         self.pending_export = None
         self.pending_sample = []
@@ -431,7 +433,7 @@ class Window(QMainWindow):
         self.fix_undo.toggled.connect(self._update_fix)
         self.fix_text.textChanged.connect(self._update_fix)
         form.addRow(self.fix_undo)
-        self.fix_file = self._path_field(form, "Или список исправлений", "Список или таблица (*.txt *.csv *.xlsx)")
+        self.fix_file = self._path_field(form, "Или список исправлений", "Список или таблица (*.txt *.csv *.xlsx *.tmx)")
         self.fix_file.setPlaceholderText("Файл с замечаниями или исправленная таблица")
         self.fix_file.textChanged.connect(self._update_fix)
         self.fix_file_row = self.last_browse_row
@@ -510,6 +512,10 @@ class Window(QMainWindow):
         self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария, а также китайские меры, титулы и предметы, которые перевод\n"
                                   "оставил русскими буквами: «шичэнь», «лян», «сюцай». Новых запросов нет.")
         form.addRow(self.name_list)
+        self.skip_site_lines = QCheckBox("Убрать вставки сайта")
+        self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
+                                        "в книгу. Отмечайте до начала перевода.")
+        form.addRow(self.skip_site_lines)
         self.text_heading = self._heading(form, "Исходный TXT")
         self.encoding = QLineEdit()
         self.encoding.setAccessibleName("Кодировка TXT")
@@ -521,10 +527,6 @@ class Window(QMainWindow):
         self.txt_map_editor = QPushButton("Редактировать карту TXT…")
         self.txt_map_editor.clicked.connect(self._edit_txt_map)
         form.addRow(self.txt_map_editor)
-        self.skip_site_lines = QCheckBox("Убрать из TXT вставки сайта")
-        self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
-                                        "в книгу. Отмечайте до начала перевода.")
-        form.addRow(self.skip_site_lines)
         self.run_heading = self._heading(form, "Ход работы")
         self.leave_failed = QCheckBox("Не останавливаться на неудачном абзаце")
         self.leave_failed.setToolTip("Без отметки перевод остановится на таком абзаце. С отметкой книга будет готова "
@@ -718,6 +720,10 @@ class Window(QMainWindow):
         buttons.addWidget(self.run)
         buttons.addWidget(self.stop)
         buttons.addStretch()
+        self.following = QPushButton()
+        self.following.setToolTip("Готовые главы возьмутся из кеша, запросы уйдут только на новые.")
+        self.following.hide()
+        buttons.addWidget(self.following)
         buttons.addWidget(self.open_result)
         outer.addLayout(buttons)
 
@@ -778,6 +784,7 @@ class Window(QMainWindow):
         self.inspect.clicked.connect(lambda: self.start("inspect"))
         self.stop.clicked.connect(self.cancel)
         self.open_result.clicked.connect(self._open_result)
+        self.following.clicked.connect(self._translate_following)
         self.check_login.clicked.connect(lambda: self.start("doctor"))
         self._add_shortcuts()
         self._refuse_file_drops_in_fields()
@@ -1493,7 +1500,7 @@ class Window(QMainWindow):
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
                 book = read_book(source, (self.encoding.text().strip() or None) if is_txt else None, txt_map=self._map_path(),
-                                 skip_site_lines=is_txt and self.skip_site_lines.isChecked())
+                                 skip_site_lines=self.skip_site_lines.isChecked())
                 entries, renamed = saved_fixes(state, book), saved_renames(state)
             finally:
                 QApplication.restoreOverrideCursor()
@@ -1614,19 +1621,19 @@ class Window(QMainWindow):
         source, rows = self.source.text().strip(), self.reading.rows()
         if not rows:
             return
-        filename, _ = QFileDialog.getSaveFileName(self, "Сохранить таблицу «оригинал и перевод»", str(Path(source).with_suffix(".table.xlsx")),
-                                                  "Таблица (*.xlsx *.csv)", options=QFileDialog.Option.DontConfirmOverwrite)
+        filename, chosen = QFileDialog.getSaveFileName(self, "Сохранить таблицу «оригинал и перевод»", str(Path(source).with_suffix(".table.xlsx")),
+                                                  "Excel (*.xlsx);;CSV (*.csv);;Память переводов (*.tmx)", options=QFileDialog.Option.DontConfirmOverwrite)
         if not filename:
             return
         path = Path(filename)
-        if path.suffix.lower() not in (".xlsx", ".csv"):
-            path = path.with_name(f"{path.name}.xlsx")
+        if path.suffix.lower() not in TABLES:
+            path = path.with_name(path.name + next((kind for kind in TABLES if kind in chosen), TABLES[0]))
         try:
             validate_job_paths([*self._protected_inputs(), *([self.last_output] if self.last_output else [])], None, [path], force=True)
             force = path.exists() or path.is_symlink()
             if force and not dialogs._confirm_replace(self, "Заменить таблицу?", str(path)):
                 return
-            write_outputs([(path, lambda target: write_pairs(target, iter(rows), path.suffix.lower() == ".xlsx"))], force=force)
+            write_outputs([(path, lambda target: write_pairs(target, iter(rows), path.suffix.lower()))], force=force)
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось сохранить таблицу. {describe(exc)}")
             return
@@ -1635,7 +1642,7 @@ class Window(QMainWindow):
     def _compare_table(self) -> None:
         """Show another translation of the book, saved as a table, beside the one in the tab «Чтение»."""
         source = self.source.text().strip()
-        filename, _ = QFileDialog.getOpenFileName(self, "Таблица с другим переводом", str(Path(source).parent), "Таблица (*.xlsx *.csv)")
+        filename, _ = QFileDialog.getOpenFileName(self, "Таблица с другим переводом", str(Path(source).parent), "Таблица (*.xlsx *.csv *.tmx)")
         if not filename:
             return
         try:
@@ -1700,8 +1707,7 @@ class Window(QMainWindow):
                         # The book changed after the map was made; the editor starts over from the headings.
                         stale = exc
                 if anchors is None:
-                    anchors = {line: title for line, text in enumerate(document.lines, 1)
-                               if (title := txt_auto_title(text))}
+                    anchors = txt_auto_titles(document.lines)
                 dialog = TxtMapEditor(document, anchors, self, source=source, save=save)
             finally:
                 QApplication.restoreOverrideCursor()
@@ -1839,6 +1845,7 @@ class Window(QMainWindow):
         # Spellings of the glossaries the runs read: the user's own terms, not ones the runs collected.
         self.user_terms = set()
         self.job_events.clear()
+        self.taken_chapters = None
         self.last_output = self.last_output_selection = None
         self.preview.set_pairs(None, [])
         self.review_summary.set_report(None, None)
@@ -2128,7 +2135,7 @@ class Window(QMainWindow):
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
         self.encoding.setEnabled(is_txt)
-        for control in (self.text_heading, self.encoding, self.txt_map_row, self.txt_map_editor, self.skip_site_lines):
+        for control in (self.text_heading, self.encoding, self.txt_map_row, self.txt_map_editor):
             self.form.setRowVisible(control, is_txt)
         self.txt_map.setEnabled(is_txt)
         self.txt_map_editor.setEnabled(is_txt and self.process is None)
@@ -2162,6 +2169,11 @@ class Window(QMainWindow):
         result_available = self.last_output is not None and result_selection == self.last_output_selection
         self.open_result.setEnabled(result_available and self.process is None)
         self.open_result.setToolTip(str(self.last_output) if result_available else "")
+        taken, total, step = self.taken_chapters or (0, 0, 0)
+        offered = (result_available and self.process is None and operation == "translate" and taken < total and self.until.value() == taken)
+        if offered:
+            self.following.setText("Перевести остальное" if taken + step >= total else f"Перевести ещё глав: {step}")
+        self.following.setVisible(offered)
 
     def _show_queue(self) -> None:
         names = [path.name for path in self.queue]
@@ -2733,6 +2745,9 @@ class Window(QMainWindow):
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
             return
+        if kind == "chapters_left":
+            # The window has a button for it.
+            return
         if kind == "sample_pair":
             original, translation = event.get("original"), event.get("translation")
             if not isinstance(original, str) or not isinstance(translation, str):
@@ -2784,6 +2799,10 @@ class Window(QMainWindow):
                 self.worker_error += f" Чтобы закончить книгу без этого абзаца, отметьте «{self.leave_failed.text()}»."
         elif kind == "authentication_ok":
             self.worker_success = message
+        elif kind == "chapters_taken":
+            if type(event.get("chapters")) is not int or type(event.get("total")) is not int:
+                raise TypeError("chapters_taken")
+            self.job_events[kind] = event
         elif kind == "request_budget":
             attempts, ceiling = event.get("attempts"), event.get("ceiling")
             if type(attempts) is not int or not (ceiling is None or type(ceiling) is int):
@@ -2949,6 +2968,16 @@ class Window(QMainWindow):
         self._check_plan_files()
         self.results.setCurrentWidget(self.plan_summary)
 
+    def _note_chapters(self, event: dict | None) -> None:
+        if event is None:
+            self.taken_chapters = None
+            return
+        taken, total = event["chapters"], event["total"]
+        before = self.taken_chapters
+        # The reader who took 50 chapters and then the next 50 is offered 50 more, not 100.
+        step = before[2] if before is not None and before[0] + before[2] == taken and before[1] == total else taken
+        self.taken_chapters = taken, total, step
+
     def _finish_summary(self, success):
         events = self.job_events
         if self.job_action == "inspect" and success and "plan" in events:
@@ -2976,6 +3005,8 @@ class Window(QMainWindow):
                 self.status.setText("Готовой части пока нет." if self.job_action == "partial"
                                     else "Китайский текст не найден.")
             rows.append(self.status.text())
+            if "chapters_taken" in events:
+                rows.append(events["chapters_taken"]["message"])
             if self.job_action in CACHED_ACTIONS:
                 rows.extend(events[kind]["message"] for kind in ("partial", "notice") if kind in events)
                 rows.extend(message for kind in ("fix_failed", "fix") for message in self.job_fixes.get(kind, []))
@@ -3194,6 +3225,8 @@ class Window(QMainWindow):
             if self.pending_output:
                 self.last_output = self.pending_output
                 self.last_output_selection = self.job_selection
+                if self.job_action == "translate":
+                    self._note_chapters(self.job_events.get("chapters_taken"))
                 self._update_form()
                 if self.job_selection[1] == "sample" and self.job_selection == self._result_selection(self.output_selection):
                     self.preview.set_pairs(self.last_output, self.pending_sample, self.pending_glossary,
@@ -3237,6 +3270,14 @@ class Window(QMainWindow):
         if event.type() == QEvent.Type.ActivationChange and self.process is None and self.isActiveWindow():
             self.setWindowTitle(TITLE)
         super().changeEvent(event)
+
+    def _translate_following(self) -> None:
+        """Go on with a long book: as many chapters again, and the ready ones come from the cache."""
+        if self.taken_chapters is None:
+            return
+        taken, total, step = self.taken_chapters
+        self.until.setValue(taken + step if taken + step < total else 0)
+        self.start("translate")
 
     def _open_result(self):
         if (self.open_result.isEnabled() and self.last_output

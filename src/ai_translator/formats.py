@@ -56,9 +56,11 @@ TXT_BARE_HEADING = re.compile(
     rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還和与與跟之所以已经經])"
 )
 TXT_SPECIAL_HEADING = re.compile(
-    rf"(?:序章|序言|序|前言|引言|楔子|引子|尾声|尾聲|后记|後記|后序|後序|终章|終章|完本感言|内容简介|內容簡介|作品简介|简介|簡介"
+    rf"(?:序章|序言|序|前言|引言|楔子|引子|尾声|尾聲|后记|後記|后序|後序|终章|終章|完本感言|完[结結]感言|大[结結]局|[结結]局|尾章|最[终終]章|最[后後]一章|[间間]章|幕[间間]|特[别別]篇|外[传傳]|跋|附[录錄]|作品相[关關]|人物介[绍紹]|内容简介|內容簡介|作品简介|简介|簡介"
     rf"|番外篇?[{TXT_NUMBER}]*|卷[{TXT_NUMBER}]+|[上中下]卷)"
     rf"(?=$|[{TXT_SEPARATOR}])"
+    # Of a play, a comic or a storyteller's tale. 第一幕，他 is a sentence.
+    rf"|第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[话話幕折](?=$|[\s:：·「『（(])"
 )
 TXT_LATIN_HEADING = re.compile(r"(?:chapter|глава)\s+(?:[0-9]+|[ivxlcdm]+)\b", re.IGNORECASE)
 # A volume, 第一卷 风起, but not a chapter named with its volume, 第一卷 第三章.
@@ -68,7 +70,7 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 8
+CHAPTER_CATALOG_VERSION = 9
 FORMAT_CATALOG_VERSIONS = {".fb2": 12, ".zip": 12, ".epub": 14}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
@@ -1066,7 +1068,8 @@ def _short_heading(core: str) -> bool:
 TXT_TITLE_END = re.compile(r"[？！?!…]+$")
 # A numbered heading may sit in brackets, 【第一章】, or after the word 正文 that opens the story, or after the volume
 # names that Qidian gives by default and downloaders copy in: 正文卷, VIP卷.
-TXT_HEADING_PREFIX = re.compile(r"(?:(?:正文|VIP)卷?[\s:：]*|[【\[〔「『《〈(（]\s*)")
+# Sites also set headings off with marks: ☆、第一章 · ==第一章==
+TXT_HEADING_PREFIX = re.compile(r"(?:[☆★◆◇■□●○※＊*=＝#—–\-~～]+[、\s]*)?(?:(?:正文|VIP)(?:卷|章[节節])?[\s:：]*|[【\[〔「『《〈(（]\s*)?")
 TXT_CLAUSE_SEPARATORS = "，,、"
 
 
@@ -1090,6 +1093,79 @@ def txt_auto_title(line: str) -> str | None:
             TXT_SPECIAL_HEADING.match(core) or TXT_LATIN_HEADING.match(core)):
         return core
     return None
+
+
+# 1、初见 · 02 初见 · （三）初见 · 12: a heading only in a book that counts its chapters so from the first to the last.
+_COUNTED_LINE = re.compile(r"(?:[☆★◆◇■□●○※＊*=＝#—–\-~～]+[、\s]*)?(?P<open>[（(【\[]?)\s*(?:(?P<digits>[0-9０-９]{1,4})|(?P<han>[〇零一二三四五六七八九十百千]{1,7}))"
+                           r"(?P<mark>\s*[)）】\]、.．:：]|(?=\s)|$)(?![0-9０-９])")
+# As much text as a chapter has at the very least, and as a book of few chapters may have in each.
+_COUNTED_LEAST, _COUNTED_MOST = 150, 40_000
+
+
+def _counted_titles(lines: list[str]) -> dict[int, str]:
+    """The headings, by line from 1, of a book that numbers its chapters without 第…章: 1、初见, 2、离别 and so on."""
+    styles: dict[tuple[bool, bool, str], list[tuple[int, int]]] = {}
+    amounts, written = [], 0
+    for index, line in enumerate(lines):
+        amounts.append(written)
+        core = line.strip()
+        match = _COUNTED_LINE.match(core) if len(core) <= TXT_SHORT_HEADING else None
+        if match is None or TXT_SENTENCE_END.search(TXT_TITLE_END.sub("", core)) or core[match.end():].strip()[:1] in tuple(TXT_CLAUSE_SEPARATORS):
+            written += len(HAN.findall(line))
+            continue
+        style = match["han"] is None, bool(match["open"]), match["mark"].strip()
+        styles.setdefault(style, []).append((index, int(match["digits"]) if match["digits"] else _integer(match["han"])))
+        written += len(HAN.findall(line))
+
+    def without_lists(places: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        """A list inside a chapter, 1、带刀 2、带水, stands line by line and has no text between."""
+        kept: list[tuple[int, int]] = []
+        run: list[tuple[int, int]] = []
+        for place in [*places, (len(lines), -1)]:
+            if run and place[1] == run[-1][1] + 1 and amounts[place[0]] - amounts[run[-1][0]] < _COUNTED_LEAST:
+                run.append(place)
+                continue
+            if len(run) == 1 or run and run[0][1] != 1:
+                kept += run
+            run = [place]
+        return kept
+
+    def chain(places: list[tuple[int, int]]) -> list[int]:
+        found: list[int] = []
+        last = 0
+        for position, (index, number) in enumerate(places):
+            if found and amounts[index] - amounts[found[-1]] < _COUNTED_LEAST:
+                continue
+            if number == last + 1 or not found and number == 0:
+                found.append(index)
+                last = number
+            elif number == 1 and last >= 3:
+                # The next volume counts from one again.
+                following = next((later for later, value in places[position + 1:] if value == 2), None)
+                if following is not None and amounts[following] - amounts[index] >= _COUNTED_LEAST:
+                    found.append(index)
+                    last = 1
+        return found
+
+    best = max(map(chain, map(without_lists, styles.values())), key=len, default=[])
+    if len(best) < 3 or written > len(best) * _COUNTED_MOST:
+        return {}
+    return {index + 1: lines[index].strip() for index in best}
+
+
+def txt_auto_titles(lines: list[str]) -> dict[int, str]:
+    """The headings of a TXT by line from 1."""
+    titles = {index: title for index, line in enumerate(lines, 1) if (title := txt_auto_title(line)) is not None}
+    if sum(_numbered_heading(title) is not None or TXT_LATIN_HEADING.match(title) is not None for title in titles.values()) < 2 \
+            and (counted := _counted_titles(lines)):
+        return dict(sorted({**counted, **titles}.items()))
+    return titles
+
+
+def _counted_anchors(lines: list[str]) -> dict[int, str] | None:
+    """The headings of a book that only counts its chapters; None where every heading is known by its own words."""
+    titles = txt_auto_titles(lines)
+    return titles if any(txt_auto_title(title) is None for title in titles.values()) else None
 
 
 def txt_number_gaps(anchors: dict[int, str]) -> list[tuple[int, int, int]]:
@@ -1165,7 +1241,24 @@ TXT_SITE_LINE = re.compile("|".join((
     rf"(?:{_SITE_ADDRESS})",
     rf"(?=.*(?:{_SITE_ADDRESS}))(?=.*(?:小[说說]|[阅閱][读讀]|下[载載]|首[发發]|更新|最新|域名|网址|網址|书友|書友|[访訪][问問]|收藏)).*",
     r"(?:天才)?一秒[钟鐘]?[记記]住.*", r"[请請][记記]住本(?:站|书|書).*", r"手机(?:用户|用戶|版|阅读|閱讀).{0,12}(?:访问|訪問|浏览|瀏覽|阅读|閱讀).*",
-    r"[（(【\[]?\s*(?:PS|ps|Ps)?[:：.。\s]*(?:求|跪求|继续求|繼續求)(?:月票|推荐票?|推薦票?|收藏|订阅|訂閱|打赏|打賞)[^。]{0,24}[。！!~～)）】\]]*",
+    r"[（(【\[]?\s*(?:PS|ps|Ps)?[:：.。\s]*(?:求|跪求|继续求|繼續求)(?:月票|推荐票?(?!信)|推薦票?(?!信)|收藏|订阅|訂閱|打赏|打賞)[^。]{0,24}[。！!~～)）】\]]*",
+    # The author's words to the readers of a serial.
+    r"[（(【\[]?\s*(?:PS|ps|Ps|P\.S)[\d]*\s*[:：.。，,\s]\s*(?=.*(?:更|票|[订訂][阅閱]|收藏|[请請]假|新[书書]|[打赏賞]{2}|作者|[书書]友|本[书書]|感[谢謝])).*",
+    r"[（(【\[]?\s*作者(?:有[话話](?:要)?[说說]|的[话話]|[说說])\s*[:：].*",
+    r"[（(【\[]?\s*感[谢謝].{0,30}(?:打[赏賞]|月票|推[荐薦]票|[订訂][阅閱]|(?:[书書]友|[读讀]者)[^。，]{0,8}支持).{0,12}", r"[（(【\[]\s*感[谢謝].{0,16}支持.{0,4}[)）】\]]",
+    r"[（(【\[]\s*(?:今[日天])?第[一二三四五六七八九十0-9]{1,3}更(?![夫天鼓梆时時]).{0,16}[)）】\]]", r"第[一二三四五六七八九十0-9]{1,3}更(?:送到|送上|奉上|到了|来了|來了|[，,]\s*求).{0,20}",
+    r"[（(【\[]?\s*(?:今[日天]|明[日天]|今晚)(?:[还還][有是])?(?:恢[复復].?.?更|[两兩1-6]更|[请請]假一天|[请請]假).{0,16}",
+    r"新[书書](?:《.{1,20}》)?(?:已)?(?:上[传傳]|[发發][布佈]|[开開][张張坑]|上架)[，,。！!].{0,24}(?:收藏|支持|推[荐薦]|月票|[订訂][阅閱]).{0,8}",
+    # What the pages of a site say around the text.
+    r"[\[【(（]?\s*(?:加入[书書][签籤架]|收藏本(?:章[节節]|[书書]|[页頁])|投推[荐薦]票|(?:TXT|txt|全文|小[说說]).{0,4}下[载載]|返回(?:目[录錄]|[书書][页頁]))\s*[\]】)）]?",
+    r"(?=.*[上下]一[章页頁])(?:上一[章页頁]|返回目[录錄]|目[录錄]|下一[章页頁]|章[节節](?:目[录錄]|列表)|返回[书書][页頁]|加入[书書][签籤]|[\s←→|/·>]){3,}",
+    r"[→>\s]*[点點][击擊]下一[页頁][继繼][续續][阅閱][读讀].{0,6}",
+    r"(?:温馨提示|溫馨提示|小[说說][网網]友[请請]提示)\s*[:：].*(?:翻[页頁]|[阅閱][读讀]|收藏|休息|刷新).*",
+    r"(?:内容|內容|章[节節])更新[后後].{0,6}(?:刷新|[获獲]取).*", r"章[节節][错錯][误誤].{0,6}[点點举舉报報].*",
+    r"(?:您|你)可以在百度.{0,4}搜索.*(?:[阁閣]|最新|章[节節]|小[说說]).*", r"亲[,，]点[击進进].{0,30}好[评評].*", r"手机阅读更方便.*", r"本站所有小[说說].*",
+    r"(?:本[书書]|本文|本小[说說])(?:由|[来來]自).{0,20}(?:首[发發]|整理|提供|[发發][布佈]|中文[网網]|文[学學]城).{0,16}",
+    r"推[荐薦]([阅閱][读讀]\s*[:：]|(?:一本|一部)(?:好[书書]|新[书書]|朋友的).{0,6}《).*",
+    r"(?:本章)?字[数數]\s*[:：]\s*[0-9]+字?", r"更新[时時][间間]\s*[:：]\s*[0-9][0-9:：\s./年月日-]*",
 )))
 TXT_SITE_LINE_LENGTH = 80
 
@@ -1330,10 +1423,10 @@ def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None)
     if path.suffix.lower() != ".txt":
         return read_book(path, encoding, with_chapters=True, txt_map=txt_map).chapters
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
-    anchors = document.load_map(txt_map) if txt_map is not None else None
+    anchors = document.load_map(txt_map) if txt_map is not None else _counted_anchors(document.lines)
     segments = _txt_segments(document.lines, anchors)
     starts = {(0, position): title for position, title in _txt_titles(document.lines, segments, anchors)}
-    return _txt_catalog(len(segments), starts, anchors is not None)
+    return _txt_catalog(len(segments), starts, txt_map is not None)
 
 
 def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path | None,
@@ -1346,7 +1439,9 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         for index in site_lines:
             lines[index] = ""
     moment = datetime.fromtimestamp(max(0, path.stat().st_mtime), timezone.utc)
-    anchors = document.load_map(txt_map) if txt_map is not None else None
+    anchors = document.load_map(txt_map) if txt_map is not None else _counted_anchors(lines)
+    # Headings that only this book's counting shows; the others are known by their words.
+    counted = anchors if txt_map is None and anchors is not None else {}
     segments = _txt_segments(lines, anchors)
     units: list[Unit] = []
     # The originals to show below their paragraphs in a bilingual book, by the first line of each.
@@ -1364,7 +1459,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
             lines[start:stop] = [indent + text + ending, *[""] * (stop - start - 1)]
 
         source = _txt_join([line.strip() for line in lines[start:stop]])
-        units.append(Unit(source, replace, show_original=None if txt_auto_title(first) else partial(
+        units.append(Unit(source, replace, show_original=None if txt_auto_title(first) or start + 1 in counted else partial(
             beside.__setitem__, start, source)))
 
     extra: list[tuple[str, list[str]]] = []
@@ -1406,7 +1501,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     chapters: tuple[Chapter, ...] = ()
     if with_chapters:
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
-        chapters = _txt_catalog(len(units), starts, anchors is not None)
+        chapters = _txt_catalog(len(units), starts, txt_map is not None)
     return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange, cut=cut,
                 site_lines=tuple(originals[index].strip() for index in site_lines),
                 append=lambda title, paragraphs: extra.append((title, paragraphs)))
@@ -2691,12 +2786,35 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
     reader = {".fb2": _fb2, ".fb2.zip": _fb2_zip, ".epub": _epub}.get(suffix)
     if reader is None:
         raise ValueError(unsupported_format(path))
-    book = reader(path, with_chapters=with_chapters)
+    book = _marked_site_lines(reader(path, with_chapters=with_chapters), skip_site_lines)
     for unit in (unit for section in book.sections for unit in section):
         if unit.show_original is not None:
             unit.replace = partial(_typeset, unit.replace)
     if (append := book.append) is not None:
         book.append = lambda title, lines: append(title, list(map(typeset, lines)))
+    return book
+
+
+def _marked_site_lines(book: Book, skip: bool) -> Book:
+    """The paragraphs of an EPUB or an FB2 that a site added; ``skip`` leaves them empty in the file and out of the book."""
+    # A paragraph with links, notes or pictures inside keeps its place whatever it says.
+    added = {id(unit) for section in book.sections for unit in section if unit.show_original is not None and not unit.markup_markers
+             and not unit.link_labels and not unit.positioned_labels and site_line(unit.source)}
+    book.site_lines = tuple(unit.source.strip() for section in book.sections for unit in section if id(unit) in added)
+    if not skip or not added:
+        return book
+    kept = []
+    for section in book.sections:
+        # How many paragraphs stay before each place, for the borders of the chapters.
+        before = [0]
+        for unit in section:
+            before.append(before[-1] + (id(unit) not in added))
+            if id(unit) in added:
+                unit.replace("")
+        kept.append(before)
+    book.sections = [[unit for unit in section if id(unit) not in added] for section in book.sections]
+    book.chapters = tuple(Chapter(chapter.title, tuple((section, kept[section][start], kept[section][end]) for section, start, end in chapter.spans))
+                          for chapter in book.chapters)
     return book
 
 
