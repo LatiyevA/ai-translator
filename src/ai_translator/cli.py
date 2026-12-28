@@ -68,7 +68,7 @@ from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
 from .ebook import read_cover
-from .uniting import books_in, files_of, holds_chapters, renamed, tidied, united
+from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, volumes
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
 from .proofreading import Proofreading
@@ -1943,7 +1943,9 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     except ValueError as exc:
         raise UsageError(f"--rename: {exc}") from None
     renames = Renames({old: new for old, new in wanted if new})
-    book = renamed(united(books, title, author), renames)
+    parts = volumes(books)
+    apart = {old: new for old, new in names_apart(parts).items() if old not in renames.pairs}
+    book = renamed(unite(parts, title, author), renames)
     if missing := renames.missing(wanted):
         raise ValueError(f"В книге нет имени: {', '.join(f'«{old}»' for old in missing)}. Укажите его так, как оно написано в переводе, в именительном падеже.")
     if args.tidy:
@@ -1956,6 +1958,11 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     report("united", f"{f'Собрано книг: {len(books)}' if len(books) > 1 else 'Книга собрана из глав папки' if books[0].is_dir() else 'Книга сохранена в другом формате'}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
            chapters=chapters, title=book.title)
     _report_renames(report, renames)
+    if apart:
+        shown = ", ".join(f"«{old}» и «{new}»" for old, new in list(apart.items())[:NAME_DOUBTS_SHOWN])
+        options = " ".join(f'--rename "{old}={new}"' for old, new in apart.items())
+        report("rename_advice", f"В книгах имена пишутся по-разному: {shown}. Одинаково их напишет та же команда с {options}.", error_stream=True,
+               pairs=[{"old": old, "new": new} for old, new in apart.items()])
     if args.tidy:
         report("tidied", f"Приведено в порядок абзацев: {changed}." if changed else "Тире, кавычки и абзацы уже в порядке.", error_stream=True, paragraphs=changed)
     for path in paths:

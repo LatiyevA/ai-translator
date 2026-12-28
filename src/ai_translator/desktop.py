@@ -43,7 +43,7 @@ from .pipeline import (
 )
 from .prices import PAID_PROVIDERS, Price
 from .publication import validate_job_paths, write_outputs
-from .uniting import chapters_in, files_of, in_order, tidied, united
+from .uniting import chapters_in, files_of, in_order, names_apart, renamed, tidied, unite, volumes
 from .windows_job import taskkill_command
 
 try:
@@ -1786,7 +1786,9 @@ class Window(QMainWindow):
         try:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                book = united(books)
+                parts = volumes(books)
+                spellings = names_apart(parts)
+                book = unite(parts)
             finally:
                 QApplication.restoreOverrideCursor()
             suffix = book_suffix(books[0])
@@ -1802,6 +1804,10 @@ class Window(QMainWindow):
             target = Path(filename)
             if book_suffix(target) not in BOOK_FORMATS:
                 target = target.with_name(target.name + next((kind for kind in reversed(BOOK_FORMATS) if f"*{kind})" in chosen), suffix))
+            if spellings and dialogs.confirm(
+                    self, "Писать имена одинаково?", "В книгах одно имя написано по-разному: " + ", ".join(f"«{old}» и «{new}»" for old, new in list(spellings.items())[:10])
+                    + ". Писать везде как во втором случае, так они встречаются чаще?", "Писать одинаково", "Оставить как есть"):
+                book = renamed(book, Renames(spellings))
             tidy, untidy = tidied(book)
             if untidy >= UNTIDY and dialogs.confirm(
                     self, "Привести книгу в порядок?", f"Абзацев, где тире, кавычки или пробелы набраны не по-русски либо фраза разорвана посередине: {untidy}. "

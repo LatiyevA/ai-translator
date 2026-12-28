@@ -114,7 +114,7 @@ def declined(word: str, name: str) -> bool:
     return word.startswith(stem) and word[len(stem):] in forms
 
 
-def _one_letter_apart(first: str, second: str) -> bool:
+def one_letter_apart(first: str, second: str) -> bool:
     if abs(len(first) - len(second)) > 1 or first == second:
         return False
     start = next((index for index, pair in enumerate(zip(first, second)) if pair[0] != pair[1]), min(len(first), len(second)))
@@ -130,7 +130,7 @@ def _misheard(word: str, name: str) -> bool:
     if word.startswith(stem) and word[len(stem):] in (_HEARD_SOFT if forms is _HARD else _HEARD_HARD if forms is _SOFT else ()):
         return True
     return word[0] == name[0] and any(
-        word[cut:] in _ENDINGS and _one_letter_apart(word[:cut], known)
+        word[cut:] in _ENDINGS and one_letter_apart(word[:cut], known)
         for known in {stem, name} for cut in range(max(2, len(word) - 3), len(word) + 1))
 
 

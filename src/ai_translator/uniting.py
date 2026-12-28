@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
+from .alone import two_spellings
 from .checking import Paragraph, opened_chapter, read_paragraphs
 from .ebook import Novel, Original, Picture, Section, writer
 from .footnotes import _CLOSE, _MARK, _OPEN
@@ -119,12 +120,21 @@ def unite(books: Sequence[Novel], title: str = "", author: str = "") -> Novel:
                  next((book.cover for book in books if book.cover is not None), None), notes)
 
 
-def united(paths: Sequence[Path], title: str = "", author: str = "") -> Novel:
+def volumes(paths: Sequence[Path]) -> list[Novel]:
     moment = datetime.now(timezone.utc)
     for path in paths:
         if not path.is_dir() and book_suffix(path) not in BOOK_FORMATS[:-1] and path.suffix.lower() not in PAGE_SUFFIXES:
             raise ValueError(f"Соединить можно книги TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, PDF и других читаемых форматов, а не {path.name}.")
-    return unite([read_novel(path, moment) for path in paths], title, author)
+    return [read_novel(path, moment) for path in paths]
+
+
+def united(paths: Sequence[Path], title: str = "", author: str = "") -> Novel:
+    return unite(volumes(paths), title, author)
+
+
+def names_apart(books: Sequence[Novel]) -> dict[str, str]:
+    """The names that volumes of different translators spell in two ways: the rarer spelling → the usual one."""
+    return two_spellings([[line for section in book.sections for line in section.paragraphs if type(line) is str] for book in books]) if len(books) > 1 else {}
 
 
 def divided(book: Novel, amount: int) -> list[tuple[int, int, Novel]]:

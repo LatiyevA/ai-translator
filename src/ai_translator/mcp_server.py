@@ -572,7 +572,8 @@ class Translator:
         found = {event["event"]: event for event in events}
         saved = [event["path"] for event in events if event["event"] == "output"]
         return {"book": saved[0], **({"saved": saved} if len(saved) > 1 else {}), **_fields(found["united"]),
-                **({"tidied": found["tidied"]["paragraphs"]} if "tidied" in found else {})}
+                **({"tidied": found["tidied"]["paragraphs"]} if "tidied" in found else {}),
+                **({"two_spellings": {pair["old"]: pair["new"] for pair in found["rename_advice"]["pairs"]}} if "rename_advice" in found else {})}
 
     def check_translation(self, original: str | None, translation: str, encoding: str | None = None, since: int = 0, glossary: str | None = None,
                           save_glossary: str | None = None, save_pairs: str | None = None, save_places: str | None = None, overwrite: bool = False) -> dict[str, Any]:
@@ -1298,7 +1299,7 @@ def build_server(translator: Translator | None = None):
                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди.
 
-        Одна книга сохраняется в другом формате."""
+        Одна книга сохраняется в другом формате. Если тома пишут одно имя по-разному, two_spellings называет замены для rename."""
         return guarded(lambda: tools.unite_books(books, output, title, author, overwrite, chapters_per_file, tidy, rename))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
