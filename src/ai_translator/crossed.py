@@ -73,6 +73,11 @@ def _frames() -> list[list[tuple[re.Pattern[str], re.Pattern[str]]]]:
 
 
 @cache
+def _framed() -> re.Pattern[str]:
+    return re.compile("|".join(here for frame in _FRAMES for here, _ in frame))
+
+
+@cache
 def _said() -> list[tuple[re.Pattern[str], re.Pattern[str]]]:
     return [(re.compile(here), _word(words)) for here, words in _SAID]
 
@@ -112,8 +117,9 @@ def crossed(source: str, translation: str) -> str | None:
     if not 2 <= len(clauses) <= 8:
         return None
     parts: list[str] | None = None
-    for first, second in pairwise(clauses):
-        if len(first) > 16 or len(second) > 16 or _ANOTHER.search(first + second) or (sides := _sides(first, second)) is None:
+    framed = [len(clause) <= 16 and _framed().search(clause) is not None for clause in clauses]
+    for (first, one), (second, other) in pairwise(zip(clauses, framed, strict=True)):
+        if not one or not other or _ANOTHER.search(first + second) or (sides := _sides(first, second)) is None:
             continue
         rest = [first.replace(sides[2], " ", 1), second.replace(sides[3], " ", 1)]
         if parts is None:
