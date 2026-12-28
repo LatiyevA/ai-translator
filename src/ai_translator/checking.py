@@ -50,6 +50,9 @@ _MISSING = 8
 _LEAST_ADDED = 10
 # What a paragraph speaks of may be named in the paragraphs of the same batch.
 _BATCH = 8
+# So many remarks in one chapter say something about the chapter itself.
+_CROWD = 5
+KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}
 PLACES = (".txt", ".xlsx", ".csv")
 PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
@@ -364,11 +367,18 @@ class Check:
         numbers = [number for number, chapter in enumerate(chapters, 1) if " ".join(chapter.title.split()) == heading]
         return (numbers[before], len(chapters), heading) if before < len(numbers) else None
 
+    def crowded(self) -> list[tuple[str, int]]:
+        """The chapters with the most remarks of a long list, when a few stand out."""
+        counts = Counter(pair.chapter for pair, _, _ in self.found if pair.chapter)
+        usual = len(self.found) / len(counts) if counts else 0
+        return [(chapter, count) for chapter, count in counts.most_common(3) if count >= _CROWD and count >= 2 * usual and len(counts) > 3]
+
     def summary(self) -> str:
-        words = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}
-        listed = ", ".join(f"{words.get(kind, kind)} {count}" for kind, count in self.kinds.most_common())
+        listed = ", ".join(f"{KIND_NAMES.get(kind, kind)} {count}" for kind, count in self.kinds.most_common())
         text = (f"Абзацев в оригинале {self.paragraphs}, в переводе {self.translated}. "
                 f"Стоит проверить мест: {len(self.found)}{f' ({listed})' if listed else ''}.")
+        if crowded := self.crowded():
+            text += f" Больше всего мест: {', '.join(f'{chapter[:60]} ({count})' for chapter, count in crowded)}."
         if self.matched < _POOR_MATCH:
             text += f" Перевод нашёлся только для {self.matched:.0%} оригинала: похоже, это другая книга, её часть или пересказ."
         return text

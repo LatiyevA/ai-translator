@@ -100,6 +100,16 @@ class CheckTests(_Checked):
                 self.assertEqual([item.text.replace("\u00a0", " ") for item in found], lines[1:])
                 self.assertEqual([item.opens for item in found if item.opens is not None], [1, 2])
 
+    def test_the_chapters_with_the_most_places_are_named(self):
+        original, translation = [], []
+        for number in range(1, 9):
+            original += [f"第{number}章 雪", *["他左手拿着灯。"] * 6]
+            translation += [f"Глава {number}. Снег", *[f"В {'правой' if number == 5 or number == 2 and step == 0 else 'левой'} руке он держал лампу." for step in range(6)]]
+        self.assertNotIn("Больше всего мест", self.check(translation, original=original))
+        for number in (3, 7):
+            translation[7 * number - 1] = "В правой руке он держал лампу."
+        self.assertIn("Больше всего мест: Глава 5. Снег (6).", self.check(translation, original=original))
+
     def test_a_translation_that_stopped_halfway(self):
         original = [line for number in range(1, 7) for line in (f"第{number}章 雪", *ORIGINAL[2:5], *ORIGINAL[6:])]
         translation = [line for number in range(1, 4) for line in (f"Глава {number}. Снег", *RIGHT[2:5], *RIGHT[6:])]

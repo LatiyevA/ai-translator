@@ -4,10 +4,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from . import desktop_dialogs as dialogs
-from .checking import Check
+from .checking import KIND_NAMES, Check
 from .desktop_panels import EnterSafeDialog
 from .errors import describe
 from .publication import validate_job_paths, write_outputs
@@ -35,7 +35,14 @@ class CheckDialog(EnterSafeDialog):
         self.summary = QLabel(self.check.summary() + (f" Показаны первые {ROWS_SHOWN}, остальные есть в списке." if len(found) > ROWS_SHOWN else ""))
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setWordWrap(True)
-        self.table = QTableWidget(min(len(found), ROWS_SHOWN), 4)
+        self.kind = QComboBox()
+        self.kind.setAccessibleName("Вид замечаний")
+        self.kind.addItem(f"Все замечания: {len(found)}", None)
+        for kind, count in self.check.kinds.most_common():
+            self.kind.addItem(f"{KIND_NAMES.get(kind, kind).capitalize()}: {count}", kind)
+        self.kind.setVisible(len(self.check.kinds) > 1)
+        self.kind.currentIndexChanged.connect(self._show_kind)
+        self.table = QTableWidget(0, 4)
         self.table.setAccessibleName("Места, которые стоит проверить")
         self.table.setHorizontalHeaderLabels(["Место", "Замечание", "Перевод", "Оригинал"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -43,9 +50,7 @@ class CheckDialog(EnterSafeDialog):
         self.table.setWordWrap(True)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for row, (pair, _, reason) in enumerate(found[:ROWS_SHOWN]):
-            for column, text in enumerate((f"{pair.chapter or 'Начало книги'}\nабзац {pair.place}", reason, pair.translation[:400], pair.source[:200])):
-                self.table.setItem(row, column, QTableWidgetItem(text))
+        self._show_kind()
         self.save_places, self.save_names, self.save_table = QPushButton("Сохранить список…"), QPushButton("Сохранить имена…"), QPushButton("Сохранить таблицей…")
         self.save_places.setEnabled(bool(found))
         self.save_names.setToolTip("Глоссарий с именами, как их пишет этот перевод. С ним следующий том назовёт героев так же.")
@@ -77,9 +82,19 @@ class CheckDialog(EnterSafeDialog):
         bottom.addWidget(close)
         layout = QVBoxLayout(self)
         layout.addWidget(self.summary)
+        layout.addWidget(self.kind)
         layout.addWidget(self.table, 1)
         layout.addWidget(self.saved)
         layout.addLayout(bottom)
+
+    def _show_kind(self) -> None:
+        kind = self.kind.currentData()
+        rows = [(pair, reason) for pair, own, reason in self.check.found if kind in (None, own)][:ROWS_SHOWN]
+        self.table.setRowCount(len(rows))
+        for row, (pair, reason) in enumerate(rows):
+            for column, text in enumerate((f"{pair.chapter or 'Начало книги'}\nабзац {pair.place}", reason, pair.translation[:400], pair.source[:200])):
+                self.table.setItem(row, column, QTableWidgetItem(text))
+        self.table.scrollToTop()
 
     def _save_names(self) -> None:
         if not self.check.names:

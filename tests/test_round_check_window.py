@@ -69,12 +69,23 @@ class CheckWindowTests(TestCase):
         self.assertEqual(save(dialog.save_table, self.folder / "пары", "CSV (*.csv)"), "Сохранено · пары.csv")
         self.assertEqual(len(read_pairs(self.folder / "пары.csv")), 6)
         self.assertTrue(dialog.go_on.isHidden())
+        self.assertTrue(dialog.kind.isHidden())
         # The books themselves are never written over, and another file only after a question.
         self.assertIn("Не удалось сохранить.", save(dialog.save_places, self.translation))
         with patch("ai_translator.desktop_dialogs._confirm_replace", return_value=False) as asked:
             save(dialog.save_places, self.folder / "места.txt")
         asked.assert_called_once()
         self.assertEqual(self.translation.read_text(encoding="utf-8"), "\n".join(TRANSLATION))
+
+    def test_the_list_shows_one_kind(self):
+        self.translation.write_text("\n".join([*TRANSLATION, "Эту строку вставил сайт с пиратскими книгами."]), encoding="utf-8")
+        dialog = CheckDialog(self.original, self.translation, None, None)
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.kind.isHidden())
+        self.assertEqual([dialog.kind.itemText(place) for place in range(3)], ["Все замечания: 2", "Смысл изменился: 1", "Абзацы без оригинала: 1"])
+        self.assertEqual(dialog.table.rowCount(), 2)
+        dialog.kind.setCurrentIndex(2)
+        self.assertEqual((dialog.table.rowCount(), dialog.table.item(0, 2).text()), (1, "Эту строку вставил сайт с пиратскими книгами."))
 
     def test_the_translation_goes_on_from_where_it_stopped(self):
         # Two volumes with the same headings: the translation has the first of them.
