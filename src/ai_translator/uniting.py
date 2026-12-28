@@ -49,8 +49,12 @@ def _numbers(book: Novel) -> list[int]:
 
 def books_in(folder: Path) -> list[Path]:
     """The finished books of a folder in the order of their numbers."""
-    return sorted((path for path in folder.iterdir() if path.is_file() and not path.name.startswith(".") and book_suffix(path) in BOOK_FORMATS[:-1]),
-                  key=lambda path: (*_order(_named(path)), path.name))
+    return in_order([path for path in folder.iterdir() if path.is_file() and not path.name.startswith(".") and book_suffix(path) in BOOK_FORMATS[:-1]])
+
+
+def in_order(paths: list[Path]) -> list[Path]:
+    """Volume 2 before volume 10."""
+    return sorted(paths, key=lambda path: (*_order(_named(path)), path.name))
 
 
 def unite(books: Sequence[Novel], title: str = "", author: str = "") -> Novel:

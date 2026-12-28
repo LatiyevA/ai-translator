@@ -23,6 +23,7 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
 from .desktop_checking import BOOKS, CheckDialog
+from .ebook import writer as book_writer
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
 from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
@@ -35,7 +36,7 @@ from .pace import Pace
 from .pairs import TABLES, read_pairs, write_pairs
 from .term_table import GLOSSARY_FILES, GLOSSARY_FILTERS
 from .renaming import Renames, parse_rename
-from .paths import book_suffix, default_output, output_suffixes
+from .paths import BOOK_FORMATS, book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
     SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
@@ -43,6 +44,7 @@ from .pipeline import (
 )
 from .prices import PAID_PROVIDERS, Price
 from .publication import validate_job_paths, write_outputs
+from .uniting import in_order, united
 from .windows_job import taskkill_command
 
 try:
@@ -737,6 +739,7 @@ class Window(QMainWindow):
         self.reading.zoomed.connect(lambda points: self.preferences.setValue("readingZoom", points))
         self.reading.load.clicked.connect(lambda: self.start("read"))
         self.reading.check.clicked.connect(self._check_translation)
+        self.reading.unite.clicked.connect(self._unite_books)
         self.results.addTab(self.reading, "Чтение")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
@@ -1753,6 +1756,41 @@ class Window(QMainWindow):
                 self.glossary.setText(str(dialog.names_path))
             self.status.setText(f"Перевод продолжится с главы {dialog.go_on_from}" + (", имена взяты из готового перевода." if dialog.names_path else ".")
                                 + " Проверьте параметры и запустите перевод.")
+
+    def _unite_books(self) -> None:
+        """Make one book of several finished ones, in the order of the numbers in their names."""
+        names, _ = QFileDialog.getOpenFileNames(self, "Готовые книги, тома или части", self._browse_start(self.source), BOOKS)
+        if not names:
+            return
+        books = in_order(list(map(Path, names)))
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                book = united(books)
+            finally:
+                QApplication.restoreOverrideCursor()
+            suffix = book_suffix(books[0])
+            suffix = suffix if suffix in BOOK_FORMATS else ".epub"
+            kinds = {".zip": "Главы отдельными файлами (*.zip)"}
+            filters = [kinds.get(kind, f"{kind[1:].upper()} (*{kind})") for kind in (suffix, *(kind for kind in BOOK_FORMATS if kind != suffix))]
+            name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", book.title).strip(" .")[:PASTED_NAME] or "Книга"
+            filename, chosen = QFileDialog.getSaveFileName(self, f"Соединить книг: {len(books)}", str(books[0].with_name(name + suffix)), ";;".join(filters),
+                                                           options=QFileDialog.Option.DontConfirmOverwrite)
+            if not filename:
+                self.status.setText("Книги не соединены.")
+                return
+            target = Path(filename)
+            if book_suffix(target) not in BOOK_FORMATS:
+                target = target.with_name(target.name + next((kind for kind in reversed(BOOK_FORMATS) if f"*{kind})" in chosen), suffix))
+            validate_job_paths(books, None, [target], force=True)
+            force = target.exists() or target.is_symlink()
+            if force and not dialogs._confirm_replace(self, "Заменить файл?", str(target)):
+                return
+            write_outputs([(target, book_writer(target, lambda _: book))], force=force)
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Не удалось соединить книги. {describe(exc)}")
+            return
+        self.status.setText(f"Книга «{book.title}» собрана из файлов: {', '.join(path.name for path in books)} · {target.name}")
 
     def _map_path(self):
         value = self.txt_map.text().strip()

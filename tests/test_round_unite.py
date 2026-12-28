@@ -7,13 +7,24 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipIf
+from unittest.mock import patch
 
 from test_round_pictures import COVER, LAKE, MAP
 
 from ai_translator.cli import main as cli
-from ai_translator.ebook import Novel, Picture, Section, writer
+from ai_translator.ebook import Novel, Picture, Section, write_epub, writer
+from ai_translator.mcp_server import ServerError, Translator
 from ai_translator.uniting import books_in, read_novel, unite
+
+try:
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from ai_translator.desktop import Window
+except ModuleNotFoundError as exc:
+    if exc.name not in {"PySide6", "shiboken6"}:
+        raise
+    QApplication = None
 
 MOMENT = datetime(2026, 1, 2, tzinfo=timezone.utc)
 NOTE = "\uf8f01\uf8f1"
@@ -95,3 +106,42 @@ class UniteTests(TestCase):
         events = [json.loads(line) for line in self.run_cli(one, two, "-o", self.folder / "a.fb2", "--json-events").splitlines()]
         self.assertEqual([event["event"] for event in events], ["united", "output"])
         self.assertIn("уже существует", self.run_cli(one, two, "-o", self.folder / "a.fb2", code=1))
+
+    def test_an_agent_asks_for_the_same(self):
+        books = [str(self.save(volume(f"Снежная ночь {number}"), f"{number}.epub")) for number in (1, 2)]
+        target = self.folder / "всё.fb2"
+        answer = Translator().unite_books(books, str(target), author="Другой")
+        self.assertEqual((answer["book"], answer["chapters"], answer["title"], answer["books"]), (str(target), 8, "Снежная ночь", ["1.epub", "2.epub"]))
+        self.assertEqual(read_novel(target, MOMENT).author, "Другой")
+        with self.assertRaisesRegex(ServerError, "уже существует"):
+            Translator().unite_books(books, str(target))
+
+
+@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
+class UniteWindowTests(TestCase):
+    def test_the_window_unites_books(self):
+        QApplication.instance() or QApplication([])
+        folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        with patch("ai_translator.desktop.QSettings", lambda *_: QSettings(str(folder / "settings.ini"), QSettings.Format.IniFormat)):
+            window = Window()
+        self.addCleanup(window.close)
+        for number in (10, 2):
+            write_epub(volume(f"Снежная ночь. Том {number}"), folder / f"том {number}.epub")
+
+        def choose(target, chosen="", names=("том 10.epub", "том 2.epub")):
+            with patch("ai_translator.desktop.QFileDialog.getOpenFileNames", return_value=([str(folder / name) for name in names], "")), \
+                    patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(target) if target else "", chosen)) as asked:
+                window.reading.unite.click()
+            return asked
+
+        asked = choose(folder / "серия", "FB2 (*.fb2)")
+        self.assertEqual(Path(asked.call_args.args[2]).name, "Снежная ночь.epub")
+        self.assertTrue(asked.call_args.args[3].startswith("EPUB (*.epub);;TXT (*.txt)"))
+        self.assertEqual(window.status.text(), "Книга «Снежная ночь» собрана из файлов: том 2.epub, том 10.epub · серия.fb2")
+        self.assertEqual(shape(read_novel(folder / "серия.fb2", MOMENT))[0], (1, "Снежная ночь. Том 2"))
+        choose(None)
+        self.assertEqual(window.status.text(), "Книги не соединены.")
+        choose(folder / "a.epub", names=("том 2.epub",))
+        self.assertIn("нужны хотя бы две", window.status.text())
+        choose(folder / "том 2.epub")
+        self.assertIn("Не удалось соединить книги.", window.status.text())
