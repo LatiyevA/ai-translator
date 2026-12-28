@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QHBoxLayout,
 
 from . import desktop_dialogs as dialogs
 from .alone import OwnCheck
-from .checking import Check
+from .checking import Check, seen_places
 from .desktop_panels import EnterSafeDialog
 from .ebook import writer
 from .errors import describe
@@ -35,16 +35,11 @@ class CheckDialog(EnterSafeDialog):
         self.translation = translation
         self.setWindowTitle(f"Проверка перевода · {translation.name}")
         self.resize(1000, 560)
-        found = self.check.found
-        self.summary = QLabel(self.check.summary() + (f" Показаны первые {ROWS_SHOWN}, остальные есть в списке." if len(found) > ROWS_SHOWN else ""))
+        self.summary = QLabel()
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setWordWrap(True)
         self.kind = QComboBox()
         self.kind.setAccessibleName("Вид замечаний")
-        self.kind.addItem(f"Все замечания: {len(found)}", None)
-        for kind, count in self.check.kinds.most_common():
-            self.kind.addItem(f"{self.check.kind_names.get(kind, kind).capitalize()}: {count}", kind)
-        self.kind.setVisible(len(self.check.kinds) > 1)
         self.kind.currentIndexChanged.connect(self._show_kind)
         self.table = QTableWidget(0, 4)
         self.table.setAccessibleName("Места, которые стоит проверить")
@@ -55,9 +50,10 @@ class CheckDialog(EnterSafeDialog):
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setColumnHidden(3, original is None)
-        self._show_kind()
         self.save_places, self.save_names, self.save_table = QPushButton("Сохранить список…"), QPushButton("Сохранить имена…"), QPushButton("Сохранить таблицей…")
-        self.save_places.setEnabled(bool(found))
+        self.known = QPushButton("Скрыть прежние…")
+        self.known.setToolTip("Выберите список, сохранённый в прошлую проверку: останутся только новые места")
+        self.known.clicked.connect(self._leave_out)
         for button in (self.save_names, self.save_table):
             button.setVisible(original is not None)
         self.save_names.setToolTip("Глоссарий с именами, как их пишет этот перевод. С ним следующий том назовёт героев так же.")
@@ -92,7 +88,7 @@ class CheckDialog(EnterSafeDialog):
         self.saved.setTextFormat(Qt.TextFormat.PlainText)
         self.saved.setWordWrap(True)
         bottom = QHBoxLayout()
-        for button in (self.save_places, self.save_names, self.save_table, self.mend, self.go_on, self.put_right):
+        for button in (self.save_places, self.known, self.save_names, self.save_table, self.mend, self.go_on, self.put_right):
             bottom.addWidget(button)
         bottom.addStretch()
         bottom.addWidget(close)
@@ -102,6 +98,33 @@ class CheckDialog(EnterSafeDialog):
         layout.addWidget(self.table, 1)
         layout.addWidget(self.saved)
         layout.addLayout(bottom)
+        self._show_found()
+
+    def _show_found(self) -> None:
+        found = self.check.found
+        self.summary.setText(self.check.summary() + (f" Показаны первые {ROWS_SHOWN}, остальные есть в списке." if len(found) > ROWS_SHOWN else ""))
+        self.kind.blockSignals(True)
+        self.kind.clear()
+        self.kind.addItem(f"Все замечания: {len(found)}", None)
+        for kind, count in self.check.kinds.most_common():
+            self.kind.addItem(f"{self.check.kind_names.get(kind, kind).capitalize()}: {count}", kind)
+        self.kind.blockSignals(False)
+        self.kind.setVisible(len(self.check.kinds) > 1)
+        self.save_places.setEnabled(bool(found))
+        self.known.setEnabled(bool(found) and self.check.left_out is None)
+        self._show_kind()
+
+    def _leave_out(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(self, "Список из прошлой проверки", str(self.translation.parent), "Списки мест (*.txt *.xlsx *.csv)")
+        if not filename:
+            return
+        try:
+            self.check.leave_out(seen_places(Path(filename)))
+        except (ValueError, OSError) as exc:
+            self.saved.setText(f"Не удалось прочитать список. {describe(exc)}")
+            return
+        self.saved.clear()
+        self._show_found()
 
     def _show_kind(self) -> None:
         kind = self.kind.currentData()

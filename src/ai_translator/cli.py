@@ -34,7 +34,7 @@ from . import __version__
 from .awake import awake
 from .comparison import Earlier, side_by_side, tally
 from .alone import OwnCheck
-from .checking import PLACES, Check, place_text
+from .checking import PLACES, Check, place_text, seen_places
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -217,6 +217,7 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, HTML, XLSX или CSV.")
     check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
     check.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий, по которому сверить имена и термины.")
+    check.add_argument("--seen", type=Path, metavar="СПИСОК", help="Прежний список мест, сохранённый через -o в TXT, XLSX или CSV: показать только новые места.")
     check.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить глоссарий с именами, найденными в переводе: JSON, XLSX или CSV.")
     check.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ", help="Сохранить таблицу «оригинал и перевод» по абзацам: XLSX, CSV или TMX.")
     check.add_argument("--force", action="store_true", help="Разрешить замену существующих файлов.")
@@ -1976,6 +1977,8 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
     for book in books:
         if not book.exists():
             raise UsageError(f"Файл книги не найден: {book}")
+    if args.seen is not None and not args.seen.is_file():
+        raise UsageError(f"Прежний список мест не найден: {args.seen}")
     save_pairs, save_glossary = args.save_pairs, args.save_glossary
     if args.output is not None and args.output.suffix.lower() not in PLACES:
         raise UsageError(f"Список мест сохраняется в файл {', '.join(PLACES)}.")
@@ -1987,7 +1990,11 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         raise UsageError("--glossary, --save-glossary и --save-pairs нужен оригинал: check ОРИГИНАЛ ПЕРЕВОД.")
     if targets := [path for path in (args.output, save_pairs, save_glossary) if path is not None]:
         validate_job_paths([*books, *([args.glossary] if args.glossary else [])], None, targets, args.force)
+    # Read first: the new list may take its place.
+    seen = seen_places(args.seen) if args.seen is not None else None
     check = Check(args.original, args.translation, args.encoding, args.glossary) if args.translation is not None else OwnCheck(args.original)
+    if seen is not None:
+        check.leave_out(seen)
     if args.output is None or args.json_events:
         for pair, kind, reason in check.found:
             message = place_text(pair, reason)
@@ -2000,7 +2007,8 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         # The temporary file has another name, so the format is told by the one that the user gave.
         write_outputs([(path, partial(writer, kind=path.suffix.lower())) for path, writer, _ in outputs], args.force)
     report("checked", check.summary(), error_stream=True, paragraphs=check.paragraphs, translated=check.translated, doubts=len(check.found),
-           kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3))
+           kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3),
+           **({"known": check.left_out[0], "gone": check.left_out[1]} if check.left_out else {}))
     if isinstance(check, OwnCheck) and check.renames:
         options = " ".join(f'--rename "{written}={usual}"' for written, usual in check.renames.items())
         target = args.original.stem.removesuffix(".ru") + ".new.epub"

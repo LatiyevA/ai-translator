@@ -182,29 +182,33 @@ def write_text_table(path: Path, rows: Iterable[tuple[str, ...]], columns: tuple
         writer.writerows(tuple(map(_cell, row)) for row in rows)
 
 
+def table_cells(path: Path) -> list[list[str]]:
+    """The cells of a CSV or an XLSX that has the columns «Оригинал» and «Перевод», whoever saved it last."""
+    data = path.read_bytes()
+    if data[:2] == b"PK":
+        from .term_table import workbook_rows
+
+        return [cells for _, cells in workbook_rows(data)]
+    # A paragraph may be longer than the limit that the module sets for a cell.
+    csv.field_size_limit(MAX_CELL)
+    try:
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError(f"Сохраните таблицу {path.name} как «CSV UTF-8» или XLSX: в другой кодировке иероглифы теряются.") from None
+    # A spreadsheet may save the file with the delimiter of its own language.
+    return max((list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)) for delimiter in ",;\t"),
+               key=lambda rows: len(set(rows[0]) & set(COLUMNS)) if rows else 0)
+
+
 def read_pairs(path: Path) -> list[tuple[str, str, str]]:
     """The rows of a table that ``write_pairs`` made, with the texts as the book has them.
 
     A spreadsheet may have saved it since: with other delimiters, columns of its own or as XLSX. A TMX may come from
     a translation program.
     """
-    data = path.read_bytes()
-    if data[:2] == b"PK":
-        from .term_table import workbook_rows
-
-        rows = [cells for _, cells in workbook_rows(data)]
-    elif path.suffix.lower() == ".tmx":
+    if path.suffix.lower() == ".tmx" and not (data := path.read_bytes()).startswith(b"PK"):
         return _read_memory(data, path.name)
-    else:
-        # A paragraph may be longer than the limit that the module sets for a cell.
-        csv.field_size_limit(MAX_CELL)
-        try:
-            text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
-        except UnicodeDecodeError:
-            raise ValueError(f"Сохраните таблицу {path.name} как «CSV UTF-8» или XLSX: в другой кодировке иероглифы теряются.") from None
-        # A spreadsheet may save the file with the delimiter of its own language.
-        rows = max((list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)) for delimiter in ",;\t"),
-                   key=lambda rows: len(set(rows[0]) & set(COLUMNS)) if rows else 0)
+    rows = table_cells(path)
     heading = [cell.strip() for cell in rows[0]] if rows else []
     if not {"Оригинал", "Перевод"} <= set(heading):
         raise ValueError(f"В таблице {path.name} нет столбцов «Оригинал» и «Перевод».")

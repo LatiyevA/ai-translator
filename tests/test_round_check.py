@@ -144,6 +144,24 @@ class CheckTests(_Checked):
         self.assertNotIn("Перевод кончается", printed)
         self.assertNotIn("Перевод кончается", self.check(translation, original=original[:21]))
 
+    def test_only_new_places_after_a_list(self):
+        lines = [line.replace("левой", "правой") for line in RIGHT]
+        for suffix in (".txt", ".xlsx", ".csv"):
+            seen = self.folder / f"места{suffix}"
+            self.check(lines, "-o", seen)
+            text = self.check(lines, "--seen", seen)
+            self.assertIn("Новых мест, которые стоит проверить: 0. Из прежнего списка осталось 1, ушло 0.", text)
+            # A paragraph more moves the places, and the old one is still known.
+            text = self.check([lines[0], "Эту строку вставил сайт с пиратскими книгами.", *lines[1:]], "--seen", seen)
+            self.assertIn("Новых мест, которые стоит проверить: 1", text)
+            self.assertIn("пиратскими книгами", text)
+            self.assertNotIn("правой", text)
+            self.assertIn("Из прежнего списка осталось 0, ушло 1.", self.check(RIGHT, "--seen", seen, "--force", "-o", seen))
+            self.assertIn("В файле" if suffix == ".txt" else "нет мест", self.check(RIGHT, "--seen", seen, code=1))
+        self.assertIn("не найден", self.check(RIGHT, "--seen", self.folder / "нет.txt", code=2))
+        self.check(lines, "-o", self.folder / "места.html")
+        self.assertIn("читается из файла .txt, .xlsx или .csv", self.check(lines, "--seen", self.folder / "места.html", code=1))
+
     def test_an_agent_asks_for_the_same(self):
         self.check([line.replace("левой", "правой") for line in RIGHT])
         original, translation = str(self.original.resolve()), str(self.translation.resolve())
@@ -156,6 +174,10 @@ class CheckTests(_Checked):
         self.assertEqual((result["glossary"], result["pairs"], result["names"]), (str(names), str(table), {}))
         with self.assertRaisesRegex(ServerError, "уже существует.*overwrite=true"):
             Translator().check_translation(original, translation, save_glossary=str(names))
+        places = self.folder.resolve() / "места.txt"
+        Translator().check_translation(original, translation, save_places=str(places))
+        result = Translator().check_translation(original, translation, seen=str(places))
+        self.assertEqual((result["items_total"], result["known"], result["gone"]), (0, 1, 0))
         with self.assertRaisesRegex(ServerError, "Первым укажите оригинал"):
             Translator().check_translation(translation, original)
 
