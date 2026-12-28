@@ -8,6 +8,7 @@ from .claims import CLAIMS
 from .deeds import DEEDS
 from .events import EVENTS
 from .fates import FATES
+from .handling import HANDLING
 from .jianghu import JIANGHU
 from .looks import LOOKS
 from .manners import MANNERS
@@ -88,7 +89,7 @@ _ROWS = (
     ("(?:很|真|非常|十分|特别|太)?勇敢", "胆小|怯|不", "храб|смел|отваг|отваж|муж|бесст|гер|добл|удал|реш", r"трус\w*|робк\w*"),
     ("胆小|怯懦|懦弱", "勇|大|不", "трус|роб|бояз|пуг|малод|боя|страх|несм|нереш|слаб", r"храбр\w*|смел\w*|отважн\w*"),
     ("(?:很|真|太|非常|特别)小气|吝啬", "大方|不", "скуп|жад|приж|мелоч|жмот|скаред|скряг", r"щедр\w*"),
-    ("(?:很|真|太|非常|特别|出手)大方|慷慨", "小气|吝|不", "щедр|велик|непр|своб|раск|широ|естест|увер|благор|скуп|без|изящ", r"скупо?|скупой|скупая|жадн\w*"),
+    ("(?:很|真|太|非常|特别|出手)大方|慷慨", "小气|吝|不", "щедр|велик|непр|своб|раск|широ|естест|увер|благор|скуп|без|изящ|не\\s+(?:был\\w*\\s+)?жад|жал", r"скупо?|скупой|скупая|жадн\w*"),
     # The weather and the sun.
     ("[雨雪](?:终于|已经|也|都|渐渐)?(?:停|住)了", "又|下起|没", "прекр|стих|конч|перес|прош|унял|утих|закон|улег|уже\\s+не|после", r"(?:пош[её]л|начался|повалил|полил|хлынул)\s+\w*\s*(?:дождь|снег|ливень)|(?:дождь|снег|ливень)\s+(?:пош[её]л|начался|усилился)"),
     ("下起了?(?:大|小|暴)?[雨雪]|下(?:大|暴)?[雨雪]了", "停", "пош|нач|лил|лить|л[её]т|ид[её]|хлын|кап|мор|сып|повал|прип|разр|пойд|заря|полил", r"(?:дождь|снег|ливень)\s+(?:кончился|прекратился|перестал|стих)|(?:кончился|прекратился|перестал|стих)\s+(?:дождь|снег|ливень)"),
@@ -370,7 +371,7 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU))
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING))
 
 
 @cache
