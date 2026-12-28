@@ -290,7 +290,8 @@ def _mirrored(value: str, source: Unit, target: Unit) -> str | None:
     return " ".join(visible.split())
 
 
-def _mirror_table_labels(lines: list[Unit], labels: list[Unit], *, skip: frozenset[str] = frozenset()) -> set[str]:
+def _mirror_table_labels(lines: list[Unit], labels: list[Unit], *, skip: frozenset[str] = frozenset(),
+                         spared: set[int] | None = None) -> set[str]:
     """Give a table-of-contents entry the translation of the one line in the book with the same original.
 
     The tables are translated after the book in their own requests, so the model may word a title again
@@ -298,6 +299,9 @@ def _mirror_table_labels(lines: list[Unit], labels: list[Unit], *, skip: frozens
     the two tables, NAV and NCX, that share an original with no heading in the book take the first written.
     The originals are compared as the reader sees them, so a heading split by <br/> or styled with <span> still
     finds its entry. Returns the originals it ties together.
+
+    An entry that always takes the words of its heading needs no translation of its own: with ``spared`` its id goes
+    there, and the heading writes it too.
     """
     counts = Counter(_mirror_key(unit) for unit in lines)
     label_counts = Counter(_mirror_key(unit) for unit in labels)
@@ -337,6 +341,10 @@ def _mirror_table_labels(lines: list[Unit], labels: list[Unit], *, skip: frozens
     for unit in labels:
         text = _mirror_key(unit)
         if text is None or text in skip or counts[text] > 1 or not counts[text] and label_counts[text] < 2:
+            continue
+        if spared is not None and text in tied and not unit.markup_markers:
+            written.setdefault(text, []).append((unit, unit.replace))
+            spared.add(id(unit))
             continue
         unit.replace = label(text, unit, unit.replace)
         tied.add(text)
@@ -2632,12 +2640,14 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 chapter_regions.append((index, positions[body], len(sections[index])))
                 chapter_starts.update({(index, positions[node]): label for node, label in headings.items()})
         sections.extend(navigation_sections)
-        tied = _mirror_table_labels(book_lines, table_units)
+        spared: set[int] = set()
+        tied = _mirror_table_labels(book_lines, table_units, spared=spared)
         if metadata is not None and title_labels:
             # The title of the NCX is the book's title, so it reads as dc:title does.
             titles = {" ".join("".join(title.itertext()).split()) for title in metadata.findall(DC + "title")}
             _mirror_table_labels([unit for unit in metadata_units if _mirror_key(unit) in titles], title_labels,
                                  skip=frozenset(tied))
+        sections[:] = [[unit for unit in section if id(unit) not in spared] for section in sections]
 
     added: list[str] = []
 
