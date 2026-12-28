@@ -6,6 +6,7 @@ from functools import cache
 from .acts import ACTS
 from .before import BEFORE
 from .body import BODY
+from .cases import CASES
 from .claims import CLAIMS
 from .cultivation import CULTIVATION
 from .daily import DAILY
@@ -22,6 +23,7 @@ from .jianghu import JIANGHU
 from .logic import LOGIC
 from .looks import LOOKS
 from .manners import MANNERS
+from .meals import MEALS
 from .minds import MINDS
 from .modes import MODES
 from .moments import MOMENTS
@@ -30,11 +32,12 @@ from .nature import NATURE
 from .numerals import Rows
 from .outcomes import OUTCOMES
 from .promises import PROMISES
+from .raising import RAISING
 from .realm import REALM
 from .relations import RELATIONS
 from .scenes import SCENES
-from .spans import SPANS
 from .sentences import said_near
+from .spans import SPANS
 from .stances import STANCES
 from .standing import STANDING
 from .things import MISTAKEN
@@ -397,7 +400,7 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD, *CULTIVATION, *PROMISES, *WORLDS, *MOTIONS))
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD, *CULTIVATION, *PROMISES, *WORLDS, *MOTIONS, *CASES, *MEALS, *RAISING))
 
 
 @cache
