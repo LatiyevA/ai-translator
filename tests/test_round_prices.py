@@ -100,6 +100,29 @@ class CostOfARunTests(TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn("Запросов к модели: 0.", text)
 
+    def test_the_runs_of_a_book_are_added_up(self):
+        profile = self.folder / "p.toml"
+        profile.write_text('provider = "openai-api"\n', encoding="utf-8")
+        arguments = ("--config", str(profile))
+        self.assertNotIn("прежними запусками", self.run_cli("translate", *arguments)[1])
+        text = self.run_cli("translate", *arguments, "--force", "--edit")[1]
+        self.assertIn("Это примерно $2,00", text)
+        self.assertIn("Вместе с прежними запусками книга обошлась примерно в $3,00.", text)
+        # Nothing asked, nothing told.
+        self.assertNotIn("$", self.run_cli("translate", *arguments, "--force", "--edit")[1])
+        code, text = self.run_cli("translate", *arguments, "--force", "--edit", "--fix", "Он ушёл далеко. #2", "--max-cost", "1")
+        self.assertEqual(code, 0, text)
+        self.assertRegex(text, r"Запросов к модели: 1\. Ответов из кеша: 0\. Примерно \$2,00\.")
+
+    def test_a_list_of_fixes_shares_one_limit(self):
+        self.run_cli("translate", "--provider", "openai-api")
+        wishes = self.folder / "fixes.txt"
+        wishes.write_text("Он ушёл далеко. #1 => короче\nОн ушёл далеко. #3 => короче\nОн ушёл далеко. #5 => короче\n", encoding="utf-8")
+        code, text = self.run_cli("translate", "--provider", "openai-api", "--force", "--fix-file", str(wishes), "--max-cost", "1.5")
+        self.assertEqual(code, 3, text)
+        self.assertIn("Запросов к модели: 2.", text)
+        self.assertIn("стоили примерно $2,00", text)
+
     def test_a_limit_needs_a_price(self):
         for arguments, words in ((("--provider", "codex", "--max-cost", "5"), "openai-api и anthropic-api"), (("--provider", "openai-api", "--max-cost", "0"), "больше нуля"),
                                  (("--provider", "openai-api", "--max-cost", "nan"), "больше нуля")):

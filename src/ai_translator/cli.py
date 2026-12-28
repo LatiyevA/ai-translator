@@ -43,7 +43,7 @@ from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
 from .phrases import SHOWN as WORN_SHOWN
 from .posix_job import SUPERVISOR_FLAG
-from .prices import PAID_PROVIDERS, dollars, price_note, price_of
+from .prices import PAID_PROVIDERS, cost, dollars, price_note, price_of
 from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     opening_chapters,
@@ -947,12 +947,15 @@ def _run(args: argparse.Namespace) -> None:
                 progress("Исправление", wishes.index(wish) + 1, len(wishes))
                 # The limit of the run counts the requests for all its paragraphs.
                 left = None if args.max_calls is None else max(0, args.max_calls - fix_requests["calls"])
-                requests = Requests(db, settings, left, max_cost=args.max_cost, on_retry=retry, on_limit=wait if args.wait_for_limit else None)
+                requests = Requests(db, settings, left, max_cost=args.max_cost, spent_before=fix_cost["dollars"], on_retry=retry, on_limit=wait if args.wait_for_limit else None)
                 try:
                     text = fixes.ask(requests, "edit" if args.edit else "translate", unit, wish.remark,
                                      expand_glossary(terms), glossary_notes(terms), spellings)
                 finally:
                     fix_requests["calls"] += requests.calls
+                    fix_cost["dollars"] += requests.spent() or 0
+                    if settings.provider in PAID_PROVIDERS:
+                        requests.remember_tokens()
             fixes.save(db, unit, text)
             if wish.undo:
                 fixes.remember(db, unit, UNFIXED)
@@ -987,6 +990,7 @@ def _run(args: argparse.Namespace) -> None:
                    names=[{"old": old, "new": new, "places": amount} for old, new, amount in names])
 
     fix_requests = {"calls": 0}
+    fix_cost = {"dollars": 0.0}
 
     def fix_paragraphs(state_path: Path, fixes: Fixes, terms) -> None:
         failed = 0
@@ -1012,7 +1016,8 @@ def _run(args: argparse.Namespace) -> None:
                     report("fix_failed", f"Не исправлено «{wish.phrase[:60]}»: {exc}", error_stream=True, phrase=wish.phrase)
         finally:
             calls = fix_requests["calls"]
-            report("requests", f"Запросов к модели: {calls}. Ответов из кеша: 0.", error_stream=True, calls=calls, cache_hits=0)
+            paid = f" Примерно {dollars(fix_cost['dollars'])}." if fix_cost["dollars"] else ""
+            report("requests", f"Запросов к модели: {calls}. Ответов из кеша: 0.{paid}", error_stream=True, calls=calls, cache_hits=0)
         if failed == len(wishes):
             raise ValueError("Ни один абзац из списка не исправлен, книга осталась прежней.")
         if len(wishes) > 1:
@@ -1215,7 +1220,13 @@ def _run(args: argparse.Namespace) -> None:
                 if usage.input or usage.output:
                     spent = requests.spent()
                     price = {} if spent is None else {"cost_usd": round(spent, 6)}
+                    if settings.provider in PAID_PROVIDERS:
+                        with suppress(sqlite3.Error):
+                            together = cost(requests.remember_tokens(), settings.prices)
+                            if spent is not None and together is not None and together > spent + 0.005:
+                                price["book_cost_usd"] = round(together, 6)
                     note = "" if spent is None else f" Это примерно {dollars(spent)} {price_note(settings.prices, usage.by_model)}."
+                    note += f" Вместе с прежними запусками книга обошлась примерно в {dollars(price['book_cost_usd'])}." if "book_cost_usd" in price else ""
                     report("usage", f"Токенов по данным провайдера: {usage.input} на входе "
                            f"({usage.cached_input} из кеша провайдера), {usage.output} на выходе.{note}",
                            error_stream=True, input_tokens=usage.input, output_tokens=usage.output,

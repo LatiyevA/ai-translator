@@ -36,7 +36,7 @@ from .provider import (
     TransientProviderError, UsageLimit,
     cancellable_sleep, check_cancelled,
 )
-from .prices import PAID_PROVIDERS, cost, dollars
+from .prices import PAID_PROVIDERS, Tokens, cost, dollars
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .measures import measure_doubt
@@ -538,11 +538,13 @@ class Requests:
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
         retry_delays: tuple[float, ...] | None = None, sleep: Callable[[float], None] | None = None,
         on_limit: Callable[[str, float, ProviderError], None] | None = None, fresh_context: bool = False,
-        leave_failed: bool = False, max_cost: float | None = None,
+        leave_failed: bool = False, max_cost: float | None = None, spent_before: float = 0,
     ):
         self.db = connection
         # Dollars that the requests of this run may cost by the prices of the models.
         self.max_cost = max_cost
+        # What the same run has already paid through other objects, one for each paragraph that is fixed.
+        self.spent_before = spent_before
         self.on_retry = on_retry
         # Set when the run is to wait for a spent subscription limit to reset; called with the end of the wait.
         self.on_limit = on_limit
@@ -629,12 +631,24 @@ class Requests:
             return None
         return cost(dict(self.backend.usage.by_model), self.settings.prices)
 
+    def remember_tokens(self) -> dict[str, Tokens]:
+        """Add the billed tokens of this run to those of the earlier ones with this cache. All of them, by model."""
+        used = {} if self.backend is None else dict(self.backend.usage.by_model)
+        with self.lock, self.db:
+            self.db.execute("CREATE TABLE IF NOT EXISTS billed_tokens (model TEXT PRIMARY KEY, input INTEGER NOT NULL, "
+                            "cached INTEGER NOT NULL, written INTEGER NOT NULL, output INTEGER NOT NULL)")
+            for model, tokens in used.items():
+                self.db.execute("INSERT INTO billed_tokens VALUES (?, ?, ?, ?, ?) ON CONFLICT (model) DO UPDATE SET input = input + excluded.input, "
+                                "cached = cached + excluded.cached, written = written + excluded.written, output = output + excluded.output",
+                                (model, tokens.input, tokens.cached_input, tokens.written, tokens.output))
+            return {model: Tokens(*amounts) for model, *amounts in self.db.execute("SELECT model, input, cached, written, output FROM billed_tokens")}
+
     def _too_dear(self) -> bool:
-        return self.max_cost is not None and (self.spent() or 0) >= self.max_cost
+        return self.max_cost is not None and self.spent_before + (self.spent() or 0) >= self.max_cost
 
     def _check_budget(self) -> None:
         if self._too_dear():
-            raise BudgetExceeded(f"Запросы этого запуска стоили примерно {dollars(self.spent() or 0)}, предел достигнут. Запустите снова, "
+            raise BudgetExceeded(f"Запросы этого запуска стоили примерно {dollars(self.spent_before + (self.spent() or 0))}, предел достигнут. Запустите снова, "
                                  "чтобы продолжить с места остановки.", "--max-cost")
         if self.max_calls is not None and self.calls >= self.max_calls:
             if self.max_calls == 0:
