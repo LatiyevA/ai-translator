@@ -28,6 +28,7 @@ from .config import Settings
 from .errors import describe, json_error
 from .formats import ANCHOR, Book, Chapter, Unit
 from .markup import HAN
+from .grammar import disagreement
 from .headings import parse_heading, uniform_headings
 from .names import wrong_surname
 from .numerals import _simplified, looks_numeric, numeric_contradiction, numeric_source, numeric_verdict, plain_words
@@ -1646,6 +1647,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(f"В оригинале выражение {saying}, оно говорит про {meaning}, а в переводе дословно «{written}».", "meaning_changed")
     if (person := wrong_surname(plain, translation)) is not None:
         yield Doubt(f"В оригинале {person[0]}, то есть «{person[1]}», а в переводе «{person[2]}».", "name_unexpected")
+    if (slip := disagreement(translation)) is not None:
+        yield Doubt(f"Слова не согласуются: «{slip}».", "grammar")
     # «Цао Цао» is a name: 曹操.
     double = next((found for found in _DOUBLE_WORD.finditer(translation) if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
     if double is not None and _DOUBLE_HAN.search(source) is None:
