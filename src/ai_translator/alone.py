@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+from .added_lines import told_once
 from .checking import KIND_NAMES, Check, Pair, Paragraph, bilingual, read_translation
 from .gender import GenderUse
 from .own_words import TORN, ends, english_names, quotes, spellings, used_names, words
@@ -61,7 +62,7 @@ class OwnCheck(Check):
         self.renames: dict[str, str] = {}
         texts = [" ".join(item.text.split()) for item in paragraphs]
         rows = [*words(texts), *spellings(texts, self.renames), *english_names(texts, self.renames), *_genders(texts), *_chapters(paragraphs), *ends(texts), *quotes(texts)]
-        self.found = [(self.pairs[place], kind, reason) for place, kind, reason in sorted(dict.fromkeys(rows), key=lambda row: row[0])]
+        self.found = [(self.pairs[place], kind, reason) for place, kind, reason in told_once(sorted(dict.fromkeys(rows), key=lambda row: row[0]), texts)]
         if self.beside is not None:
             # A line that the original leaves without an end is no torn one.
             self.found = [row for row in self.found if row[2] != TORN or not row[0].source or row[0].source.rstrip()[-1:] in _SENTENCE_ENDS]

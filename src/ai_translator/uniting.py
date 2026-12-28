@@ -276,6 +276,13 @@ def untidy(path: Path) -> int:
     return tidied(book)[1] + len(gone)
 
 
+def without_original(book: Novel) -> tuple[Novel, int]:
+    """A bilingual book in Russian only, and how many paragraphs in Chinese it had."""
+    sections = [replace(section, paragraphs=[line for line in section.paragraphs if not isinstance(line, Original)]) for section in book.sections]
+    gone = sum(len(section.paragraphs) for section in book.sections) - sum(len(section.paragraphs) for section in sections)
+    return replace(book, sections=sections) if gone else book, gone
+
+
 def without_site_lines(book: Novel) -> tuple[Novel, list[str]]:
     """The book without the lines of the site that it was read on, and these lines."""
     gone: list[str] = []

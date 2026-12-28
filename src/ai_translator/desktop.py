@@ -43,7 +43,7 @@ from .pipeline import (
 )
 from .prices import PAID_PROVIDERS, Price
 from .publication import validate_job_paths, write_outputs
-from .uniting import chapters_in, files_of, in_order, names_apart, renamed, tidied, unite, volumes, without_site_lines
+from .uniting import chapters_in, files_of, in_order, names_apart, renamed, tidied, unite, volumes, without_original, without_site_lines
 from .windows_job import taskkill_command
 
 try:
@@ -145,6 +145,7 @@ WINDOW_WORDS = (
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
+_BESIDE_COMMANDS = re.compile("Проверить этот перевод без модели: check .*", re.DOTALL)
 BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-cost": "Предел цены запуска, $", "--max-total-calls": "Общий лимит запросов"}
 
 
@@ -155,7 +156,7 @@ def _write_text(path: Path, text: str) -> None:
 def window_words(message: str) -> str:
     for command_line, window in WINDOW_WORDS:
         message = message.replace(command_line, window)
-    return message
+    return _BESIDE_COMMANDS.sub("Во вкладке «Чтение» этот перевод проверит кнопка «Проверить чужой перевод…», а без китайского его сохранит «Соединить готовые книги…».", message)
 PREVIOUS_BOOK_RUNNING = "Завершается запуск для предыдущей книги."
 
 OPERATIONS = {"translate": "Перевести", "sample": "Перевести пробу", "glossary": "Собрать глоссарий",
@@ -1808,6 +1809,9 @@ class Window(QMainWindow):
                     self, "Писать имена одинаково?", "В книгах одно имя написано по-разному: " + ", ".join(f"«{old}» и «{new}»" for old, new in list(spellings.items())[:10])
                     + ". Писать везде как во втором случае, так они встречаются чаще?", "Писать одинаково", "Оставить как есть"):
                 book = renamed(book, Renames(spellings))
+            russian, chinese = without_original(book)
+            if chinese and dialogs.confirm(self, "Оставить только перевод?", f"Книга двуязычная: абзацев на китайском {chinese}. Убрать их из нового файла?", "Только перевод", "На двух языках"):
+                book = russian
             tidy, gone = without_site_lines(book)
             tidy, untidy = tidied(tidy)
             if untidy + len(gone) >= UNTIDY and dialogs.confirm(
@@ -3066,7 +3070,7 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "language", "repeated", "chapter_gaps", "absent", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "expected_cost", "request_budget",
+        if kind in {"inspection", "bilingual_book", "language", "repeated", "chapter_gaps", "absent", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "expected_cost", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "worst_chapters", "footnotes", "kept_drafts",
                     "glossary_skipped", "names_respelled", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
@@ -3256,7 +3260,7 @@ class Window(QMainWindow):
                 rows.append("Кеш покрывает только часть запуска. Для продолжения нужны новые запросы.")
         if "sample_range" in events:
             rows.extend(("", events["sample_range"]["message"]))
-        for kind in ("long_book", "copies", "site_lines", "repeated", "chapter_gaps", "absent", "lost_characters", "language"):
+        for kind in ("bilingual_book", "long_book", "copies", "site_lines", "repeated", "chapter_gaps", "absent", "lost_characters", "language"):
             if kind in events:
                 rows.insert(1, window_words(events[kind]["message"]))
         self.plan_text = "\n".join(rows)

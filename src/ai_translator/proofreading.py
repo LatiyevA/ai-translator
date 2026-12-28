@@ -41,6 +41,8 @@ SETTLED_GENDER = 0.8
 WHOLE = "Перевод обрывается посреди фразы: переведи абзац до конца."
 # No title of a chapter is longer.
 TITLE_LENGTH = 100
+# Глава XVIII
+_ROMAN = re.compile("M{0,3}(?:C[MD]|D?C{0,3})(?:X[CL]|L?X{0,3})(?:I[XV]|V?I{0,3})")
 
 
 def _place(translation: str, word: str = "") -> str:
@@ -361,7 +363,7 @@ class Proofreading:
             here = {word.casefold() for word in LATIN_WORD.findall(unicodedata.normalize("NFKC", text))}
             for word in dict.fromkeys(LATIN_WORD.findall(piece.unit.visible_text(translation))):
                 # «XIV», «GB» and «ID» are signs more than words.
-                if len(word) > 3 or len(word) == 3 and not word.isupper():
+                if (len(word) > 3 or len(word) == 3 and not word.isupper()) and not _ROMAN.fullmatch(word):
                     if (key := word.casefold()) not in here and key not in self.known_latin:
                         self.latin.setdefault(key, []).append((word, piece, _place(piece.unit.visible_text(translation), word)))
 

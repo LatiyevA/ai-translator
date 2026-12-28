@@ -6,13 +6,13 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from .checking import _CYRILLIC, Paragraph, _numbered, _size, _steps, read_paragraphs, read_translation, with_genders
+from .added_lines import added_lines, left_out
+from .checking import _CYRILLIC, Paragraph, _in_one_order, _numbered, _size, _steps, read_original, read_translation, with_genders
 from .formats import ANCHOR, Unit
 from .markup import HAN
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs
 from .pipeline import INVALID_TEXT, Glossary, Piece, _with_marks
-from .site_words import russian_site_line
 
 _SENTENCE = re.compile(r"(?<=[.!?…])[»”\"]?\s+(?=\W*[А-ЯЁ])")
 # A translation has so many Russian letters for a Chinese character. Another book, paired by force, has far less or far more.
@@ -40,10 +40,26 @@ def _halves(text: str, share: float) -> tuple[str, str] | None:
     return text[:end].strip(), text[end:].strip()
 
 
+def _parts(sources: Sequence[str], text: str) -> list[tuple[str, str]] | None:
+    """The translation of several paragraphs parted between them."""
+    found = []
+    for place, one in enumerate(sources[:-1]):
+        if (halves := _halves(text, _size(one) / sum(map(_size, sources[place:])))) is None:
+            return None
+        found.append((one, halves[0]))
+        text = halves[1]
+    return [*found, (sources[-1], text)]
+
+
 def _of_book(path: Path, source: Sequence[Paragraph]) -> Iterator[tuple[str, str]]:
-    translation = [item for item in read_translation(path) if (_CYRILLIC.search(item.text) or not HAN.search(item.text)) and not russian_site_line(item.text)]
+    translation = [item for item in read_translation(path) if _CYRILLIC.search(item.text) or not HAN.search(item.text)]
+    strange = added_lines([item.text for item in source], [item.text for item in translation], sum(item.begins for item in source))
+    asides = left_out([item.text for item in source], [item.begins for item in source], [item.text for place, item in enumerate(translation) if place not in strange])
+    source = [item for place, item in enumerate(source) if place not in asides]
+    translation = [item for place, item in enumerate(translation) if place not in strange]
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
+    source, translation, _ = _in_one_order(list(source), translation)
     paired = characters = 0
     found: list[tuple[str, str]] = []
     whole_ones: list[tuple[str, str, str]] = []
@@ -55,9 +71,9 @@ def _of_book(path: Path, source: Sequence[Paragraph]) -> Iterator[tuple[str, str
         characters += sum(_size(item.text) for item in source[first:first + take])
         if take == 1:
             found.append((source[first].text, text))
-        elif (halves := _halves(text, _size(source[first].text) / (_size(source[first].text) + _size(source[first + 1].text)))) is not None:
-            found += zip((source[first].text, source[first + 1].text), halves)
-        else:
+        elif (parts := _parts([item.text for item in source[first:first + take]], text)) is not None:
+            found += parts
+        elif take == 2:
             whole_ones.append((source[first].text, source[first + 1].text, text))
     whole = sum(len(_CYRILLIC.findall(item.text)) for item in translation)
     if not characters or paired < whole * _PAIRED or not _LETTERS[0] <= paired / characters <= _LETTERS[1]:
@@ -78,7 +94,7 @@ def read_ready(path: Path, original: Path, units: Iterable[Unit], encoding: str 
     if path.suffix.lower() in TABLES:
         rows = [(source, translation) for _, source, translation in read_pairs(path)]
     else:
-        source = read_paragraphs(original, encoding)
+        source = read_original(original, encoding)
         rows = list(_of_book(path, source if any(HAN.search(item.text) for item in source) else
                              _numbered([" ".join(unit.visible_text(unit.source).split()) for unit in units])))
     rows = [(source, " ".join(translation.split())) for source, translation in rows if _CYRILLIC.search(translation) and not INVALID_TEXT.search(translation)]
