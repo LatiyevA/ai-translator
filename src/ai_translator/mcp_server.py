@@ -1235,7 +1235,7 @@ def build_server(translator: Translator | None = None):
                       "«фраза := свой текст». Или таблица save_pairs, где изменён перевод."))] = None,
                   bilingual: Bilingual = False, name_list: NameList = False,
                   cover: Annotated[str | None, Field(description=(
-                      "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB или FB2 из TXT."))] = None,
+                      "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB, FB2, DOCX или HTML из TXT."))] = None,
                   spread: Spread = False,
                   rename: Annotated[dict[str, str] | None, Field(description=(
                       "Заменить имена во всей готовой книге, во всех падежах и без запросов к модели: {\"Чен Вей\": \"Чэнь Вэй\"}. "
@@ -1250,8 +1250,8 @@ def build_server(translator: Translator | None = None):
                   mend_of: Annotated[list[str] | None, Field(description=(
                       "Кроме явных ошибок перевести заново и сомнительные места этих видов: meaning_changed, number_changed, speech_lost, unverified. "
                       "Новый текст принимается, если сомнение исчезло. По запросу на абзац, не больше 50 за запуск."))] = None,
-                  title: Annotated[str | None, Field(description="Название книги по-русски. Только для EPUB или FB2 из TXT.")] = None,
-                  author: Annotated[str | None, Field(description="Автор книги. Только для EPUB или FB2 из TXT.")] = None,
+                  title: Annotated[str | None, Field(description="Название книги по-русски. Только для EPUB, FB2, DOCX или HTML из TXT.")] = None,
+                  author: Annotated[str | None, Field(description="Автор книги. Только для EPUB, FB2, DOCX или HTML из TXT.")] = None,
                   beside: Annotated[list[str] | None, Field(description=(
                       "Другие пробы этой книги, TXT или таблицы save_pairs, абсолютные пути: их перевод встанет под каждым "
                       "абзацем пробы, чтобы сравнить модели или настройки. Только для action=sample."))] = None,

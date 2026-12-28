@@ -300,9 +300,9 @@ def _parser() -> argparse.ArgumentParser:
             names.add_argument("--name-list", action="store_true",
                              help="Добавить в конец книги главу «Имена и термины» по глоссарию, с пояснением слов вроде «шичэнь». Новых запросов нет.")
             finished.add_argument("--cover", type=Path, metavar="ФАЙЛ",
-                             help="Обложка JPEG или PNG для книги EPUB или FB2 из TXT.")
-            finished.add_argument("--title", metavar="НАЗВАНИЕ", help="Название книги EPUB или FB2 из TXT, если оно не в первых строках или переведено иначе.")
-            finished.add_argument("--author", metavar="АВТОР", help="Автор книги EPUB или FB2 из TXT.")
+                             help="Обложка JPEG или PNG для книги EPUB, FB2, DOCX или HTML из TXT.")
+            finished.add_argument("--title", metavar="НАЗВАНИЕ", help="Название книги EPUB, FB2, DOCX или HTML из TXT, если оно не в первых строках или переведено иначе.")
+            finished.add_argument("--author", metavar="АВТОР", help="Автор книги EPUB, FB2, DOCX или HTML из TXT.")
             finished.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             finished.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ",

@@ -468,7 +468,7 @@ class Window(QMainWindow):
         form.addRow(self.save_fixes)
         self.book_format = QComboBox()
         self.book_format.setAccessibleName("Формат перевода")
-        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением или архив, где каждая глава — свой файл TXT.")
+        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера или архив, где каждая глава — свой файл TXT.")
         for extension in output_suffixes(Path("book.txt")):
             self.book_format.addItem({".zip": "Главы отдельными файлами, ZIP", ".docx": "Документ Word, DOCX", ".html": "Страница для браузера, HTML"}.get(extension, extension[1:].upper()), extension)
         form.addRow("Формат", self.book_format)
