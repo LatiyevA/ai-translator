@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from .cli_messages import russian_argparse
-from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
+from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
@@ -38,6 +38,7 @@ from .pipeline import (
     SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
     read_request_budget, state_for_reading,
 )
+from .prices import Price
 from .publication import validate_job_paths, write_outputs
 from .windows_job import taskkill_command
 
@@ -209,6 +210,8 @@ def config_text(provider: str, values: dict) -> str:
         rows.append("character_notes = true")
     if values.get("skip_site_lines"):
         rows.append("skip_site_lines = true")
+    for name, price in values.get("prices", {}).items():
+        rows.extend(("", f"[prices.{json.dumps(name, ensure_ascii=False)}]", *(f"{key} = {value}" for key, value in vars(price).items())))
     for stage, (model, effort) in zip(STAGES, values["models"]):
         rows.extend(("", f"[{stage}]", f"model = {json.dumps(model, ensure_ascii=False)}",
                      f"reasoning = {json.dumps(effort, ensure_ascii=False)}"))
@@ -762,6 +765,7 @@ class Window(QMainWindow):
         self.parallel.setValue(self._stored_int("parallel", 1, self.parallel.minimum(), self.parallel.maximum()))
         self.timeout.setValue(self._stored_int("timeout", DEFAULT_TIMEOUT, 1, MAX_TIMEOUT))
         self.context_chars = self._stored_context()
+        self.prices = self._stored_prices()
         self.provider.setCurrentIndex(max(0, self.provider.findData(self.preferences.value("provider", "codex"))))
         self._provider_changed()
         self.provider.currentIndexChanged.connect(self._provider_changed)
@@ -827,6 +831,13 @@ class Window(QMainWindow):
     def _stored_context(self) -> tuple[int, int]:
         return (self._stored_int("precedingChars", 700, 0, MAX_CONTEXT_CHARS),
                 self._stored_int("followingChars", 400, 0, MAX_CONTEXT_CHARS))
+
+    def _stored_prices(self) -> dict[str, Price]:
+        """The prices of the last profile. The window has no fields for them, but keeps them for the runs and the next profile."""
+        try:
+            return parse_prices(json.loads(self.preferences.value("prices", "{}", type=str)))
+        except (ValueError, TypeError, RecursionError):
+            return {}
 
     def _stored_int(self, key: str, default: int, low: int, high: int) -> int:
         raw = self.preferences.value(key, default)
@@ -1174,6 +1185,7 @@ class Window(QMainWindow):
             ("parallel", self.parallel.value()),
             ("timeout", int(self.timeout.value())),
             ("precedingChars", self.context_chars[0]), ("followingChars", self.context_chars[1]),
+            ("prices", json.dumps({model: vars(price) for model, price in self.prices.items()})),
         ):
             self.preferences.setValue(key, value)
 
@@ -1450,7 +1462,7 @@ class Window(QMainWindow):
             "batch_chars": self.batch_size.value(), "timeout": timeout, "parallel": self.parallel.value(),
             "preceding_chars": self.context_chars[0], "following_chars": self.context_chars[1],
             "character_notes": self.character_notes.isChecked(),
-            "skip_site_lines": self.skip_site_lines.isChecked(),
+            "skip_site_lines": self.skip_site_lines.isChecked(), "prices": self.prices,
         })
 
     def _load_profile(self, path: Path) -> None:
@@ -1467,6 +1479,7 @@ class Window(QMainWindow):
         self.parallel.setValue(settings.parallel)
         self.timeout.setValue(min(settings.timeout, MAX_TIMEOUT))
         self.context_chars = (settings.preceding_chars, settings.following_chars)
+        self.prices = settings.prices
         self.character_notes.setChecked(settings.character_notes)
         self.skip_site_lines.setChecked(settings.skip_site_lines)
 

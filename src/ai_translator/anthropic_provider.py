@@ -103,11 +103,12 @@ def _usage(usage: Any) -> dict[str, int]:
                 if getattr(entry, "type", None) in ("message", "fallback_message")]
     if not any(getattr(entry, "type", None) == "fallback_message" for entry in attempts):
         attempts = [usage]
-    totals = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+    totals = {"input_tokens": 0, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 0}
     for entry in attempts:
         cached = getattr(entry, "cache_read_input_tokens", None) or 0
-        totals["input_tokens"] += (getattr(entry, "input_tokens", None) or 0) + cached + (
-            getattr(entry, "cache_creation_input_tokens", None) or 0)
+        written = getattr(entry, "cache_creation_input_tokens", None) or 0
+        totals["input_tokens"] += (getattr(entry, "input_tokens", None) or 0) + cached + written
+        totals["cache_write_input_tokens"] += written
         totals["cached_input_tokens"] += cached
         totals["output_tokens"] += getattr(entry, "output_tokens", None) or 0
     return totals
@@ -330,7 +331,7 @@ class AnthropicAPI:
                 # The model does not accept this parameter. The 400 came before any processing, so it is unbilled.
                 unsupported.add(feature)
                 continue
-            return self._result(message)
+            return self._result(message, model.name)
 
     def _output_cap(self, exc: Exception) -> int | None:
         """The output cap a 400 response names for the model, if it is the reason for the refusal."""
@@ -413,12 +414,12 @@ class AnthropicAPI:
             # The stream ended without its closing events, so the text is only the start of an answer. It is
             # neither cached nor sent back for a correction, since the request may already be billed.
             if (usage := getattr(message, "usage", None)) is not None:
-                self.usage.add(_usage(usage))
+                self.usage.add(_usage(usage), model.name)
             raise ProviderError(f"{BROKEN_OFF}.")
         return message
 
-    def _result(self, message: Any) -> dict:
-        self.usage.add(_usage(message.usage))
+    def _result(self, message: Any, model: str) -> dict:
+        self.usage.add(_usage(message.usage), model)
         if message.stop_reason == "refusal":
             raise ProviderRefusal("Claude API отклонил запрос.")
         if message.stop_reason == "schema_enforcement_failed":

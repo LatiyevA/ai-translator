@@ -1,9 +1,10 @@
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .errors import toml_error
+from .prices import Price
 
 STAGES = ("glossary", "translate", "edit", "review")
 MAX_PARALLEL = 8
@@ -42,6 +43,8 @@ class Settings:
     character_notes: bool = False
     # Lines that a download site added to a TXT, such as its address, are left out of the book.
     skip_site_lines: bool = False
+    # Dollars for a million tokens by model, where the profile knows better than the built-in list.
+    prices: dict[str, Price] = field(default_factory=dict)
 
 
 class ProfileSyntaxError(ValueError):
@@ -102,13 +105,28 @@ def _stage_model(stage: str, table: dict, default_model: str) -> Model:
     return Model(name, reasoning)
 
 
+def parse_prices(table: object) -> dict[str, Price]:
+    """[prices."gpt-6.2-sol"] input = 2, cached_input = 0.1, output = 10: dollars for a million tokens."""
+    if not isinstance(table, dict):
+        raise ValueError('prices задаётся таблицами вида [prices."модель"].')
+    prices = {}
+    for model, row in table.items():
+        if not isinstance(row, dict) or row.keys() - {"input", "cached_input", "output"} or not {"input", "output"} <= row.keys():
+            raise ValueError(f'[prices."{model}"] принимает input, output и cached_input: доллары за миллион токенов.')
+        for name, value in row.items():
+            if type(value) not in (int, float) or not 0 <= value <= 10_000:
+                raise ValueError(f'[prices."{model}"] {name} должен быть числом от 0 до 10000.')
+        prices[model] = Price(float(row["input"]), float(row["cached_input"] if "cached_input" in row else row["input"]), float(row["output"]))
+    return prices
+
+
 def parse_config(content: str, provider: str | None = None) -> Settings:
     try:
         data = tomllib.loads(content.removeprefix("\ufeff"))
     except tomllib.TOMLDecodeError as exc:
         raise ProfileSyntaxError(f"Не удалось прочитать профиль: {toml_error(exc)}.", toml_error(exc)) from None
     known = {"provider", "batch_chars", "timeout", "fandom", "style", "parallel", "preceding_chars", "following_chars",
-             "character_notes", "skip_site_lines"}
+             "character_notes", "skip_site_lines", "prices"}
     if unknown := data.keys() - {*known, *STAGES}:
         raise ValueError(f"Неизвестные настройки: {', '.join(sorted(unknown))}")
 
@@ -153,5 +171,6 @@ def parse_config(content: str, provider: str | None = None) -> Settings:
     for name, value in switches.items():
         if type(value) is not bool:
             raise ValueError(f"{name} должен быть true или false.")
+    prices = parse_prices(data.get("prices", {}))
     return Settings(provider, models, batch_chars, timeout, fandom, style, parallel, **context,
-                    character_notes=switches["character_notes"], skip_site_lines=switches["skip_site_lines"])
+                    character_notes=switches["character_notes"], skip_site_lines=switches["skip_site_lines"], prices=prices)

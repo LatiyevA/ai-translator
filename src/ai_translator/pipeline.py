@@ -36,6 +36,7 @@ from .provider import (
     TransientProviderError, UsageLimit,
     cancellable_sleep, check_cancelled,
 )
+from .prices import PAID_PROVIDERS, cost, dollars
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .measures import measure_doubt
@@ -537,9 +538,11 @@ class Requests:
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
         retry_delays: tuple[float, ...] | None = None, sleep: Callable[[float], None] | None = None,
         on_limit: Callable[[str, float, ProviderError], None] | None = None, fresh_context: bool = False,
-        leave_failed: bool = False,
+        leave_failed: bool = False, max_cost: float | None = None,
     ):
         self.db = connection
+        # Dollars that the requests of this run may cost by the prices of the models.
+        self.max_cost = max_cost
         self.on_retry = on_retry
         # Set when the run is to wait for a spent subscription limit to reset; called with the end of the wait.
         self.on_limit = on_limit
@@ -620,7 +623,19 @@ class Requests:
                 "SELECT attempts, ceiling FROM request_budget WHERE id = 1"
             ).fetchone()
 
+    def spent(self) -> float | None:
+        """Dollars that this run has cost, for a provider that bills every request."""
+        if self.backend is None or self.settings.provider not in PAID_PROVIDERS:
+            return None
+        return cost(dict(self.backend.usage.by_model), self.settings.prices)
+
+    def _too_dear(self) -> bool:
+        return self.max_cost is not None and (self.spent() or 0) >= self.max_cost
+
     def _check_budget(self) -> None:
+        if self._too_dear():
+            raise BudgetExceeded(f"Запросы этого запуска стоили примерно {dollars(self.spent() or 0)}, предел достигнут. Запустите снова, "
+                                 "чтобы продолжить с места остановки.", "--max-cost")
         if self.max_calls is not None and self.calls >= self.max_calls:
             if self.max_calls == 0:
                 # Running again would stop at the same place: only a limit above zero lets the run go on.
@@ -794,7 +809,7 @@ class Requests:
             return self._failed_in_a_row < LEFT_IN_A_ROW
 
     def _budget_left(self) -> bool:
-        return ((self.max_calls is None or self.calls < self.max_calls)
+        return (not self._too_dear() and (self.max_calls is None or self.calls < self.max_calls)
                 and (self.total_limit is None or self.total_calls < self.total_limit))
 
     @property
@@ -946,6 +961,8 @@ class Requests:
                 if not budget_left:
                     # The limit, not the provider, ends the retries, so the user is told which one to change.
                     scope = "на один запуск" if run_limit else "общий"
+                    if self._too_dear():
+                        raise BudgetExceeded(f"{exc} Повторить запрос не удалось: запуск дошёл до заданной стоимости.", "--max-cost") from exc
                     raise BudgetExceeded(f"{exc} Повторить запрос не удалось: исчерпан лимит запросов {scope}.",
                                          "--max-calls" if run_limit else "--max-total-calls") from exc
                 if retries >= len(self.retry_delays):

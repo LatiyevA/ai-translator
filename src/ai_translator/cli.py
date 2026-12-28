@@ -1,6 +1,7 @@
 import argparse
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -42,6 +43,7 @@ from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
 from .phrases import SHOWN as WORN_SHOWN
 from .posix_job import SUPERVISOR_FLAG
+from .prices import PAID_PROVIDERS, dollars, price_note, price_of
 from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     opening_chapters,
@@ -272,6 +274,8 @@ def _parser() -> argparse.ArgumentParser:
                          help="Дождаться сброса лимита подписки и продолжить, если провайдер назвал его время. "
                               "Сбой сети или сервиса такой запуск тоже пережидает дольше, до двух часов.")
         run.add_argument("--max-calls", type=int, metavar="ЧИСЛО", help="Максимум новых запросов за запуск.")
+        run.add_argument("--max-cost", type=float, metavar="ДОЛЛАРЫ", help="Остановиться, когда запросы этого запуска обойдутся в такую сумму. "
+                         "Только для провайдеров с оплатой по ключу API.")
         total = run.add_mutually_exclusive_group()
         total.add_argument("--max-total-calls", type=int, metavar="ЧИСЛО", help="Сохранить общий лимит в SQLite. -1 снимает лимит.")
         total.add_argument("--tighten-total-calls", type=int, metavar="ЧИСЛО",
@@ -838,6 +842,13 @@ def _run(args: argparse.Namespace) -> None:
 
     if args.max_calls is not None and args.max_calls < 0:
         raise UsageError("--max-calls должен быть неотрицательным.")
+    if args.max_cost is not None:
+        if not 0 < args.max_cost < math.inf:
+            raise UsageError("--max-cost должен быть числом больше нуля.")
+        if settings.provider not in PAID_PROVIDERS:
+            raise UsageError("--max-cost работает с openai-api и anthropic-api: остальные провайдеры не берут плату за каждый запрос.")
+        if unknown := sorted({model.name for model in settings.models.values() if price_of(model.name, settings.prices) is None}):
+            raise UsageError(f"Цена модели {', '.join(unknown)} неизвестна. Укажите её в профиле: таблица [prices] в docs/providers.md.")
     if args.max_total_calls is not None and not -1 <= args.max_total_calls <= 2**63 - 1:
         raise UsageError("--max-total-calls должен быть неотрицательным целым числом или -1.")
     if args.tighten_total_calls is not None and not 0 <= args.tighten_total_calls <= 2**63 - 1:
@@ -936,7 +947,7 @@ def _run(args: argparse.Namespace) -> None:
                 progress("Исправление", wishes.index(wish) + 1, len(wishes))
                 # The limit of the run counts the requests for all its paragraphs.
                 left = None if args.max_calls is None else max(0, args.max_calls - fix_requests["calls"])
-                requests = Requests(db, settings, left, on_retry=retry, on_limit=wait if args.wait_for_limit else None)
+                requests = Requests(db, settings, left, max_cost=args.max_cost, on_retry=retry, on_limit=wait if args.wait_for_limit else None)
                 try:
                     text = fixes.ask(requests, "edit" if args.edit else "translate", unit, wish.remark,
                                      expand_glossary(terms), glossary_notes(terms), spellings)
@@ -1163,7 +1174,7 @@ def _run(args: argparse.Namespace) -> None:
             proofreading = proofread(spool, Renames.stored(db))
         if update_limit and args.json_events:
             report("request_budget_update", "Запись общего лимита…")
-        requests = Requests(db, settings, args.max_calls, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
+        requests = Requests(db, settings, args.max_calls, max_cost=args.max_cost, on_limit=wait if args.wait_for_limit else None, max_total_calls=args.max_total_calls,
                             tighten_total_calls=args.tighten_total_calls, report_rejections=proofreading_enabled,
                             retry_kept_drafts=getattr(args, "retry_kept_drafts", False), on_retry=retry,
                             fresh_context=getattr(args, "fresh_context", False),
@@ -1202,10 +1213,13 @@ def _run(args: argparse.Namespace) -> None:
             if requests.backend is not None:
                 usage = requests.backend.usage
                 if usage.input or usage.output:
+                    spent = requests.spent()
+                    price = {} if spent is None else {"cost_usd": round(spent, 6)}
+                    note = "" if spent is None else f" Это примерно {dollars(spent)} {price_note(settings.prices, usage.by_model)}."
                     report("usage", f"Токенов по данным провайдера: {usage.input} на входе "
-                           f"({usage.cached_input} из кеша провайдера), {usage.output} на выходе.",
+                           f"({usage.cached_input} из кеша провайдера), {usage.output} на выходе.{note}",
                            error_stream=True, input_tokens=usage.input, output_tokens=usage.output,
-                           cached_input_tokens=usage.cached_input)
+                           cached_input_tokens=usage.cached_input, **price)
         if preview and requests.calls and not requests.hits and requests.backend is not None:
             # Measured on this very book, so it says more than any general rule. Answers from the cache cost
             # nothing and would make the book look cheaper than it is.
@@ -1214,10 +1228,13 @@ def _run(args: argparse.Namespace) -> None:
             tried = sum(len(HAN.findall(piece.text)) for group in groups[offset:offset + limit] for piece in group)
             if usage.input and usage.output and 0 < tried < whole:
                 tokens = [round(amount * whole / tried) for amount in (usage.input, usage.output)]
+                spent = requests.spent()
+                price = {} if spent is None else {"cost_usd": round(spent * whole / tried, 4)}
+                note = "" if spent is None else f", около {dollars(spent * whole / tried)}"
                 report("projection", f"Вся книга при тех же параметрах: примерно {_rounded(tokens[0])} токенов на входе и "
-                       f"{_rounded(tokens[1])} на выходе. Проба охватила {max(1, round(100 * tried / whole))} % текста.",
+                       f"{_rounded(tokens[1])} на выходе{note}. Проба охватила {max(1, round(100 * tried / whole))} % текста.",
                        error_stream=True, input_tokens=tokens[0], output_tokens=tokens[1], sample_characters=tried,
-                       book_characters=whole)
+                       book_characters=whole, **price)
         if requests.kept_drafts:
             stage_note = ("Адреса этих пакетов есть в сводке вычитки. " if proofreading is not None else
                           "Укажите --proofreading, чтобы получить их адреса. ")

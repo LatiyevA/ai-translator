@@ -31,10 +31,10 @@ from typing import Any
 
 from . import __version__
 from .config import DEFAULT_MODELS, MAX_PARALLEL
+from .prices import PAID_PROVIDERS
 
 PROVIDERS = tuple(DEFAULT_MODELS)
 # These providers bill every request to an API key, unlike the subscription CLIs.
-PAID_PROVIDERS = frozenset({"openai-api", "anthropic-api"})
 ACTIONS = ("translate", "sample", "glossary")
 REVIEW_MODES = ("off", "changes", "repair")
 
@@ -141,7 +141,7 @@ def parse_events(text: str) -> list[dict[str, Any]]:
 _PARAMETERS = {
     "--batches": "batches", "--spread": "spread=true", "--until-chapter": "until_chapter", "--chapter": "chapters", "--config": "config", "--edit": "edit=true",
     "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
-    "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-total-calls": "max_total_calls",
+    "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-cost": "max_cost", "--max-total-calls": "max_total_calls",
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
     "--proofreading": "proofreading=true", "--mend": "mend=true", "--cover": "cover", "--provider": "provider", "--repair-review": "review=repair",
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
@@ -563,14 +563,15 @@ class Translator:
                   remark: str | None = None, fix_text: str | None = None, fix_file: str | None = None, bilingual: bool = False,
                   fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False,
                   cover: str | None = None, spread: bool = False, rename: dict[str, str] | None = None,
-                  series: str | None = None, save_pairs: str | None = None, until_chapter: int | None = None) -> dict[str, Any]:
+                  series: str | None = None, save_pairs: str | None = None, until_chapter: int | None = None,
+                  max_cost: float | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
             raise ServerError("Список fixes задаётся без fix, unfix, remark, fix_text и fix_file.")
         if action != "translate" and (fix, unfix, remark, fix_text, fix_file, fixes or None) != (None,) * 6:
             raise ServerError("Абзац исправляется в готовом переводе книги: задайте action=translate.")
-        self._check_limit(provider, max_calls)
+        self._check_limit(provider, max_calls, max_cost)
         _check_parallel(parallel)
         if max_total_calls is not None and (type(max_total_calls) is not int or max_total_calls < -1):
             raise ServerError("max_total_calls должен быть целым числом не меньше 0, а -1 снимает общий лимит.")
@@ -642,6 +643,8 @@ class Translator:
         _optional_path(arguments, "-o", output, "выходной файл")
         if max_calls is not None:
             arguments += ["--max-calls", str(max_calls)]
+        if max_cost is not None:
+            arguments += ["--max-cost", str(max_cost)]
         if max_total_calls is not None:
             arguments += ["--max-total-calls", str(max_total_calls)]
         if wait_for_limit:
@@ -661,9 +664,9 @@ class Translator:
 
     def translate_text(self, text: str, provider: str, edit: bool = False, review: str = "off",
                        glossary: str | None = None, config: str | None = None, auto_glossary: bool = False,
-                       max_calls: int | None = None, wait_for_limit: bool = False) -> dict[str, Any]:
+                       max_calls: int | None = None, wait_for_limit: bool = False, max_cost: float | None = None) -> dict[str, Any]:
         _check_text(text)
-        self._check_limit(provider, max_calls, "estimate_text")
+        self._check_limit(provider, max_calls, max_cost, "estimate_text")
         folder = _passage_folder(text)
         source = folder / "passage.txt"
         try:
@@ -684,21 +687,25 @@ class Translator:
             arguments.append("--no-auto-glossary")
         if max_calls is not None:
             arguments += ["--max-calls", str(max_calls)]
+        if max_cost is not None:
+            arguments += ["--max-cost", str(max_cost)]
         if wait_for_limit:
             arguments.append("--wait-for-limit")
         arguments += ["--force", "-o", str(target), "--", str(source)]
         return self._launch("text", source, provider, arguments, temp_dir=folder, text_output=target)
 
     @staticmethod
-    def _check_limit(provider: str, max_calls: int | None, plan: str = "estimate") -> None:
+    def _check_limit(provider: str, max_calls: int | None, max_cost: float | None = None, plan: str = "estimate") -> None:
         if not provider:
             raise ServerError(f"Укажите провайдера: {', '.join(PROVIDERS)}.")
         _check_provider(provider)
         if max_calls is not None and (type(max_calls) is not int or max_calls < 1):
             raise ServerError("max_calls должен быть целым числом не меньше 1.")
-        if provider in PAID_PROVIDERS and max_calls is None:
+        if max_cost is not None and (type(max_cost) not in (int, float) or not max_cost > 0):
+            raise ServerError("max_cost должен быть числом долларов больше нуля.")
+        if provider in PAID_PROVIDERS and max_calls is None and max_cost is None:
             raise ServerError(f"Провайдер {provider} оплачивает каждый запрос по ключу API. Сначала вызовите {plan}, "
-                              "покажите пользователю план запросов и передайте max_calls, который он одобрил.")
+                              "покажите пользователю план запросов и передайте max_calls или max_cost, который он одобрил.")
 
     def _launch(self, action: str, source: Path, provider: str, arguments: list[str], *,
                 temp_dir: Path | None = None, text_output: Path | None = None, scratch: Path | None = None) -> dict[str, Any]:
@@ -1032,7 +1039,7 @@ INSTRUCTIONS = """\
 считает estimate_text и переводит translate_text. Долгие задания идут в фоне: следите за ними через job_status и \
 останавливайте через cancel_job, ответы остаются в кеше.
 Провайдеры openai-api и anthropic-api платные: перед запуском покажите пользователю план запросов и передайте \
-одобренный им max_calls. Пути к файлам указывайте абсолютные. Ключи API задаются в окружении сервера, не в вызовах."""
+одобренный им max_calls или max_cost. Пути к файлам указывайте абсолютные. Ключи API задаются в окружении сервера, не в вызовах."""
 
 
 def build_server(translator: Translator | None = None):
@@ -1114,11 +1121,13 @@ def build_server(translator: Translator | None = None):
                  until_chapter: UntilChapter = None) -> dict[str, Any]:
         """Посчитать запросы к модели по этапам и ответы в кеше, не обращаясь к модели (ai-translator inspect).
 
-        Показывает число запросов, а не деньги: токены провайдер сообщает только после запуска."""
+        Показывает число запросов, а не деньги: сколько стоит вся книга, скажет проба, start_job с action=sample."""
         return guarded(lambda: tools.estimate(book, action, provider, edit, review, parallel, chapters, batches,
                                               start_batch, auto_glossary, glossary, config, state, encoding, txt_map,
                                               retry_kept_drafts, leave_failed, character_notes, fresh_context, skip_site_lines, spread, series, until_chapter))
 
+    MaxCost = Annotated[float | None, Field(description=(
+        "Остановить запуск, когда его запросы обойдутся в столько долларов. Только openai-api и anthropic-api."))]
     WaitForLimit = Annotated[bool, Field(description=(
         "Дождаться сброса лимита подписки и продолжить, а не останавливаться. Время ожидания видно в limit_wait статуса."))]
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
@@ -1171,7 +1180,7 @@ def build_server(translator: Translator | None = None):
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True))
     def start_job(action: Action, book: Book, provider: Provider,
                   max_calls: Annotated[int | None, Field(
-                      description="Максимум новых запросов за запуск. Обязателен для openai-api и anthropic-api.")] = None,
+                      description="Максимум новых запросов за запуск. Для openai-api и anthropic-api обязателен он или max_cost.")] = None,
                   output: Annotated[str | None, Field(description="Абсолютный путь результата. По умолчанию рядом с "
                                                                   "книгой: книга.ru.epub, книга.sample.ru.txt. "
                                                                   "Перевод TXT можно сохранить в .epub, .fb2 или .fb2.zip.")] = None,
@@ -1214,7 +1223,7 @@ def build_server(translator: Translator | None = None):
                       "Исправить несколько абзацев за один запуск, без файла: список {phrase, remark} или {phrase, text}. "
                       "Из строки proofreading_items подходят original_excerpt как phrase и её remark. Каждый абзац с remark — "
                       "один запрос."))] = None,
-                  series: Series = None, save_pairs: SavePairs = None, until_chapter: UntilChapter = None,
+                  series: Series = None, save_pairs: SavePairs = None, until_chapter: UntilChapter = None, max_cost: MaxCost = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -1225,16 +1234,16 @@ def build_server(translator: Translator | None = None):
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
                                                character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread, rename, series, save_pairs,
-                                               until_chapter))
+                                               until_chapter, max_cost))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,
                        review: Review = "off",
                        glossary: OptionalFile = None, config: OptionalFile = None,
-                       auto_glossary: bool = False, wait_for_limit: WaitForLimit = False) -> dict[str, Any]:
+                       auto_glossary: bool = False, wait_for_limit: WaitForLimit = False, max_cost: MaxCost = None) -> dict[str, Any]:
         """Перевести отрывок текста в фоне. Перевод появится в поле text ответа job_status."""
         return guarded(lambda: tools.translate_text(text, provider, edit, review, glossary, config, auto_glossary,
-                                                    max_calls, wait_for_limit))
+                                                    max_calls, wait_for_limit, max_cost))
 
     @server.tool(annotations=read_only)
     def job_status(job_id: str, since: Annotated[int, Field(
