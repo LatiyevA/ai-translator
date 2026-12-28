@@ -1567,7 +1567,9 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield opposite
     if (lost := lost_negation(source, translation)) is not None:
         yield lost
-    if (double := _DOUBLE_WORD.search(translation)) is not None and _DOUBLE_HAN.search(source) is None:
+    # «Цао Цао» is a name: 曹操.
+    double = next((found for found in _DOUBLE_WORD.finditer(translation) if not all(word[:1].isupper() for word in found[0].split())), None)
+    if double is not None and _DOUBLE_HAN.search(source) is None:
         yield f"В переводе слово написано дважды: «{double[0]}»."
     if (repeated := _said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
