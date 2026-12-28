@@ -24,6 +24,7 @@ from .spans import SPANS
 from .standing import STANDING
 from .things import MISTAKEN
 from .turns import TURNS
+from .voices import VOICES
 
 # A quality is meant only where the original speaks of it by itself: 很重。 and not 很重要 or 很长时间.
 _VERY = "(?<![不没])(?:很|真|太|好|挺|非常|十分|特别|极其|极|格外|相当)"
@@ -378,7 +379,7 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES))
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES))
 
 
 @cache
@@ -392,13 +393,26 @@ _NEARLY = re.compile("几乎(?:要|快)?(?=哭|跳|叫|笑|晕|跌|摔|喊)|(?<!
 _NEARLY_SAID = re.compile(r"(?<!\w)(?:чуть|едва|почти|еле|бы|немного|готов|вот-вот|чудом|волос|гран|шаг|мало|ещ[её]|практич|без\s+малого|мог|не|ни|недос|близ|норови|риск|грози|был[аои]?\s+не|труд\w*|сдерж|удерж|насилу|кое-как|как|словно|будто|так\s+и|аж)", re.IGNORECASE)
 
 
+_SPEECH = re.compile("“[^“”]*”|「[^「」]*」|『[^『』]*』")
+
+
+def _told_beside(source: str, start: int, end: int) -> str:
+    """The rest of the original. «Не» of a speech says nothing of how it is said, so a place outside the quotes is judged by what is outside them."""
+    if "“" in source or "「" in source:
+        speeches = [found.span() for found in _SPEECH.finditer(source)]
+        if not any(first <= start < last for first, last in speeches):
+            for first, last in reversed(speeches):
+                source = source[:first] + " " * (last - first) + source[last:]
+    return source[:start] + source[end:]
+
+
 def antonym(source: str, translation: str) -> tuple[int, int, str] | None:
     """The place of the word in the original and its opposite in the translation, None when there is none."""
     for here, unclear, trace, wrong in _table().of(source):
         if (found := here.search(source)) is None:
             continue
         doubtful, said, contrary = _signs(unclear, trace, wrong)
-        if not doubtful.search(source[:found.start()] + source[found.end():]) and not said.search(translation) and (written := contrary.search(translation)):
+        if not doubtful.search(_told_beside(source, found.start(), found.end())) and not said.search(translation) and (written := contrary.search(translation)):
             return found.start(), found.end(), written[0].lower()
     return None
 
