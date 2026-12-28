@@ -1,9 +1,18 @@
 name: Tests
 
+# Four jobs for a pull request: of the 25 failures so far each would have stopped one of them. The other systems and
+# versions run once a week and by hand. A merge starts nothing, since the request was tested as it would be merged.
 on:
-  push:
-    branches: [main]
   pull_request:
+    # A change of the documents alone needs no run, but for the page that a test reads.
+    paths: ['**', '!docs/**', '!**.md', 'docs/configuration.md']
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -12,12 +21,15 @@ jobs:
   test:
     name: ${{ matrix.os }} · Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-        python: ['3.11', '3.12', '3.13', '3.14']
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15", "windows-2025"]') }}
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12", "3.13"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
+        include:
+          - {os: windows-2025, python: '3.12'}
+          - {os: macos-15, python: '3.11'}
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: '1'
@@ -45,6 +57,7 @@ jobs:
             libxkbcommon0 libxkbcommon-x11-0
       - run: python -m pip install uv==0.13.9
       - name: Lint
+        if: runner.os == 'Linux' && matrix.python == '3.12'
         run: uv tool run ruff@0.11.13 check src tests scripts
       - run: uv build --wheel --out-dir dist
       - run: uv sync --locked --extra desktop --extra anthropic --extra mcp --no-install-project --python ${{ matrix.python }}
@@ -96,7 +109,7 @@ jobs:
           printf '雨\n' > '-雨 книга.txt'
           env/bin/ai-translator inspect --json-events --for sample --no-auto-glossary -- '-雨 книга.txt' |
             env/bin/python -c 'import json, sys; events = {r["event"]: r for r in map(json.loads, sys.stdin.buffer)}; assert events["sample_range"]["opening"] == "雨"'
-      - run: uv run --no-sync python -m unittest discover -s tests -v
+      - run: uv run --no-sync python scripts/run_tests.py
       - name: Test Qt desktop on X11
         if: runner.os == 'Linux' && matrix.python == '3.12'
         env:
