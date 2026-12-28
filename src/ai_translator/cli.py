@@ -1995,7 +1995,8 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
            kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3))
     if isinstance(check, OwnCheck) and check.renames:
         options = " ".join(f'--rename "{written}={usual}"' for written, usual in check.renames.items())
-        report("rename_advice", f"Имена во всём переводе исправит команда: ai-translator unite \"{args.original}\" -o \"{args.original.stem.removesuffix(".ru")}.new.epub\" {options}.", error_stream=True,
+        target = args.original.stem.removesuffix(".ru") + ".new.epub"
+        report("rename_advice", f"Имена во всём переводе исправит команда: ai-translator unite \"{args.original}\" -o \"{target}\" {options}.", error_stream=True,
                pairs=[{"old": written, "new": usual} for written, usual in check.renames.items()])
     if check.unfinished is not None:
         number, total, heading = check.unfinished
