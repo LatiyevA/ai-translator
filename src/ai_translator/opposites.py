@@ -183,13 +183,13 @@ def _turned_time(source: str, translation: str) -> str | None:
 
 def opposite_doubt(source: str, translation: str) -> str | None:
     """Why a word should be compared with the original: the translation has its opposite."""
-    if (day := _changed_weekday(source, translation)) is not None:
-        return day
-    if (turned := _turned_time(source, translation)) is not None:
-        return turned
-    if (month := _changed_month(source, translation)) is not None:
-        return month
     printed = _simplified(source)
+    if (day := _changed_weekday(printed, translation)) is not None:
+        return day
+    if (turned := _turned_time(printed, translation)) is not None:
+        return turned
+    if (month := _changed_month(printed, translation)) is not None:
+        return month
     source = plain_words(printed)
     if len(source) > 4000 or len(translation) > 12000:
         return None

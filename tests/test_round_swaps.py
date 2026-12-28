@@ -172,3 +172,8 @@ class SwapTests(TestCase):
         self.assertEqual(opposite_doubt("臘月裡很冷。", "В одиннадцатом месяце стоят холода."),
                          "В оригинале 臘月, а в переводе «одиннадцатом месяце».")
         self.assertEqual(opposite_doubt("那隻貓跑了。", "Собака убежала."), "В оригинале 貓, а в переводе «собака».")
+
+    def test_traditional_characters_are_read_too(self):
+        for line in ("兩個月前她來過。|Она приходила через два месяца.", "他活著。|Он мёртв.", "雞在院子裡，那匹馬也在。|Собака была во дворе."):
+            with self.subTest(line):
+                self.assertIsNotNone(opposite_doubt(*line.split("|")))
