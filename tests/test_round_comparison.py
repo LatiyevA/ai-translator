@@ -56,7 +56,7 @@ class ComparisonTests(TestCase):
     def test_a_table_of_the_book_and_a_sample_from_elsewhere(self):
         table, sample = self.folder / "книга.pairs.csv", self.folder / "чужая.txt"
         self.run_cli("Он ушёл.", "--save-pairs", table, "-o", self.folder / "book.ru.txt", command="translate")
-        sample.write_text("\ufeff他走得很远。\r\nОн ушёл далеко.\r\n", encoding="utf-8")
+        sample.write_bytes("\ufeff他走得很远。\r\nОн ушёл далеко.\r\n".encode())
         output = self.run_cli("Он пошёл.", "--provider", "claude-code", "--beside", table, "--beside", sample, "-o", self.folder / "a.txt")
         self.assertIn("В «чужая» нет 1 из 2 абзацев", output)
         self.assertNotIn("«книга»", output)

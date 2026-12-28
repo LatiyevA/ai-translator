@@ -33,7 +33,7 @@ class Earlier:
                 text = _read_limited(path, _MAX_BYTES).decode("utf-8-sig")
             except UnicodeDecodeError:
                 raise ValueError(f"Проба {path.name} должна быть в кодировке UTF-8.") from None
-            for block in re.split(r"\n{2,}", text.replace("\r\n", "\n").strip()):
+            for block in re.split(r"\n{2,}", re.sub(r"\r*\n|\r", "\n", text).strip()):
                 self._blocks.setdefault(block.partition("\n")[0].strip(), []).append(block)
         else:
             raise ValueError(f"--beside ждёт пробу TXT или таблицу {', '.join(TABLES)}, а не {path.name}.")
