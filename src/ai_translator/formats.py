@@ -2227,7 +2227,9 @@ def unsupported_format(path: Path) -> str:
         return f"{message} Сохранённые страницы сайта положите в папку: в одну книгу их соберёт команда ai-translator join."
     if suffix in _PLAIN_TEXT:
         return f"{message} Обычный текст сохраните с расширением .txt."
-    if suffix in (".zip", ".rar", ".7z"):
+    if suffix == ".zip":
+        return f"{message} Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join, а готовую книгу из архива сначала распакуйте."
+    if suffix in (".rar", ".7z"):
         return f"{message} Распакуйте архив и выберите книгу из него."
     return message
 

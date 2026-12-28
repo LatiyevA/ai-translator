@@ -3,6 +3,7 @@
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
 import json
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -129,6 +130,15 @@ class JoinInTheWindowTests(TestCase):
         self.assertEqual(self.window.source.text(), str(target))
         self.assertIn("файлов 2", self.window.status.text())
         self.assertEqual(target.read_text(encoding="utf-8"), "第1章\n他走了。\n\n第2章\n天亮了。\n")
+
+    def test_a_dropped_archive_becomes_a_book(self):
+        archive = self.directory / "雪夜.zip"
+        with zipfile.ZipFile(archive, "w") as packed:
+            packed.writestr("第2章.txt", "天黑了。")
+            packed.writestr("第1章.txt", "他走了。")
+        self.drop(archive)
+        self.assertIn("Книга собрана из архива: файлов 2", self.window.status.text())
+        self.assertEqual(self.window.source.text(), str(self.directory / "雪夜.txt"))
 
     def test_a_dropped_page_becomes_a_book(self):
         page = self.directory / "page.html"

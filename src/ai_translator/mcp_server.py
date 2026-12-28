@@ -516,7 +516,7 @@ class Translator:
                       overwrite: bool = False) -> dict[str, Any]:
         """One TXT from a folder where every chapter is a file."""
         source = _absolute(folder, "папка")
-        if not source.is_dir():
+        if not source.is_dir() and not (source.suffix.lower() == ".zip" and source.is_file()):
             raise ServerError(f"Папка с главами не найдена: {source}")
         arguments = ["join", "--json-events"]
         _optional_path(arguments, "-o", output, "выходной файл")
@@ -1144,7 +1144,7 @@ def build_server(translator: Translator | None = None):
                                                   proofreading, until_chapter))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке, где каждая глава — свой файл TXT или сохранённая страница HTML.")],
+    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке или архиву ZIP, где каждая глава — свой файл TXT или сохранённая страница HTML.")],
                       output: OptionalFile = None, encoding: str | None = None,
                       overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Собрать папку с главами TXT или страницами HTML в одну книгу TXT по порядку номеров. Без output книга ложится рядом с папкой."""

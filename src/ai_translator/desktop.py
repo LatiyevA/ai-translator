@@ -27,7 +27,7 @@ from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
 from .markup import HAN
 from .txt_reading import StaleTxtMap, read_txt_document
 from .txt_structure import txt_auto_titles
-from .joining import join_folder, joined_name
+from .joining import is_archive, join_archive, join_folder, joined_name
 from .webpage import PAGE_SUFFIXES
 from .pace import Pace
 from .pairs import TABLES, read_pairs, write_pairs
@@ -127,6 +127,7 @@ WINDOW_WORDS = (
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
     ("первых глав, --until-chapter ", "первых глав, поле «Первые главы»: "),
     ("положите в папку: в одну книгу их соберёт команда ai-translator join", "перетащите в окно: из них соберётся одна книга"),
+    ("Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join", "Архив с главами TXT или HTML перетащите в окно: из него соберётся одна книга"),
     ("соберёт в одну книгу команда ai-translator join", "соберутся в одну книгу, если перетащить папку в окно"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
@@ -2308,7 +2309,7 @@ class Window(QMainWindow):
             event.acceptProposedAction()
             QTimer.singleShot(0, lambda: self._join_chapters(pages))
             return
-        if files and files[0].is_dir():
+        if self.process is None and files and (files[0].is_dir() or is_archive(files[0])):
             event.acceptProposedAction()
             QTimer.singleShot(0, lambda: self._join_folder(files[0].resolve()))
             return
@@ -2391,11 +2392,12 @@ class Window(QMainWindow):
 
     def _join_folder(self, folder: Path, only: list[Path] | None = None, target: Path | None = None) -> None:
         """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""
-        source = "файлов" if only else "папки"
+        source = "файлов" if only else "архива" if is_archive(folder) else "папки"
         try:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                joined = join_folder(folder, self.encoding.text().strip() or None, only)
+                encoding = self.encoding.text().strip() or None
+                joined = join_archive(folder, encoding) if is_archive(folder) else join_folder(folder, encoding, only)
             finally:
                 QApplication.restoreOverrideCursor()
             target = target or joined_name(folder)
@@ -2413,7 +2415,7 @@ class Window(QMainWindow):
         self.source.setText(str(target))
         self.source.setFocus()
         copies = f", повторов пропущено {len(joined.copies)}" if joined.copies else ""
-        self.status.setText(f"Книга собрана{' из папки' if only is None else ''}: файлов {len(joined.files)}{copies} · {target.name}")
+        self.status.setText(f"Книга собрана{'' if only else f' из {source}'}: файлов {len(joined.files)}{copies} · {target.name}")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else "translate" if action in (*CACHED_ACTIONS, "read") else action

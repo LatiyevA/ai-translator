@@ -1,10 +1,16 @@
 """One TXT from a folder where every chapter is a file of its own, as many downloaders save a web novel."""
 
+import lzma
 import re
+import shutil
+import zipfile
+import zlib
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from .formats import MAX_EPUB_EXPANDED, _checked_zip, _legacy_name
 from .markup import HAN
 from .txt_reading import read_txt_document
 from .txt_structure import TXT_NUMBER, paged_headings, txt_auto_title
@@ -20,6 +26,7 @@ _COUNTER = re.compile(r"\s*[\[【(（]?([0-9]+)[\]】)）]?[\s_.、．:：-]*")
 # A heading may follow the title of the book or an address.
 _HEAD_LINES = 5
 _COPIED_LEAST = 100
+_NOT_IN_NAMES = re.compile(r'[<>:"|?*\x00-\x1f]')
 
 
 @dataclass(frozen=True)
@@ -37,7 +44,7 @@ class Joined:
 
 def joined_name(folder: Path) -> Path:
     """Beside the folder: inside it the next run would take the book for a chapter."""
-    return folder.with_name(folder.name + ".txt")
+    return folder.with_suffix(".txt") if is_archive(folder) else folder.with_name(folder.name + ".txt")
 
 
 def _order(name: str) -> tuple:
@@ -65,6 +72,45 @@ def _heading(stem: str) -> str:
         # 1-10.txt holds ten chapters, and they have headings of their own.
         return stem.strip()
     return rest if txt_auto_title(rest) is not None else f"第{int(counter[1])}章 {rest}".rstrip()
+
+
+def is_archive(path: Path) -> bool:
+    """A ZIP that may hold the chapters of a book; book.fb2.zip is a book itself."""
+    return path.suffix.lower() == ".zip" and not path.name.lower().endswith(".fb2.zip") and path.is_file()
+
+
+def join_archive(archive: Path, encoding: str | None = None) -> Joined:
+    """The same for the files of a ZIP, which are read without unpacking the archive beside it."""
+    with TemporaryDirectory(prefix="ai-translator-join-") as directory:
+        folder = Path(directory).resolve()
+        try:
+            _unpack(archive, folder)
+            joined = join_folder(folder, encoding)
+        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, NotImplementedError, RuntimeError) as exc:
+            raise ValueError(f"Архив {archive.name} повреждён или закрыт паролем. Распакуйте его и соберите книгу из папки.") from exc
+        except ValueError as exc:
+            raise ValueError(str(exc).replace(str(folder), str(archive)).replace("В папке нет", "В архиве нет")) from exc.__cause__
+        return Joined(joined.text, *([archive / path.relative_to(folder) for path in paths] for paths in (joined.files, joined.skipped, joined.copies)))
+
+
+def _unpack(archive: Path, folder: Path) -> None:
+    with archive.open("rb") as stream, _checked_zip(stream, "ZIP") as source:
+        entries = source.infolist()
+        if any(entry.flag_bits & 1 for entry in entries):
+            raise RuntimeError("password")
+        wanted = [entry for entry in entries if not entry.is_dir() and Path(entry.filename).suffix.lower() in {".txt", *PAGE_SUFFIXES}]
+        if sum(entry.file_size for entry in wanted) > MAX_EPUB_EXPANDED:
+            raise ValueError("Файлы архива занимают больше 512 МиБ.")
+        if not wanted and (book := next((entry.filename for entry in entries if entry.filename.lower().endswith((".epub", ".fb2"))), None)):
+            raise ValueError(f"В архиве лежит книга {book}. Распакуйте архив и выберите её.")
+        for entry in wanted:
+            name = entry.filename if entry.flag_bits & 0x800 else _legacy_name(entry.filename)
+            # A name from the archive must not lead out of the folder, and Windows takes fewer characters than others.
+            parts = [_NOT_IN_NAMES.sub("_", part)[-120:].strip() for part in re.split(r"[/\\]", name)]
+            target = folder.joinpath(*(part for part in parts if part.strip(". ")))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with source.open(entry) as packed, target.open("wb") as unpacked:
+                shutil.copyfileobj(packed, unpacked)
 
 
 def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] | None = None) -> Joined:

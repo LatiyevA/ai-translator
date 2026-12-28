@@ -50,7 +50,7 @@ from .pipeline import (
 from .renaming import Renames, parse_rename
 from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
-from .joining import join_folder, joined_name
+from .joining import is_archive, join_archive, join_folder, joined_name
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
@@ -156,7 +156,7 @@ def _parser() -> argparse.ArgumentParser:
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     join = commands.add_parser("join", help="Собрать папку с главами TXT или страницами HTML в одну книгу TXT.")
-    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка, где каждая глава лежит в своём файле TXT или HTML.")
+    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT или HTML.")
     join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
     join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
     join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
@@ -350,16 +350,17 @@ def _run(args: argparse.Namespace) -> None:
                    + f"{shown}{more}. Проверьте файл до перевода.", error_stream=True, places=len(places), missing=missing)
 
     if args.command == "join":
-        if not args.folder.is_dir():
-            raise UsageError(f"Команда join ждёт папку с файлами TXT: {args.folder}")
+        archive = is_archive(args.folder)
+        if not archive and not args.folder.is_dir():
+            raise UsageError(f"Команда join ждёт папку с файлами TXT или архив ZIP: {args.folder}")
         folder = args.folder.resolve()
         output = args.output or joined_name(folder)
         if output.suffix.lower() != ".txt" or output.is_dir():
             raise UsageError("Итоговый файл должен иметь расширение .txt.")
-        if output.resolve().is_relative_to(folder):
+        if not archive and output.resolve().is_relative_to(folder):
             raise UsageError("Итоговый файл положите вне папки с главами, иначе следующая сборка примет его за главу.")
         validate_job_paths([], None, [output], args.force)
-        joined = join_folder(folder, args.encoding)
+        joined = join_archive(folder, args.encoding) if archive else join_folder(folder, args.encoding)
         write_outputs([(output, joined.write)], args.force)
         names = [str(path.relative_to(folder)) for path in joined.files]
         skipped = f" Без китайского текста, пропущено: {len(joined.skipped)}." if joined.skipped else ""
