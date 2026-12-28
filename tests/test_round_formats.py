@@ -246,7 +246,7 @@ class Round8Tests(TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "book.txt")
             data = ("第一章\n她轻轻地推开门。\n" * 200).encode()
-            path.write_bytes(data[:500] + b"\xff" + data[500:])
+            path.write_bytes(data[:500] + b"\xff" + data[500:1500])
             with self.assertRaisesRegex(ValueError, "похож на UTF-8, но повреждён: .* позиции 500"):
                 read_txt_document(path)
 

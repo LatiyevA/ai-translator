@@ -154,8 +154,8 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--provider", choices=(*DEFAULT_MODELS, "all"), default="codex",
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
-    join = commands.add_parser("join", help="Собрать папку с главами TXT в одну книгу TXT.")
-    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка, где каждая глава лежит в своём файле TXT.")
+    join = commands.add_parser("join", help="Собрать папку с главами TXT или страницами HTML в одну книгу TXT.")
+    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка, где каждая глава лежит в своём файле TXT или HTML.")
     join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
     join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
     join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
@@ -362,8 +362,10 @@ def _run(args: argparse.Namespace) -> None:
         write_outputs([(output, joined.write)], args.force)
         names = [str(path.relative_to(folder)) for path in joined.files]
         skipped = f" Без китайского текста, пропущено: {len(joined.skipped)}." if joined.skipped else ""
+        skipped += f" Повторяют другой файл, пропущено: {len(joined.copies)}." if joined.copies else ""
         report("joined", f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}».{skipped}", error_stream=True,
-               files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped])
+               files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped],
+               copies=[str(path.relative_to(folder)) for path in joined.copies])
         report_gaps(read_book(output))
         report("output", str(output), path=str(output.resolve()), role="book")
         return
@@ -489,6 +491,13 @@ def _run(args: argparse.Namespace) -> None:
                          txt_map=args.txt_map, skip_site_lines=settings.skip_site_lines)
     if revision is not None and revision != chapter_revision(args.input, args.encoding, args.txt_map):
         raise ValueError("Книга или карта TXT изменилась при чтении. Повторите выбор главы.")
+    lost = [] if list_chapters else [
+        snippet(text, match.start(), match.end(), 12) for section in book.sections for unit in section
+        if _NO_CHARACTER.search(unit.source) and (text := unit.visible_text(unit.source)) for match in _NO_CHARACTER.finditer(text)]
+    if len(lost) >= LOST_ENOUGH or any("\ufffd" in text for text in lost):
+        report("lost_characters", f"Не читается знаков в тексте: {len(lost)}. Файл повреждён, или сайт заменил часть иероглифов "
+               f"своими значками. Например: «{lost[0]}». Модель угадает их по смыслу и может ошибиться, поэтому поищите другой файл книги.",
+               error_stream=True, places=len(lost), examples=list(dict.fromkeys(lost))[:SITE_LINES_SHOWN])
     if list_chapters:
         assert revision is not None, "Список глав всегда читается с ревизией."
         catalog = [{"number": number, "reference": f"{number}@{revision[:16]}",
@@ -689,12 +698,6 @@ def _run(args: argparse.Namespace) -> None:
         if kana * 3 > sum(len(HAN.findall(piece.text)) for group in groups[:20] for piece in group):
             report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
                    "перевод с другого языка будет ненадёжным.", error_stream=True)
-        lost = [snippet(piece.unit.visible_text(piece.text), match.start(), match.end(), 12) for group in groups for piece in group
-                for match in _NO_CHARACTER.finditer(piece.unit.visible_text(piece.text))]
-        if len(lost) >= LOST_ENOUGH:
-            report("lost_characters", f"В тексте {len(lost)} знаков, которые не читаются: файл повреждён, или сайт заменил часть иероглифов "
-                   f"своими значками. Например: «{lost[0]}». Модель угадает их по смыслу и может ошибиться, поэтому поищите другой файл книги.",
-                   error_stream=True, places=len(lost), examples=list(dict.fromkeys(lost))[:SITE_LINES_SHOWN])
         amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
         report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(book_groups)}.{encoding_note}",
                units=units, characters=characters, batches=len(book_groups), operation=operation, selected_batches=initial_count,

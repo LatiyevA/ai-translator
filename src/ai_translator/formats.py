@@ -16,7 +16,7 @@ import zlib
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
 from html.entities import name2codepoint
@@ -33,6 +33,7 @@ from .ebook import writer as ebook_writer
 from .errors import decode_error, json_error, text_codec, xml_error
 from .fonts import spaced_cyrillic
 from .numerals import _integer
+from .pagination import page_lines, without_pages
 from .paths import book_suffix
 
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
@@ -72,7 +73,7 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 10
+CHAPTER_CATALOG_VERSION = 11
 FORMAT_CATALOG_VERSIONS = {".fb2": 12, ".zip": 12, ".epub": 14}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
@@ -1013,6 +1014,8 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
         damaged = _damaged_gb18030(data)
         if damaged is not None:
             position, count = damaged
+            if count <= len(content := data.decode("gb18030", errors="replace")) // SOUND_FOR_EACH_LOST:
+                return "gb18030", content
             raise ValueError(
                 f"TXT похож на GB18030, но повреждён: недопустимые байты на позиции {position} "
                 f"(повреждённых мест: {count}). Скачайте книгу заново или исправьте эти места."
@@ -1029,6 +1032,62 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
             f"(не меньше {share:.0%}). Укажите кодировку параметром --encoding, например --encoding=big5hkscs."
         )
     return encoding, content
+
+
+# A book with a lost character here and there is read, and the reader is told; with more of them something is wrong.
+SOUND_FOR_EACH_LOST = 1000
+
+
+def _han_share(text: str) -> float:
+    letters = sum(1 for character in text if not character.isspace())
+    return len(HAN.findall(text)) / letters if letters else 0.0
+
+
+def _utf16_without_mark(data: bytes) -> tuple[str, str] | None:
+    """A UTF-16 text without its mark: its line ends show the order of the bytes. Other encodings have no zero bytes."""
+    if b"\0" not in data[:4096]:
+        return None
+    for encoding, ending in (("utf-16-le", b"\n\0"), ("utf-16-be", b"\0\n")):
+        if ending in data:
+            with contextlib.suppress(UnicodeDecodeError):
+                content = data[:len(data) - len(data) % 2].decode(encoding)
+                if _han_share(content[:20_000]) > 0.5:
+                    return encoding, content
+    return None
+
+
+def _misread(content: str) -> str:
+    """The text of a file that was once read in a Western encoding and saved so: «ä»–èµ°» for 他走."""
+    sample = content[:20_000]
+    if HAN.search(sample) or sum(1 for character in sample if "\x80" <= character <= "\u2122") * 3 < len("".join(sample.split())):
+        return content
+    try:
+        data = b"".join(bytes((ord(character),)) if ord(character) < 256 else character.encode("cp1252") for character in content)
+    except UnicodeEncodeError:
+        return content
+    for encoding in ("utf-8", "gb18030"):
+        with contextlib.suppress(UnicodeDecodeError):
+            restored = data.decode(encoding)
+            if _han_share(restored[:20_000]) > 0.5 and _private_use_share(restored[:20_000]) <= MAX_PRIVATE_USE_SHARE:
+                return restored
+    return content
+
+
+def _mixed_lines(data: bytes) -> str | None:
+    """The text of a file put together from parts in UTF-8 and in GB18030, or None when it is no such file."""
+    lines, sure = [], [0, 0]
+    for line in data.split(b"\n"):
+        for place, encoding in enumerate(("utf-8", "gb18030")):
+            try:
+                text = line.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+            sure[place] += len(HAN.findall(text)) >= 4 and _han_share(text) > 0.5
+            lines.append(text)
+            break
+        else:
+            return None
+    return "\n".join(lines) if min(sure) >= 3 else None
 
 
 def _damaged_gb18030(data: bytes) -> tuple[int, int] | None:
@@ -1112,8 +1171,13 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
         else:
             # Both decode the same; the name tells inspect and the TXT map whether the file has a mark.
             encoding = "utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8"
+        wide = _utf16_without_mark(data) if encoding == "utf-8" else None
         try:
-            content = data.decode(encoding)
+            content = data.decode(encoding) if wide is None else wide[1]
+            if wide is not None:
+                encoding = wide[0]
+            elif encoding.startswith("utf-8"):
+                content = _misread(content)
         except UnicodeDecodeError as utf8_error:
             if _cut_short(utf8_error, data):
                 # A download cut short ends in half a character; that character is lost either way.
@@ -1123,19 +1187,24 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                     f"TXT начинается с метки {encoding.upper()}, но дальше повреждён: недопустимые байты на позиции "
                     f"{utf8_error.start}. Исправьте или заново скачайте файл."
                 ) from None
+            elif (mixed := _mixed_lines(data)) is not None:
+                content = mixed
             elif not _mostly_not_utf8(data):
-                damaged = data.decode(encoding, errors="replace").count("\ufffd")
-                raise ValueError(
-                    f"TXT похож на UTF-8, но повреждён: недопустимые байты на позиции {utf8_error.start} "
-                    f"(повреждённых мест: {damaged}). Исправьте или заново скачайте файл, а если он не в UTF-8, "
-                    "укажите кодировку параметром --encoding."
-                ) from None
+                # The rest of a broken character counts with it.
+                content = re.sub("\ufffd+", "\ufffd", data.decode(encoding, errors="replace"))
+                damaged = content.count("\ufffd")
+                if damaged > len(content) // SOUND_FOR_EACH_LOST:
+                    raise ValueError(
+                        f"TXT похож на UTF-8, но повреждён: недопустимые байты на позиции {utf8_error.start} "
+                        f"(повреждённых мест: {damaged}). Исправьте или заново скачайте файл, а если он не в UTF-8, "
+                        "укажите кодировку параметром --encoding."
+                    ) from None
             else:
                 encoding, content = _decode_legacy_chinese(data, utf8_error)
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
     lines = [part for line in TXT_LINE.findall(_from_page(content)) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
-    return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
+    return TxtDocument(_headings_apart(without_pages(lines)), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
 
 
 # Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
@@ -1153,12 +1222,17 @@ _PAGE_SIGN = re.compile(r"&(?:nbsp|[lr][ds]quo|hellip|mdash|ndash|middot|quot|am
 # Not the folder C:\\new.
 _WRITTEN_BREAK = re.compile(r"(?:\\r)?\\n(?![A-Za-z])")
 _LEFT = 3
+# 他 走 了 很 久 ，天 黑 了: the letters of a PDF, one by one.
+_SPACED = re.compile(r"(?<=[\u4e00-\u9fff，。、；：！？“”])[ \u00a0](?=[\u4e00-\u9fff，。、；：！？“”])")
+_ALONE = re.compile(r"(?<=[ \u00a0])[\u4e00-\u9fff](?=[ \u00a0])")
 
 
 def _from_page(content: str) -> str:
-    """The text without the invisible characters, tags and &nbsp; that it keeps from a page or a program."""
+    """The text without the invisible characters, tags, &nbsp; and spaces that it keeps from a page or a program."""
     content = _NO_WIDTH.sub("", content)
     ending = "\r\n" if "\r\n" in content else "\n"
+    if (alone := len(_ALONE.findall(content))) > 20 and alone * 2 > len(HAN.findall(content)):
+        content = _SPACED.sub("", content)
     if "\\n" in content and (breaks := len(_WRITTEN_BREAK.findall(content))) >= _LEFT and breaks > content.count("\n") + content.count("\r"):
         content = _WRITTEN_BREAK.sub(lambda _: ending, content)
     if "<" in content and sum(1 for _ in zip(range(_LEFT), _PAGE_TAG.finditer(content))) == _LEFT:
@@ -1187,6 +1261,29 @@ def _paragraphs_of(line: str) -> list[str]:
             parts.append(line[start:place].rstrip() + (ending or "\n"))
             start = place
     return [*parts, line[start:]]
+
+
+_HEADING_START = rf"第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[章节節回]"
+_WIDE_GAP = r"(?:\u3000{2,}|[ \u00a0]{4,})"
+# 第一章 初见　　他走了很久。 · 第一章　　他走了很久。
+_HEADING_FIRST = re.compile(rf"(\s*{_HEADING_START}(?:[ \t\u3000]*[^\s。！？!?…，“”][^。！？!?…“”\u3000]{{0,29}}?(?={_WIDE_GAP})|))(?={_WIDE_GAP}[^\s\u3000])")
+# 他走了。　　第二章 离别 · 他走了。第二章 离别
+_HEADING_LAST = re.compile(rf"(?<=[。！？!?…”])[ \t\u3000]*(?={_HEADING_START}[^。！？!?…，,“”]{{0,30}}\s*$)")
+_HEADINGS_INSIDE = 3
+
+
+def _headings_apart(lines: list[str]) -> list[str]:
+    """Put a heading that shares its line with the story on a line of its own, where a book has it so again and again."""
+    first = {index: match.end() for index, line in enumerate(lines) if "第" in line[:60] and (match := _HEADING_FIRST.match(line))
+             and TXT_SENTENCE_END.search(line, match.end())}
+    last = {index: match.start() for index, line in enumerate(lines) if "第" in line[-60:] and index not in first
+            and (match := _HEADING_LAST.search(line, max(0, len(line) - 60)))}
+    places = {**(first if len(first) >= _HEADINGS_INSIDE else {}), **(last if len(last) >= _HEADINGS_INSIDE else {})}
+    if not places:
+        return lines
+    ending = next((line[len(line.rstrip("\r\n")):] for line in lines if line.endswith(("\r", "\n"))), "\n")
+    return [part for index, line in enumerate(lines)
+            for part in ((line[:places[index]].rstrip() + ending, line[places[index]:]) if index in places else (line,))]
 
 
 def _short_heading(core: str) -> bool:
@@ -1288,7 +1385,23 @@ def txt_auto_titles(lines: list[str]) -> dict[int, str]:
     if sum(_numbered_heading(title) is not None or TXT_LATIN_HEADING.match(title) is not None for title in titles.values()) < 2 \
             and (counted := _counted_titles(lines)):
         return dict(sorted({**counted, **titles}.items()))
-    return titles
+    return titles if any(map(_numbered_heading, titles.values())) else _named_titles(lines) or titles
+
+
+# 雪夜 第1章 初见 · 《雪夜》第1章 初见: the name of the book before every heading.
+_NAMED_HEADING = re.compile(rf"([^\s，。！？“”][^，。！？“”]{{0,29}}?)[ \t\u3000_-]*{_HEADING_START}")
+
+
+def _named_titles(lines: list[str]) -> dict[int, str]:
+    found: dict[str, dict[int, str]] = {}
+    for index, line in enumerate(lines, 1):
+        core = line.strip()
+        if "第" in core[:32] and (match := _NAMED_HEADING.match(core)) is not None and _short_heading(core):
+            found.setdefault(match[1].strip(), {})[index] = core
+    if not found:
+        return {}
+    best = max(found.values(), key=len)
+    return best if len(best) >= 3 and len(best) * 5 >= 4 * sum(map(len, found.values())) else {}
 
 
 def _counted_anchors(lines: list[str]) -> dict[int, str] | None:
@@ -1363,11 +1476,15 @@ def _txt_catalog(count: int, starts: dict[tuple[int, int], str], manual: bool) -
 # Lines that download sites and serial platforms add around a story. Each pattern has to cover the whole line, and
 # the line must be short, so a sentence of the story that mentions a site stays.
 _SITE_ADDRESS = r"(?:https?://|www[.．。])\S+|[A-Za-z0-9-]+[.．。](?:com|net|org|cc|info|xyz|la|tw|cn|me)\b"
+# (www.biquge.com) · 【笔趣阁www.biquge.com】 · （本章未完，请翻页） · w w w . b i q u . c o m
+_SITE_NOTE = (rf"[（(【\[][^（()）【】\[\]。“”]{{0,16}}(?:{_SITE_ADDRESS.replace(chr(92) + 'S+', '[A-Za-z0-9./-]+')})[^（()）【】\[\]“”]{{0,16}}[)）】\]]"
+              r"|[（(【\[]\s*本章未完[^（()）【】\[\]“”]{0,20}[)）】\]]"
+              r"|w {1,3}w {1,3}w {0,3}[.．。](?: {0,3}[a-z0-9]){2,24} {0,3}[.．。] {0,3}(?:c {0,3}o {0,3}m|n {0,3}e {0,3}t|o {0,3}r {0,3}g|c {0,3}c|l {0,3}a)(?![A-Za-z])")
 TXT_SITE_LINE = re.compile("|".join((
     r"[（(【\[]?\s*本章(?:完|完结|完結)\s*[)）】\]]?",
     r"[（(【\[]?\s*(?:本章)?未完待[续續]\S{0,10}?\s*[)）】\]]?",
     r"[（(【\[]?\s*本章未完，?(?:请|請)?点击下一[页頁]\S{0,12}?\s*[)）】\]]?",
-    rf"(?:{_SITE_ADDRESS})",
+    rf"(?:{_SITE_ADDRESS})", _SITE_NOTE,
     rf"(?=.*(?:{_SITE_ADDRESS}))(?=.*(?:小[说說]|[阅閱][读讀]|下[载載]|首[发發]|更新|最新|域名|网址|網址|书友|書友|[访訪][问問]|收藏)).*",
     r"(?:天才)?一秒[钟鐘]?[记記]住.*", r"[请請][记記]住本(?:站|书|書).*", r"手机(?:用户|用戶|版|阅读|閱讀).{0,12}(?:访问|訪問|浏览|瀏覽|阅读|閱讀).*",
     r"[（(【\[]?\s*(?:PS|ps|Ps)?[:：.。\s]*(?:求|跪求|继续求|繼續求)(?:月票|推荐票?(?!信)|推薦票?(?!信)|收藏|订阅|訂閱|打赏|打賞)[^。]{0,24}[。！!~～)）】\]]*",
@@ -1603,15 +1720,30 @@ def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None)
     return _txt_catalog(len(segments), starts, txt_map is not None)
 
 
+# The same inside a paragraph, and a sentence that names the site: …他走了。最新网址：www.biquge.com
+_SITE_INSIDE = re.compile(rf"{_SITE_NOTE}|(?:(?<=[。！？!?…”])|^)\s*(?:最新(?:网址|網址|章[节節])|(?:天才)?一秒[钟鐘]?[记記]住|手机(?:用户|用戶|版)?[请請]?(?:访问|訪問|浏览|瀏覽)|更多精彩|本[书書]首[发發])"
+                          rf"[^。！？!?“”]{{0,30}}(?:{_SITE_ADDRESS.replace(chr(92) + 'S+', '[A-Za-z0-9./-]+')})[^。！？!?“”A-Za-z]{{0,12}}(?:[。！？!?]|$)")
+
+
+def without_site_words(text: str) -> tuple[str, list[str]]:
+    """A paragraph without what a site wrote into it, and what that was."""
+    found = [match[0].strip() for match in _SITE_INSIDE.finditer(text)]
+    return (_SITE_INSIDE.sub("", text), found) if found else (text, found)
+
+
 def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path | None,
          skip_site_lines: bool = False) -> Book:
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
     lines = document.lines
     originals = list(lines)
     site_lines = [index for index, line in enumerate(lines) if site_line(line)]
+    whole = set(site_lines)
+    site_words = {index: inside for index, line in enumerate(lines) if index not in whole and (inside := without_site_words(line))[1]}
     if skip_site_lines:
         for index in site_lines:
             lines[index] = ""
+        for index, (rest, _) in site_words.items():
+            lines[index] = rest
     moment = datetime.fromtimestamp(max(0, path.stat().st_mtime), timezone.utc)
     anchors = document.load_map(txt_map) if txt_map is not None else _counted_anchors(lines)
     # Headings that only this book's counting shows; the others are known by their words.
@@ -1677,7 +1809,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
         chapters = _txt_catalog(len(units), starts, txt_map is not None)
     return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange, cut=cut,
-                site_lines=tuple(originals[index].strip() for index in site_lines),
+                site_lines=(*(originals[index].strip() for index in site_lines), *(words for _, inside in site_words.values() for words in inside)),
                 append=lambda title, paragraphs: extra.append((title, paragraphs)))
 
 
@@ -2506,12 +2638,12 @@ def _strip_ruby_annotations(root: etree._Element) -> None:
 
 
 def _plain_text(node: etree._Element) -> etree._Element | None:
-    """The element with the whole text of a paragraph that has no markup but a <span> around it."""
+    """The element with the whole text of a paragraph, maybe an empty one, that has no markup but a <span> around it."""
     if _name(node) != "p":
         return None
     while len(node) == 1 and not (node.text or "").strip() and not (node[0].tail or "").strip() and _name(node[0]) in ("span", "font"):
         node = node[0]
-    return node if not len(node) and (node.text or "").strip() else None
+    return node if not len(node) else None
 
 
 def _join_cut_paragraphs(root: etree._Element) -> bool:
@@ -2523,16 +2655,49 @@ def _join_cut_paragraphs(root: etree._Element) -> bool:
             if child is not None and (holder := _plain_text(child)) is not None:
                 run.append(holder)
                 continue
-            for start, end in _txt_segments([holder.text or "" for holder in run], None).items() if len(run) >= 20 else ():
-                for holder in run[start + 1:end]:
-                    node = next(node for node in (holder, *holder.iterancestors()) if node.getparent() is parent)
-                    if any(element.get("id") or element.get(XML_ID) for element in node.iter()):
-                        # A place that a link leads to.
-                        break
-                    run[start].text = _txt_join([(run[start].text or "").rstrip(), (holder.text or "").strip()])
-                    _remove_keeping_tail(node)
-                    joined = True
+            if len(run) >= 20:
+                paragraphs = [next(node for node in (holder, *holder.iterancestors()) if node.getparent() is parent) for holder in run]
+                # A link may lead to such a paragraph.
+                named = {index for index, node in enumerate(paragraphs)
+                         if any(element.get("id") or element.get(XML_ID) for element in node.iter())}
+                lines = [holder.text or "" for holder in run]
+                pages = (page_lines(lines) or set()) - named
+                kept = [index for index in range(len(run)) if index not in pages]
+                gone = pages
+                for start, end in _txt_segments([lines[index] for index in kept], None).items():
+                    first = run[kept[start]]
+                    for index in kept[start + 1:end]:
+                        if index in named:
+                            break
+                        first.text = _txt_join([(first.text or "").rstrip(), lines[index].strip()])
+                        gone.add(index)
+                for index in gone:
+                    _remove_keeping_tail(paragraphs[index])
+                joined = joined or bool(gone)
             run = []
+    return _join_cut_breaks(root) or joined
+
+
+def _join_cut_breaks(root: etree._Element) -> bool:
+    """The same for lines of a fixed length that <br/> parts inside one element."""
+    joined = False
+    for node in {line.getparent() for line in root.iter("{*}br")}:
+        breaks = list(node) if node is not None else []
+        if node is None or len(breaks) < 20 or any(_name(child) != "br" for child in breaks):
+            continue
+        lines = [node.text or "", *(line.tail or "" for line in breaks)]
+        segments = _txt_segments(lines, None)
+        if all(end - start == 1 for start, end in segments.items()):
+            continue
+        for start, end in segments.items():
+            text = _txt_join([lines[start].rstrip(), *(line.strip() for line in lines[start + 1:end])])
+            for line in breaks[start:end - 1]:
+                node.remove(line)
+            if start:
+                breaks[start - 1].tail = text
+            else:
+                node.text = text
+        joined = True
     return joined
 
 
@@ -3009,17 +3174,20 @@ def repeated_passages(book: Book) -> list[tuple[str, int]]:
 
 
 # What to do with a book in another format; the names are those of the files readers actually have.
+_PAGES = {".html", ".htm", ".xhtml", ".shtml"}
 _EBOOKS = {".mobi", ".azw", ".azw3", ".pdf", ".doc", ".docx", ".rtf", ".odt", ".djvu", ".lit", ".chm", ".umd"}
-_PLAIN_TEXT = {".md", ".text", ".log", ".srt", ".html", ".htm", ".xhtml", ""}
+_PLAIN_TEXT = {".md", ".text", ".log", ".srt", ""}
 
 
 def unsupported_format(path: Path) -> str:
     message = "Поддерживаются файлы TXT, EPUB, FB2 и FB2.ZIP."
     if path.is_dir():
-        return f"{path} — папка. Главы из файлов TXT соберёт в одну книгу команда ai-translator join."
+        return f"{path} — папка. Главы из файлов TXT или сохранённых страниц HTML соберёт в одну книгу команда ai-translator join."
     suffix = path.suffix.lower()
     if suffix in _EBOOKS:
         return f"{message} Преобразуйте {suffix[1:].upper()} в EPUB, например программой Calibre."
+    if suffix in _PAGES:
+        return f"{message} Сохранённые страницы сайта положите в папку: в одну книгу их соберёт команда ai-translator join."
     if suffix in _PLAIN_TEXT:
         return f"{message} Обычный текст сохраните с расширением .txt."
     if suffix in (".zip", ".rar", ".7z"):
@@ -3054,9 +3222,14 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
 def _marked_site_lines(book: Book, skip: bool) -> Book:
     """The paragraphs of an EPUB or an FB2 that a site added; ``skip`` leaves them empty in the file and out of the book."""
     # A paragraph with links, notes or pictures inside keeps its place whatever it says.
-    added = {id(unit) for section in book.sections for unit in section if unit.show_original is not None and not unit.markup_markers
-             and not unit.link_labels and not unit.positioned_labels and site_line(unit.source)}
-    book.site_lines = tuple(unit.source.strip() for section in book.sections for unit in section if id(unit) in added)
+    plain = [unit for section in book.sections for unit in section if unit.show_original is not None and not unit.markup_markers
+             and not unit.link_labels and not unit.positioned_labels]
+    added = {id(unit) for unit in plain if site_line(unit.source)}
+    inside = {id(unit): words for unit in plain if id(unit) not in added and (words := without_site_words(unit.source))[1]}
+    book.site_lines = (*(unit.source.strip() for unit in plain if id(unit) in added), *(text for _, found in inside.values() for text in found))
+    if skip and inside:
+        book.sections = [[replace(unit, source=inside[id(unit)][0].strip()) if id(unit) in inside else unit for unit in section]
+                         for section in book.sections]
     if not skip or not added:
         return book
     kept = []

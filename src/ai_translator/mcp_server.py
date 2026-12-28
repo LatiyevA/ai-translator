@@ -1144,10 +1144,10 @@ def build_server(translator: Translator | None = None):
                                                   proofreading, until_chapter))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке, где каждая глава — свой файл TXT.")],
+    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке, где каждая глава — свой файл TXT или сохранённая страница HTML.")],
                       output: OptionalFile = None, encoding: str | None = None,
                       overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
-        """Собрать папку с главами TXT в одну книгу TXT по порядку номеров. Без output книга ложится рядом с папкой."""
+        """Собрать папку с главами TXT или страницами HTML в одну книгу TXT по порядку номеров. Без output книга ложится рядом с папкой."""
         return guarded(lambda: tools.join_chapters(folder, output, encoding, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))

@@ -10,7 +10,7 @@ from unittest import TestCase
 from lxml import etree
 from test_fixes_formats import write_epub, xhtml
 
-from ai_translator.formats import _hard_wrap, _join_cut_paragraphs, read_book
+from ai_translator.formats import _hard_wrap, _join_cut_paragraphs, _xml_units, read_book
 
 SENTENCES = (
     "他推开门，走了进去。", "屋里没有人，只有一盏灯在桌上静静地亮着。", "“你来了。”她说。", "天黑了。", "“谁？”",
@@ -83,6 +83,18 @@ class HardWrapTests(TestCase):
                     book.write(output)
                     with zipfile.ZipFile(output) as archive:
                         self.assertEqual(archive.read("OEBPS/c0.xhtml").decode().count("<p"), len(paragraphs))
+
+    def test_an_epub_with_a_break_after_every_line(self):
+        paragraphs = self.paragraphs(2)[1:31]
+        for indent, joint in (("　　", "<br/>"), ("", "<br/><br/>")):
+            with self.subTest(indent=indent):
+                text = joint.join(written([paragraph], 30, indent, 0, False, False).replace("\n", "<br/>\n") for paragraph in paragraphs)
+                root = etree.fromstring(f'<body xmlns="http://www.w3.org/1999/xhtml"><div>{text}</div></body>')
+                self.assertTrue(_join_cut_paragraphs(root))
+                units = _xml_units([root], xhtml=True)
+                self.assertEqual([unit.source for unit in units], paragraphs)
+        root = etree.fromstring(f"<body><p>{'<br/>'.join(paragraphs)}</p></body>")
+        self.assertFalse(_join_cut_paragraphs(root))
 
     def test_a_paragraph_that_a_link_leads_to_stays(self):
         line = "他走了很久很久天色慢慢地暗了下来" * 2
