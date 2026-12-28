@@ -2924,7 +2924,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "expected_cost", "request_budget",
-                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "footnotes", "kept_drafts",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "worst_chapters", "footnotes", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
@@ -3183,7 +3183,7 @@ class Window(QMainWindow):
             if "proofreading" in events and success:
                 settled = self.pending_review.settled if self.pending_review is not None else 0
                 rows.append(events["proofreading"]["message"] + (f" Из них вы уже отметили как верные: {settled}." if settled else ""))
-            for kind in ("worn_phrases", "footnotes"):
+            for kind in ("worst_chapters", "worn_phrases", "footnotes"):
                 if kind in events:
                     rows.append(events[kind]["message"])
             if "rename_advice" in events:

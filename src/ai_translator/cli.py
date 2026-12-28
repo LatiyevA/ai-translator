@@ -87,6 +87,8 @@ LONG_BOOK, FIRST_BATCHES = 200, 40
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
+# The chapters with the most doubts that the report names.
+WORST_CHAPTERS = 3
 # Places of the book in a sample with --spread.
 SPREAD_BATCHES = 3
 NAME_DOUBTS_SHOWN = 5
@@ -1168,6 +1170,7 @@ def _run(args: argparse.Namespace) -> None:
                    error_stream=True, phrases=[{"text": phrase, "count": count} for phrase, count in worn])
         starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
                         for section, start, end in entry.spans)
+        doubtful: Counter[int] = Counter()
         for row in filterfalse(proofreading.outdated, _book_order(spool)):
             address = f"{row['section']}/{row['block']}/{row['part']}"
             # The block numbers count only Chinese text, so the chapter is the quickest way to the place.
@@ -1178,6 +1181,7 @@ def _run(args: argparse.Namespace) -> None:
                 row.update(chapter=number, chapter_title=title)
                 if (russian := translated_title(title, proofreading.titles)) != title:
                     row["chapter_translation"] = title = russian
+                doubtful[number] += row["status"] in Proofreading.ATTENTION
                 address += f" · {title[:60]}"
             reason = " ".join(row["reason"].split())
             quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
@@ -1190,6 +1194,13 @@ def _run(args: argparse.Namespace) -> None:
                 lines = (f"\n{address} · {stage}", reason, quoted.removesuffix(" · "), original)
                 message = "\n    ".join(filter(None, lines))
             report("proofreading_item", message, revision=revision, **row)
+        average = sum(doubtful.values()) / max(1, len(book.chapters))
+        worst = [(number, count) for number, count in doubtful.most_common(WORST_CHAPTERS) if count >= max(3, 2 * average)]
+        if len(book.chapters) >= 5 and worst:
+            named = [(number, translated_title(" ".join(book.chapters[number - 1].title.split()), proofreading.titles)[:60], count) for number, count in worst]
+            report("worst_chapters", "Больше всего мест для проверки: " + "; ".join(f"«{title}» — {count}" for _, title, count in named)
+                   + ". Начните с этих глав.", error_stream=True,
+                   chapters=[{"number": number, "title": title, "doubts": count} for number, title, count in named])
 
     if partial or fixing:
         # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
