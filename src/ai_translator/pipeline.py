@@ -47,6 +47,7 @@ from .gender import pronoun_doubt
 from .limits import changed_limit
 from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
+from .omitted import omitted_sentence
 from .opposites import opposite_doubt
 from .sayings import literal_saying
 from .sentences import paired_sentences
@@ -1667,6 +1668,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
             yield Doubt(changed_sense, "meaning_changed")
     if (another := pronoun_doubt(source, translation)) is not None:
         yield Doubt(another, "meaning_changed")
+    if (lost_part := omitted_sentence(source, translation)) is not None:
+        yield Doubt(f"Похоже, в переводе нет предложения «{lost_part}».", "meaning_changed")
     if (literal := _by_sentences(_literal, source, translation)) is not None:
         yield Doubt(literal, "literal")
     if (person := wrong_surname(plain, translation)) is not None:
