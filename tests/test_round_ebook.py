@@ -17,7 +17,8 @@ from lxml import etree
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.ebook import _credits, novel, write_epub
-from ai_translator.formats import _txt_headings, read_book
+from ai_translator.formats import read_book
+from ai_translator.txt_structure import _txt_headings
 from ai_translator.provider import Usage
 
 TEXTS = {

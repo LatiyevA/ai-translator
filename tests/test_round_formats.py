@@ -107,7 +107,7 @@ class RoundFormatTests(TestCase):
         self.assertIn("他走了。", [unit.source for section in read_book(source).sections for unit in section])
 
     def test_a_gb_stylesheet_without_charset_is_written_as_utf8_with_a_bom(self):
-        from ai_translator.formats import _horizontal_stylesheet
+        from ai_translator.styles import _horizontal_stylesheet
         css = 'p { font-family: "宋体"; } .x:before { content: "【注】"; }'.encode("gbk")
         written = _horizontal_stylesheet(css)
         self.assertTrue(written.startswith(b"\xef\xbb\xbf"))
@@ -229,7 +229,7 @@ class Round8Tests(TestCase):
         import tempfile
         from pathlib import Path
 
-        from ai_translator.formats import read_txt_document
+        from ai_translator.txt_reading import read_txt_document
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "book.txt")
             text = "第一章\n她轻轻地推开门。\n" * 200
@@ -242,7 +242,7 @@ class Round8Tests(TestCase):
         import tempfile
         from pathlib import Path
 
-        from ai_translator.formats import read_txt_document
+        from ai_translator.txt_reading import read_txt_document
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "book.txt")
             data = ("第一章\n她轻轻地推开门。\n" * 200).encode()

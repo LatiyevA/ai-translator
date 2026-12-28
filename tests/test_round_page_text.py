@@ -8,7 +8,8 @@ from unittest import TestCase
 
 from lxml import etree
 
-from ai_translator.formats import _from_page, _xml_units, read_book
+from ai_translator.formats import _xml_units, read_book
+from ai_translator.txt_reading import _from_page
 
 WANTED = ["第一章 初见", "他走了。“走吧。”", "她来了。", "第二章 离别", "天黑了。"]
 
@@ -54,3 +55,12 @@ class PageTextTests(TestCase):
     def test_a_name_in_an_epub_is_whole(self):
         root = etree.fromstring('<body xmlns="http://www.w3.org/1999/xhtml"><p>林\u200b凡<b>\u200b</b>走了。</p></body>')
         self.assertEqual([unit.source for unit in _xml_units([root], xhtml=True)], ["林凡⟦A1⟧走了。"])
+
+    def test_a_long_line_of_blanks_takes_no_time(self):
+        started = time.monotonic()
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "book.txt")
+            for blank in (" ", "\f", "\u3000", "\u00a0"):
+                path.write_text(f"第1章 {blank * 60_000}x\n　　{blank * 60_000}第2章 雪\n", encoding="utf-8")
+                read_book(path, with_chapters=True)
+        self.assertLess(time.monotonic() - started, 5)

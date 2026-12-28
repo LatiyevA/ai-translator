@@ -4,7 +4,8 @@ import html
 import re
 import unicodedata
 
-from .formats import ANCHOR, HAN
+from .formats import ANCHOR
+from .markup import HAN
 
 _PLAIN = {"，": ",", "、": ",", "。": ".", "！": "!", "？": "?", "：": ":", "；": ";", "（": "(", "）": ")", "％": "%", "\u3000": " "}
 # Глава １, А＆Б, ［1］: letters, digits and signs as wide as a Chinese character.

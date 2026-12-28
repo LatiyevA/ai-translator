@@ -14,7 +14,7 @@ from unittest.mock import patch
 from ai_translator.cli import _json_events_requested
 from ai_translator.cli import main as cli
 from ai_translator.config import parse_config
-from ai_translator.formats import read_txt_document
+from ai_translator.txt_reading import read_txt_document
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:

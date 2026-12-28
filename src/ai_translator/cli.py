@@ -32,7 +32,8 @@ from .awake import awake
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
-from .formats import HAN, Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .markup import HAN
 from .names import name_doubts
 from .mending import mend
 from .name_list import NAME_LIST_TITLE, name_lines
@@ -49,7 +50,7 @@ from .pipeline import (
 from .renaming import Renames, parse_rename
 from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
-from .joining import join_folder, joined_name
+from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
@@ -155,7 +156,7 @@ def _parser() -> argparse.ArgumentParser:
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     join = commands.add_parser("join", help="Собрать папку с главами TXT или страницами HTML в одну книгу TXT.")
-    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка, где каждая глава лежит в своём файле TXT или HTML.")
+    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT или HTML.")
     join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
     join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
     join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
@@ -181,7 +182,7 @@ def _parser() -> argparse.ArgumentParser:
         names.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
         book.add_argument("--skip-site-lines", action="store_true",
-                         help="Убрать из книги строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
+                         help="Убрать из книги строки, добавленные сайтом: «本章完», адреса, просьбы о голосах, а из TXT и повторённые главы.")
         run.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
             names.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
@@ -349,23 +350,27 @@ def _run(args: argparse.Namespace) -> None:
                    + f"{shown}{more}. Проверьте файл до перевода.", error_stream=True, places=len(places), missing=missing)
 
     if args.command == "join":
-        if not args.folder.is_dir():
-            raise UsageError(f"Команда join ждёт папку с файлами TXT: {args.folder}")
+        archive = is_archive(args.folder)
+        if not archive and not args.folder.is_dir():
+            raise UsageError(f"Команда join ждёт папку с файлами TXT или архив ZIP: {args.folder}")
         folder = args.folder.resolve()
         output = args.output or joined_name(folder)
         if output.suffix.lower() != ".txt" or output.is_dir():
             raise UsageError("Итоговый файл должен иметь расширение .txt.")
-        if output.resolve().is_relative_to(folder):
+        if not archive and output.resolve().is_relative_to(folder):
             raise UsageError("Итоговый файл положите вне папки с главами, иначе следующая сборка примет его за главу.")
         validate_job_paths([], None, [output], args.force)
-        joined = join_folder(folder, args.encoding)
+        joined = join_archive(folder, args.encoding) if archive else join_folder(folder, args.encoding)
         write_outputs([(output, joined.write)], args.force)
         names = [str(path.relative_to(folder)) for path in joined.files]
         skipped = f" Без китайского текста, пропущено: {len(joined.skipped)}." if joined.skipped else ""
         skipped += f" Повторяют другой файл, пропущено: {len(joined.copies)}." if joined.copies else ""
+        separate = whole_books(joined.files, args.encoding) if not archive else False
+        if separate:
+            skipped += " Файлы похожи на отдельные книги: в каждом свои главы с первой. Тогда переводите их по одной."
         report("joined", f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}».{skipped}", error_stream=True,
                files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped],
-               copies=[str(path.relative_to(folder)) for path in joined.copies])
+               copies=[str(path.relative_to(folder)) for path in joined.copies], separate_books=separate)
         report_gaps(read_book(output))
         report("output", str(output), path=str(output.resolve()), role="book")
         return
@@ -683,9 +688,13 @@ def _run(args: argparse.Namespace) -> None:
             amounts = sum(amount for _, amount in passages)
             opening = passages[0][0]
             report("repeated", f"Повторяется дословно: фрагментов {len(passages)}, иероглифов {amounts}. Первый повтор "
-                   f"начинается «{opening}». Если это лишняя копия главы, удалите её, чтобы не переводить дважды.",
+                   f"начинается «{opening}». " + (f"Лишних копий глав: {len(book.copies)}. Чтобы убрать их из книги, добавьте --skip-site-lines."
+                                                 if book.copies else "Если это лишняя копия главы, удалите её, чтобы не переводить дважды."),
                    error_stream=True, passages=len(passages), characters=amounts,
                    openings=[text for text, _ in passages[:LEFT_SHOWN]])
+        if not preview and book.copies and settings.skip_site_lines:
+            report("copies", f"Убраны главы, которые повторяют другую слово в слово: {len(book.copies)}. Например: «{book.copies[0]}».",
+                   error_stream=True, titles=list(book.copies))
         if not preview:
             report_gaps(book)
         if not preview and book.site_lines and not settings.skip_site_lines:

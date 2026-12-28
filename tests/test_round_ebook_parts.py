@@ -11,7 +11,7 @@ from unittest import TestCase
 from lxml import etree
 
 from ai_translator.ebook import _fb2, novel, write_epub
-from ai_translator.formats import _txt_headings
+from ai_translator.txt_structure import _txt_headings
 
 MOMENT = datetime(2026, 1, 2, tzinfo=timezone.utc)
 BOOK = """第一部 天下

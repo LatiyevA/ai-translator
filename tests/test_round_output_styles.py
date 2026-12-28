@@ -8,7 +8,9 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 import test_fixes_formats as books
-from ai_translator.formats import _chinese_language, _horizontal_css, read_book
+from ai_translator.formats import read_book
+from ai_translator.markup import _chinese_language
+from ai_translator.styles import _horizontal_css
 
 HAN_RUN = re.compile(r"[\u3400-\u9fff]+")
 

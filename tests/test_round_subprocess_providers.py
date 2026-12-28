@@ -15,7 +15,7 @@ from unittest.mock import patch
 import test_provider_contracts as base
 import test_translator
 from ai_translator.cli import main as cli
-from ai_translator.formats import read_txt_document
+from ai_translator.txt_reading import read_txt_document
 from ai_translator.provider import AnswerTooLong, ClaudeCode, Codex, InvalidStructuredOutput, ProviderError
 
 SUCCESS = json.dumps({"type": "result", "subtype": "success", "is_error": False, "structured_output": {"ok": True}})

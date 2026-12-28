@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Generic, TypeVar
 
-from .formats import HAN
+from .markup import HAN
 from .numerals import _simplified
 from .palladius import transcription, usual_spelling
 

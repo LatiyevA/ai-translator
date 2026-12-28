@@ -10,7 +10,8 @@ from statistics import median
 from .addresses import Addresses
 from .excerpts import snippet
 from .familiarity import Familiarity
-from .formats import HAN, Unit
+from .formats import Unit
+from .markup import HAN
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .known_names import is_known, known_names
 from .names import LearnedNames, Strangers, misspelled

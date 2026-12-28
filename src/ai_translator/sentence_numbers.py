@@ -209,6 +209,10 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
     missing = next((numeral for numeral, values in originals if not values & values_written), None)
     if missing is None:
         return None
+    aged = [values for (_, values), match in zip(originals, re.finditer(NUMBER, source), strict=False) if source[match.end():match.end() + 1] in ("岁", "歲")]
+    if len(originals) == len(aged) == 1 and len(stated) == 1 and 10 < stated[0][0] < 100:
+        # 三十岁 as «ему сорок»: an age is never a round number of the translator's own.
+        return missing, f"{stated[0][0]:g}"
     for value, in_digits in stated:
         # «Один», «два» and the like come with any noun, so a small number counts only when it certainly states a count.
         if value not in known and (in_digits or value >= 10 and value not in _FREE_WORDS) and not _decimal_of(value, known):
@@ -232,7 +236,7 @@ _DAY_PARTS = {"凌晨": "ночи утра", "半夜": "ночи утра", "夜
 _RUSSIAN_HOUR = re.compile(r"([0-9]{1,2}(?::[0-9]{2})?|[а-яё]+)(?:\s+час(?:а|ов|у)?)?\s+(утра|дня|вечера|ночи)(?![а-яё])",
                            re.IGNORECASE)
 _MONTH = re.compile(rf"(?<![个個])({NUMBER})月(?!初)")
-_LUNAR = re.compile("初|正月|腊月|臘月|农历|農曆|阴历|陰曆")
+_LUNAR = re.compile("初|正月|腊月|臘月|[农農阴陰][历曆歷]")
 _BELOW_ZERO = re.compile(rf"零下({NUMBER})")
 _COLD = re.compile(r"[-−–—] ?[0-9]|минус|мороз|ниже нуля|холод|стуж", re.IGNORECASE)
 

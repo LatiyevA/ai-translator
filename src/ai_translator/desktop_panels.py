@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .errors import describe
-from .formats import txt_number_gaps
+from .txt_structure import txt_number_gaps
 from .proofreading import Proofreading
 
 

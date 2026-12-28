@@ -23,8 +23,11 @@ from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelS
 from .console import configure_output
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
-from .formats import ANCHOR, HAN, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_titles, unsupported_format
-from .joining import join_folder, joined_name
+from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
+from .markup import HAN
+from .txt_reading import StaleTxtMap, read_txt_document
+from .txt_structure import txt_auto_titles
+from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .webpage import PAGE_SUFFIXES
 from .pace import Pace
 from .pairs import TABLES, read_pairs, write_pairs
@@ -80,6 +83,7 @@ STYLES = {
     "Классическая проза": "Плавная литературная речь, как в изданных переводах китайской классики: полные предложения, без современных словечек.",
     "Уся и сянься": "Приподнятый тон старых легенд: сдержанный рассказ, учтивые обращения, без современных слов в речи героев.",
     "Веб-новелла": "Живой быстрый рассказ: короткие фразы, разговорные диалоги, никакого канцелярита.",
+    "Игровой мир (ЛитРПГ)": "Живой быстрый рассказ. Сообщения системы в [квадратных скобках], слова игры как у русских игроков: уровень, навык, урон, перезарядка.",
     "Современный роман": "Естественная современная речь: рассказ нейтрален, у каждого героя свой голос.",
     "Для детей": "Простые ясные предложения и тёплый тон, без сложных слов и длинных оборотов.",
     "Обращения по-китайски": "Обращения оставляй русскими буквами: шисюн, шицзе, шифу, гэгэ.",
@@ -123,6 +127,7 @@ WINDOW_WORDS = (
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
     ("первых глав, --until-chapter ", "первых глав, поле «Первые главы»: "),
     ("положите в папку: в одну книгу их соберёт команда ai-translator join", "перетащите в окно: из них соберётся одна книга"),
+    ("Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join", "Архив с главами TXT или HTML перетащите в окно: из него соберётся одна книга"),
     ("соберёт в одну книгу команда ai-translator join", "соберутся в одну книгу, если перетащить папку в окно"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
@@ -155,7 +160,7 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
 
 
@@ -2304,9 +2309,9 @@ class Window(QMainWindow):
             event.acceptProposedAction()
             QTimer.singleShot(0, lambda: self._join_chapters(pages))
             return
-        if files and files[0].is_dir():
+        if self.process is None and files and (files[0].is_dir() or is_archive(files[0])):
             event.acceptProposedAction()
-            QTimer.singleShot(0, lambda: self._join_folder(files[0].resolve()))
+            QTimer.singleShot(0, lambda: self._open_folder(files[0].resolve()))
             return
         event.ignore()
         self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
@@ -2315,7 +2320,13 @@ class Window(QMainWindow):
     @staticmethod
     def _are_chapters(books: list[Path]) -> bool:
         """Several TXT files of one folder are the chapters of a book rather than books of their own."""
-        return len(books) > 1 and all(path.suffix.lower() == ".txt" for path in books) and len({path.parent for path in books}) == 1
+        if len(books) < 2 or any(path.suffix.lower() != ".txt" for path in books) or len({path.parent for path in books}) > 1:
+            return False
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            return not whole_books(books)
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _choose_books(self, books: list[Path]) -> None:
         """Take the first book and let the others wait for it."""
@@ -2331,7 +2342,14 @@ class Window(QMainWindow):
             return
         self.preferences.setValue("lastDirectory", str(Path(names[0]).parent))
         books = [Path(name) for name in names]
-        if self._are_chapters(books):
+        if not all(map(is_book, books)):
+            if is_archive(books[0]):
+                self._join_folder(books[0].resolve())
+            elif pages := [path for path in books if path.suffix.lower() in PAGE_SUFFIXES]:
+                self._join_chapters(pages)
+            else:
+                self.status.setText(unsupported_format(books[0]))
+        elif self._are_chapters(books):
             self._join_chapters(books)
         else:
             self._choose_books(books)
@@ -2385,13 +2403,29 @@ class Window(QMainWindow):
         self.source.setText(str(target))
         self.status.setText(f"Текст сохранён и выбран: {target.name}")
 
+    def _open_folder(self, folder: Path) -> None:
+        """A dropped folder or archive holds either the chapters of a book or several books, which are translated in turn."""
+        try:
+            found = [] if is_archive(folder) else sorted(
+                path for path in folder.rglob("*") if path.is_file() and is_book(path)
+                and not any(part.startswith(".") for part in path.relative_to(folder).parts))
+        except OSError:
+            found = []
+        if found and (not any(path.suffix.lower() == ".txt" for path in found) or whole_books(found)):
+            self._choose_books(found)
+            if len(found) == 1:
+                self.status.setText(f"Книга выбрана из папки: {found[0].name}")
+        else:
+            self._join_folder(folder)
+
     def _join_folder(self, folder: Path, only: list[Path] | None = None, target: Path | None = None) -> None:
         """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""
-        source = "файлов" if only else "папки"
+        source = "файлов" if only else "архива" if is_archive(folder) else "папки"
         try:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                joined = join_folder(folder, self.encoding.text().strip() or None, only)
+                encoding = self.encoding.text().strip() or None
+                joined = join_archive(folder, encoding) if is_archive(folder) else join_folder(folder, encoding, only)
             finally:
                 QApplication.restoreOverrideCursor()
             target = target or joined_name(folder)
@@ -2409,7 +2443,7 @@ class Window(QMainWindow):
         self.source.setText(str(target))
         self.source.setFocus()
         copies = f", повторов пропущено {len(joined.copies)}" if joined.copies else ""
-        self.status.setText(f"Книга собрана{' из папки' if only is None else ''}: файлов {len(joined.files)}{copies} · {target.name}")
+        self.status.setText(f"Книга собрана{'' if only else f' из {source}'}: файлов {len(joined.files)}{copies} · {target.name}")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else "translate" if action in (*CACHED_ACTIONS, "read") else action
@@ -2825,7 +2859,7 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "language", "repeated", "chapter_gaps", "lost_characters", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
+        if kind in {"inspection", "language", "repeated", "chapter_gaps", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
@@ -3015,7 +3049,7 @@ class Window(QMainWindow):
                 rows.append("Кеш покрывает только часть запуска. Для продолжения нужны новые запросы.")
         if "sample_range" in events:
             rows.extend(("", events["sample_range"]["message"]))
-        for kind in ("long_book", "site_lines", "repeated", "chapter_gaps", "lost_characters", "language"):
+        for kind in ("long_book", "copies", "site_lines", "repeated", "chapter_gaps", "lost_characters", "language"):
             if kind in events:
                 rows.insert(1, window_words(events[kind]["message"]))
         self.plan_text = "\n".join(rows)

@@ -1,9 +1,10 @@
+"""Reading and writing the formats of books: TXT, FB2 and EPUB."""
+
 import codecs
 import contextlib
 import copy
+import errno
 import hashlib
-import html
-import json
 import lzma
 import os
 import posixpath
@@ -15,7 +16,7 @@ import zipfile
 import zlib
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
@@ -30,13 +31,22 @@ from lxml import etree
 
 from .ebook import Cover, Line, Novel, Section, novel, typeset
 from .ebook import writer as ebook_writer
-from .errors import decode_error, json_error, text_codec, xml_error
+from .errors import os_error, xml_error
 from .fonts import spaced_cyrillic
-from .numerals import _integer
-from .pagination import page_lines, without_pages
+from .markup import HAN, LEGACY_XML_ENCODINGS, _chinese_language, _name
+from .pagination import page_lines
 from .paths import book_suffix
+from .styles import MAX_FONT_SIZE, _chinese_faces, _horizontal_markup, _horizontal_stylesheet
+from .txt_reading import (
+    _NO_WIDTH, _codec_family, _decode_legacy_chinese, _mostly_not_utf8, _private_use_share, _read_limited,
+    _utf8_breaks, read_txt_document,
+)
+from .txt_structure import (
+    CHAPTER_KINDS, REPEATED_CHARACTERS, SECTION_KINDS, TXT_HEADING, _copied_chapters, _counted_anchors,
+    _heading_numbers, _numbered_heading, _txt_headings, _txt_join, _txt_segments, _txt_titles, paged_headings, site_line,
+    txt_auto_title, without_site_words,
+)
 
-HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
 ANCHOR = re.compile(r"⟦A[0-9]{1,18}⟧")
 HTML_CHARSET = re.compile(r"(\bcharset\s*=\s*)[\"']?[^\s;\"']*[\"']?", re.IGNORECASE)
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
@@ -47,36 +57,10 @@ DC = "{http://purl.org/dc/elements/1.1/}"
 SVG = "{http://www.w3.org/2000/svg}"
 XHTML = "{http://www.w3.org/1999/xhtml}"
 SVG_TEXT_POSITION = frozenset(("x", "y", "dx", "dy", "rotate"))
-TXT_NUMBER = "〇零一二三四五六七八九十百千万两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟0-9０-９"
-# Separators that may follow a chapter number: punctuation, brackets, dots and dashes used by Chinese typesetters.
-TXT_SEPARATOR = r"\s:：、.．·・•—–―－\-~～_＿|｜,，(（\[【《〈「『〔)）\]】》〉」』〕"
-TXT_SEPARATOR_CHARACTERS = " \t\u3000:：、.．·・•—–―－-~～_＿|｜,，"
-# Some typesetters put spaces around the number: 第 1 章.
-TXT_HEADING = re.compile(rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?=$|[{TXT_SEPARATOR}])")
-# In a short line a numbered heading may run straight into its title: 第七章风起云涌. A particle or pronoun
-# after the number means a sentence that mentions a chapter instead: 第二章里他才明白.
-TXT_BARE_HEADING = re.compile(
-    rf"第[ \t\u3000]*([{TXT_NUMBER}]+)[ \t\u3000]*([章节節回卷部篇集])(?![里裡中内內的是讲講说說就了也都又才还還和与與跟之所以已经經])"
-)
-TXT_SPECIAL_HEADING = re.compile(
-    rf"(?:序章|序言|序|前言|引言|楔子|引子|尾声|尾聲|后记|後記|后序|後序|终章|終章|完本感言|完[结結]感言|大[结結]局|[结結]局|尾章|最[终終]章|最[后後]一章|[间間]章|幕[间間]|特[别別]篇|外[传傳]|跋|附[录錄]|作品相[关關]|人物介[绍紹]|内容简介|內容簡介|作品简介|简介|簡介"
-    rf"|番外篇?[{TXT_NUMBER}]*|卷[{TXT_NUMBER}]+|[上中下]卷)"
-    rf"(?=$|[{TXT_SEPARATOR}])"
-    # Of a play, a comic or a storyteller's tale. 第一幕，他 is a sentence.
-    rf"|第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[话話幕折](?=$|[\s:：·「『（(])"
-)
-TXT_LATIN_HEADING = re.compile(r"(?:chapter|глава)\s+(?:[0-9]+|[ivxlcdm]+)\b", re.IGNORECASE)
-# A volume, 第一卷 风起, but not a chapter named with its volume, 第一卷 第三章.
-TXT_VOLUME = re.compile(rf"(?:第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[卷部集篇]|卷[{TXT_NUMBER}]+|[上中下]卷)"
-                        rf"(?!.*第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[章节節回])")
-TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
-TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
 CHAPTER_CATALOG_VERSION = 11
 FORMAT_CATALOG_VERSIONS = {".fb2": 12, ".zip": 12, ".epub": 14}
-CHAPTER_KINDS = frozenset("章回")
-SECTION_KINDS = frozenset("节節")
 BLOCKS = frozenset("""
     address article aside blockquote body caption dd div dl dt epigraph figcaption
     figure footer h1 h2 h3 h4 h5 h6 header li main nav ol p poem pre section
@@ -103,7 +87,6 @@ MAX_EPUB_ENTRIES = 20_000
 MAX_EPUB_DIRECTORY = 16 * 1024 * 1024
 MAX_EPUB_MARKUP = 32 * 1024 * 1024
 MAX_EPUB_TOTAL_MARKUP = 128 * 1024 * 1024
-MAX_TXT_BYTES = 32 * 1024 * 1024
 MAX_FB2_BYTES = 128 * 1024 * 1024
 XHTML_ENTITIES = "\n".join(
     f'<!ENTITY {name} "&#{number};">' for name, number in name2codepoint.items()
@@ -168,6 +151,8 @@ class Book:
     arrange: Callable[[str], Novel] | None = None
     # The lines of a TXT that seem to come from a download site and not from the author.
     site_lines: tuple[str, ...] = ()
+    # The titles of the chapters of a TXT that repeat another one word for word.
+    copies: tuple[str, ...] = ()
     # Adds a chapter with this title and these paragraphs at the end of the book, before it is written.
     append: Callable[[str, list[str]], None] | None = None
     # For a book made of a TXT.
@@ -368,13 +353,6 @@ CDATA_STYLE = re.compile(rb"(<(?:[\w.-]+:)?style\b[^>]*>)<!\[CDATA\[(\s*)/\*\*/(
                          re.DOTALL)
 XHTML_NAMED_ENTITY = re.compile(r"<!\[CDATA\[.*?\]\]>|<!--.*?-->|&([A-Za-z][A-Za-z0-9]*);", re.DOTALL)
 XHTML_NAMED_ENTITY_BYTES = re.compile(XHTML_NAMED_ENTITY.pattern.encode("ascii"), re.DOTALL)
-# Chinese files often declare a legacy charset but use characters of its superset; libxml2 then rejects the file.
-LEGACY_XML_ENCODINGS = {
-    **dict.fromkeys(("gb2312", "gbk", "cp936", "x-gbk", "gb-2312-80", "euc-cn", "csgb2312", "gb18030", "windows-936"),
-                    ("gb18030",)),
-    **dict.fromkeys(("big5", "big5-hkscs", "big5hkscs", "cp950", "x-big5", "csbig5", "windows-950"),
-                    ("cp950", "big5hkscs")),
-}
 
 
 def _is_utf8(data: bytes) -> bool:
@@ -413,20 +391,6 @@ def _decode_declared(data: bytes) -> bytes:
     # Ties keep the first candidate.
     text = min(decoded, key=_private_use_share)
     return XML_DECLARATION_ENCODING.sub(r"\g<1>UTF-8", text, count=1).encode("utf-8")
-
-
-def _utf8_breaks(data: bytes) -> tuple[int, int]:
-    """Characters that fail as UTF-8 and non-ASCII characters that read cleanly, to tell GB text from a stray byte."""
-    text = data.decode("utf-8", errors="replace")
-    broken = text.count("\ufffd")
-    return broken, sum(character >= "\x80" for character in text) - broken
-
-
-def _mostly_not_utf8(data: bytes) -> bool:
-    # GB, Big5 and random bytes break at most characters, a UTF-8 page with a damaged byte at a few among many.
-    # A short page with three Chinese characters and one bad byte can show three breaks against two clean ones.
-    broken, clean = _utf8_breaks(data)
-    return broken > 2 * clean
 
 
 def _undeclared_gb(data: bytes) -> bytes:
@@ -587,10 +551,6 @@ def _unescaped_greater(match: re.Match) -> bytes:
     return match[1] + body + match[4]
 
 
-def _name(node: etree._Element) -> str:
-    return etree.QName(node).localname if isinstance(node.tag, str) else ""
-
-
 def _element_title(node: etree._Element | None) -> str:
     """A title on one line. A line break or a paragraph inside it becomes a space: 第一章 风起云涌, not 第一章风起云涌."""
     if node is None:
@@ -616,16 +576,6 @@ def _element_title(node: etree._Element | None) -> str:
 
 def _epub_navigation(node: etree._Element) -> bool:
     return _name(node) == "nav" and bool(node.get(EPUB_TYPE))
-
-
-CHINESE_LANGUAGES = frozenset(("zh", "cmn", "zho", "chi", "cn", "yue", "hak", "nan", "wuu"))
-
-
-def _chinese_language(value: str) -> bool:
-    # Accept the common misspellings "cn" and "zh_TW" as well as BCP 47 tags. Pinyin (zh-Latn-pinyin) is Chinese
-    # written in Latin letters, which stay as they are in the translation.
-    parts = value.strip().lower().replace("_", "-").split("-")
-    return parts[0] in CHINESE_LANGUAGES and "latn" not in parts[1:]
 
 
 # A whole book tagged "unknown" or "several languages" is Russian once translated.
@@ -927,517 +877,6 @@ def _svg_units(root: etree._Element, positions: dict[etree._Element, int] | None
     return units
 
 
-def _read_limited(path: Path, limit: int) -> bytes:
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"Исходный {path.suffix.upper().lstrip('.')} превышает предел {limit // (1024 * 1024)} МиБ.")
-    return data
-
-
-@dataclass
-class TxtDocument:
-    lines: list[str]
-    encoding: str
-    digest: str | None
-    # Another name that reads these bytes the same way, such as the big5 that was asked for when cp950 was used.
-    # Maps written before the codec actually used was recorded carry that name.
-    alias: str | None = None
-
-    def map_content(self, anchors: dict[int, str]) -> str:
-        return json.dumps({
-            "version": 1, "source_sha256": self.digest, "encoding": self.encoding,
-            "anchors": [{"line": line, "title": title} for line, title in sorted(anchors.items())],
-        }, ensure_ascii=False, indent=2) + "\n"
-
-    def load_map(self, path: Path) -> dict[int, str]:
-        try:
-            data = json.loads(_read_limited(path, MAX_TXT_BYTES).decode("utf-8-sig"))
-        except UnicodeDecodeError:
-            raise ValueError(f"Карта TXT {path} должна быть в кодировке UTF-8.") from None
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Карта TXT {path} {json_error(exc)}.") from None
-        if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
-            raise ValueError(f"Версия карты TXT {path} не поддерживается.")
-        recorded = data.get("encoding")
-        if data.get("source_sha256") != self.digest or not (
-                _same_text_codec(recorded, self.encoding)
-                or self.alias is not None and _same_text_codec(recorded, self.alias)):
-            raise StaleTxtMap(f"Карта TXT устарела: изменился исходник или кодировка. Файл карты: {path}.")
-        anchors = {}
-        entries = data.get("anchors")
-        if not isinstance(entries, list):
-            raise ValueError(f"В карте TXT {path} ожидается список anchors.")
-        for number, entry in enumerate(entries, 1):
-            if not isinstance(entry, dict):
-                raise ValueError(f"Граница {number} карты TXT {path} должна быть объектом с полями line и title.")
-            line = entry.get("line")
-            title = entry.get("title")
-            if (type(line) is not int or not 1 <= line <= len(self.lines) or line in anchors
-                    or not isinstance(title, str) or not title.strip() or title.splitlines() != [title]
-                    or "\x00" in title or len(title) > 240):
-                raise ValueError(f"Некорректная или повторная граница {number} карты TXT {path}: строка {line}.")
-            anchors[line] = title.strip()
-        return anchors
-
-
-class StaleTxtMap(ValueError):
-    """The TXT map was made for another version of the book or another encoding."""
-
-
-def _private_use_share(text: str) -> float:
-    letters = sum(1 for char in text if not char.isspace())
-    private = sum(1 for char in text if "\ue000" <= char <= "\uf8ff")
-    return private / letters if letters else 0.0
-
-
-MAX_PRIVATE_USE_SHARE = 0.01
-
-
-def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple[str, str]:
-    # GB bytes also decode as Big5 into real but meaningless characters, so GB18030 wins whenever it reads cleanly.
-    # Big5 bytes, in turn, are mostly valid GB18030 too, but decode into private-use characters.
-    candidates: list[tuple[float, str, str]] = []
-    for encoding in ("gb18030", "cp950", "big5hkscs"):
-        try:
-            content = data.decode(encoding)
-        except UnicodeDecodeError as error:
-            if not _cut_short(error, data):
-                continue
-            # A download cut short ends in half a character, as with UTF-8; only that character is lost.
-            content = data[:error.start].decode(encoding)
-        share = _private_use_share(content)
-        if encoding == "gb18030" and share <= MAX_PRIVATE_USE_SHARE:
-            return encoding, content
-        candidates.append((share, encoding, content))
-    if not candidates:
-        damaged = _damaged_gb18030(data)
-        if damaged is not None:
-            position, count = damaged
-            if count <= len(content := data.decode("gb18030", errors="replace")) // SOUND_FOR_EACH_LOST:
-                return "gb18030", content
-            raise ValueError(
-                f"TXT похож на GB18030, но повреждён: недопустимые байты на позиции {position} "
-                f"(повреждённых мест: {count}). Скачайте книгу заново или исправьте эти места."
-            )
-        raise ValueError(
-            f"Не удалось определить кодировку TXT: это не UTF-8 (байт {utf8_error.start}), не GB18030 и не Big5. "
-            "Укажите её параметром --encoding."
-        )
-    # Ties keep the earlier, more common encoding: cp950 before Big5-HKSCS.
-    share, encoding, content = min(candidates, key=lambda candidate: candidate[0])
-    if share > MAX_PRIVATE_USE_SHARE:
-        raise ValueError(
-            "Не удалось надёжно определить кодировку TXT: в GB18030 и Big5 текст содержит много служебных символов "
-            f"(не меньше {share:.0%}). Укажите кодировку параметром --encoding, например --encoding=big5hkscs."
-        )
-    return encoding, content
-
-
-# A book with a lost character here and there is read, and the reader is told; with more of them something is wrong.
-SOUND_FOR_EACH_LOST = 1000
-
-
-def _han_share(text: str) -> float:
-    letters = sum(1 for character in text if not character.isspace())
-    return len(HAN.findall(text)) / letters if letters else 0.0
-
-
-def _utf16_without_mark(data: bytes) -> tuple[str, str] | None:
-    """A UTF-16 text without its mark: its line ends show the order of the bytes. Other encodings have no zero bytes."""
-    if b"\0" not in data[:4096]:
-        return None
-    for encoding, ending in (("utf-16-le", b"\n\0"), ("utf-16-be", b"\0\n")):
-        if ending in data:
-            with contextlib.suppress(UnicodeDecodeError):
-                content = data[:len(data) - len(data) % 2].decode(encoding)
-                if _han_share(content[:20_000]) > 0.5:
-                    return encoding, content
-    return None
-
-
-def _misread(content: str) -> str:
-    """The text of a file that was once read in a Western encoding and saved so: «ä»–èµ°» for 他走."""
-    sample = content[:20_000]
-    if HAN.search(sample) or sum(1 for character in sample if "\x80" <= character <= "\u2122") * 3 < len("".join(sample.split())):
-        return content
-    try:
-        data = b"".join(bytes((ord(character),)) if ord(character) < 256 else character.encode("cp1252") for character in content)
-    except UnicodeEncodeError:
-        return content
-    for encoding in ("utf-8", "gb18030"):
-        with contextlib.suppress(UnicodeDecodeError):
-            restored = data.decode(encoding)
-            if _han_share(restored[:20_000]) > 0.5 and _private_use_share(restored[:20_000]) <= MAX_PRIVATE_USE_SHARE:
-                return restored
-    return content
-
-
-def _mixed_lines(data: bytes) -> str | None:
-    """The text of a file put together from parts in UTF-8 and in GB18030, or None when it is no such file."""
-    lines, sure = [], [0, 0]
-    for line in data.split(b"\n"):
-        for place, encoding in enumerate(("utf-8", "gb18030")):
-            try:
-                text = line.decode(encoding)
-            except UnicodeDecodeError:
-                continue
-            sure[place] += len(HAN.findall(text)) >= 4 and _han_share(text) > 0.5
-            lines.append(text)
-            break
-        else:
-            return None
-    return "\n".join(lines) if min(sure) >= 3 else None
-
-
-def _damaged_gb18030(data: bytes) -> tuple[int, int] | None:
-    """The first bad byte and the number of bad places of a GB18030 text with a few damaged spots, or None."""
-    text = data.decode("gb18030", errors="replace")
-    count = text.count("\ufffd")
-    if not count or count > max(3, len(text) // 2000) or _private_use_share(text) > MAX_PRIVATE_USE_SHARE:
-        return None
-    if not HAN.search(text):
-        return None
-    try:
-        data.decode("gb18030")
-    except UnicodeDecodeError as error:
-        return error.start, count
-    return None
-
-
-# Both UTF-8 spellings drop a byte order mark here, and GB2312 and GBK files are read as GB18030.
-_CODEC_FAMILIES = {"utf-8-sig": "utf-8", "gb2312": "gb18030", "gbk": "gb18030"}
-
-
-def _same_text_codec(first: object, second: str) -> bool:
-    """Whether two codec names read the same bytes into the same text, as read_txt_document applies them."""
-    return isinstance(first, str) and _CODEC_FAMILIES.get(first, first) == _CODEC_FAMILIES.get(second, second)
-
-
-def _codec_family(encoding: str) -> str:
-    """One name for every spelling of an encoding that reads a book the same way, such as GBK and gbk."""
-    try:
-        name = text_codec(encoding)
-    except ValueError:
-        return encoding
-    return _CODEC_FAMILIES.get(name, name)
-
-
-def _cut_short(error: UnicodeDecodeError, data: bytes) -> bool:
-    """Whether the bytes only end in half a character, as a download cut short does."""
-    return error.end == len(data) and error.reason in {"unexpected end of data", "truncated data",
-                                                       "incomplete multibyte sequence"}
-
-
-def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: bool = True) -> TxtDocument:
-    if path.suffix.lower() != ".txt" or not path.is_file():
-        raise ValueError("Для карты нужен обычный файл TXT.")
-    data = _read_limited(path, MAX_TXT_BYTES)
-    if encoding:
-        encoding = text_codec(encoding)
-        # GB2312 and GBK files often contain characters only GB18030 has, and GB18030 reads both.
-        codec = "gb18030" if encoding in {"gb2312", "gbk"} else encoding
-        # Taiwanese files called Big5 often use the cp950 or HKSCS additions. Those are tried only when strict
-        # Big5 fails, so a file that reads as Big5 keeps its text.
-        fallbacks = ["cp950", "big5hkscs"] if codec == "big5" else []
-        content = ""
-        while True:
-            try:
-                content = data.decode(codec)
-            except UnicodeDecodeError as exc:
-                if _cut_short(exc, data):
-                    content = data[:exc.start].decode(codec)
-                elif fallbacks:
-                    codec = fallbacks.pop(0)
-                    continue
-                else:
-                    raise ValueError(decode_error(exc, encoding)) from None
-            break
-        alias = None
-        if _CODEC_FAMILIES.get(codec, codec) != _CODEC_FAMILIES.get(encoding, encoding):
-            # The map and inspect name the codec that read the book; the name asked for stays an alias.
-            alias, encoding = encoding, codec
-        if encoding in {"utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"} and content.startswith("\ufeff"):
-            content = content.removeprefix("\ufeff")
-            # With its mark the book reads as automatic detection reads it, so a map made either way fits.
-            alias, encoding = encoding, {"utf-8": "utf-8-sig", "utf-16-le": "utf-16", "utf-16-be": "utf-16",
-                                         "utf-32-le": "utf-32", "utf-32-be": "utf-32"}[encoding]
-    else:
-        alias = None
-        if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
-            encoding = "utf-32"
-        elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-            encoding = "utf-16"
-        else:
-            # Both decode the same; the name tells inspect and the TXT map whether the file has a mark.
-            encoding = "utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8"
-        wide = _utf16_without_mark(data) if encoding == "utf-8" else None
-        try:
-            content = data.decode(encoding) if wide is None else wide[1]
-            if wide is not None:
-                encoding = wide[0]
-            elif encoding.startswith("utf-8"):
-                content = _misread(content)
-        except UnicodeDecodeError as utf8_error:
-            if _cut_short(utf8_error, data):
-                # A download cut short ends in half a character; that character is lost either way.
-                content = data[:utf8_error.start].decode(encoding)
-            elif encoding not in ("utf-8-sig", "utf-8"):
-                raise ValueError(
-                    f"TXT начинается с метки {encoding.upper()}, но дальше повреждён: недопустимые байты на позиции "
-                    f"{utf8_error.start}. Исправьте или заново скачайте файл."
-                ) from None
-            elif (mixed := _mixed_lines(data)) is not None:
-                content = mixed
-            elif not _mostly_not_utf8(data):
-                # The rest of a broken character counts with it.
-                content = re.sub("\ufffd+", "\ufffd", data.decode(encoding, errors="replace"))
-                damaged = content.count("\ufffd")
-                if damaged > len(content) // SOUND_FOR_EACH_LOST:
-                    raise ValueError(
-                        f"TXT похож на UTF-8, но повреждён: недопустимые байты на позиции {utf8_error.start} "
-                        f"(повреждённых мест: {damaged}). Исправьте или заново скачайте файл, а если он не в UTF-8, "
-                        "укажите кодировку параметром --encoding."
-                    ) from None
-            else:
-                encoding, content = _decode_legacy_chinese(data, utf8_error)
-    # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
-    # would hide a chapter heading.
-    lines = [part for line in TXT_LINE.findall(_from_page(content)) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
-    return TxtDocument(_headings_apart(without_pages(lines)), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
-
-
-# Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
-# that some files carry inside a paragraph.
-TXT_LINE = re.compile(r"[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+\Z")
-
-
-# Characters that take no place. A site strews them over its text, so that 林\u200b凡 is no longer found as 林凡.
-_NO_WIDTH = re.compile("[\u200b\u2060\ufeff\u00ad]|(?<=[\u3000-\u9fff])[\u200c\u200d]+|[\u200c\u200d]+(?=[\u3000-\u9fff])")
-# What is left of a web page in a text saved from it.
-_PAGE_TAG = re.compile(r"</?(?:br|p|div|h[1-6]|li|ul|span|font|strong|em|b|i|u|a|center)(?:\s[^<>\n]{0,300})?/?>", re.IGNORECASE)
-_LINE_ENDS = re.compile(r"[ \t]{0,40}<(?:br\s*/?|/(?:p|div|h[1-6]|li|ul))\s*>[ \t]*(?:\r\n|[\r\n])?", re.IGNORECASE)
-_LINE_OPENS = re.compile(r"(^|[\r\n])?([ \t]{0,40})<(?:p|div|h[1-6]|li|ul)(?:\s[^<>\n]{0,300})?>", re.IGNORECASE)
-_PAGE_SIGN = re.compile(r"&(?:nbsp|[lr][ds]quo|hellip|mdash|ndash|middot|quot|amp|[lg]t|emsp|ensp|#[0-9]{2,6}|#x[0-9a-fA-F]{2,5});")
-# Not the folder C:\\new.
-_WRITTEN_BREAK = re.compile(r"(?:\\r)?\\n(?![A-Za-z])")
-_LEFT = 3
-# 他 走 了 很 久 ，天 黑 了: the letters of a PDF, one by one.
-_SPACED = re.compile(r"(?<=[\u4e00-\u9fff，。、；：！？“”])[ \u00a0](?=[\u4e00-\u9fff，。、；：！？“”])")
-_ALONE = re.compile(r"(?<=[ \u00a0])[\u4e00-\u9fff](?=[ \u00a0])")
-
-
-def _from_page(content: str) -> str:
-    """The text without the invisible characters, tags, &nbsp; and spaces that it keeps from a page or a program."""
-    content = _NO_WIDTH.sub("", content)
-    ending = "\r\n" if "\r\n" in content else "\n"
-    if (alone := len(_ALONE.findall(content))) > 20 and alone * 2 > len(HAN.findall(content)):
-        content = _SPACED.sub("", content)
-    if "\\n" in content and (breaks := len(_WRITTEN_BREAK.findall(content))) >= _LEFT and breaks > content.count("\n") + content.count("\r"):
-        content = _WRITTEN_BREAK.sub(lambda _: ending, content)
-    if "<" in content and sum(1 for _ in zip(range(_LEFT), _PAGE_TAG.finditer(content))) == _LEFT:
-        content = _LINE_ENDS.sub(ending, content)
-        content = _LINE_OPENS.sub(lambda match: (ending if match[1] is None else match[1]) + match[2], content)
-        content = _PAGE_TAG.sub("", content)
-    if "&" in content and sum(1 for _ in zip(range(_LEFT), _PAGE_SIGN.finditer(content))) == _LEFT:
-        content = _PAGE_SIGN.sub(lambda match: html.unescape(match[0]), content)
-    return content
-
-
-# A text copied from a page may have all its paragraphs in one line, each still with the indent it had: 他走了。　　她来了。
-_INDENT_INSIDE = re.compile(r"(?<=\S)[ \t]*(?=(?:\u3000{2,}|[ \u00a0]{4,})[^\s\u3000])")
-_RUN_TOGETHER, _INDENTS = 200, 3
-_ONLY_NUMBER = re.compile(rf"\s*第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[章节節回卷部篇集]\s*")
-
-
-def _paragraphs_of(line: str) -> list[str]:
-    if len(line) < _RUN_TOGETHER or len(places := [match.end() for match in _INDENT_INSIDE.finditer(line)]) < _INDENTS:
-        return [line]
-    ending = line[len(line.rstrip("\r\n")):]
-    parts, start = [], 0
-    for place in places:
-        # 第一章　　初见 is one heading.
-        if _ONLY_NUMBER.fullmatch(line, start, place) is None:
-            parts.append(line[start:place].rstrip() + (ending or "\n"))
-            start = place
-    return [*parts, line[start:]]
-
-
-_HEADING_START = rf"第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[章节節回]"
-_WIDE_GAP = r"(?:\u3000{2,}|[ \u00a0]{4,})"
-# 第一章 初见　　他走了很久。 · 第一章　　他走了很久。
-_HEADING_FIRST = re.compile(rf"(\s*{_HEADING_START}(?:[ \t\u3000]*[^\s。！？!?…，“”][^。！？!?…“”\u3000]{{0,29}}?(?={_WIDE_GAP})|))(?={_WIDE_GAP}[^\s\u3000])")
-# 他走了。　　第二章 离别 · 他走了。第二章 离别
-_HEADING_LAST = re.compile(rf"(?<=[。！？!?…”])[ \t\u3000]*(?={_HEADING_START}[^。！？!?…，,“”]{{0,30}}\s*$)")
-_HEADINGS_INSIDE = 3
-
-
-def _headings_apart(lines: list[str]) -> list[str]:
-    """Put a heading that shares its line with the story on a line of its own, where a book has it so again and again."""
-    first = {index: match.end() for index, line in enumerate(lines) if "第" in line[:60] and (match := _HEADING_FIRST.match(line))
-             and TXT_SENTENCE_END.search(line, match.end())}
-    last = {index: match.start() for index, line in enumerate(lines) if "第" in line[-60:] and index not in first
-            and (match := _HEADING_LAST.search(line, max(0, len(line) - 60)))}
-    places = {**(first if len(first) >= _HEADINGS_INSIDE else {}), **(last if len(last) >= _HEADINGS_INSIDE else {})}
-    if not places:
-        return lines
-    ending = next((line[len(line.rstrip("\r\n")):] for line in lines if line.endswith(("\r", "\n"))), "\n")
-    return [part for index, line in enumerate(lines)
-            for part in ((line[:places[index]].rstrip() + ending, line[places[index]:]) if index in places else (line,))]
-
-
-def _short_heading(core: str) -> bool:
-    return len(core) <= TXT_SHORT_HEADING and not TXT_SENTENCE_END.search(core)
-
-
-# A title may end in an exclamation or a question: 第十章不要啊！ · 第三章你是谁？
-TXT_TITLE_END = re.compile(r"[？！?!…]+$")
-# A numbered heading may sit in brackets, 【第一章】, or after the word 正文 that opens the story, or after the volume
-# names that Qidian gives by default and downloaders copy in: 正文卷, VIP卷.
-# Sites also set headings off with marks: ☆、第一章 · ==第一章==
-TXT_HEADING_PREFIX = re.compile(r"(?:[☆★◆◇■□●○※＊*=＝#—–\-~～]+[、\s]*)?(?:(?:正文|VIP)(?:卷|章[节節])?[\s:：]*|[【\[〔「『《〈(（]\s*)?")
-TXT_CLAUSE_SEPARATORS = "，,、"
-
-
-def _numbered_heading(core: str) -> re.Match | None:
-    if prefix := TXT_HEADING_PREFIX.match(core):
-        core = core[prefix.end():]
-    if (match := TXT_HEADING.match(core)) is not None:
-        # 第二节，是体育课。 is a sentence about a lesson: after a comma the line must still read as a heading.
-        if core[match.end():match.end() + 1] in TXT_CLAUSE_SEPARATORS and not _short_heading(core):
-            return None
-        return match
-    return TXT_BARE_HEADING.match(core) if _short_heading(TXT_TITLE_END.sub("", core)) else None
-
-
-def txt_auto_title(line: str) -> str | None:
-    # A zero-width space or a stray byte order mark is invisible and says nothing about the line.
-    core = line.strip().strip("\u200b\ufeff").strip()
-    if len(core) > 120:
-        return None
-    if _numbered_heading(core) or _short_heading(core) and (
-            TXT_SPECIAL_HEADING.match(core) or TXT_LATIN_HEADING.match(core)):
-        return core
-    return None
-
-
-# 1、初见 · 02 初见 · （三）初见 · 12: a heading only in a book that counts its chapters so from the first to the last.
-_COUNTED_LINE = re.compile(r"(?:[☆★◆◇■□●○※＊*=＝#—–\-~～]+[、\s]*)?(?P<open>[（(【\[]?)\s*(?:(?P<digits>[0-9０-９]{1,4})|(?P<han>[〇零一二三四五六七八九十百千]{1,7}))"
-                           r"(?P<mark>\s*[)）】\]、.．:：]|(?=\s)|$)(?![0-9０-９])")
-# As much text as a chapter has at the very least, and as a book of few chapters may have in each.
-_COUNTED_LEAST, _COUNTED_MOST = 150, 40_000
-
-
-def _counted_titles(lines: list[str]) -> dict[int, str]:
-    """The headings, by line from 1, of a book that numbers its chapters without 第…章: 1、初见, 2、离别 and so on."""
-    styles: dict[tuple[bool, bool, str], list[tuple[int, int]]] = {}
-    amounts, written = [], 0
-    for index, line in enumerate(lines):
-        amounts.append(written)
-        core = line.strip()
-        match = _COUNTED_LINE.match(core) if len(core) <= TXT_SHORT_HEADING else None
-        if match is None or TXT_SENTENCE_END.search(TXT_TITLE_END.sub("", core)) or core[match.end():].strip()[:1] in tuple(TXT_CLAUSE_SEPARATORS):
-            written += len(HAN.findall(line))
-            continue
-        style = match["han"] is None, bool(match["open"]), match["mark"].strip()
-        styles.setdefault(style, []).append((index, int(match["digits"]) if match["digits"] else _integer(match["han"])))
-        written += len(HAN.findall(line))
-
-    def without_lists(places: list[tuple[int, int]]) -> list[tuple[int, int]]:
-        """A list inside a chapter, 1、带刀 2、带水, stands line by line and has no text between."""
-        kept: list[tuple[int, int]] = []
-        run: list[tuple[int, int]] = []
-        for place in [*places, (len(lines), -1)]:
-            if run and place[1] == run[-1][1] + 1 and amounts[place[0]] - amounts[run[-1][0]] < _COUNTED_LEAST:
-                run.append(place)
-                continue
-            if len(run) == 1 or run and run[0][1] != 1:
-                kept += run
-            run = [place]
-        return kept
-
-    def chain(places: list[tuple[int, int]]) -> list[int]:
-        found: list[int] = []
-        last = 0
-        for position, (index, number) in enumerate(places):
-            if found and amounts[index] - amounts[found[-1]] < _COUNTED_LEAST:
-                continue
-            if number == last + 1 or not found and number == 0:
-                found.append(index)
-                last = number
-            elif number == 1 and last >= 3:
-                # The next volume counts from one again.
-                following = next((later for later, value in places[position + 1:] if value == 2), None)
-                if following is not None and amounts[following] - amounts[index] >= _COUNTED_LEAST:
-                    found.append(index)
-                    last = 1
-        return found
-
-    best = max(map(chain, map(without_lists, styles.values())), key=len, default=[])
-    if len(best) < 3 or written > len(best) * _COUNTED_MOST:
-        return {}
-    return {index + 1: lines[index].strip() for index in best}
-
-
-def txt_auto_titles(lines: list[str]) -> dict[int, str]:
-    """The headings of a TXT by line from 1."""
-    titles = {index: title for index, line in enumerate(lines, 1) if (title := txt_auto_title(line)) is not None}
-    if sum(_numbered_heading(title) is not None or TXT_LATIN_HEADING.match(title) is not None for title in titles.values()) < 2 \
-            and (counted := _counted_titles(lines)):
-        return dict(sorted({**counted, **titles}.items()))
-    return titles if any(map(_numbered_heading, titles.values())) else _named_titles(lines) or titles
-
-
-# 雪夜 第1章 初见 · 《雪夜》第1章 初见: the name of the book before every heading.
-_NAMED_HEADING = re.compile(rf"([^\s，。！？“”][^，。！？“”]{{0,29}}?)[ \t\u3000_-]*{_HEADING_START}")
-
-
-def _named_titles(lines: list[str]) -> dict[int, str]:
-    found: dict[str, dict[int, str]] = {}
-    for index, line in enumerate(lines, 1):
-        core = line.strip()
-        if "第" in core[:32] and (match := _NAMED_HEADING.match(core)) is not None and _short_heading(core):
-            found.setdefault(match[1].strip(), {})[index] = core
-    if not found:
-        return {}
-    best = max(found.values(), key=len)
-    return best if len(best) >= 3 and len(best) * 5 >= 4 * sum(map(len, found.values())) else {}
-
-
-def _counted_anchors(lines: list[str]) -> dict[int, str] | None:
-    """The headings of a book that only counts its chapters; None where every heading is known by its own words."""
-    titles = txt_auto_titles(lines)
-    return titles if any(txt_auto_title(title) is None for title in titles.values()) else None
-
-
-def txt_number_gaps(anchors: dict[int, str]) -> list[tuple[int, int, int]]:
-    """Report jumps between recognizable headings of the same kind.
-
-    Each kind keeps its own last number, so a volume line between chapters does not hide a missing chapter, and
-    第一卷 第五章 is read as chapter five of volume one.
-    """
-    gaps = []
-    last: dict[str, int] = {}
-    for line, title in sorted(anchors.items()):
-        for number, kind in _heading_numbers(title):
-            if kind in last and number > last[kind] + 1:
-                gaps.append((line, last[kind], number))
-            last[kind] = number
-    return gaps
-
-
-def _heading_numbers(title: str) -> Iterator[tuple[int, str]]:
-    """第一卷 第五章 has the numbers 1 and 5, each with its kind, 卷 and 章."""
-    core = title.strip()
-    for _ in range(4):
-        match = _numbered_heading(core)
-        if match is None:
-            return
-        digits, kind = match.groups()
-        yield _integer(digits.translate(str.maketrans("兩貳參陸", "两贰叁陆"))), kind.replace("節", "节")
-        core = core[match.end():].lstrip(TXT_SEPARATOR_CHARACTERS)
-
-
 # A chapter that stands this many headings away from its place is misplaced, not missing.
 MISPLACED_NEAR = 10
 
@@ -1473,243 +912,6 @@ def _txt_catalog(count: int, starts: dict[tuple[int, int], str], manual: bool) -
     return _chapter_catalog([(0, 0, count)], starts)
 
 
-# Lines that download sites and serial platforms add around a story. Each pattern has to cover the whole line, and
-# the line must be short, so a sentence of the story that mentions a site stays.
-_SITE_ADDRESS = r"(?:https?://|www[.．。])\S+|[A-Za-z0-9-]+[.．。](?:com|net|org|cc|info|xyz|la|tw|cn|me)\b"
-# (www.biquge.com) · 【笔趣阁www.biquge.com】 · （本章未完，请翻页） · w w w . b i q u . c o m
-_SITE_NOTE = (rf"[（(【\[][^（()）【】\[\]。“”]{{0,16}}(?:{_SITE_ADDRESS.replace(chr(92) + 'S+', '[A-Za-z0-9./-]+')})[^（()）【】\[\]“”]{{0,16}}[)）】\]]"
-              r"|[（(【\[]\s*本章未完[^（()）【】\[\]“”]{0,20}[)）】\]]"
-              r"|w {1,3}w {1,3}w {0,3}[.．。](?: {0,3}[a-z0-9]){2,24} {0,3}[.．。] {0,3}(?:c {0,3}o {0,3}m|n {0,3}e {0,3}t|o {0,3}r {0,3}g|c {0,3}c|l {0,3}a)(?![A-Za-z])")
-TXT_SITE_LINE = re.compile("|".join((
-    r"[（(【\[]?\s*本章(?:完|完结|完結)\s*[)）】\]]?",
-    r"[（(【\[]?\s*(?:本章)?未完待[续續]\S{0,10}?\s*[)）】\]]?",
-    r"[（(【\[]?\s*本章未完，?(?:请|請)?点击下一[页頁]\S{0,12}?\s*[)）】\]]?",
-    rf"(?:{_SITE_ADDRESS})", _SITE_NOTE,
-    rf"(?=.*(?:{_SITE_ADDRESS}))(?=.*(?:小[说說]|[阅閱][读讀]|下[载載]|首[发發]|更新|最新|域名|网址|網址|书友|書友|[访訪][问問]|收藏)).*",
-    r"(?:天才)?一秒[钟鐘]?[记記]住.*", r"[请請][记記]住本(?:站|书|書).*", r"手机(?:用户|用戶|版|阅读|閱讀).{0,12}(?:访问|訪問|浏览|瀏覽|阅读|閱讀).*",
-    r"[（(【\[]?\s*(?:PS|ps|Ps)?[:：.。\s]*(?:求|跪求|继续求|繼續求)(?:月票|推荐票?(?!信)|推薦票?(?!信)|收藏|订阅|訂閱|打赏|打賞)[^。]{0,24}[。！!~～)）】\]]*",
-    # The author's words to the readers of a serial.
-    r"[（(【\[]?\s*(?:PS|ps|Ps|P\.S)[\d]*\s*[:：.。，,\s]\s*(?=.*(?:更|票|[订訂][阅閱]|收藏|[请請]假|新[书書]|[打赏賞]{2}|作者|[书書]友|本[书書]|感[谢謝])).*",
-    r"[（(【\[]?\s*作者(?:有[话話](?:要)?[说說]|的[话話]|[说說])\s*[:：].*",
-    r"[（(【\[]?\s*感[谢謝].{0,30}(?:打[赏賞]|月票|推[荐薦]票|[订訂][阅閱]|(?:[书書]友|[读讀]者)[^。，]{0,8}支持).{0,12}", r"[（(【\[]\s*感[谢謝].{0,16}支持.{0,4}[)）】\]]",
-    r"[（(【\[]\s*(?:今[日天])?第[一二三四五六七八九十0-9]{1,3}更(?![夫天鼓梆时時]).{0,16}[)）】\]]", r"第[一二三四五六七八九十0-9]{1,3}更(?:送到|送上|奉上|到了|来了|來了|[，,]\s*求).{0,20}",
-    r"[（(【\[]?\s*(?:今[日天]|明[日天]|今晚)(?:[还還][有是])?(?:恢[复復].?.?更|[两兩1-6]更|[请請]假一天|[请請]假).{0,16}",
-    r"新[书書](?:《.{1,20}》)?(?:已)?(?:上[传傳]|[发發][布佈]|[开開][张張坑]|上架)[，,。！!].{0,24}(?:收藏|支持|推[荐薦]|月票|[订訂][阅閱]).{0,8}",
-    # What the pages of a site say around the text.
-    r"[\[【(（]?\s*(?:加入[书書][签籤架]|收藏本(?:章[节節]|[书書]|[页頁])|投推[荐薦]票|(?:TXT|txt|全文|小[说說]).{0,4}下[载載]|返回(?:目[录錄]|[书書][页頁]))\s*[\]】)）]?",
-    r"(?=.*[上下]一[章页頁])(?:上一[章页頁]|返回目[录錄]|目[录錄]|下一[章页頁]|章[节節](?:目[录錄]|列表)|返回[书書][页頁]|加入[书書][签籤]|[\s←→|/·>]){3,}",
-    r"[→>\s]*[点點][击擊]下一[页頁][继繼][续續][阅閱][读讀].{0,6}",
-    r"(?:温馨提示|溫馨提示|小[说說][网網]友[请請]提示)\s*[:：].*(?:翻[页頁]|[阅閱][读讀]|收藏|休息|刷新).*",
-    r"(?:内容|內容|章[节節])更新[后後].{0,6}(?:刷新|[获獲]取).*", r"章[节節][错錯][误誤].{0,6}[点點举舉报報].*",
-    r"(?:您|你)可以在百度.{0,4}搜索.*(?:[阁閣]|最新|章[节節]|小[说說]).*", r"亲[,，]点[击進进].{0,30}好[评評].*", r"手机阅读更方便.*", r"本站所有小[说說].*",
-    r"(?:本[书書]|本文|本小[说說])(?:由|[来來]自).{0,20}(?:首[发發]|整理|提供|[发發][布佈]|中文[网網]|文[学學]城).{0,16}",
-    r"推[荐薦]([阅閱][读讀]\s*[:：]|(?:一本|一部)(?:好[书書]|新[书書]|朋友的).{0,6}《).*",
-    r"(?:本章)?字[数數]\s*[:：]\s*[0-9]+字?", r"更新[时時][间間]\s*[:：]\s*[0-9][0-9:：\s./年月日-]*",
-)))
-TXT_SITE_LINE_LENGTH = 80
-
-
-def site_line(line: str) -> bool:
-    """本章完, 求月票！ or the address of a download site: a line that is no part of the story."""
-    text = line.strip()
-    return 0 < len(text) <= TXT_SITE_LINE_LENGTH and TXT_SITE_LINE.fullmatch(text) is not None
-
-
-TXT_PARAGRAPH_END = "。！？!?…”」』\"'）)》】～~：:"
-TXT_INDENT = ("　", "  ", "\t")
-
-
-@dataclass(frozen=True)
-class _Wrap:
-    """The width at which the lines of a text were cut, by the measure that shows it."""
-
-    measure: Callable[[str], float]
-    width: float
-    # Paragraphs open with an indent or stand between empty lines, so a full line goes on whatever it ends with.
-    marked: bool
-
-    def full(self, line: str) -> bool:
-        return self.measure(line) >= self.width - 2
-
-
-def _columns(line: str) -> float:
-    """The width on the screen, where a Latin letter or a digit takes half of a Chinese character."""
-    line = line.rstrip()
-    narrow = sum(1 for character in line if character < "\u0300") if not line.isascii() else len(line)
-    return len(line) - narrow / 2
-
-
-def _hard_wrap(lines: list[str]) -> _Wrap | None:
-    """How a text was wrapped at a fixed length, as in many old web novels, or None for one line to a paragraph."""
-    told = [line for line in lines if HAN.search(line)]
-    if len(told) < 20:
-        return None
-    measures: tuple[Callable[[str], float], ...] = (lambda line: len(line.strip()), lambda line: len(line.rstrip()), _columns)
-    found: list[tuple[int, float, Callable[[str], float]]] = []
-    for place, measure in enumerate(measures):
-        lengths = [measure(line) for line in told]
-        counts = Counter(length for length in lengths if length >= 10)
-        if not counts:
-            continue
-        # Most lines are full.
-        width = max(counts, key=lambda length: (counts[length], length))
-        full = [line for line, length in zip(told, lengths) if width - 2 <= length <= width + 1]
-        cut = sum(1 for line in full if not line.rstrip().endswith(tuple(TXT_PARAGRAPH_END)))
-        if place == 0 and 16 <= width <= 80 and len(full) >= 0.5 * len(lengths) and cut >= 0.5 * len(full):
-            found.append((counts[width], width, measure))
-            continue
-        # Or many lines are as long as the longest one and stop in the middle of a sentence. In a text with a line
-        # to a paragraph the longest lines are few, of all lengths, and end with a full stop.
-        longest = sorted(lengths)[-1 - len(lengths) // 100]
-        near = [length for length in counts if longest - 2 <= length <= longest]
-        if not near:
-            continue
-        width = max(near, key=lambda length: (counts[length], length))
-        full = [line for line, length in zip(told, lengths) if width - 1 <= length <= width + 1]
-        cut = sum(1 for line in full if not line.rstrip().endswith(tuple(TXT_PARAGRAPH_END)))
-        shorter = sum(1 for length in lengths if width - 12 <= length < width - 2) / 10
-        if 16 <= width <= 80 and len(full) >= max(8, 0.05 * len(lengths)) and cut >= 0.6 * len(full) and counts[width] >= 3 * shorter:
-            found.append((counts[width], width, measure))
-    if not found:
-        return None
-    _, width, measure = max(found, key=lambda option: option[0])
-    wrap = _Wrap(measure, width, False)
-    # What follows a line that is not full begins a paragraph.
-    begun = [(before, line) for before, line in zip(lines, lines[1:]) if HAN.search(line) and before.strip() and not wrap.full(before)]
-    parted = sum(1 for before, line in zip(lines, lines[1:]) if HAN.search(line) and not before.strip())
-    marked = [line.startswith(TXT_INDENT) for _, line in begun]
-    return _Wrap(measure, width, len(marked) >= 5 and sum(marked) >= 0.9 * len(marked) or parted >= 10 and parted >= 10 * len(begun))
-
-
-_ONLY_MARKS = re.compile(r"[。！？!?…”」』）)，、；：—]+")
-
-
-def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int, int]:
-    """Map the first line of each translatable paragraph to the line after its end.
-
-    Usually a paragraph is one line. In a hard-wrapped text a full-width line without closing punctuation
-    continues on the next unindented line, so the model gets whole sentences.
-    """
-    wrap = _hard_wrap(lines)
-    segments: dict[int, int] = {}
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        if not HAN.search(line):
-            index += 1
-            continue
-        start = index
-        index += 1
-        if wrap is not None and txt_auto_title(line) is None:
-            before = line
-            while (index < len(lines) and wrap.full(before) and (wrap.marked or not before.rstrip().endswith(tuple(TXT_PARAGRAPH_END)))
-                   and (following := lines[index]).strip() and (HAN.search(following) or _ONLY_MARKS.fullmatch(following.strip()))
-                   and not following.startswith(TXT_INDENT)
-                   and (txt_auto_title(following) is None or _clause_heading(following))
-                   and (anchors is None or index + 1 not in anchors)):
-                before = following
-                index += 1
-        segments[start] = index
-    return segments
-
-
-def _clause_heading(line: str) -> bool:
-    """第三章，里面记载着…: after a wrapped line this is the sentence going on, not a heading."""
-    core = line.strip()
-    if prefix := TXT_HEADING_PREFIX.match(core):
-        core = core[prefix.end():]
-    match = TXT_HEADING.match(core)
-    return match is not None and core[match.end():match.end() + 1] in TXT_CLAUSE_SEPARATORS
-
-
-def _txt_join(parts: list[str]) -> str:
-    text = parts[0]
-    for part in parts[1:]:
-        # Latin words broken at the line end need a space back; Chinese text runs on without one.
-        # A number broken at the line end, 20 and 23, is one number: 2023.
-        text += (" " if text[-1:].isascii() and text[-1:].isalnum() and part[:1].isascii() and part[:1].isalnum()
-                 and not (text[-1:].isdigit() and part[:1].isdigit()) else "") + part
-    return text
-
-
-def _txt_titles(lines: list[str], segments: dict[int, int], anchors: dict[int, str] | None):
-    """Yield (unit position, title) for chapter starts; map anchors may sit on lines without Chinese text.
-
-    Without a map, a Latin or Cyrillic heading such as Chapter 1 counts too, and a heading line followed straight
-    by another, such as a repeated title or 第一卷 before 第一章, opens one chapter rather than one per line.
-    """
-    count = 0
-    pending: tuple[int, str] | None = None
-    heading_only = False
-    inside = 0
-    for index, line in enumerate(lines):
-        if index in segments:
-            inside = segments[index]
-        elif index < inside:
-            # A line that a hard-wrapped paragraph took in is part of that paragraph.
-            continue
-        title = anchors.get(index + 1) if anchors is not None else txt_auto_title(line)
-        if title is not None:
-            if anchors is None and pending is not None and heading_only and count == pending[0] + 1:
-                # The previous chapter would hold its heading alone.
-                first = pending[1]
-                pending = (pending[0], first if title == first else f"{first} · {title}")
-            else:
-                if pending is not None:
-                    yield pending
-                pending = (count, title)
-            heading_only = index in segments
-        elif index in segments:
-            heading_only = False
-        if index in segments:
-            count += 1
-    if pending is not None:
-        yield pending
-
-
-def _txt_headings(lines: list[str], segments: dict[int, int], anchors: dict[int, str] | None) -> dict[int, tuple[int, str]]:
-    """The heading lines with their levels, 1 for the outermost, and the titles given by the user's map.
-
-    Volumes have level 1 and chapters 2, or 2 and 3 in a book whose parts are divided into volumes.
-    """
-    found: dict[int, tuple[str, str]] = {}
-    inside = 0
-    for index, line in enumerate(lines):
-        if index in segments:
-            inside = segments[index]
-        elif index < inside:
-            continue
-        if anchors is None:
-            if txt_auto_title(line) is not None:
-                found[index] = _volume_kind(line), ""
-        elif (title := anchors.get(index + 1)) is not None:
-            place = next((later for later in range(index, len(lines)) if lines[later].strip()), None)
-            if place is not None:
-                own = txt_auto_title(lines[place]) is not None or HAN.search(title) is not None
-                found[place] = _volume_kind(lines[place]), "" if own else title
-    kinds = [found[place][0] for place in sorted(found)]
-    outer = _outer_kind(kinds)
-    levels = {outer: 1, "": 3 if outer else 2}
-    return {place: (levels.get(kind, 2 if outer else 1), title) for place, (kind, title) in found.items()}
-
-
-def _volume_kind(line: str) -> str:
-    """部 for 第一部, 卷 for 第二卷 and 上卷, and nothing for a chapter."""
-    match = TXT_VOLUME.match(line.strip())
-    return next((character for character in reversed(match[0]) if character in "卷部集篇"), "") if match else ""
-
-
-def _outer_kind(kinds: list[str]) -> str:
-    """部 in a book where 第一部 opens with 第一卷. ``kinds`` lists its headings in order, nothing for a chapter."""
-    volumes = [kind for kind in kinds if kind]
-    if len(set(volumes)) != 2:
-        return ""
-    outer = volumes[0]
-    inner = next(kind for kind in volumes if kind != outer)
-    before = kinds[kinds.index(inner) - 1]
-    return outer if before == outer and volumes.count(outer) <= volumes.count(inner) else ""
-
-
 def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None) -> tuple[Chapter, ...]:
     if path.suffix.lower() != ".txt":
         return read_book(path, encoding, with_chapters=True, txt_map=txt_map).chapters
@@ -1720,17 +922,6 @@ def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None)
     return _txt_catalog(len(segments), starts, txt_map is not None)
 
 
-# The same inside a paragraph, and a sentence that names the site: …他走了。最新网址：www.biquge.com
-_SITE_INSIDE = re.compile(rf"{_SITE_NOTE}|(?:(?<=[。！？!?…”])|^)\s*(?:最新(?:网址|網址|章[节節])|(?:天才)?一秒[钟鐘]?[记記]住|手机(?:用户|用戶|版)?[请請]?(?:访问|訪問|浏览|瀏覽)|更多精彩|本[书書]首[发發])"
-                          rf"[^。！？!?“”]{{0,30}}(?:{_SITE_ADDRESS.replace(chr(92) + 'S+', '[A-Za-z0-9./-]+')})[^。！？!?“”A-Za-z]{{0,12}}(?:[。！？!?]|$)")
-
-
-def without_site_words(text: str) -> tuple[str, list[str]]:
-    """A paragraph without what a site wrote into it, and what that was."""
-    found = [match[0].strip() for match in _SITE_INSIDE.finditer(text)]
-    return (_SITE_INSIDE.sub("", text), found) if found else (text, found)
-
-
 def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path | None,
          skip_site_lines: bool = False) -> Book:
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
@@ -1739,6 +930,9 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     site_lines = [index for index, line in enumerate(lines) if site_line(line)]
     whole = set(site_lines)
     site_words = {index: inside for index, line in enumerate(lines) if index not in whole and (inside := without_site_words(line))[1]}
+    pages = paged_headings(lines)
+    site_lines += [index for index, heading in pages.items() if not heading]
+    site_words.update({index: (heading, [originals[index].strip()]) for index, heading in pages.items() if heading})
     if skip_site_lines:
         for index in site_lines:
             lines[index] = ""
@@ -1749,6 +943,13 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     # Headings that only this book's counting shows; the others are known by their words.
     counted = anchors if txt_map is None and anchors is not None else {}
     segments = _txt_segments(lines, anchors)
+    copies = _copied_chapters(lines, segments, anchors) if txt_map is None else []
+    if skip_site_lines and copies:
+        for start, stop, _ in copies:
+            lines[start:stop] = [""] * (stop - start)
+        anchors = _counted_anchors(lines)
+        counted = anchors or {}
+        segments = _txt_segments(lines, anchors)
     units: list[Unit] = []
     # The originals to show below their paragraphs in a bilingual book, by the first line of each.
     beside: dict[int, str] = {}
@@ -1808,7 +1009,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     if with_chapters:
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
         chapters = _txt_catalog(len(units), starts, txt_map is not None)
-    return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange, cut=cut,
+    return Book([units], write, chapters=chapters, encoding=document.encoding, copies=tuple(title for *_, title in copies), arrange=arrange, cut=cut,
                 site_lines=(*(originals[index].strip() for index in site_lines), *(words for _, inside in site_words.values() for words in inside)),
                 append=lambda title, paragraphs: extra.append((title, paragraphs)))
 
@@ -2114,7 +1315,11 @@ def _check_epub_directory(stream, kind: str = "EPUB") -> None:
 
 def _checked_zip(stream, kind: str = "EPUB") -> zipfile.ZipFile:
     _check_epub_directory(stream, kind)
-    archive = zipfile.ZipFile(stream)
+    try:
+        archive = zipfile.ZipFile(stream)
+    except (UnicodeDecodeError, NotImplementedError) as error:
+        # A damaged entry of the directory: a name that is no UTF-8 or a version of ZIP that does not exist.
+        raise zipfile.BadZipFile("Каталог ZIP повреждён.") from error
     try:
         for info in archive.infolist():
             if info.compress_type not in SUPPORTED_COMPRESSION:
@@ -2137,9 +1342,10 @@ def _verify_entries(archive: zipfile.ZipFile, kind: str) -> None:
             with archive.open(info) as entry:
                 while entry.read(1024 * 1024):
                     pass
-        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, lzma.LZMAError) as error:
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, lzma.LZMAError, NotImplementedError, UnicodeDecodeError) as error:
             # BZIP2 reports damaged data as OSError and LZMA with its own error.
-            raise ValueError(f"Файл {info.filename} в {kind} повреждён и не читается ({error}). "
+            reason = f" ({os_error(error)})" if isinstance(error, OSError) and error.errno not in (None, errno.EINVAL) else ""
+            raise ValueError(f"Файл {info.filename} в {kind} повреждён и не читается{reason}. "
                              "Скачайте книгу заново.") from error
 
 
@@ -2414,165 +1620,6 @@ def _media_type(node: etree._Element) -> str:
 EPUB_METADATA = frozenset(DC + name for name in ("title", "description", "subject", "creator", "contributor"))
 # Font obfuscation is not DRM: readers undo it with the book identifier, and fonts are copied as they are.
 FONT_OBFUSCATION = frozenset(("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"))
-CSS_VERTICAL_WRITING = re.compile(
-    r"(?<![\w-])((?:-epub-|-webkit-|-ms-)?writing-mode\s*:\s*)(vertical-rl|vertical-lr|sideways-rl|sideways-lr|tb-rl|tb-lr|tb)\b",
-    re.IGNORECASE,
-)
-# Chinese may break a line after any character; Russian words would be cut anywhere, without a hyphen.
-CSS_BREAK_ANYWHERE = re.compile(r"(?<![\w-])((?:-ms-)?word-break\s*:\s*break-all|(?:-webkit-|-ms-)?line-break\s*:\s*anywhere)\b", re.IGNORECASE)
-CSS_FONT_FAMILY = re.compile(r"(?<![\w-])(font-family\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
-# An unterminated rule runs to the end of the sheet; without \Z the search would rescan the rest of it at
-# every "@font-face{", which takes minutes on a small hostile stylesheet.
-CSS_FONT_FACE = re.compile(r"(@font-face\s*\{[^}]*(?:\}|\Z))", re.IGNORECASE)
-CSS_CHARSET = re.compile(rb'\A@charset\s+"([A-Za-z0-9._:-]+)"\s*;')
-# Chinese system fonts lack proper Cyrillic, so a Russian book falls back to the reader's own font instead.
-CHINESE_FONTS = frozenset(name.casefold() for name in (
-    "宋体", "新宋体", "SimSun", "NSimSun", "SimSun-ExtB", "黑体", "SimHei", "楷体", "楷体_GB2312", "KaiTi", "KaiTi_GB2312",
-    "仿宋", "仿宋_GB2312", "FangSong", "FangSong_GB2312", "微软雅黑", "Microsoft YaHei", "微軟正黑體", "Microsoft JhengHei",
-    "新細明體", "細明體", "PMingLiU", "MingLiU", "PMingLiU-ExtB", "MingLiU_HKSCS", "標楷體", "DFKai-SB", "华文宋体",
-    "STSong", "华文中宋", "STZhongsong", "华文楷体", "STKaiti", "华文黑体", "STHeiti", "华文仿宋", "STFangsong", "华文细黑",
-    "STXihei", "Songti SC", "Songti TC", "Kaiti SC", "Kaiti TC", "Heiti SC", "Heiti TC", "PingFang SC", "PingFang TC",
-    "PingFang HK", "Hiragino Sans GB", "冬青黑体", "思源宋体", "思源黑体", "Source Han Serif", "Source Han Serif SC",
-    "Source Han Serif CN", "Source Han Serif TC", "Source Han Sans", "Source Han Sans SC", "Source Han Sans CN",
-    "Source Han Sans TC", "Noto Serif CJK SC", "Noto Serif CJK TC", "Noto Sans CJK SC", "Noto Sans CJK TC",
-    "Noto Serif SC", "Noto Serif TC", "Noto Sans SC", "Noto Sans TC", "文泉驿正黑", "WenQuanYi Zen Hei", "文泉驿微米黑",
-    "WenQuanYi Micro Hei", "AR PL UMing CN", "AR PL UKai CN", "方正书宋", "方正书宋_GBK", "方正兰亭黑", "方正黑体",
-    "方正楷体", "方正仿宋", "FZShuSong-Z01", "FZShuSong-Z01S", "FZKai-Z03", "FZKai-Z03S", "FZHei-B01", "FZHei-B01S",
-    "FZFangSong-Z02", "FZFangSong-Z02S", "FZLanTingHei-R-GBK", "MSung", "MKai", "Song", "Kai", "STKai",
-))
-SANS_FONT_HINTS = ("黑", "hei", "yahei", "jhenghei", "pingfang", "sans", "gothic")
-
-
-# What one @font-face says.
-_FACE_NAME = re.compile(r"(?<![\w-])font-family\s*:\s*([^;}]+)", re.IGNORECASE)
-_FACE_LOCAL = re.compile(r"\blocal\(\s*[\"']?([^\"')]+)", re.IGNORECASE)
-_FACE_FILE = re.compile(r"\burl\(\s*[\"']?([^\"')]+)", re.IGNORECASE)
-MAX_FONT_SIZE = 64 * 1024 * 1024
-
-
-def _chinese_faces(css: str, spaced: Callable[[str], bool]) -> set[str]:
-    """The families of a sheet that stand for a Chinese font: one of the system, or a file for which ``spaced`` is true."""
-    found = set()
-    for rule in CSS_FONT_FACE.findall(css):
-        name = _FACE_NAME.search(rule)
-        if name is not None and (any(local.strip().casefold() in CHINESE_FONTS for local in _FACE_LOCAL.findall(rule))
-                                 or any(spaced(url.strip()) for url in _FACE_FILE.findall(rule))):
-            found.add(name[1].strip().strip("'\"").strip().casefold())
-    return found
-
-
-def _neutral_families(families: str, faces: Collection[str] = ()) -> str | None:
-    """The family list without Chinese system fonts and ``faces``, or None when it names none."""
-    names = [part.strip() for part in families.split(",")]
-    removed = [name for name in names if (plain := name.strip("'\"").strip().casefold()) in CHINESE_FONTS or plain in faces]
-    if not removed:
-        return None
-    kept = [name for name in names if name not in removed]
-    if not kept:
-        sans = any(hint in name.casefold() for name in removed for hint in SANS_FONT_HINTS)
-        kept = ["sans-serif" if sans else "serif"]
-    return ", ".join(kept)
-
-
-def _neutral_font_family(match: re.Match, faces: Collection[str] = ()) -> str:
-    families = _neutral_families(match[2], faces)
-    return match[0] if families is None else match[1] + families
-
-
-# In the font shorthand the family list follows the size and an optional /line-height.
-CSS_FONT_SHORTHAND = re.compile(r"(?<![\w-])(font\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
-CSS_FONT_SIZE = re.compile(
-    # A bare number is a font weight (400, 700); a size has a unit or is zero.
-    r"(?:^|\s)(?:[\d.]+(?:[a-z]+|%)|0|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)"
-    r"(?:\s*/\s*[^\s,]+)?\s+(?=\S)",
-    re.IGNORECASE,
-)
-
-
-def _neutral_font_shorthand(match: re.Match, faces: Collection[str] = ()) -> str:
-    size = CSS_FONT_SIZE.search(match[2])
-    if size is None:
-        return match[0]
-    families = _neutral_families(match[2][size.end():], faces)
-    return match[0] if families is None else match[1] + match[2][:size.end()] + families
-
-
-# A sheet that styles Chinese text by language would stop matching once the pages say lang="ru".
-CSS_LANG_PSEUDO = re.compile(r"(:lang\(\s*[\"']?)([A-Za-z_-]+)([\"']?\s*\))", re.IGNORECASE)
-CSS_LANG_ATTRIBUTE = re.compile(r"(\[\s*(?:\w*\|)?lang\s*[|~^*$]?=\s*[\"']?)([A-Za-z_-]+)([\"']?\s*(?:[is]\s*)?\])",
-                                re.IGNORECASE)
-
-
-def _russian_selector(match: re.Match) -> str:
-    return match[1] + "ru" + match[3] if _chinese_language(match[2]) else match[0]
-
-
-def _horizontal_css(css: str, faces: Collection[str] = ()) -> str:
-    """Lay Chinese vertical typesetting out horizontally, keep words whole and drop Chinese system fonts and ``faces``."""
-    css = CSS_VERTICAL_WRITING.sub(
-        lambda match: match[1] + ("lr-tb" if match[1].lower().startswith("-ms-") else "horizontal-tb"), css
-    )
-    css = CSS_BREAK_ANYWHERE.sub(lambda match: match[1].partition(":")[0] + ": normal", css)
-    # A @font-face rule names an embedded font; renaming it would detach the rules that use it.
-    css = CSS_LANG_ATTRIBUTE.sub(_russian_selector, CSS_LANG_PSEUDO.sub(_russian_selector, css))
-    pieces = CSS_FONT_FACE.split(css)
-    return "".join(piece if index % 2 else CSS_FONT_SHORTHAND.sub(
-        partial(_neutral_font_shorthand, faces=faces), CSS_FONT_FAMILY.sub(partial(_neutral_font_family, faces=faces), piece))
-                   for index, piece in enumerate(pieces))
-
-
-def _horizontal_stylesheet(data: bytes, faces: Collection[str] = ()) -> bytes:
-    bom = data.startswith(codecs.BOM_UTF8)
-    body = data[len(codecs.BOM_UTF8):] if bom else data
-    declared = CSS_CHARSET.match(body)
-    candidates: tuple[str, ...] = ("utf-8",) if bom else ("utf-8", "gb18030")
-    if declared is not None and not bom:
-        name = declared[1].decode("ascii").lower().replace("_", "-")
-        candidates = LEGACY_XML_ENCODINGS.get(name, (name,))
-    for encoding in candidates:
-        try:
-            css = body.decode(encoding)
-            changed = _horizontal_css(css, faces)
-            if declared is None and encoding != "utf-8":
-                # A stylesheet without @charset takes the encoding of the page that links it, and the
-                # rewritten pages are UTF-8. A BOM wins over both, so GB text stays readable in any page.
-                return codecs.BOM_UTF8 + changed.encode("utf-8")
-            if changed == css:
-                return data
-            return (codecs.BOM_UTF8 if bom else b"") + changed.encode(encoding)
-        except (LookupError, UnicodeError):
-            continue
-    return data
-
-
-SVG_VERTICAL_MODES = frozenset(("tb-rl", "tb-lr", "tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"))
-
-
-def _horizontal_markup(root: etree._Element, faces: Collection[str] = ()) -> bool:
-    changed = False
-    for node in root.iter():
-        if not isinstance(node.tag, str):
-            continue
-        style = node.get("style")
-        if style and (rewritten := _horizontal_css(style, faces)) != style:
-            node.set("style", rewritten)
-            changed = True
-        if _name(node) == "font" and (face := node.get("face")) and (families := _neutral_families(face, faces)):
-            node.set("face", families)
-            changed = True
-        # SVG sets the same properties as presentation attributes: <text writing-mode="tb-rl" font-family="SimSun">.
-        if (mode := node.get("writing-mode")) and mode.strip().lower() in SVG_VERTICAL_MODES:
-            node.set("writing-mode", "lr-tb")
-            changed = True
-        if (family := node.get("font-family")) and (families := _neutral_families(family, faces)):
-            node.set("font-family", families)
-            changed = True
-        if _name(node) == "style" and node.text and (rewritten := _horizontal_css(node.text, faces)) != node.text:
-            # Keep a CDATA section where the source had one, so that "a > b" is not escaped.
-            cdata = b"<![CDATA[" in etree.tostring(node)
-            node.text = etree.CDATA(rewritten) if cdata else rewritten
-            changed = True
-    return changed
 
 
 def _remove_keeping_tail(node: etree._Element) -> None:
@@ -3143,10 +2190,6 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
     return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts), append=append)
 
 
-# A shorter repeat is a refrain or a recalled scene; a longer one is a chapter that a downloaded file holds twice.
-REPEATED_CHARACTERS = 500
-
-
 def repeated_passages(book: Book) -> list[tuple[str, int]]:
     """Opening and number of Chinese characters of every passage that repeats an earlier one word for word."""
     texts = [unit.visible_text(unit.source).strip() for section in book.sections for unit in section]
@@ -3190,7 +2233,9 @@ def unsupported_format(path: Path) -> str:
         return f"{message} Сохранённые страницы сайта положите в папку: в одну книгу их соберёт команда ai-translator join."
     if suffix in _PLAIN_TEXT:
         return f"{message} Обычный текст сохраните с расширением .txt."
-    if suffix in (".zip", ".rar", ".7z"):
+    if suffix == ".zip":
+        return f"{message} Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join, а готовую книгу из архива сначала распакуйте."
+    if suffix in (".rar", ".7z"):
         return f"{message} Распакуйте архив и выберите книгу из него."
     return message
 

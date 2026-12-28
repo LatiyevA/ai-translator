@@ -28,7 +28,7 @@ class OtherFormatTests(TestCase):
 
     def test_the_message_says_how_to_get_a_supported_file(self):
         for name, hint in (("book.mobi", "MOBI в EPUB"), ("book.PDF", "PDF в EPUB"), ("book.md", "с расширением .txt"),
-                           ("book", "с расширением .txt"), ("books.zip", "Распакуйте архив"), ("book.xyz", "FB2.ZIP.")):
+                           ("book", "с расширением .txt"), ("books.zip", "ai-translator join"), ("books.rar", "Распакуйте архив"), ("book.xyz", "FB2.ZIP.")):
             with self.subTest(name=name):
                 status, events = self.inspect(name, "他走了。")
                 self.assertEqual(status, 1)

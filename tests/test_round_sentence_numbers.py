@@ -158,6 +158,11 @@ class SentenceNumberTests(TestCase):
             with self.subTest(source=source, translation=translation):
                 self.assertEqual(changed_number(source, translation), (numeral, written))
 
+    def test_an_age_is_never_rounded_to_another(self):
+        self.assertEqual(changed_number("他今年三十岁。", "Ему в этом году сорок."), ("三十", "40"))
+        self.assertIsNone(changed_number("他三十岁了。", "Ему уже за тридцать."))
+        self.assertIsNone(changed_number("他五十岁了。", "Полвека прожил, и все сто раз об этом слышали."))
+
     def test_a_changed_time_of_day_month_or_sign_is_noted(self):
         for source, translation, words in (
             ("我们下午三点出发。", "Мы выезжаем в три часа утра.", "«下午三点», а в переводе «три утра»"),

@@ -64,6 +64,14 @@ class WebPageTests(TestCase):
         (self.folder / "1.txt").write_text("他走了。", encoding="utf-8")
         self.assertEqual([path.name for path in join_folder(self.folder).files], ["1.txt"])
 
+    def test_the_pages_of_one_chapter_go_on(self):
+        for chapter in (11, 12):
+            for page in (1, 2, 3):
+                (self.folder / f"{chapter}_{page}.html").write_text(
+                    f"<title>第{chapter}章 初见(第{page}/3页)_雪夜</title><div>他走了{page}步。<br>天黑了。<br>本章未完，请点击下一页继续阅读</div>", encoding="utf-8")
+        story = "".join(f"他走了{page}步。\n天黑了。\n" for page in (1, 2, 3))
+        self.assertEqual(join_folder(self.folder).text, f"第11章 初见\n{story}\n第12章 初见\n{story}")
+
     def test_a_page_chosen_as_a_book_is_explained(self):
         message = unsupported_format(Path("page.html"))
         self.assertIn("ai-translator join", message)

@@ -19,7 +19,8 @@ def _plain(line: str) -> str:
 
 def _numbered(lines: list[str]) -> list[int]:
     """The lines with the numbers of the pages, where they count one after another."""
-    places = [(index, int(match[1])) for index, line in enumerate(lines) if (match := _PAGE_NUMBER.fullmatch(line))]
+    places = [(index, int(match[1])) for index, line in enumerate(lines)
+              if len(line) <= 200 and (match := _PAGE_NUMBER.fullmatch(line.strip()))]
     kept = [place for place, *near in zip(places, [None, *places], [*places[1:], None])
             if any(other is not None and abs(other[1] - place[1]) == abs(step) and (other[1] - place[1]) * step > 0
                    for other, step in zip(near, (-1, 1)))]

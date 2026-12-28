@@ -1,16 +1,25 @@
 """One TXT from a folder where every chapter is a file of its own, as many downloaders save a web novel."""
 
+import errno
+import lzma
 import re
+import shutil
+import zipfile
+import zlib
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from .formats import HAN, TXT_NUMBER, read_txt_document, txt_auto_title
+from .formats import MAX_EPUB_EXPANDED, _checked_zip, _legacy_name
+from .markup import HAN
+from .txt_reading import read_txt_document
+from .txt_structure import TXT_NUMBER, _heading_numbers, paged_headings, txt_auto_title, txt_auto_titles
 from .numerals import DIGITS, UNITS, _integer, _simplified
 from .webpage import PAGE_SUFFIXES, story_lines
 
 _PARTS = re.compile(rf"([0-9]+|[{TXT_NUMBER}]+)")
-_OPENING = re.compile(r"(?:序|楔子|引子|引言|前言|简介|簡介|内容简介|內容簡介|作品简介|作品相关|封面)")
+_OPENING = re.compile(r"(?:序|楔子|引子|引言|前言|简介|簡介|内容简介|內容簡介|作品[简簡]介|作品相[关關]|封面)")
 # The end of the story, the extra chapters, the words of the author.
 _CLOSING = tuple(map(re.compile, ("尾声|尾聲|终章|終章|大结局|大結局", "番外", "后记|後記|后序|後序|完本")))
 # 0001_第一章 雪 and 12. 雪: the number that a downloader puts before the name of a chapter.
@@ -18,6 +27,9 @@ _COUNTER = re.compile(r"\s*[\[【(（]?([0-9]+)[\]】)）]?[\s_.、．:：-]*")
 # A heading may follow the title of the book or an address.
 _HEAD_LINES = 5
 _COPIED_LEAST = 100
+# More files than a shelf holds are chapters, and a book has more chapters than a file of a few.
+_SHELF, _OWN_CHAPTERS = 30, 5
+_NOT_IN_NAMES = re.compile(r'[<>:"|?*\x00-\x1f]')
 
 
 @dataclass(frozen=True)
@@ -33,9 +45,31 @@ class Joined:
         path.write_text(self.text, encoding="utf-8", newline="")
 
 
+def whole_books(files: Sequence[Path], encoding: str | None = None) -> bool:
+    """Whether the files are books of their own rather than the chapters or the volumes of one.
+
+    Each has a name of its own, without a number that orders it, and its own chapters from the first one.
+    """
+    if not 2 <= len(files) <= _SHELF:
+        return False
+    names = [_simplified(path.stem).strip() for path in files]
+    plain = {re.sub(rf"[{TXT_NUMBER}\s上中下()（）]", "", name) for name in names}
+    if len(plain) < len(names) or any(_COUNTER.match(name) or txt_auto_title(name) is not None for name in names):
+        return False
+    for path in files:
+        try:
+            lines = read_txt_document(path, encoding, fingerprint=False).lines
+        except (ValueError, OSError):
+            return False
+        numbers = [number for title in txt_auto_titles(lines).values() for number, kind in _heading_numbers(title) if kind in "章节回"]
+        if len(set(numbers)) < _OWN_CHAPTERS or 1 not in numbers[:2]:
+            return False
+    return True
+
+
 def joined_name(folder: Path) -> Path:
     """Beside the folder: inside it the next run would take the book for a chapter."""
-    return folder.with_name(folder.name + ".txt")
+    return folder.with_suffix(".txt") if is_archive(folder) else folder.with_name(folder.name + ".txt")
 
 
 def _order(name: str) -> tuple:
@@ -63,6 +97,48 @@ def _heading(stem: str) -> str:
         # 1-10.txt holds ten chapters, and they have headings of their own.
         return stem.strip()
     return rest if txt_auto_title(rest) is not None else f"第{int(counter[1])}章 {rest}".rstrip()
+
+
+def is_archive(path: Path) -> bool:
+    """A ZIP that may hold the chapters of a book; book.fb2.zip is a book itself."""
+    return path.suffix.lower() == ".zip" and not path.name.lower().endswith(".fb2.zip") and path.is_file()
+
+
+def join_archive(archive: Path, encoding: str | None = None) -> Joined:
+    """The same for the files of a ZIP, which are read without unpacking the archive beside it."""
+    with TemporaryDirectory(prefix="ai-translator-join-") as directory:
+        folder = Path(directory).resolve()
+        try:
+            _unpack(archive, folder)
+            joined = join_folder(folder, encoding)
+        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, NotImplementedError, RuntimeError, UnicodeDecodeError, OSError) as exc:
+            # BZIP2 calls damaged data an OSError without a number, and a wrong offset in the archive is EINVAL.
+            if isinstance(exc, OSError) and exc.errno not in (None, errno.EINVAL):
+                raise
+            raise ValueError(f"Архив {archive.name} повреждён или закрыт паролем. Распакуйте его и соберите книгу из папки.") from exc
+        except ValueError as exc:
+            raise ValueError(str(exc).replace(str(folder), str(archive)).replace("В папке нет", "В архиве нет")) from exc.__cause__
+        return Joined(joined.text, *([archive / path.relative_to(folder) for path in paths] for paths in (joined.files, joined.skipped, joined.copies)))
+
+
+def _unpack(archive: Path, folder: Path) -> None:
+    with archive.open("rb") as stream, _checked_zip(stream, "ZIP") as source:
+        entries = source.infolist()
+        if any(entry.flag_bits & 1 for entry in entries):
+            raise RuntimeError("password")
+        wanted = [entry for entry in entries if not entry.is_dir() and Path(entry.filename).suffix.lower() in {".txt", *PAGE_SUFFIXES}]
+        if sum(entry.file_size for entry in wanted) > MAX_EPUB_EXPANDED:
+            raise ValueError("Файлы архива занимают больше 512 МиБ.")
+        if not wanted and (book := next((entry.filename for entry in entries if entry.filename.lower().endswith((".epub", ".fb2"))), None)):
+            raise ValueError(f"В архиве лежит книга {book}. Распакуйте архив и выберите её.")
+        for entry in wanted:
+            name = entry.filename if entry.flag_bits & 0x800 else _legacy_name(entry.filename)
+            # A name from the archive must not lead out of the folder, and Windows takes fewer characters than others.
+            parts = [_NOT_IN_NAMES.sub("_", part)[-120:].strip() for part in re.split(r"[/\\]", name)]
+            target = folder.joinpath(*(part for part in parts if part.strip(". ")))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with source.open(entry) as packed, target.open("wb") as unpacked:
+                shutil.copyfileobj(packed, unpacked)
 
 
 def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] | None = None) -> Joined:
@@ -120,4 +196,9 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
         files.append(path)
     if not files:
         raise ValueError(f"В файлах нет китайского текста: {folder}")
-    return Joined("\n\n".join(chapters) + "\n", files, skipped, copies)
+    # The pages of one chapter, 第12章 初见(2/3), go on where the one before ended.
+    book = ("\n\n".join(chapters) + "\n").split("\n")
+    pages = paged_headings(book)
+    kept = [pages.get(index, line) for index, line in enumerate(book)
+            if pages.get(index) != "" and not (not line and pages.get(index + 1) == "")]
+    return Joined("\n".join(kept), files, skipped, copies)

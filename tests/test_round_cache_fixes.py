@@ -126,7 +126,7 @@ class TxtHeadingTests(Folder):
                          ["正文卷 第一章 少年", "VIP卷 第二章 青年", "第三章 老年"])
 
     def test_sentences_that_mention_a_chapter_are_not_headings(self):
-        from ai_translator.formats import txt_auto_title
+        from ai_translator.txt_structure import txt_auto_title
 
         for line in ("第二节，是体育课。", "第一回，两人打成平手，谁也没有占到便宜。", "第一章、第二章都写完了，第三章还没动笔。",
                      "第二章里他才明白", "第三章讲的是他。"):

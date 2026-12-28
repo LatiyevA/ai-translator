@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from ai_translator.formats import _counted_titles, read_book, read_chapters, txt_auto_title, txt_auto_titles
+from ai_translator.formats import read_book, read_chapters
+from ai_translator.txt_structure import _counted_titles, txt_auto_title, txt_auto_titles
 
 TEXT = "　　他走了很久，天色慢慢暗了下来，远处的山村里亮起了一盏灯。\n" * 8
 LIST = "他要带上：\n1、刀\n2、水\n3、火\n"

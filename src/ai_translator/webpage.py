@@ -5,7 +5,9 @@ from pathlib import Path
 
 from lxml import etree
 
-from .formats import HAN, LEGACY_XML_ENCODINGS, _from_page, _name, site_line, txt_auto_title
+from .markup import HAN, LEGACY_XML_ENCODINGS, _name
+from .txt_reading import _from_page
+from .txt_structure import site_line, txt_auto_title
 
 PAGE_SUFFIXES = frozenset((".html", ".htm", ".xhtml", ".shtml"))
 _MAX_PAGE = 32 * 1024 * 1024

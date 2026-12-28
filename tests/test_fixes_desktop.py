@@ -20,7 +20,7 @@ try:
     from ai_translator.desktop import PLAN_EMPTY, QApplication, QSettings, Window, history_time, install_qt_translations
     from ai_translator.desktop_dialogs import GlossaryDialog, SamplePreview, _confirm_replace, changes_html, sample_overview_html
     from ai_translator.desktop_panels import ChapterPicker, TxtMapEditor, encoding_label
-    from ai_translator.formats import read_txt_document
+    from ai_translator.txt_reading import read_txt_document
     from ai_translator.pipeline import SamplePair
     from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QMimeData, QPoint, QPointF, QTimer, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFontMetrics

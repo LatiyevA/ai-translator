@@ -15,7 +15,8 @@ from unittest.mock import patch
 
 from ai_translator.cli import main as cli
 from ai_translator.config import Model, load_config, parse_config
-from ai_translator.formats import read_book, read_txt_document
+from ai_translator.formats import read_book
+from ai_translator.txt_reading import read_txt_document
 from ai_translator.numerals import _integer, equivalent_numeric
 from ai_translator.pipeline import _sqlite_uri
 from ai_translator.provider import ClaudeCode

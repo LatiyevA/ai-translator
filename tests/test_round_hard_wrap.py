@@ -10,7 +10,8 @@ from unittest import TestCase
 from lxml import etree
 from test_fixes_formats import write_epub, xhtml
 
-from ai_translator.formats import _hard_wrap, _join_cut_paragraphs, _xml_units, read_book
+from ai_translator.formats import _join_cut_paragraphs, _xml_units, read_book
+from ai_translator.txt_structure import _hard_wrap
 
 SENTENCES = (
     "他推开门，走了进去。", "屋里没有人，只有一盏灯在桌上静静地亮着。", "“你来了。”她说。", "天黑了。", "“谁？”",

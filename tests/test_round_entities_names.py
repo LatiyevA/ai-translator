@@ -13,7 +13,8 @@ from lxml import etree
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
-from ai_translator.formats import _xml, read_txt_document
+from ai_translator.formats import _xml
+from ai_translator.txt_reading import read_txt_document
 from ai_translator.provider import Usage
 from ai_translator.publication import validate_job_paths
 

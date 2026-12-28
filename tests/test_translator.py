@@ -21,7 +21,9 @@ from lxml import etree
 from ai_translator import publication
 from ai_translator.cli import main as cli
 from ai_translator.config import Model, load_config, parse_config
-from ai_translator.formats import ANCHOR, Book, _xml, _xml_units, read_book, read_chapters, read_txt_document, txt_number_gaps
+from ai_translator.formats import ANCHOR, Book, _xml, _xml_units, read_book, read_chapters
+from ai_translator.txt_reading import read_txt_document
+from ai_translator.txt_structure import txt_number_gaps
 from ai_translator.numerals import equivalent_numeric
 from ai_translator.paths import CACHE_DIRECTORY, PUBLICATION_DIRECTORY, default_output, path_too_long
 from ai_translator.pipeline import (
@@ -2550,8 +2552,8 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
         epub = self.directory / "book.epub"
         write_fb2(fb2)
         write_epub(epub)
-        for source, limit in ((self.source, "MAX_TXT_BYTES"), (fb2, "MAX_FB2_BYTES"), (epub, "MAX_EPUB_ENTRIES")):
-            with self.subTest(extension=source.suffix), patch(f"ai_translator.formats.{limit}", 1):
+        for source, limit in ((self.source, "txt_reading.MAX_TXT_BYTES"), (fb2, "formats.MAX_FB2_BYTES"), (epub, "formats.MAX_EPUB_ENTRIES")):
+            with self.subTest(extension=source.suffix), patch(f"ai_translator.{limit}", 1):
                 _, log = self.invoke("translate", source, expected=1)
                 self.assertIn("Ошибка", log)
         self.assertFalse(FakeCodex.calls)

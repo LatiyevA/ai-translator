@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
-from ai_translator import formats
+from ai_translator import formats, styles
 from ai_translator.formats import read_book
 from ai_translator.numerals import numeric_verdict
 from ai_translator.pipeline import Piece, _translations, expand_glossary, parse_glossary
@@ -66,10 +66,10 @@ class Round10Tests(TestCase):
     def test_an_unterminated_font_face_rule_neither_hangs_nor_loses_the_embedded_font(self):
         hostile = "@font-face{a " * 16000
         started = time.perf_counter()
-        formats._horizontal_css(hostile)
+        styles._horizontal_css(hostile)
         self.assertLess(time.perf_counter() - started, 5)
         css = "p{font-family:'宋体',serif} @font-face{font-family:'宋体';src:url(a.ttf)"
-        self.assertEqual(formats._horizontal_css(css), "p{font-family:serif} @font-face{font-family:'宋体';src:url(a.ttf)")
+        self.assertEqual(styles._horizontal_css(css), "p{font-family:serif} @font-face{font-family:'宋体';src:url(a.ttf)")
 
     def test_a_damaged_image_is_reported_when_the_book_is_opened(self):
         image = os.urandom(20000)

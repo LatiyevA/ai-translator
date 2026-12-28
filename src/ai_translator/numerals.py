@@ -83,8 +83,8 @@ def _simplified(text: str) -> str:
 
 
 # The words that proofreading compares, in Traditional characters. One character stands for one, so places in the text stay.
-_WORDS = str.maketrans("東話講後養氣婦爺陽開關閉鎖閤車門來見聽說愛認識曉得懂應殺傷離會還沒別頭樓兒親媽發馬騎從費卻誰麼嗎幾過這當樣願畏懼難論絕雖無給沖衝",
-                       "东话讲后养气妇爷阳开关闭锁合车门来见听说爱认识晓得懂应杀伤离会还没别头楼儿亲妈发马骑从费却谁么吗几过这当样愿畏惧难论绝虽无给冲冲")
+_WORDS = str.maketrans("東話講後養氣婦爺陽開關閉鎖閤車門來見聽說愛認識曉得懂應殺傷離會還沒別頭樓兒親媽發馬騎從費卻誰麼嗎幾過這當樣願畏懼難論絕雖無給沖衝歡僅則豈長遠",
+                       "东话讲后养气妇爷阳开关闭锁合车门来见听说爱认识晓得懂应杀伤离会还没别头楼儿亲妈发马骑从费却谁么吗几过这当样愿畏惧难论绝虽无给冲冲欢仅则岂长远")
 
 
 def plain_words(text: str) -> str:
