@@ -50,7 +50,7 @@ _LONGEST_HEADING, _SHORT_HEADING = 160, 80
 _CYRILLIC = re.compile("[А-Яа-яЁё]")
 _LETTER = re.compile("[А-Яа-яЁё\u3400-\u9fff]")
 # How far from the straight line between two chapters the pairs may go.
-_BAND = 40
+_BAND, _NEAR = 40, 10
 # How much the same things in both paragraphs weigh.
 _THINGS = 4.0
 # What it costs to leave a paragraph alone, to join two, and what a sign that only one side has adds.
@@ -74,6 +74,8 @@ _POOR_MATCH = 0.6
 _MISSING = 8
 # A shorter line without an original, «***» or «12», says nothing.
 _LEAST_ADDED = 10
+# A shorter line, «Он кивнул.», may well come twice.
+_TWICE = 25
 # What a paragraph speaks of may be named in the paragraphs of the same batch.
 _BATCH = 8
 # So many remarks in one chapter say something about the chapter itself.
@@ -246,6 +248,18 @@ def _signs(text: str, source: bool) -> tuple[bool, bool, frozenset[str]]:
 
 
 def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool = False) -> tuple[float, list[tuple[int, int, int, int]]]:
+    """The same as ``_aligned_within``, looked for near the middle first: hardly any chapter wanders far from there."""
+    rows, columns = len(source), len(target)
+    if not unfinished and min(rows, columns) > 2 * _NEAR:
+        band = abs(rows - columns) + _NEAR
+        price, steps = _aligned_within(source, target, ratio, False, band)
+        # A path along the border may be pressed against it.
+        if band >= _BAND or all(abs(column - row * columns // rows) < band - 2 for row, _, column, _ in steps):
+            return price, steps
+    return _aligned_within(source, target, ratio, unfinished, max(_BAND, abs(rows - columns) + _BAND // 2))
+
+
+def _aligned_within(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool, band: int) -> tuple[float, list[tuple[int, int, int, int]]]:
     """The cheapest way to pair two runs of paragraphs, one to one or two to one: its price, places and amounts on both sides.
 
     With ``unfinished`` the translation may stop before the end of the original.
@@ -256,7 +270,6 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinis
     ours, theirs = [_size(text) * ratio for text in source], [float(len(_CYRILLIC.findall(text)) or len(text)) for text in target]
     our_signs, their_signs = [_signs(text, True) for text in source], [_signs(text, False) for text in target]
     our_things, their_things = [things_here(_simplified(text)) for text in source], [things_there(text) for text in target]
-    band = max(_BAND, abs(rows - columns) + _BAND // 2)
 
     def cost(first: int, take: int, second: int, give: int) -> float:
         wanted = ours[first] if take == 1 else ours[first] + ours[first + 1]
@@ -456,6 +469,9 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
     named = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in glossary.items()}
     people = People(learned_glossary(both, named) | named)
     for number, pair in enumerate(pairs):
+        if len(_CYRILLIC.findall(pair.translation)) >= _TWICE and (twin := next((other for other in pairs[max(0, number - 3):number]
+                                                                              if other.translation == pair.translation and other.source and other.source != pair.source), None)):
+            rows.append((number, "meaning_changed", f"Точно так же переведён абзац {twin.place}, хотя оригиналы разные."))
         if pair.source and pair.translation and (confused := people.confused(pair.source, pair.translation)) is not None:
             rows.append((number, "name_unexpected", confused))
     told_of = {(number, reason) for number, _, reason in rows}

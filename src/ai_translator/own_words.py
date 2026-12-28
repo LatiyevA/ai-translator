@@ -162,8 +162,11 @@ def _changed(text: str, mended: str) -> str:
     return f"«{one.strip(marks)}» вместо «{other.strip(marks)}»"
 
 
-def slips(text: str, _: str = "") -> list[tuple[str, str]]:
-    """The kinds and the words of what one paragraph tells against itself."""
+def slips(text: str, beside: str = "") -> list[tuple[str, str]]:
+    """The kinds and the words of what one paragraph tells against itself.
+
+    With ``beside`` the original is at hand, and the comparison with it has told the rest already.
+    """
     if russian_site_line(text):
         return [("site_lines", "Строка сайта или переводчика, не часть книги.")]
     found = []
@@ -177,10 +180,12 @@ def slips(text: str, _: str = "") -> list[tuple[str, str]]:
         found.append(("spelling", f"Нет запятой: «{mended[:place].split()[-1]}, {mended[place + 1:].split()[0]}»."))
     if (mark := slip_of_marks(text)) is not None:
         found.append(("spelling", mark))
-    if (foreign := other_language(text)) is not None:
-        found.append(("unverified", f"Абзац не на русском: «{foreign}»."))
     if (word := _WORDING.search(text)) is not None:
         found.append(("grammar", f"Так не говорят: «{word[0]}». Лучше {next(right for pattern, right in _SAID if re.fullmatch(pattern, word[0], re.IGNORECASE))}."))
+    if beside:
+        return found
+    if (foreign := other_language(text)) is not None:
+        found.append(("unverified", f"Абзац не на русском: «{foreign}»."))
     if (slip := disagreement(text)) is not None:
         found.append(("grammar", f"Слова не согласуются: «{slip}»."))
     if (double := double_word(text)) is not None:
@@ -194,9 +199,9 @@ def slips(text: str, _: str = "") -> list[tuple[str, str]]:
     return found
 
 
-def words(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+def words(texts: Sequence[str], beside: str = "") -> Iterator[tuple[int, str, str]]:
     foreign: defaultdict[str, list[int]] = defaultdict(list)
-    told = for_each(slips, [(text, "") for text in texts])
+    told = for_each(slips, [(text, beside) for text in texts])
     for place, (text, found) in enumerate(zip(texts, told)):
         yield from ((place, kind, reason) for kind, reason in found)
         if any(kind == "site_lines" for kind, _ in found):
@@ -216,10 +221,11 @@ def words(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
 
 
 # What a translation beside its original is not asked elsewhere.
+_BESIDE = "beside"
 _OF_ITSELF = ("spelling", "grammar", "name_misspelled")
 
 
 def slips_beside(texts: Sequence[str]) -> list[tuple[int, str, str]]:
     """The slips of the paragraphs of a translation that has its original beside it."""
     renames: dict[str, str] = {}
-    return list(dict.fromkeys(row for row in (*words(texts), *spellings(texts, renames), *english_names(texts, renames)) if row[1] in _OF_ITSELF))
+    return list(dict.fromkeys(row for row in (*words(texts, _BESIDE), *spellings(texts, renames), *english_names(texts, renames)) if row[1] in _OF_ITSELF))

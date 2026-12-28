@@ -105,6 +105,17 @@ _BEST = re.compile(rf"{_START}сам(?:ый|ая|ое|ые|ого|ой|ую|ым
 _LOOKING = re.compile("[看望瞧视視盯瞅睹瞥瞄]")
 
 
+def _words_needed(pattern: str) -> tuple[str, ...]:
+    """The words without which the slip cannot be there, so that nearly all of them cost no search; none when they are not plain to see."""
+    wrong = re.sub(r"\(\?[=!][^()]*(?:\([^()]*\)[^()]*)*\)$", "", pattern.removeprefix(_START).removesuffix(_END))
+    whole = re.fullmatch(r"\(\?:([^()\[\]?*+\\.]+)\)", wrong)
+    words = tuple((whole[1] if whole else wrong).split("|"))
+    return words if all(re.fullmatch("[а-яё -]+", word) for word in words) else ()
+
+
+_NEEDED = [_words_needed(pattern.pattern) for pattern, _ in _PLAIN]
+
+
 def _capital(match: re.Match[str], text: str) -> str:
     return text[0].upper() + text[1:] if match[0][0].isupper() else text
 
@@ -113,8 +124,10 @@ def russian_spelling(text: str, source: str) -> str:
     """The text without slips that no context makes right. A phrase that may be meant as written stays."""
     text = _TOGETHER.sub(lambda match: match[0].rstrip(), _HYPHENS.sub(lambda match: match[0].replace(" ", "-"), text))
     text = _WRONG.sub(lambda match: _capital(match, _MISSPELT[match[0].lower()].replace("*", " ")), text)
-    for wrong, right in _PLAIN:
-        text = wrong.sub(partial(_capital, text=right), text)
+    small = text.lower()
+    for (wrong, right), needed in zip(_PLAIN, _NEEDED):
+        if not needed or any(word in small for word in needed):
+            text = wrong.sub(partial(_capital, text=right), text)
     text = _APART.sub(r"\1 ", text)
     text = _IN_MIND.sub(r"\1 в виду", text)
     text = _PARTICLE.sub(r"\1 \2", text)

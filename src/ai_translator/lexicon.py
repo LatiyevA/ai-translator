@@ -74,6 +74,8 @@ def _telling() -> dict[str, re.Pattern[str]]:
 
 @lru_cache(maxsize=65536)
 def _things_of_word(word: str) -> frozenset[str]:
+    if anything().match(word) is None:
+        return frozenset()
     return frozenset(name for name, trace in _telling().items() if trace.match(word))
 
 

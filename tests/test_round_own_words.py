@@ -33,6 +33,11 @@ class LeftoverTests(TestCase):
         self.assertIsNone(not_the_book("一、他走进房间。", "1. Он вошёл в комнату."))
         self.assertIsNone(not_the_book("", f"1. {TEXT}"))
 
+    def test_one_translation_of_two_paragraphs(self):
+        pairs = [Pair(SOURCE, TEXT, "", 1), Pair("外面下着大雪，街上一个人也没有。", TEXT, "", 2), Pair("他点点头。", "Он кивнул.", "", 3), Pair("他点了点头。", "Он кивнул.", "", 4)]
+        self.assertIn((2, "Точно так же переведён абзац 1, хотя оригиналы разные."), [(pair.place, reason) for pair, _, reason in look_over(pairs, {}, {})])
+        self.assertFalse([pair for pair, *_ in look_over(pairs, {}, {}) if pair.place != 2])
+
     def test_marks_in_the_wrong_place(self):
         for text, reason in (("Он вошёл , и сел.", "Лишний пробел перед знаком: «вошёл ,»."), ("Он вошёл,и сел.", "Нет пробела после знака: «вошёл,и»."),
                              ("Он вошёл. Сел.Встал.", "Нет пробела после знака: «Сел.Встал»."), ("Он устал.Она ушла.", "Нет пробела после знака: «устал.Она»."), ("Он вошёл,, и сел.", "Два знака вместо одного: «вошёл,,»."),
