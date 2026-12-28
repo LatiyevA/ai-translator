@@ -23,7 +23,7 @@ class SectionTests(TestCase):
 
     def test_every_action_has_its_own_rows(self):
         names = ("batches", "chapter_row", "chapter_search", "fix_phrase", "old_name", "new_name", "proofreading", "mend", "bilingual", "book_heading")
-        for action, wanted in (("translate", ["proofreading", "mend", "bilingual", "book_heading"]), ("sample", ["batches", "chapter_row"]),
+        for action, wanted in (("translate", ["proofreading", "mend", "bilingual", "book_heading"]), ("sample", ["batches", "chapter_row", "proofreading"]),
                                ("fix", ["fix_phrase", "bilingual", "book_heading"]),
                                ("rename", ["old_name", "new_name", "bilingual", "book_heading"]), ("glossary", [])):
             with self.subTest(action):

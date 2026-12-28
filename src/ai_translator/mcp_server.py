@@ -574,8 +574,8 @@ class Translator:
         _check_parallel(parallel)
         if max_total_calls is not None and (type(max_total_calls) is not int or max_total_calls < -1):
             raise ServerError("max_total_calls должен быть целым числом не меньше 0, а -1 снимает общий лимит.")
-        if (proofreading or mend) and action != "translate":
-            raise ServerError("Сводка вычитки (proofreading, mend) есть только у перевода книги (action=translate).")
+        if proofreading and action == "glossary" or mend and action != "translate":
+            raise ServerError("Сводка вычитки (proofreading) есть у перевода и пробы, а mend исправляет только готовую книгу (action=translate).")
         if until_chapter is not None and action == "sample":
             raise ServerError("until_chapter берёт первые главы для перевода и глоссария; главы пробы задаёт chapters.")
         source = existing_file(book, "книга")

@@ -2137,8 +2137,8 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, operation == "sample")
         for control in (self.chapter_search, self.chapter_count):
             self.form.setRowVisible(control, operation == "sample" and bool(self.chapter_entries))
-        for control in (self.proofreading, self.mend):
-            self.form.setRowVisible(control, operation == "translate")
+        self.form.setRowVisible(self.proofreading, operation in ("translate", "sample"))
+        self.form.setRowVisible(self.mend, operation == "translate")
         self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
@@ -2147,7 +2147,7 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, is_txt)
         self.txt_map.setEnabled(is_txt)
         self.txt_map_editor.setEnabled(is_txt and self.process is None)
-        self.proofreading.setEnabled(operation == "translate")
+        self.proofreading.setEnabled(operation in ("translate", "sample"))
         self.mend.setEnabled(operation == "translate" and self.proofreading.isChecked())
         self.chapter_search.setEnabled(operation == "sample" and bool(self.chapter_entries))
         self.chapter_multiple.setEnabled(operation == "sample" and bool(self.chapter_entries))
@@ -2464,9 +2464,9 @@ class Window(QMainWindow):
             args += [f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif command != "inspect":
             args.append(f"--output={output}")
-            if action == "translate" and self.proofreading.isChecked():
+            if action in ("translate", "sample") and self.proofreading.isChecked():
                 args.append("--proofreading")
-                if self.mend.isChecked():
+                if action == "translate" and self.mend.isChecked():
                     args.append("--mend")
             if self.wait_for_limit.isChecked():
                 args.append("--wait-for-limit")
@@ -3111,15 +3111,16 @@ class Window(QMainWindow):
                 # The list was made for this one run. After a spent limit it stays, and the same button goes on with it.
                 self.fix_file.clear()
                 self.operation.setCurrentIndex(self.operation.findData("translate"))
-            if self.job_action == "translate" and success:
-                self.review_summary.set_report(events.get("proofreading"), self._take_pending_review())
-                self._mark_doubts()
+            if self.job_action in ("translate", "sample") and success:
+                self.review_summary.set_report(events.get("proofreading"), self._take_pending_review(), fixable=self.job_action == "translate")
+                if self.job_action == "translate":
+                    self._mark_doubts()
             if (rows := self._take_pending_review()) is not None:
                 rows.close()
             if success and self.review_read_error and "proofreading" in events:
                 self.review_summary.summary.setText(self.review_read_error)
                 self.results.setCurrentWidget(self.review_summary)
-            elif success and "proofreading" in events and self.review_summary.items is not None and self.review_summary.items.doubts:
+            elif self.job_action != "sample" and success and "proofreading" in events and self.review_summary.items is not None and self.review_summary.items.doubts:
                 self.results.setCurrentWidget(self.review_summary)
             elif not success or self.job_action != "sample" or "notice" in events:
                 self.results.setCurrentWidget(self.run_summary)

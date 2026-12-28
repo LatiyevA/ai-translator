@@ -111,6 +111,19 @@ class PartialBookTests(TestCase):
         self._run([{"event": "output", "path": output, "role": "result", "message": output}], "translate")
         self.assertTrue(window.following.isHidden())
 
+    def test_the_report_on_a_sample_only_informs(self):
+        header = {"event": "proofreading", "message": "Вычитка: замечаний 1.", "parts": 1, "checked": 0, "source": "book.txt", "revision": "r", "findings": 1,
+                  "doubts": 1, "kinds": {"unverified": 1}, "path": "x"}
+        row = {"event": "proofreading_item", "revision": "r", "section": 1, "block": 1, "part": 1, "stage": "translate", "status": "unverified", "attention": True,
+               "reason": "Проверьте.", "remark": "Проверь.", "original_excerpt": "他走了。", "message": "1/1/1 · перевод · Проверьте. · 他走了。"}
+        for action, fixable in (("sample", False), ("translate", True)):
+            with self.subTest(action):
+                self._run([{"event": "output", "path": str(self.directory / "x.txt"), "role": "result", "message": "x"}, header, row], action)
+                view = self.window.review_summary
+                self.assertEqual(len(view.items.doubts), 1, self.window.log.toPlainText())
+                self.assertEqual([button.isEnabled() for button in (view.fix, view.read, view.fix_all)], [fixable] * 3)
+                self.assertEqual(self.window.results.currentWidget() is view, fixable)
+
     def test_nothing_ready_is_not_called_a_book_without_chinese(self):
         self._choose()
         message = "В кеше нет готовых пакетов для этих параметров запуска. Выходной файл не создан."

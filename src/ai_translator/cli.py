@@ -226,8 +226,10 @@ def _parser() -> argparse.ArgumentParser:
             finished.add_argument("--save-fixes", type=Path, metavar="ФАЙЛ",
                              help="Сохранить исправленные абзацы списком для --fix-file, например для другого компьютера.")
             continue
+        if command in ("translate", "sample"):
+            quality.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку: места, которые стоит проверить."
+                                 + (" С --partial — по готовой части книги." if command == "translate" else ""))
         if command == "translate":
-            quality.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги, с --partial — по её готовой части.")
             quality.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
                              help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
             quality.add_argument("--mend", action="store_true",
@@ -1187,9 +1189,8 @@ def _run(args: argparse.Namespace) -> None:
                        error_stream=True, input_tokens=tokens[0], output_tokens=tokens[1], sample_characters=tried,
                        book_characters=whole)
         if requests.kept_drafts:
-            # Only translate has --proofreading, so a sample does not point to it.
             stage_note = ("Адреса этих пакетов есть в сводке вычитки. " if proofreading is not None else
-                          "Укажите --proofreading, чтобы получить их адреса. " if args.command == "translate" else "")
+                          "Укажите --proofreading, чтобы получить их адреса. ")
             stage_note += "Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
