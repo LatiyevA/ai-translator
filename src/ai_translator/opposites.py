@@ -5,6 +5,7 @@ from functools import cache
 
 from .antonyms import antonym, happened_after_all
 from .numerals import DIGITS, UNITS, _simplified, plain_words
+from .roles import changed_roles
 from .swaps import swapped_thing
 
 # Each part of the body with its Russian names: «правую створку» near 左手 is another thing.
@@ -252,6 +253,9 @@ def opposite_doubt(source: str, translation: str) -> str | None:
         return compared
     if (nearly := happened_after_all(source, translation)) is not None:
         return f"В оригинале {nearly}: это чуть не случилось, а в переводе так не сказано."
+    if (turned_round := changed_roles(source, translation)) is not None:
+        start, end, actor = turned_round
+        return f"В оригинале {printed[start:end]}, а в переводе всё наоборот: действует «{actor}»."
     if (swapped := antonym(source, translation) or swapped_thing(source, translation)) is not None:
         start, end, written_name = swapped
         return f"В оригинале {printed[start:end]}, а в переводе «{written_name}»."
