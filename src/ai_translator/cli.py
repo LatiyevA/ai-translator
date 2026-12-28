@@ -70,6 +70,8 @@ class _Terminated(KeyboardInterrupt):
     """SIGTERM or SIGHUP, handled like Ctrl+C so the run stops cleanly and reports its totals."""
 
 
+# From this many batches on, a plan suggests to begin with about so many of them.
+LONG_BOOK, FIRST_BATCHES = 200, 40
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
@@ -781,6 +783,12 @@ def _run(args: argparse.Namespace) -> None:
                    if foreign_count else "")
         report("cache", f"Ответов в базе кеша: {cached_count}.{foreign}", cached_answers=cached_count,
                untrusted_answers=foreign_count)
+        if operation == "translate" and until is None and not cached_count and len(groups) >= LONG_BOOK:
+            amount = len(book.chapters) or len(read_chapters(args.input, args.encoding, args.txt_map))
+            suggested = amount * FIRST_BATCHES // len(groups) // 10 * 10
+            if 10 <= suggested <= amount // 2:
+                report("long_book", f"Книга длинная: глав {amount}, пакетов {len(groups)}. Можно начать с первых глав, --until-chapter {suggested}, а остальное "
+                       "перевести потом: готовые главы возьмутся из кеша.", error_stream=True, chapters=amount, first=suggested)
         if not groups:
             report("cache_replay", "Китайский текст для обработки не найден. Запросов к модели не будет.",
                    reusable_answers=0, complete=True, first_missing_stage=None)

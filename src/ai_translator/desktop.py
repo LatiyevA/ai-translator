@@ -120,6 +120,7 @@ WINDOW_WORDS = (
     (" --rename \"", " и \""),
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
+    ("первых глав, --until-chapter ", "первых глав, поле «Первые главы»: "),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
@@ -2817,7 +2818,7 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
+        if kind in {"inspection", "language", "repeated", "chapter_gaps", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
@@ -3007,7 +3008,7 @@ class Window(QMainWindow):
                 rows.append("Кеш покрывает только часть запуска. Для продолжения нужны новые запросы.")
         if "sample_range" in events:
             rows.extend(("", events["sample_range"]["message"]))
-        for kind in ("site_lines", "repeated", "chapter_gaps", "language"):
+        for kind in ("long_book", "site_lines", "repeated", "chapter_gaps", "language"):
             if kind in events:
                 rows.insert(1, window_words(events[kind]["message"]))
         self.plan_text = "\n".join(rows)
