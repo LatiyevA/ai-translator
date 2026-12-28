@@ -1,13 +1,14 @@
 """Several finished books in one: the volumes of a series, or the parts of a novel that were translated apart."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from .checking import Paragraph, opened_chapter, read_paragraphs
-from .ebook import Novel, Original, Picture, Section
+from .ebook import Novel, Original, Picture, Section, writer
 from .footnotes import _CLOSE, _MARK, _OPEN
 from .joining import _order, chapter_files
 from .markup import HAN
@@ -151,3 +152,21 @@ def divided(book: Novel, amount: int) -> list[tuple[int, int, Novel]]:
         found.append((start, end, replace(book, title=f"{book.title}, {f'глава {start}' if start == end else f'главы {start}–{end}'}", sections=sections,
                                           notes={number: note for number, note in book.notes.items() if number in used})))
     return found
+
+
+def chapters_in(book: Novel) -> int:
+    return sum(bool(section.title and section.paragraphs) for section in book.sections)
+
+
+def _the_same(book: Novel, name: str) -> Novel:
+    return book
+
+
+def files_of(book: Novel, output: Path, amount: int | None) -> list[tuple[Path, Callable[[Path], None]]]:
+    """What writes the book, whole or in files of ``amount`` chapters: книга.1-200.epub, книга.201-400.epub."""
+    parts = divided(book, amount) if amount else [(1, 0, book)]
+    if len(parts) == 1:
+        return [(output, writer(output, partial(_the_same, book)))]
+    suffix = output.name[-len(book_suffix(output)):]
+    paths = [output.with_name(f"{output.name[:-len(suffix)]}.{start}-{end}{suffix}") for start, end, _ in parts]
+    return [(path, writer(path, partial(_the_same, part))) for path, (_, _, part) in zip(paths, parts)]

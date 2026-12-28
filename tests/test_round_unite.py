@@ -180,6 +180,11 @@ class UniteWindowTests(TestCase):
         self.assertEqual(shape(read_novel(folder / "серия.fb2", MOMENT))[0], (1, "Снежная ночь. Том 2"))
         choose(None)
         self.assertEqual(window.status.text(), "Книги не соединены.")
+        with patch("ai_translator.desktop.MANY_CHAPTERS", 5), patch("ai_translator.desktop.CHAPTERS_APART", 4):
+            for apart in (True, False):
+                with patch("ai_translator.desktop.dialogs.confirm", return_value=apart):
+                    choose(folder / f"том{apart}.epub")
+        self.assertEqual({path.name for path in folder.glob("том[TF]*")}, {"томTrue.1-4.epub", "томTrue.5-6.epub", "томFalse.epub"})
         choose(folder / "a.docx", names=("том 2.epub",))
         self.assertEqual(window.status.text(), "Книга сохранена · a.docx")
         choose(folder / "том 2.epub")

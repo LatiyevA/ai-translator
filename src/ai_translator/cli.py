@@ -66,9 +66,8 @@ from .term_table import GLOSSARY_FILES, write_glossary
 from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
-from .ebook import Novel, read_cover
-from .ebook import writer as book_writer
-from .uniting import books_in, divided, holds_chapters, united
+from .ebook import read_cover
+from .uniting import books_in, files_of, holds_chapters, united
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
 from .proofreading import Proofreading
@@ -1916,10 +1915,6 @@ def _part_name(titles: Sequence[str], first: int, last: int) -> str:
     return f"глава {start}" if start == end else f"главы {start}–{end}"
 
 
-def _the_same(book: Novel, name: str) -> Novel:
-    return book
-
-
 def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     books: list[Path] = []
     for path in args.books:
@@ -1936,11 +1931,10 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
         raise UsageError(f"Общая книга сохраняется в одном из форматов: {', '.join(BOOK_FORMATS)}.")
     title, author = (" ".join(INVALID_TEXT.sub(" ", text or "").split()) for text in (args.title, args.author))
     book = united(books, title, author)
-    parts = divided(book, args.chapters_per_file) if args.chapters_per_file else [(1, 0, book)]
-    suffix = output.name[-len(book_suffix(output)):]
-    paths = [output] if len(parts) == 1 else [output.with_name(f"{output.name[:-len(suffix)]}.{start}-{end}{suffix}") for start, end, _ in parts]
+    files = files_of(book, output, args.chapters_per_file)
+    paths = [path for path, _ in files]
     validate_job_paths(books, None, paths, args.force)
-    write_outputs([(path, book_writer(path, partial(_the_same, part))) for path, (_, _, part) in zip(paths, parts)], args.force)
+    write_outputs(files, args.force)
     chapters = sum(bool(section.title) for section in book.sections)
     report("united", f"{f'Собрано книг: {len(books)}' if len(books) > 1 else 'Книга собрана из глав папки' if books[0].is_dir() else 'Книга сохранена в другом формате'}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
            chapters=chapters, title=book.title)

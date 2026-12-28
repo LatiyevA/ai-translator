@@ -516,6 +516,9 @@ def pdf_lines(path: Path) -> list[str]:
     # Most paragraphs take two lines or more, or the lines of all stand alike.
     gaps = sorted(before.y - after.y for page in pages for before, after in zip(page, page[1:]) if before.y > after.y)
     gap = gaps[len(gaps) // 4] if gaps else size * 1.5
+    between, wider = (sum(gap * low < value < gap * high for value in gaps) for low, high in ((1.05, 1.18), (1.18, 1.9)))
+    # Where lines stand evenly, a little more room is enough to part paragraphs, as word processors do.
+    parted = gap * (1.18 if wider * 12 > len(gaps) and between * 50 < len(gaps) else 1.4)
     paragraphs: list[str] = []
     last: _Line | None = None
     title = False
@@ -524,7 +527,7 @@ def pdf_lines(path: Path) -> list[str]:
             after_title, title = title, txt_auto_title(line.text) is not None
             starts = (last is None or title or after_title or line.x > left + size * 0.8 or abs(line.size - last.size) > size * 0.15
                       or last.width + max(0.0, last.x - left) / size < short
-                      or number > 0 and last.y - line.y > gap * 1.4)
+                      or number > 0 and last.y - line.y > parted)
             if starts or not paragraphs:
                 paragraphs.append(line.text)
             else:

@@ -140,6 +140,19 @@ class PdfTests(TestCase):
         path.write_bytes(data)
         self.assertEqual(pdf_lines(path), [LONG[:WIDTH] + "[1]" + LONG[WIDTH:]])
 
+    def test_a_little_room_parts_paragraphs(self):
+        # LibreOffice and Word: no indent, and a third of a line between paragraphs whose last line may be full.
+        full = LONG[:WIDTH]
+        page, height, expected = [], 560, []
+        for number in range(8):
+            lines = [full] * (number % 3 + 1)
+            expected.append("".join(lines))
+            for text in lines:
+                page.append((50, height, text))
+                height -= 16
+            height -= 6
+        self.assertEqual(pdf_lines(self.write([page])), expected)
+
     def test_the_contents_are_left_out(self):
         pages = [[(120, 560, "目录"), (50, 540, "第一章 雪…………3"), (50, 524, "第二章 夜 . . . . . . 15")], [(50, 500, "第一章 雪"), (70, 484, "他说：“一……二……3。”")]]
         self.assertEqual(pdf_lines(self.write(pages)), ["第一章 雪", "他说：“一……二……3。”"])

@@ -23,7 +23,6 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
 from .desktop_checking import BOOKS, CheckDialog
-from .ebook import writer as book_writer
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
 from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
@@ -44,7 +43,7 @@ from .pipeline import (
 )
 from .prices import PAID_PROVIDERS, Price
 from .publication import validate_job_paths, write_outputs
-from .uniting import in_order, united
+from .uniting import chapters_in, files_of, in_order, united
 from .windows_job import taskkill_command
 
 try:
@@ -105,11 +104,13 @@ READING_PLACES = 50
 # Fewer Chinese characters than this are a name rather than a text to translate.
 PASTED_LEAST = 20
 PASTED_NAME = 40
+# A book that a reader opens slowly, and the chapters in a file of it.
+MANY_CHAPTERS, CHAPTERS_APART = 500, 200
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
 FIRST_STEPS = """С чего начать
 
-1. Выберите книгу или перетащите её в окно: TXT, EPUB, FB2 или папку с главами. Скопированный китайский текст вставьте прямо в поле «Исходная книга».
+1. Выберите книгу или перетащите её в окно: TXT, EPUB, FB2, Word, PDF, Kindle или папку с главами. Скопированный китайский текст вставьте прямо в поле «Исходная книга».
 2. Нажмите «Проверить вход», чтобы убедиться, что провайдер отвечает.
 3. Выберите действие «Перевести пробу» и посмотрите, нравится ли стиль. Ответы остаются в кеше, и перевод книги с теми же настройками берёт оттуда всё, что подходит.
 4. Нажмите «Оценить запросы», чтобы увидеть размер работы. Если запросов больше, чем в поле «Лимит запросов на запуск», увеличьте лимит.
@@ -1796,13 +1797,21 @@ class Window(QMainWindow):
             target = Path(filename)
             if book_suffix(target) not in BOOK_FORMATS:
                 target = target.with_name(target.name + next((kind for kind in reversed(BOOK_FORMATS) if f"*{kind})" in chosen), suffix))
-            validate_job_paths(books, None, [target], force=True)
-            force = target.exists() or target.is_symlink()
-            if force and not dialogs._confirm_replace(self, "Заменить файл?", str(target)):
+            amount = chapters_in(book)
+            apart = amount > MANY_CHAPTERS and book_suffix(target) in (".epub", ".fb2", ".fb2.zip") and dialogs.confirm(
+                self, "Разделить книгу?", f"В книге {amount} глав, и многие читалки открывают такую с трудом. Сохранить её файлами по {CHAPTERS_APART} глав?", "Разделить", "Одним файлом")
+            files = files_of(book, target, CHAPTERS_APART if apart else None)
+            paths = [path for path, _ in files]
+            validate_job_paths(books, None, paths, force=True)
+            force = any(path.exists() or path.is_symlink() for path in paths)
+            if force and not dialogs._confirm_replace(self, "Заменить файл?" if len(paths) == 1 else "Заменить файлы?", "\n".join(map(str, paths[:10]))):
                 return
-            write_outputs([(target, book_writer(target, lambda _: book))], force=force)
+            write_outputs(files, force=force)
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось соединить книги. {describe(exc)}")
+            return
+        if apart:
+            self.status.setText(f"Книга «{book.title}» сохранена файлами: {len(paths)}, от {paths[0].name} до {paths[-1].name}")
             return
         if len(books) == 1:
             self.status.setText(f"Книга сохранена · {target.name}")
