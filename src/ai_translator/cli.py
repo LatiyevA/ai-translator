@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from difflib import get_close_matches
+from functools import partial
 from itertools import filterfalse
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -32,7 +33,7 @@ from dataclasses import replace
 from . import __version__
 from .awake import awake
 from .comparison import Earlier, side_by_side, tally
-from .checking import look_over, matched, pair_up, read_paragraphs
+from .checking import Check, place_text
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -60,7 +61,6 @@ from .series import add_names, begin, begun_with, load_series, rename_names, wit
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
 from .term_table import GLOSSARY_FILES, write_glossary
 from .webpage import PAGE_SUFFIXES
-from .learning import learned_glossary
 from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -91,8 +91,6 @@ LONG_BOOK, FIRST_BATCHES = 200, 40
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
-# With less of the original paired, the two books hardly belong together.
-POOR_MATCH = 0.6
 # The chapters with the most doubts that the report names.
 WORST_CHAPTERS = 3
 # Places of the book in a sample with --spread.
@@ -1802,49 +1800,25 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         raise UsageError(f"--save-glossary сохраняет глоссарий {', '.join(GLOSSARY_FILES)}.")
     if targets := [path for path in (args.output, save_pairs, save_glossary) if path is not None]:
         validate_job_paths([args.original, args.translation, *([args.glossary] if args.glossary else [])], None, targets, args.force)
-    entries = load_glossary(args.glossary)
-    # Nobody held this translation to the required forms, so every term is looked for in the finished text.
-    glossary: Glossary = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in expand_glossary(entries).items()}
-    notes = glossary_notes(entries)
-    original, translation = read_paragraphs(args.original, args.encoding), read_paragraphs(args.translation)
-    if not any(HAN.search(item.text) for item in original):
-        raise ValueError(f"В книге {args.original.name} нет китайского текста. Первым укажите оригинал, вторым перевод.")
-    if not any(re.search("[А-Яа-яЁё]", item.text) for item in translation):
-        raise ValueError(f"В книге {args.translation.name} нет русского текста. Первым укажите оригинал, вторым перевод.")
-    pairs = pair_up(original, translation)
-    share = matched(pairs)
-    found = look_over(pairs, glossary, notes)
-    rows: list[str] = []
-    for pair, kind, reason in found:
-        where = f"{pair.chapter or 'Начало книги'} · абзац {pair.place}"
-        message = "\n    ".join(filter(None, (where, reason, " ".join(pair.translation.split())[:200], " ".join(pair.source.split())[:100])))
-        rows.append(message)
-        if args.output is None or args.json_events:
+    check = Check(args.original, args.translation, args.encoding, args.glossary)
+    if args.output is None or args.json_events:
+        for pair, kind, reason in check.found:
+            message = place_text(pair, reason)
             report("check_item", message if args.json_events else f"\n{message}", chapter=pair.chapter, paragraph=pair.place, status=kind, reason=reason,
                    translation=pair.translation[:1000], original=pair.source[:500])
-    kinds = Counter(kind for _, kind, _ in found)
-    listed = ", ".join(f"{(Proofreading.ATTENTION | {'not_translated': 'абзацы без перевода'}).get(kind, kind)} {count}" for kind, count in kinds.most_common())
-    summary = f"Абзацев в оригинале {len(original)}, в переводе {len(translation)}. Стоит проверить мест: {len(found)}{f' ({listed})' if listed else ''}."
-    if share < POOR_MATCH:
-        summary += f" Перевод нашёлся только для {share:.0%} оригинала: похоже, это другая книга, её часть или пересказ."
-    outputs: list[tuple[Path, Callable[[Path], None], str]] = []
-    if args.output is not None:
-        outputs.append((args.output, _text_writer("\n\n".join([summary, *rows]) + "\n"), "check"))
-    both = [pair for pair in pairs if pair.source and pair.translation]
-    if save_pairs is not None:
-        table = [(pair.chapter, pair.source, pair.translation) for pair in both]
-        outputs.append((save_pairs, lambda path: write_pairs(path, iter(table), save_pairs.suffix.lower()), "pairs"))
-    learned = learned_glossary(((pair.source, pair.translation) for pair in both), glossary) if save_glossary is not None else {}
-    if save_glossary is not None:
-        outputs.append((save_glossary, lambda path: write_glossary(path, {**entries, **learned}, save_glossary.suffix.lower()), "glossary"))
+    outputs = [(path, writer, role) for path, writer, role in (
+        (args.output, check.write_places, "check"), (save_pairs, check.write_table, "pairs"), (save_glossary, check.write_names, "glossary"))
+        if path is not None]
     if outputs:
-        write_outputs([(path, write) for path, write, _ in outputs], args.force)
-    report("checked", summary, error_stream=True, paragraphs=len(original), translated=len(translation), doubts=len(found), kinds=dict(kinds), matched=round(share, 3))
+        # The temporary file has another name, so the format is told by the one that the user gave.
+        write_outputs([(path, partial(writer, kind=path.suffix.lower())) for path, writer, _ in outputs], args.force)
+    report("checked", check.summary(), error_stream=True, paragraphs=check.paragraphs, translated=check.translated, doubts=len(check.found),
+           kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3))
     if save_glossary is not None:
-        names = ", ".join(f"{term} «{name}»" for term, name in list(learned.items())[:NAME_DOUBTS_SHOWN])
-        more = f" и ещё {len(learned) - NAME_DOUBTS_SHOWN}" if len(learned) > NAME_DOUBTS_SHOWN else ""
-        report("names_learned", f"Найдено имён и названий: {len(learned)} ({names}{more}). Просмотрите глоссарий перед переводом следующего тома."
-               if learned else "Новых имён, которые повторяются в переводе, не нашлось.", error_stream=True, names=learned)
+        names = ", ".join(f"{term} «{name}»" for term, name in list(check.names.items())[:NAME_DOUBTS_SHOWN])
+        more = f" и ещё {len(check.names) - NAME_DOUBTS_SHOWN}" if len(check.names) > NAME_DOUBTS_SHOWN else ""
+        report("names_learned", f"Найдено имён и названий: {len(check.names)} ({names}{more}). Просмотрите глоссарий перед переводом следующего тома."
+               if check.names else "Новых имён, которые повторяются в переводе, не нашлось.", error_stream=True, names=check.names)
     for path, _, role in outputs:
         report("output", str(path), path=str(path.resolve()), role=role)
 

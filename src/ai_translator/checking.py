@@ -1,10 +1,12 @@
 """Checks a translation made by anyone against its original: the paragraphs are paired by chapters, lengths and signs, no model is asked."""
 
 import re
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
+from functools import cached_property
 from math import sqrt
 from pathlib import Path
 
@@ -13,12 +15,14 @@ from .footnotes import without_marks
 from .formats import Unit
 from .markup import HAN
 from .numerals import NUMBER, _integer, _simplified
-from .pairs import TABLES, read_pairs
+from .learning import learned_glossary
+from .pairs import TABLES, read_pairs, write_pairs
 from .paths import book_suffix
-from .pipeline import Glossary, Piece, _GroupResult, paragraph_doubts
+from .pipeline import Glossary, Piece, _GroupResult, expand_glossary, glossary_notes, load_glossary, paragraph_doubts
 from .proofreading import Proofreading
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .sentence_numbers import russian_numbers
+from .term_table import write_glossary
 from .txt_reading import read_txt_document
 from .txt_structure import txt_auto_titles
 
@@ -36,6 +40,8 @@ _LEAST_RATIO, _USUAL_RATIO, _MOST_RATIO = 1.5, 3.2, 6.0
 _LONG, _SHORT_SHARE, _ENOUGH = 20, 0.4, 5
 # Another translation of the same book leaves few paragraphs without a pair.
 _SAME_BOOK = 0.5
+# With less of the original paired, the two books hardly belong together.
+_POOR_MATCH = 0.6
 # What a paragraph speaks of may be named in the paragraphs of the same batch.
 _BATCH = 8
 
@@ -237,3 +243,52 @@ def matched(pairs: Sequence[Pair]) -> float:
     """The share of the original that has a translation beside it."""
     whole = sum(len(HAN.findall(pair.source)) for pair in pairs)
     return sum(len(HAN.findall(pair.source)) for pair in pairs if pair.translation) / whole if whole else 0.0
+
+
+def place_text(pair: Pair, reason: str) -> str:
+    """One doubtful place as a list has it: where it is, what is wrong and both texts."""
+    where = f"{pair.chapter or 'Начало книги'} · абзац {pair.place}"
+    return "\n    ".join(filter(None, (where, reason, " ".join(pair.translation.split())[:200], " ".join(pair.source.split())[:100])))
+
+
+class Check:
+    """A ready translation beside its original, with everything that can be told and saved about the two."""
+
+    def __init__(self, original: Path, translation: Path, encoding: str | None = None, glossary: Path | None = None):
+        self.entries = load_glossary(glossary)
+        # Nobody held this translation to the required forms, so every term is looked for in the finished text.
+        self.terms: Glossary = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in expand_glossary(self.entries).items()}
+        source, target = read_paragraphs(original, encoding), read_paragraphs(translation)
+        if not any(HAN.search(item.text) for item in source):
+            raise ValueError(f"В книге {original.name} нет китайского текста. Первым укажите оригинал, вторым перевод.")
+        if not any(_CYRILLIC.search(item.text) for item in target):
+            raise ValueError(f"В книге {translation.name} нет русского текста. Первым укажите оригинал, вторым перевод.")
+        self.paragraphs, self.translated = len(source), len(target)
+        self.pairs = pair_up(source, target)
+        self.matched = matched(self.pairs)
+        self.found = look_over(self.pairs, self.terms, glossary_notes(self.entries))
+        self.kinds = Counter(kind for _, kind, _ in self.found)
+
+    @cached_property
+    def names(self) -> dict[str, str]:
+        """The names that the glossary lacks, as this translation writes them."""
+        return learned_glossary(((pair.source, pair.translation) for pair in self.pairs if pair.source and pair.translation), self.terms)
+
+    def summary(self) -> str:
+        words = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода"}
+        listed = ", ".join(f"{words.get(kind, kind)} {count}" for kind, count in self.kinds.most_common())
+        text = (f"Абзацев в оригинале {self.paragraphs}, в переводе {self.translated}. "
+                f"Стоит проверить мест: {len(self.found)}{f' ({listed})' if listed else ''}.")
+        if self.matched < _POOR_MATCH:
+            text += f" Перевод нашёлся только для {self.matched:.0%} оригинала: похоже, это другая книга, её часть или пересказ."
+        return text
+
+    def write_places(self, path: Path, kind: str = ".txt") -> None:
+        path.write_text("\n\n".join([self.summary(), *(place_text(pair, reason) for pair, _, reason in self.found)]) + "\n", encoding="utf-8")
+
+    def write_table(self, path: Path, kind: str) -> None:
+        write_pairs(path, ((pair.chapter, pair.source, pair.translation) for pair in self.pairs if pair.source and pair.translation), kind)
+
+    def write_names(self, path: Path, kind: str) -> None:
+        """The glossary that was given, with the names found in the translation."""
+        write_glossary(path, {**self.entries, **self.names}, kind)

@@ -22,6 +22,7 @@ from .checking import other_translation
 from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
+from .desktop_checking import BOOKS, CheckDialog
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
 from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
@@ -733,6 +734,7 @@ class Window(QMainWindow):
             self.reading.set_zoom(int(self.preferences.value("readingZoom", 0)))
         self.reading.zoomed.connect(lambda points: self.preferences.setValue("readingZoom", points))
         self.reading.load.clicked.connect(lambda: self.start("read"))
+        self.reading.check.clicked.connect(self._check_translation)
         self.results.addTab(self.reading, "Чтение")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
@@ -1720,6 +1722,28 @@ class Window(QMainWindow):
         count = self.reading.compare_with(pairs)
         self.status.setText(f"Другой перевод показан рядом, отличий: {count}." if count else
                             "Этот перевод не отличается, или он сделан для другой книги.")
+
+    def _check_translation(self) -> None:
+        """Hold a translation from elsewhere against the chosen book and show the doubtful places."""
+        source = Path(self.source.text().strip())
+        if not self.source.text().strip() or not source.is_file():
+            self.status.setText("Сначала выберите оригинал на китайском.")
+            return
+        filename, _ = QFileDialog.getOpenFileName(self, "Готовый перевод этой книги", str(source.parent), BOOKS)
+        if not filename:
+            return
+        glossary = self.glossary.text().strip()
+        try:
+            dialog = CheckDialog(source, Path(filename), self.encoding.text().strip() or None if source.suffix.lower() == ".txt" else None,
+                                 self._beside_book(glossary) if glossary else None, self)
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Не удалось проверить перевод. {describe(exc)}")
+            return
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+        self.status.setText(dialog.check.summary())
 
     def _map_path(self):
         value = self.txt_map.text().strip()

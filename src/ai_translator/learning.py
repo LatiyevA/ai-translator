@@ -71,8 +71,8 @@ def learned_glossary(pairs: Iterable[tuple[str, str]], known: Mapping[str, objec
     used = {words: {place for form in forms[words] for place in places[form]} for words in places}
     found: dict[str, tuple[int, str]] = {}
     taken: set[tuple[str, ...]] = set()
-    # «Сюй Фэн» has all its forms with it, so it comes before «Сюй Фэна».
-    for words in sorted(places, key=lambda words: (-len(used[words]), -len(places[words]), words)):
+    # «Сюй Фэн» has all its forms with it, so it comes before «Сюй Фэна», and the shorter of two is the name itself.
+    for words in sorted(places, key=lambda words: (-len(used[words]), sum(map(len, words)), words)):
         here = used[words]
         if words in taken or len(here) < _OFTEN or not inside.intersection(forms[words]):
             continue
