@@ -67,7 +67,7 @@ class MendingTests(TestCase):
         self.assertIn("Явных ошибок: 3, исправлено сразу: 2.", text)
         self.assertIn("Запросов к модели: 4.", text)
         # The new text of the first paragraph has another number; the third slip stays on the list.
-        self.assertIn("сверить с оригиналом 1, латиница 1", text)
+        self.assertIn("числа и единицы 1, латиница 1", text)
         self.assertNotIn("в мужском роде", text)
         doubts = (self.folder / "doubts.txt").read_text(encoding="utf-8")
         self.assertIn("他打开门。 => Напиши «door» по-русски.", doubts)

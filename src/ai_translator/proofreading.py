@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from statistics import median
 
 from .addresses import Addresses
-from .excerpts import snippet
+from .excerpts import doubt_kind, snippet
 from .familiarity import Familiarity
 from .formats import Unit
 from .markup import HAN
@@ -63,7 +63,7 @@ class _Wishes:
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
     ATTENTION: dict[str, str] = {
-        "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
+        "meaning_changed": "смысл изменился", "number_changed": "числа и единицы", "speech_lost": "речь и вопросы", "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
         "gender_changes": "род героя", "name_misspelled": "написание имени", "name_unexpected": "чужое имя", "latin_left": "латиница",
         "title_varies": "разные названия", "address_varies": "«ты» и «вы»",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
@@ -146,7 +146,7 @@ class Proofreading:
                 self.wish(piece, WHOLE)
                 self.decision(piece, stage, "unverified", reason, WHOLE, place, sure=True)
             else:
-                self.decision(piece, stage, "unverified", reason, reason, place)
+                self.decision(piece, stage, doubt_kind(reason), reason, reason, place)
         for key, piece in enumerate(group, 1):
             choice = record.choices.get(key)
             edited_changed = record.edited is not None and record.draft[key - 1] != record.edited[key - 1]
@@ -460,7 +460,7 @@ class Proofreading:
         self.doubts.subtract(kind for kind in kinds if kind in self.ATTENTION)
         self.mended.add(piece.address[:2])
         for note in notes:
-            self.decision(piece, "edit", "unverified", note, note, _place(piece.unit.visible_text(text)))
+            self.decision(piece, "edit", doubt_kind(note), note, note, _place(piece.unit.visible_text(text)))
 
     def outdated(self, row: dict) -> bool:
         """Whether an emitted row speaks of a text that is no longer in the book."""
