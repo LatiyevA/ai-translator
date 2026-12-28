@@ -38,7 +38,7 @@ from .footnotes import Footnotes
 from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
 from .markup import HAN
 from .names import name_doubts
-from .mending import mend
+from .mending import MENDABLE, mend
 from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
 from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
@@ -278,6 +278,8 @@ def _parser() -> argparse.ArgumentParser:
             quality.add_argument("--mend", action="store_true",
                              help="После перевода исправить явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей, оборванную фразу. "
                                   "По одному запросу на абзац. Включает --proofreading.")
+            quality.add_argument("--mend-of", type=_doubt_kinds, metavar="ВИДЫ",
+                             help="То же для сомнительных мест этих видов: " + ", ".join(MENDABLE) + ". Новый текст принимается, если сомнение исчезло. Включает --mend.")
             finished.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
@@ -441,7 +443,10 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError("--spread применяется к sample и inspect --for sample без --list-chapters.")
     if spread and (references or chapter_file is not None or args.start_batch is not None):
         raise UsageError("--spread сам выбирает места книги: уберите --start-batch, --chapter и --chapter-file.")
-    mending = getattr(args, "mend", False)
+    mend_of = getattr(args, "mend_of", None) or frozenset()
+    if unmendable := sorted(mend_of - set(MENDABLE)):
+        raise UsageError(f"--mend-of не исправляет {', '.join(unmendable)}. Допустимы: {', '.join(MENDABLE)}.")
+    mending = getattr(args, "mend", False) or bool(mend_of)
     proofreading_enabled = getattr(args, "proofreading", False) or mending
     save_doubts = getattr(args, "save_doubts", None)
     if save_doubts is not None and not proofreading_enabled:
@@ -1092,7 +1097,7 @@ def _run(args: argparse.Namespace) -> None:
                                                                         before=before, after=after))
         if result.found:
             stopped = f" Остальные ждут следующего запуска: {result.stopped}" if result.stopped is not None else ""
-            report("mending", f"Явных ошибок: {result.found}, исправлено сразу: {result.mended}.{stopped}", error_stream=True,
+            report("mending", f"{'Мест для исправления' if mend_of else 'Явных ошибок'}: {result.found}, исправлено сразу: {result.mended}.{stopped}", error_stream=True,
                    found=result.found, mended=result.mended)
 
     def proofread(spool: IO[str], respelled: Renames) -> Proofreading:
@@ -1103,6 +1108,7 @@ def _run(args: argparse.Namespace) -> None:
 
         proofreading = Proofreading(keep)
         proofreading.respell = lambda text: respelled.apply(text, count=False)
+        proofreading.mended_kinds = mend_of
         return proofreading
 
     def report_proofreading(proofreading: Proofreading, spool: IO[str]) -> None:

@@ -1635,6 +1635,12 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
 
 
+def paragraph_doubts(source: str, translation: str) -> list[str]:
+    """Everything that a paragraph alone tells against its translation."""
+    number = number_doubt(source, translation)
+    return ([Doubt(number, "number_changed")] if number else []) + list(_doubts(source, translation))
+
+
 def _tidy(text: str, source: str, spellings: list[str]) -> str:
     """The text as it goes into the book. Requests keep the model's own text, so no stored answer loses its key."""
     text = text.strip()

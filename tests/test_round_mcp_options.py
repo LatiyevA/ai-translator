@@ -56,6 +56,7 @@ class McpOptionTests(TestCase):
             self.assertIn("--bilingual", self.translator.start_job("translate", str(self.book), "codex", bilingual=True))
             self.assertIn("--name-list", self.translator.start_job("translate", str(self.book), "codex", name_list=True))
             self.assertIn("--footnotes", self.translator.start_job("translate", str(self.book), "codex", footnotes=True))
+            self.assertIn("--mend-of=meaning_changed,speech_lost", self.translator.start_job("translate", str(self.book), "codex", mend_of=["meaning_changed", "speech_lost"]))
             self.assertIn("--mend", self.translator.start_job("translate", str(self.book), "codex", mend=True))
             for option in ("bilingual", "name_list", "footnotes", "mend"):
                 with self.assertRaises(ServerError):

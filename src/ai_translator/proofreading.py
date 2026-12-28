@@ -19,7 +19,7 @@ from .phrases import Phrases
 from .titles import Titles
 from .pipeline import (
     BROKEN_OFF, CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders,
-    _renders_short, broken_off, said_nearby,
+    _renders_short, broken_off, paragraph_doubts, said_nearby,
 )
 
 # A rendering missing from fewer batches than this may be a pronoun or a synonym in its place.
@@ -82,6 +82,8 @@ class Proofreading:
         self.genders: GenderUse[Piece] | None = None
         # The paragraphs with a fix of the reader's: nothing about their text is worth reporting again.
         self.settled: set[int] = set()
+        # The kinds of doubts that --mend-of has translated again as well.
+        self.mended_kinds: frozenset[str] = frozenset()
         # Original → translation of every short line: a chapter is known to the reader by its Russian title.
         self.titles: dict[str, str] = {}
         # The characters without a note on their gender → for every slip, whether the book has them as a woman.
@@ -146,6 +148,8 @@ class Proofreading:
                 self.wish(piece, WHOLE)
                 self.decision(piece, stage, "unverified", reason, WHOLE, place, sure=True)
             else:
+                if doubt_kind(reason) in self.mended_kinds:
+                    self.wish(piece, reason)
                 self.decision(piece, stage, doubt_kind(reason), reason, reason, place)
         for key, piece in enumerate(group, 1):
             choice = record.choices.get(key)
@@ -446,6 +450,9 @@ class Proofreading:
         check.latin_words([piece], source, [text], glossary)
         check.left_latin()
         if broken_off(source[0], piece.unit.visible_text(text)):
+            return True
+        if self.mended_kinds and any(doubt_kind(reason) in self.mended_kinds for reason in paragraph_doubts(source[0], piece.unit.visible_text(text))):
+            # The model says the same again, so it may be the check that is wrong.
             return True
         women = self.women.get(id(piece.unit), {})
         genders = GenderUse[Piece](women, women)
