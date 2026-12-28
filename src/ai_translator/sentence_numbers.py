@@ -396,10 +396,19 @@ _TEN_WAN = re.compile("(?<![一二两三四五六七八九十百千万几数第]
 _TEN_THOUSAND = re.compile(r"(?<!\w)(?:десят(?:ь|и|ью)\s+тысяч\w*|10\s?000)(?!\w)", re.IGNORECASE)
 
 
+# «Ему исполнилось восемь» names no years, so the number has nothing beside it to be paired by.
+_AGE = re.compile(f"({NUMBER})岁")
+_REACHED = re.compile(r"(?<!\w)(?:исполнил[оа]сь|стукнуло|минуло|сравнялось)\s+((?:\w+\s?){1,2})", re.IGNORECASE)
+
+
 def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
     if (many := _TEN_WAN.search(source)) and (few := _TEN_THOUSAND.search(translation)) and not re.search(r"(?<!\w)(?:ст[оа]|сот\w*|100)(?!\w)", translation, re.IGNORECASE) \
             and not re.search("(?<!十)万", source):
         return many[0], few[0]
+    ages, reached = _AGE.findall(source), _REACHED.findall(translation)
+    if len(ages) == len(reached) == 1 and not _estimate(ages[0]) and (stated := russian_numbers(reached[0])) and stated[0][0] == int(stated[0][0]) \
+            and (years := _integer(ages[0])) and stated[0][0] not in (years, years - 1) and len(re.findall(NUMBER, source)) == 1:
+        return f"{ages[0]}岁", reached[0].strip()
     plain = _ORDER_PHRASES.sub(" ", translation)
     if re.search("[天日年月]之?后", source):
         # 三天后 is also «на четвёртый день».
