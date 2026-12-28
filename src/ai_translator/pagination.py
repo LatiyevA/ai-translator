@@ -3,10 +3,10 @@
 import re
 from collections import Counter
 
-_HAN = re.compile("[\u3400-\u9fff]")
+_LETTER = re.compile("[\u3400-\u9fffА-Яа-яЁё]")
 # 12 · - 12 - · 第12页 · 第 12 页 共 300 页 · 12/300
 _PAGE_NUMBER = re.compile(r"[\s\f]*[-—–·•\[(（]*\s*第?\s*(\d{1,4})\s*[页頁]?\s*(?:[/／,，]?\s*共?\s*\d{1,4}\s*[页頁]?)?\s*[-—–·•\])）]*[\s\f]*")
-_ENDS = tuple("。！？!?…”」』\"'）)》】～~：:")
+_ENDS = tuple("。！？!?…”」』\"'）)》】～~：:.»")
 # So many pages show that the numbers count pages, and this part of them stops in the middle of a sentence. The number
 # of a chapter stands after a finished one.
 _PAGES, _CUT = 5, 0.1
@@ -58,7 +58,7 @@ def page_lines(lines: list[str]) -> set[int] | None:
         starts = [index] if index >= 0 and index not in dropped and lines[index].strip() else []
         for place in (*starts, _beside(lines, index, 1), _beside(lines, index, -1)):
             if place is not None and place not in dropped and place not in beside and len(text := _plain(lines[place])) <= _LONGEST_HEADER:
-                if text and not lines[place].rstrip().endswith(("。", "，", "”", "！", "？")):
+                if text and not lines[place].rstrip().endswith(("。", "，", "”", "！", "？", ".", ",", "!", "?", "»")):
                     beside[place] = text
                     around[text] += 1
     everywhere = Counter(text for line in lines if len(line) <= 2 * _LONGEST_HEADER and (text := _plain(line)) in around)
@@ -74,7 +74,7 @@ def page_lines(lines: list[str]) -> set[int] | None:
     empty: set[int] = set()
     for index in breaks:
         before = next((place for place in range(index - 1, max(-1, index - 12), -1) if lines[place].strip() and place not in dropped), None)
-        if before is None or not _HAN.search(lines[before]) or lines[before].rstrip().endswith(_ENDS):
+        if before is None or not _LETTER.search(lines[before]) or lines[before].rstrip().endswith(_ENDS):
             continue
         cut += 1
         # The sentence goes on after the break.

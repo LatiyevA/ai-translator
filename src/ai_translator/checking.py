@@ -25,6 +25,7 @@ from .people import People
 from .joining import chapters_of, is_archive, number_of
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs, table_cells, write_pairs, write_text_table, write_workbook
+from .pagination import without_pages
 from .paths import book_suffix
 from .places_page import Doubt, write_page
 from .pipeline import Glossary, Piece, _GroupResult, expand_glossary, glossary_notes, load_glossary, paragraph_doubts
@@ -38,6 +39,7 @@ from .together import for_each
 from .txt_reading import MAX_TXT_BYTES, read_txt_document, russian_text
 from .txt_structure import SIGNED_HEADING, txt_auto_title, txt_auto_titles
 from .webpage import DOCUMENTS, PAGE_SUFFIXES, signed_lines, story_lines
+from .wrapped import whole_paragraphs
 
 _SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回節节話话]")
 _VOLUME = r"(?:(?:том|книга|часть|volume|vol\.?|book)\s+№?\s*(?:[0-9]{1,3}|[ivxlc]{1,7}|[а-яё]+)\s*[.,:;—–-]?\s+)?"
@@ -111,8 +113,11 @@ class Pair:
     opens: bool = False
 
 
-def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
-    """Every paragraph of a book in either language; a line that opens a chapter knows its number."""
+def read_paragraphs(path: Path, encoding: str | None = None, *, originals: bool = False) -> list[Paragraph]:
+    """Every paragraph of a book in either language; a line that opens a chapter knows its number.
+
+    The original that a bilingual EPUB or FB2 sets apart from its translation is given only on request.
+    """
     if path.is_file() and (advice := disguised(path)) is not None:
         raise ValueError(advice)
     if path.is_dir() or is_archive(path):
@@ -120,9 +125,13 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     suffix = book_suffix(path)
     if suffix == ".txt":
         return [item for item in _numbered([line.strip() for line in _chapter_lines(path, encoding)]) if item.text]
+    if suffix in TABLES:
+        # The pairs of --save-pairs or of a translator's memory.
+        rows = read_pairs(path)
+        return [item for item in _numbered([text.strip() for _, source, translation in rows for text in ((source, translation) if originals else (translation,))]) if item.text]
     if path.suffix.lower() in PAGE_SUFFIXES:
         # Chinese pages carry a menu of the site, and a page or a document in Russian is taken whole.
-        lines = signed_lines(path)
+        lines = _by_columns(signed_lines(path))
         if any(HAN.search(line) for line in lines) and path.suffix.lower() not in DOCUMENTS and not any(_CYRILLIC.search(line) for line in lines):
             lines = story_lines(path)
         return [item for item in _numbered(lines) if item.text]
@@ -134,12 +143,12 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     elif suffix == ".fb2.zip":
         novel = novel_from_fb2_zip(path, "", moment)
     else:
-        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, MD, HTML, PDF, MOBI или AZW3.")
+        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, MD, HTML, PDF, MOBI или AZW3 или таблица пар CSV, XLSX или TMX.")
     found = []
     for section in novel.sections:
         if section.title:
             found.append(Paragraph(without_marks(section.title), _opens(section.title, True), max(1, section.level)))
-        found += [Paragraph(without_marks(line)) for line in section.paragraphs if line and not isinstance(line, (Original, Picture))]
+        found += [Paragraph(without_marks(line)) for line in section.paragraphs if line and not isinstance(line, Picture if originals else (Original, Picture))]
     return found
 
 
@@ -163,10 +172,33 @@ def _chapter_lines(path: Path, encoding: str | None) -> list[str]:
     if path.suffix.lower() == ".txt":
         # A translation of twenty years ago is seldom in UTF-8.
         russian = _old_russian(path) if encoding is None else None
-        return russian.splitlines() if russian is not None else list(read_txt_document(path, encoding, fingerprint=False).lines)
+        return whole_paragraphs(_by_columns(without_pages(russian.splitlines()) if russian is not None else list(read_txt_document(path, encoding, fingerprint=False).lines)))
     if path.suffix.lower() in DOCUMENTS:
-        return signed_lines(path)
-    return story_lines(path) or story_lines(path, lambda line: _opens(line, False) is not None)
+        return _by_columns(signed_lines(path))
+    return _by_columns(story_lines(path) or story_lines(path, lambda line: _opens(line, False) is not None))
+
+
+def _by_columns(lines: list[str]) -> list[str]:
+    """A text with the original and the translation on one line, as in two columns of a table, with a line to each of them."""
+    parts = [_two_columns(line) for line in lines]
+    told = sum(bool(line.strip()) for line in lines)
+    if told < 2 or sum(part is not None for part in parts) < 0.8 * told:
+        return lines
+    return [text for line, part in zip(lines, parts, strict=True) for text in (part or (line,))]
+
+
+def _two_columns(line: str) -> tuple[str, str] | None:
+    chinese, russian = [place.start() for place in HAN.finditer(line)], [place.start() for place in _CYRILLIC.finditer(line)]
+    if not chinese or not russian:
+        return None
+    if chinese[-1] < russian[0]:
+        gap = re.compile(r"[\s|]").search(line, chinese[-1], russian[0])
+        cut = gap.start() if gap is not None else None
+    elif russian[-1] < chinese[0]:
+        cut = max((place.start() for place in re.compile(r"[\s|]").finditer(line, russian[-1], chinese[0])), default=None)
+    else:
+        return None
+    return (line[:cut].strip(" \t|"), line[cut:].strip(" \t|")) if cut is not None else None
 
 
 def _old_russian(path: Path) -> str | None:
@@ -178,6 +210,23 @@ def _old_russian(path: Path) -> str | None:
     except UnicodeDecodeError:
         return None if data.startswith((b"\xff\xfe", b"\xfe\xff")) else russian_text(data)
     return None
+
+
+def _in_two_languages(found: Sequence[Paragraph]) -> bool:
+    chinese = sum(HAN.search(item.text) is not None and _CYRILLIC.search(item.text) is None for item in found)
+    russian = sum(_CYRILLIC.search(item.text) is not None for item in found)
+    return min(chinese, russian) * 5 >= len(found) > 0
+
+
+def read_original(path: Path, encoding: str | None = None) -> list[Paragraph]:
+    """The paragraphs of a book in Chinese; of a bilingual one only those in Chinese."""
+    found = read_paragraphs(path, encoding, originals=True)
+    return [item for item in found if not _CYRILLIC.search(item.text)] if _in_two_languages(found) else read_paragraphs(path, encoding)
+
+
+def bilingual(path: Path) -> bool:
+    """Whether the book has the original beside its translation."""
+    return _in_two_languages(read_paragraphs(path, originals=True))
 
 
 def read_translation(path: Path) -> list[Paragraph]:
@@ -546,7 +595,7 @@ class Check:
         self.entries = load_glossary(glossary)
         # Nobody held this translation to the required forms, so every term is looked for in the finished text.
         self.terms: Glossary = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in expand_glossary(self.entries).items()}
-        source, target = read_paragraphs(original, encoding), read_translation(translation)
+        source, target = read_original(original, encoding), read_translation(translation)
         if not any(HAN.search(item.text) for item in source):
             raise ValueError(f"В книге {original.name} нет китайского текста. Первым укажите оригинал, вторым перевод.")
         if not any(_CYRILLIC.search(item.text) for item in target):

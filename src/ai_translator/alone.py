@@ -4,13 +4,14 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
-from .checking import KIND_NAMES, Check, Pair, Paragraph, read_translation
+from .checking import KIND_NAMES, Check, Pair, Paragraph, bilingual, read_translation
 from .gender import GenderUse
-from .own_words import ends, english_names, quotes, spellings, used_names, words
+from .own_words import TORN, ends, english_names, quotes, spellings, used_names, words
 from .pipeline import CYRILLIC
 
 # A gap larger than this is another numbering.
 _LOST_CHAPTERS = 30
+_SENTENCE_ENDS = tuple("。！？!?….”」』\"')）》】～~")
 
 
 def _chapters(paragraphs: Sequence[Paragraph]) -> Iterator[tuple[int, str, str]]:
@@ -51,11 +52,21 @@ class OwnCheck(Check):
             self.pairs.append(Pair("", item.text, chapter, place, item.begins))
         self.paragraphs = self.translated = len(paragraphs)
         self.matched = 1.0
+        # A bilingual book has its original in itself.
+        self.beside = Check(translation, translation) if bilingual(translation) else None
+        if self.beside is not None:
+            own = {pair.place: pair for pair in self.beside.pairs if pair.translation}
+            self.pairs = [own.get(pair.place, pair) if own.get(pair.place, pair).translation == pair.translation else pair for pair in self.pairs]
         # The wrong spelling of a name → the usual one.
         self.renames: dict[str, str] = {}
         texts = [" ".join(item.text.split()) for item in paragraphs]
         rows = [*words(texts), *spellings(texts, self.renames), *english_names(texts, self.renames), *_genders(texts), *_chapters(paragraphs), *ends(texts), *quotes(texts)]
         self.found = [(self.pairs[place], kind, reason) for place, kind, reason in sorted(dict.fromkeys(rows), key=lambda row: row[0])]
+        if self.beside is not None:
+            # A line that the original leaves without an end is no torn one.
+            self.found = [row for row in self.found if row[2] != TORN or not row[0].source or row[0].source.rstrip()[-1:] in _SENTENCE_ENDS]
+            told = {(pair.place, reason) for pair, _, reason in self.found}
+            self.found = sorted([*self.found, *(row for row in self.beside.found if (row[0].place, row[2]) not in told)], key=lambda row: row[0].place)
         self.kinds = Counter(kind for _, kind, _ in self.found)
 
     @property
@@ -63,4 +74,6 @@ class OwnCheck(Check):
         return 0
 
     def amounts(self) -> str:
+        if self.beside is not None:
+            return f"Абзацев в переводе {self.translated}, он сверен с оригиналом из самой книги."
         return f"Абзацев в переводе {self.translated}, оригинала нет, поэтому смысл не сверялся."

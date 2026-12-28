@@ -398,7 +398,7 @@ class Window(QMainWindow):
         self.until.setSpecialValueText("Последнюю")
         self.until.setToolTip("Последняя глава, которую взять. Остальное можно перевести потом: увеличьте число и запустите ещё раз, "
                               "готовые главы возьмутся из кеша. Предисловие в оглавлении считается главой.")
-        self.ready = self._path_field(form, "Готовый перевод", BOOKS + ";;Таблица (*.xlsx *.csv *.tmx)")
+        self.ready = self._path_field(form, "Готовый перевод", BOOKS)
         self.ready.setPlaceholderText("Если начало уже перевели")
         self.ready.setToolTip("Чужой или прежний перевод этой книги, хотя бы и неполный. Его абзацы войдут в книгу как есть, имена станут "
                               "глоссарием, а модель переведёт только остальное.")

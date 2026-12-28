@@ -1279,7 +1279,7 @@ def build_server(translator: Translator | None = None):
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def check_translation(translation: Annotated[str, Field(description="Абсолютный путь к русскому переводу TXT, EPUB, FB2, FB2.ZIP, DOCX, PDF или HTML либо к папке с главами.")],
                           original: Annotated[str | None, Field(description="Абсолютный путь к китайской книге в любом из этих форматов либо к папке с её главами. "
-                                                                            "Без неё проверяются согласование слов, имена, род героев и главы.")] = None,
+                                                                            "Без неё проверяются согласование слов, имена, род героев и главы, а двуязычная книга или таблица пар сверяется со своим же оригиналом.")] = None,
                           encoding: str | None = None,
                           since: Annotated[int, Field(description="С какого места продолжить: next_since из прошлого ответа.")] = 0,
                           glossary: OptionalFile = None,

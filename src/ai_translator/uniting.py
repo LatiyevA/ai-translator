@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .contents import disguised
 from .own_words import two_spellings
+from .pairs import TABLES
 from .checking import Paragraph, opened_chapter, read_paragraphs
 from .commas import russian_commas
 from .drawn import book_cover, own_pictures, placed
@@ -37,6 +38,10 @@ def _named(path: Path) -> str:
     return _PART_OF_FILE.sub("", path.name.removesuffix(path.suffix).removesuffix(".fb2"))
 
 
+def _original(line: str) -> bool:
+    return HAN.search(line) is not None and _CYRILLIC.search(line) is None
+
+
 def read_novel(path: Path, moment: datetime) -> Novel:
     """A book of any format that the program reads, with its chapters, pictures and notes where the format has them."""
     if path.is_file() and (advice := disguised(path)) is not None:
@@ -57,13 +62,22 @@ def read_novel(path: Path, moment: datetime) -> Novel:
     paragraphs = paragraphs[named + signed:]
     cover = book_cover(path)
     pictures = placed(own_pictures(path, cover), ((number, item.text) for number, item in enumerate(paragraphs)))
+    beside: Paragraph | None = None
     for number, item in enumerate(paragraphs):
         sections[-1].paragraphs += [Picture("", image) for image in pictures.pop(number - 1, ())]
         if item.begins:
-            sections.append(Section(item.text, max(1, item.heading)))
+            heading, last = _original(item.text), sections[-1]
+            if beside is not None and not last.paragraphs and beside.opens == item.opens and _original(beside.text) != heading:
+                # A bilingual book names every chapter twice, and the reader has one contents.
+                sections[-1] = Section(beside.text if heading else item.text, max(1, item.heading), [Original(item.text if heading else beside.text)])
+                beside = None
+            else:
+                sections.append(Section(item.text, max(1, item.heading)))
+                beside = item
         else:
+            beside = None
             # A bilingual book keeps the original under its translation, set apart from it.
-            sections[-1].paragraphs.append(Original(item.text) if HAN.search(item.text) and not _CYRILLIC.search(item.text) else item.text)
+            sections[-1].paragraphs.append(Original(item.text) if _original(item.text) else item.text)
     sections[-1].paragraphs += [Picture("", image) for images in pictures.values() for image in images]
     return Novel(title if named else _named(path), author if signed else "", [section for section in sections if section.title or section.paragraphs], moment, cover)
 
@@ -139,8 +153,8 @@ def unite(books: Sequence[Novel], title: str = "", author: str = "") -> Novel:
 def volumes(paths: Sequence[Path]) -> list[Novel]:
     moment = datetime.now(timezone.utc)
     for path in paths:
-        if not path.is_dir() and book_suffix(path) not in BOOK_FORMATS[:-1] and path.suffix.lower() not in PAGE_SUFFIXES:
-            raise ValueError(f"Соединить можно книги TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, PDF и других читаемых форматов, а не {path.name}.")
+        if not path.is_dir() and book_suffix(path) not in BOOK_FORMATS[:-1] and path.suffix.lower() not in (*PAGE_SUFFIXES, *TABLES):
+            raise ValueError(f"Соединить можно книги TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, PDF и других читаемых форматов и таблицы пар, а не {path.name}.")
     return [read_novel(path, moment) for path in paths]
 
 
