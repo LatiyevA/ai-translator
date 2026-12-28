@@ -38,10 +38,16 @@ def _beside(lines: list[str], index: int, step: int) -> int | None:
 
 def without_pages(lines: list[str]) -> list[str]:
     """The lines without the numbers and the running headers of the pages, or the same lines when there are no pages."""
+    dropped = page_lines(lines)
+    return [line.lstrip("\f") for index, line in enumerate(lines) if index not in dropped] if dropped is not None else lines
+
+
+def page_lines(lines: list[str]) -> set[int] | None:
+    """The numbers and the running headers of the pages, with the empty lines where a sentence goes on, or None without pages."""
     numbers = _numbered(lines)
     breaks = sorted({*numbers, *(index for index, line in enumerate(lines) if line.startswith("\f"))})
     if len(breaks) < _PAGES:
-        return lines
+        return None
     dropped = set(numbers)
     # What stands next to the breaks on many pages is a header or a footer: 雪夜 · 第一章 初见 · www.example.com
     around: Counter[str] = Counter()
@@ -75,5 +81,5 @@ def without_pages(lines: list[str]) -> list[str]:
         if after is not None:
             empty.update(range(before + 1, after))
     if cut < max(2, _CUT * len(breaks)):
-        return lines
-    return [line.lstrip("\f") for index, line in enumerate(lines) if index not in dropped and index not in empty]
+        return None
+    return dropped | empty

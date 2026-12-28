@@ -6,8 +6,9 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 import test_round_hard_wrap as wrapped
+from lxml import etree
 
-from ai_translator.formats import read_book
+from ai_translator.formats import _join_cut_paragraphs, read_book
 from ai_translator.pagination import without_pages
 
 
@@ -32,6 +33,13 @@ class PagesTests(TestCase):
                     book = read_book(path, with_chapters=True)
                     self.assertEqual([unit.source for unit in book.sections[0]], paragraphs)
                     self.assertEqual(len(book.chapters), 3)
+
+    def test_an_epub_with_a_paragraph_for_every_line_of_the_pages(self):
+        paragraphs = wrapped.HardWrapTests().paragraphs(3)
+        lines = pages(wrapped.written(paragraphs, 30, "　　", 0, False, False).split("\n"), 25, "- {} -", "雪夜", False)
+        root = etree.fromstring("<body>" + "\n".join(f"<p>{line}</p>" for line in lines) + "</body>")
+        self.assertTrue(_join_cut_paragraphs(root))
+        self.assertEqual([node.text.strip() for node in root if (node.text or "").strip()], paragraphs)
 
     def test_a_heading_that_every_page_repeats_stays_once(self):
         lines = ["　　他走了很久很久天色慢慢地暗了下来远处的山村里亮起了"] * 60

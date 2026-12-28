@@ -33,7 +33,7 @@ from .ebook import writer as ebook_writer
 from .errors import decode_error, json_error, text_codec, xml_error
 from .fonts import spaced_cyrillic
 from .numerals import _integer
-from .pagination import without_pages
+from .pagination import page_lines, without_pages
 from .paths import book_suffix
 
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
@@ -2507,12 +2507,12 @@ def _strip_ruby_annotations(root: etree._Element) -> None:
 
 
 def _plain_text(node: etree._Element) -> etree._Element | None:
-    """The element with the whole text of a paragraph that has no markup but a <span> around it."""
+    """The element with the whole text of a paragraph, maybe an empty one, that has no markup but a <span> around it."""
     if _name(node) != "p":
         return None
     while len(node) == 1 and not (node.text or "").strip() and not (node[0].tail or "").strip() and _name(node[0]) in ("span", "font"):
         node = node[0]
-    return node if not len(node) and (node.text or "").strip() else None
+    return node if not len(node) else None
 
 
 def _join_cut_paragraphs(root: etree._Element) -> bool:
@@ -2524,15 +2524,25 @@ def _join_cut_paragraphs(root: etree._Element) -> bool:
             if child is not None and (holder := _plain_text(child)) is not None:
                 run.append(holder)
                 continue
-            for start, end in _txt_segments([holder.text or "" for holder in run], None).items() if len(run) >= 20 else ():
-                for holder in run[start + 1:end]:
-                    node = next(node for node in (holder, *holder.iterancestors()) if node.getparent() is parent)
-                    if any(element.get("id") or element.get(XML_ID) for element in node.iter()):
-                        # A place that a link leads to.
-                        break
-                    run[start].text = _txt_join([(run[start].text or "").rstrip(), (holder.text or "").strip()])
-                    _remove_keeping_tail(node)
-                    joined = True
+            if len(run) >= 20:
+                paragraphs = [next(node for node in (holder, *holder.iterancestors()) if node.getparent() is parent) for holder in run]
+                # A link may lead to such a paragraph.
+                named = {index for index, node in enumerate(paragraphs)
+                         if any(element.get("id") or element.get(XML_ID) for element in node.iter())}
+                lines = [holder.text or "" for holder in run]
+                pages = (page_lines(lines) or set()) - named
+                kept = [index for index in range(len(run)) if index not in pages]
+                gone = pages
+                for start, end in _txt_segments([lines[index] for index in kept], None).items():
+                    first = run[kept[start]]
+                    for index in kept[start + 1:end]:
+                        if index in named:
+                            break
+                        first.text = _txt_join([(first.text or "").rstrip(), lines[index].strip()])
+                        gone.add(index)
+                for index in gone:
+                    _remove_keeping_tail(paragraphs[index])
+                joined = joined or bool(gone)
             run = []
     return joined
 
