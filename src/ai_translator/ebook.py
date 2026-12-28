@@ -134,6 +134,9 @@ class Novel:
     cover: Cover | None = None
     # The footnotes that the marks in the paragraphs stand for.
     notes: Notes = field(default_factory=dict)
+    # What the book is about, by lines, and its series with the number in it.
+    about: str = ""
+    series: tuple[str, str] = "", ""
 
     @property
     def pictures(self) -> dict[Cover, str]:
@@ -388,7 +391,18 @@ def write_epub(book: Novel, output: Path) -> None:
     if book.author:
         _add(metadata, f"{{{DC_NS}}}creator", book.author)
     _add(metadata, f"{{{DC_NS}}}language", "ru")
+    if book.about:
+        _add(metadata, f"{{{DC_NS}}}description", book.about)
     _add(metadata, "meta", book.moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), property="dcterms:modified")
+    if book.series[0]:
+        _add(metadata, "meta", book.series[0], property="belongs-to-collection", id="series")
+        _add(metadata, "meta", "series", refines="#series", property="collection-type")
+        if book.series[1]:
+            _add(metadata, "meta", book.series[1], refines="#series", property="group-position")
+        # Calibre and many readers know the series by these names.
+        _add(metadata, "meta", name="calibre:series", content=book.series[0])
+        if book.series[1]:
+            _add(metadata, "meta", name="calibre:series_index", content=book.series[1])
     if book.cover is not None:
         # EPUB 2 readers and library programs look for the cover here, the others by its property.
         _add(metadata, "meta", name="cover", content="cover-picture")
@@ -431,10 +445,16 @@ def _fb2(book: Novel) -> bytes:
     author = _add(information, "author")
     _add(author, "nickname", book.author or "Автор неизвестен")
     _add(information, "book-title", book.title)
+    if book.about:
+        about = _add(information, "annotation")
+        for line in book.about.split("\n"):
+            _add(about, "p", line)
     if book.cover is not None:
         _add(_add(information, "coverpage"), "image", **{f"{{{XLINK_NS}}}href": f"#{book.cover.filename}"})
     _add(information, "lang", "ru")
     _add(information, "src-lang", "zh")
+    if book.series[0]:
+        _add(information, "sequence", name=book.series[0], **({"number": book.series[1]} if book.series[1].isdecimal() else {}))
     document = _add(description, "document-info")
     _add(_add(document, "author"), "nickname", "AI Translator")
     _add(document, "program-used", "AI Translator")

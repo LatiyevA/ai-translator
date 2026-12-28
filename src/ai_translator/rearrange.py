@@ -36,6 +36,8 @@ _ORNAMENT, _SMALL = 4, 80
 # The cover is shown again on the first pages of a book.
 _COVER_PAGES = 3
 _LARGEST_SHEET = 1024 * 1024
+_LONGEST_ABOUT = 5000
+_NEW_LINES = frozenset(("stanza", "poem", "cite", "epigraph"))
 
 
 def _words(text: str) -> str:
@@ -134,6 +136,10 @@ class _Reader:
                     waiting.append(small)
                     return
             block = name in _BLOCKS
+            if name in _NEW_LINES or name == "p" and "break" in node.get("class", "").split():
+                # A stanza, a letter and a motto stand apart, as does the paragraph after a break in the books of this program.
+                flush(kind, level)
+                found.append(_Piece(""))
             if block:
                 flush(kind, level)
                 if _chinese_language(node.get(_XML_LANG) or node.get("lang") or "") and name in ("p", "span"):
@@ -175,6 +181,8 @@ class _Reader:
                 waiting.append(inside.pop()[1])
             if block:
                 flush(kind, level)
+            if name in _NEW_LINES:
+                found.append(_Piece(""))
 
         for depth, label in self.entries.get((page, ""), []):
             found.append(_Piece(label, "entry", depth))
@@ -233,7 +241,7 @@ def _sections(pieces: list[_Piece]) -> list[Section]:
             waiting, depth = piece, piece.level
             continue
         if not piece.text:
-            if waiting is None:
+            if waiting is None and sections[-1].paragraphs and sections[-1].paragraphs[-1]:
                 sections[-1].paragraphs.append("")
             continue
         if waiting is not None:
@@ -302,6 +310,27 @@ def _parsed(data: bytes) -> etree._Element | None:
     return etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True, recover=True))
 
 
+def _title(lines: list[str]) -> str:
+    """«Глава 1» over «Ночь» is «Глава 1. Ночь»."""
+    text = ""
+    for line in lines:
+        text += (". " if text and text[-1].isalnum() and line[:1].isupper() else " " if text else "") + line
+    return text
+
+
+def _said_of(text: str) -> str:
+    """What the book is about, as lines without the tags that a shop puts there. Left out while it is still in Chinese."""
+    lines = [_words(re.sub(r"<[^<>]*>", "", line)) for line in re.split(r"\n|<br\s*/?>|</(?:p|div|li)>", text, flags=re.IGNORECASE)]
+    said = "\n".join(filter(None, lines))
+    return "" if HAN.search(said) and not _CYRILLIC.search(said) else said[:_LONGEST_ABOUT]
+
+
+def _series(name: str, number: str) -> tuple[str, str]:
+    # Calibre writes 2.0 for the second book.
+    number = re.sub(r"\.0+$", "", number.strip())
+    return ("", "") if not name.strip() or HAN.search(name) and not _CYRILLIC.search(name) else (_words(name), number if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", number) else "")
+
+
 def novel_from_fb2(data: bytes, name: str, moment: datetime) -> Novel:
     root = _parsed(data)
     if root is None:
@@ -341,7 +370,7 @@ def novel_from_fb2(data: bytes, name: str, moment: datetime) -> Novel:
                 walk(child, depth + 1)
             elif _name(child) == "title":
                 title = list(reader.pieces(child))
-                pieces.append(_Piece(plain(" ".join(piece.text for piece in title if piece.text and piece.image is None)), "heading", depth))
+                pieces.append(_Piece(_title([plain(piece.text) for piece in title if piece.text and piece.image is None]), "heading", depth))
                 pieces.extend(piece for piece in title if piece.image is not None)
             else:
                 pieces.extend(reader.pieces(child))
@@ -352,6 +381,10 @@ def novel_from_fb2(data: bytes, name: str, moment: datetime) -> Novel:
         walk(body, 0)
     pieces = _illustrations([piece for piece in pieces if piece.text or piece.kind in ("text", "picture")])
     novel = Novel(said("{*}book-title") or name, ", ".join(filter(None, authors)), _sections(pieces), moment, cover, reader.texts)
+    if information is not None:
+        annotation, sequence = information.find("{*}annotation"), information.find("{*}sequence")
+        novel.about = _said_of("\n".join("".join(line.itertext()) for line in annotation)) if annotation is not None else ""
+        novel.series = _series(sequence.get("name", ""), sequence.get("number", "")) if sequence is not None else ("", "")
     return _without_title_page(novel)
 
 
@@ -445,6 +478,10 @@ def novel_from_epub(path: Path, name: str, moment: datetime) -> Novel:
         cover = next((drawn for item in pictures if (drawn := image(package_name, item.get("href", ""))) is not None), None)
         novel = Novel(next(iter(said("title")), name), ", ".join(said("creator")), _sections(pieces), moment,
                       cover, reader.texts)
+        if metadata is not None:
+            novel.about = _said_of("\n".join("".join(node.itertext()) for node in metadata.findall("{*}description")))
+            told = {meta.get("name") or meta.get("property"): meta.get("content") or meta.text or "" for meta in metadata.findall("{*}meta")}
+            novel.series = _series(told.get("calibre:series") or told.get("belongs-to-collection") or "", told.get("calibre:series_index") or told.get("group-position") or "")
     return _without_title_page(novel)
 
 
