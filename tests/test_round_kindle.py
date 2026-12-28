@@ -46,7 +46,7 @@ def squeezed(data):
     return bytes(out)
 
 
-def kindle(text=PAGES, packing=2, version=6, tails=0, locked=0, styles="", encoding="utf-8", page=65001):
+def kindle(text=PAGES, packing=2, version=6, tails=0, locked=0, styles="", encoding="utf-8", page=65001, title="", author=""):
     data = (text + styles).encode(encoding)
     parts = [data[start:start + 100] for start in range(0, len(data), 100)]
     end = []
@@ -65,6 +65,11 @@ def kindle(text=PAGES, packing=2, version=6, tails=0, locked=0, styles="", encod
     head += b"MOBI" + struct.pack(">LLLLL", 232, 2, page, 1, version) + bytes(300)
     struct.pack_into(">H", head, 242, tails)
     struct.pack_into(">LL", head, 192, len(parts) + 1 if styles else 0xFFFFFFFF, 2 if styles else 1)
+    if title:
+        struct.pack_into(">L", head, 128, 0x40)
+        named = [struct.pack(">LL", kind, 8 + len(text)) + text for kind, text in ((100, author.encode(encoding)), (503, title.encode(encoding)))]
+        # The record stands right after the head, which tells its own length.
+        head[248:] = b"EXTH" + struct.pack(">LL", 12 + sum(map(len, named)), len(named)) + b"".join(named)
     records = [bytes(head), *end]
     if styles:
         whole = len(text.encode(encoding))
@@ -99,6 +104,14 @@ class KindleTests(TestCase):
                 path = self.write(**options)
                 self.assertEqual([item.text for item in read_paragraphs(path)], LINES)
                 self.assertNotIn("color", kindle_page(path))
+
+    def test_the_title_that_no_page_has(self):
+        text = "<html><body><h2>第一章 雪</h2><p>他来了。</p></body></html>"
+        self.assertEqual([item.text for item in read_paragraphs(self.write(text=text, title="雪夜行", author="林某"))], ["《雪夜行》", "作者：林某", "第一章 雪", "他来了。"])
+        self.assertEqual([item.text for item in read_paragraphs(self.write(title="雪夜", author="林某"))], LINES)
+        book = self.write(text=text, title="雪夜行", author="林某", name="a.mobi")
+        self.run_cli("join", book)
+        self.assertIn("《雪夜行》\n作者：林某\n", (self.folder / "a.txt").read_text(encoding="utf-8"))
 
     def test_the_parts_of_a_newer_book(self):
         part = '<?xml version="1.0"?><!DOCTYPE html><html xmlns="x"><head><title>雪夜</title></head><body class="a"></body></html>'

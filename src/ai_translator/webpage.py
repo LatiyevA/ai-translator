@@ -18,6 +18,7 @@ from .txt_structure import site_line, txt_auto_title
 EBOOKS = KINDLE | {".pdf"}
 DOCUMENTS = EBOOKS | {".docx", ".rtf", ".odt"}
 PAGE_SUFFIXES = DOCUMENTS | {".html", ".htm", ".xhtml", ".shtml"}
+_TITLE_PAGE = 12
 _MAX_PAGE = 32 * 1024 * 1024
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
 _NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head".split())
@@ -127,15 +128,20 @@ def every_line(path: Path) -> list[str]:
         return rtf_lines(path)
     if path.suffix.lower() == ".odt":
         return odt_lines(path)
+    credits: list[str] = []
     if path.suffix.lower() in KINDLE:
-        text = f"<html><body>{kindle_page(path)}</body></html>"
+        text = f"<html><body>{kindle_page(path, credits)}</body></html>"
     elif path.stat().st_size > _MAX_PAGE * 8:
         raise ValueError("Страница больше 256 МиБ.")
     else:
         text = _decoded(path.read_bytes())
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True)) if text.strip() else None
     body = root.find(".//body") if root is not None else None
-    return _lines(body) if body is not None else []
+    lines = _lines(body) if body is not None else []
+    if credits and HAN.search(credits[0]) and not any(credits[0] in line for line in [line for line in lines if line][:_TITLE_PAGE]):
+        # The book knows its title, though it has no page with it.
+        lines[:0] = [f"《{credits[0]}》", *([f"作者：{credits[1]}"] if credits[1] else [])]
+    return lines
 
 
 def _opens_chapter(node: etree._Element) -> bool:

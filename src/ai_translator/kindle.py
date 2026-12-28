@@ -61,8 +61,26 @@ def _records(data: bytes) -> list[bytes]:
     return [data[first:last] for first, last in zip(starts, [*starts[1:], len(data)])]
 
 
-def kindle_page(path: Path) -> str:
-    """The pages of the book in their order, without their frames."""
+def _credits(head: bytes, encoding: str) -> tuple[str, str]:
+    """The title and the author by the records after the head of the book."""
+    found: dict[int, bytes] = {}
+    place = 16 + int(unpack_from(">L", head, 20)[0])
+    if unpack_from(">L", head, 128)[0] & 0x40 and head[place:place + 4] == b"EXTH":
+        amount, = unpack_from(">L", head, place + 8)
+        place += 12
+        for _ in range(min(amount, 1000)):
+            kind, size = unpack_from(">LL", head, place)
+            if size < 8:
+                break
+            found.setdefault(kind, head[place + 8:place + size])
+            place += size
+    start, size = unpack_from(">LL", head, 84)
+    title, author = (" ".join(data.decode(encoding, "replace").split()) for data in (found.get(503) or head[start:start + size], found.get(100, b"")))
+    return title, author
+
+
+def kindle_page(path: Path, credits: list[str] | None = None) -> str:
+    """The pages of the book in their order, without their frames. ``credits`` takes the title of the book and its author."""
     if path.stat().st_size > _MAX_FILE:
         raise ValueError("Книга Kindle больше 512 МиБ.")
     data = path.read_bytes()
@@ -82,6 +100,8 @@ def kindle_page(path: Path) -> str:
         if head[16:20] == b"MOBI":
             length, _, page, _, version = unpack_from(">LLLLL", head, 20)
             encoding = "utf-8" if page == 65001 else "gb18030" if page == 936 else "cp950" if page == 950 else "cp1252"
+            if credits is not None:
+                credits += _credits(head, encoding)
             tails = unpack_from(">H", head, 242)[0] if length >= 228 and version >= 5 else 0
         elif not head[16:]:
             encoding = "gb18030"
