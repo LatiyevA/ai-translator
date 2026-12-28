@@ -71,6 +71,10 @@ def note_lines(notes: list[str]) -> str:
     return "".join(f"（注：{note}）\n" if HAN.search(note) else f"(Примечание: {note})\n" for note in notes if note)
 
 
+# As many of these as the heading is deep stand before a line that the document itself calls a heading.
+HEADING = "\ufdd2"
+
+
 def remove_keeping_tail(node: etree._Element) -> None:
     parent = node.getparent()
     if parent is None:

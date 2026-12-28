@@ -7,7 +7,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from .markup import note_lines, read_with, shifted
+from .markup import HEADING, note_lines, read_with, shifted
 
 _MAX_FILE = 256 * 1024 * 1024
 _CODE = re.compile(rb"\\([a-zA-Z]{1,32})(-?[0-9]{1,10})? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|[\r\n]+|([^\\{}\r\n]+)", re.DOTALL)
@@ -207,6 +207,9 @@ def odt_lines(path: Path) -> list[str]:
         elif node.tag in (f"{_TEXT}s", f"{_TEXT}tab"):
             parts.append(" ")
         inside = block or node.tag in (f"{_TEXT}span", f"{_TEXT}a", f"{_TEXT}ruby-base")
+        if node.tag == f"{_TEXT}h":
+            depth = node.get(f"{_TEXT}outline-level", "1")
+            parts.append(HEADING * (int(depth) if depth in ("1", "2", "3", "4", "5", "6") else 0))
         if inside:
             parts.append(re.sub(r"\s+", " ", node.text or ""))
         if block:

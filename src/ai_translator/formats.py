@@ -64,7 +64,7 @@ SVG = "{http://www.w3.org/2000/svg}"
 SVG_TEXT_POSITION = frozenset(("x", "y", "dx", "dy", "rotate"))
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 11
+CHAPTER_CATALOG_VERSION = 12
 FORMAT_CATALOG_VERSIONS = {".fb2": 12, ".zip": 12, ".epub": 14}
 BLOCKS = frozenset("""
     address article aside blockquote body caption dd div dl dt epigraph figcaption

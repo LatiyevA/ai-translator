@@ -12,7 +12,7 @@ from lxml import etree
 from .contents import disguised
 from .kindle import KINDLE, kindle_page
 from .markdown import MARKDOWN, markdown_lines
-from .markup import HAN, LEGACY_XML_ENCODINGS, _name, note_lines, read_drawn_characters, shifted
+from .markup import HAN, HEADING, LEGACY_XML_ENCODINGS, _name, note_lines, read_drawn_characters, shifted
 from .old_word import OLD_WORD, SIGNATURE, old_word_lines
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
@@ -38,6 +38,9 @@ _LINES = frozenset("p div br h1 h2 h3 h4 h5 h6 li ul ol dl dd dt tr table sectio
 # Stands in the text for a character that the page has as a picture alone.
 _UNKNOWN = "□"
 _HEADINGS = ("h1", "h2", "h3")
+_BEFORE_HEADING = HEADING + " \u00a0\u3000"
+# A longer line in the look of a heading is a sentence that the author wanted to stand out.
+_LONGEST_NAME = 60
 # 第十二章 初见_雪夜_笔趣阁
 _TITLE_PARTS = re.compile(r"\s*[_|–—»>]\s*|\s+-\s+|(?<=[\u4e00-\u9fff])-(?=[\u4e00-\u9fff])")
 
@@ -90,7 +93,7 @@ def _own_text(node: etree._Element, letters: re.Pattern[str] = HAN) -> int:
     return amount
 
 
-def _lines(node: etree._Element) -> list[str]:
+def _lines(node: etree._Element, marked: bool = False) -> list[str]:
     parts: list[str] = []
     # Tags that a page forgets to close stand in one another by the thousand, too deep for a call in a call.
     ahead: list[etree._Element | str] = [node]
@@ -112,6 +115,8 @@ def _lines(node: etree._Element) -> list[str]:
                 continue
         end = "\n" if _name(element) in _LINES else ""
         opening, closing = ("“", "”") if _name(element) == "q" else ("", " ") if _name(element) in ("td", "th") else (end, end)
+        if marked and _name(element) in _HEADINGS:
+            opening += HEADING * int(_name(element)[1])
         parts += [opening, spaced(element.text, element in plain)]
         ahead.append(closing)
         for child in reversed(element):
@@ -191,7 +196,7 @@ def word_lines(path: Path) -> list[str]:
                     settle()
                     small = (len(parts), shift) if shift else None
                 begun = len(parts)
-                number = numbers.of(node) if node.tag == f"{_WORD}p" else ""
+                number = HEADING * numbers.level_of(node) + numbers.of(node) if node.tag == f"{_WORD}p" else ""
                 visit(node)
                 if node.tag == f"{_WORD}p":
                     settle()
@@ -205,8 +210,26 @@ def word_lines(path: Path) -> list[str]:
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).rstrip("\n").split("\n")]
 
 
+def _unmarked(line: str) -> str:
+    return line.lstrip(_BEFORE_HEADING) if line.startswith(HEADING) else line
+
+
 def every_line(path: Path) -> list[str]:
     """The lines of a page in any language, of a document, a PDF or a Kindle book: a translation has no Chinese to tell the story by."""
+    return [_unmarked(line) for line in _marked_lines(path)]
+
+
+def _signed(lines: list[str], least: int = 2) -> list[str]:
+    """The marked lines without their marks. Chapters that have a name and no number get the sign of a heading: «# 雪夜» is one for a TXT too."""
+    headings = [_unmarked(line) for line in lines if line.startswith(HEADING) and HAN.search(line)]
+    named = [line for line in headings if txt_auto_title(line) is None and len(line) <= _LONGEST_NAME]
+    if len(named) < least or len(named) * 2 <= len(headings):
+        return [_unmarked(line) for line in lines]
+    return [f"{'#' * min(3, len(line) - len(line.lstrip(HEADING)))} {text}" if line.startswith(HEADING) and HAN.search(text := _unmarked(line)) else _unmarked(line)
+            for line in lines]
+
+
+def _marked_lines(path: Path) -> list[str]:
     if (advice := disguised(path)) is not None:
         raise ValueError(advice)
     if path.suffix.lower() in OLD_WORD | {".docx"}:
@@ -242,7 +265,7 @@ def every_line(path: Path) -> list[str]:
         assert root is not None
         drop_unseen(root)
         read_drawn_characters(body, _UNKNOWN)
-    lines = _lines(body) if body is not None else []
+    lines = _lines(body, marked=True) if body is not None else []
     if credits and HAN.search(credits[0]) and not any(credits[0] in line for line in [line for line in lines if line][:_TITLE_PAGE]):
         # The book knows its title, though it has no page with it.
         lines[:0] = [f"《{credits[0]}》", *([f"作者：{credits[1]}"] if credits[1] else [])]
@@ -254,7 +277,7 @@ def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[
     letters = HAN if heads is None else _RUSSIAN
     opens = heads or (lambda line: txt_auto_title(line) is not None)
     if path.suffix.lower() in DOCUMENTS:
-        return [line for line in every_line(path) if not site_line(line)]
+        return [line for line in _signed(_marked_lines(path)) if not site_line(line)]
     if path.stat().st_size > _MAX_PAGE:
         raise ValueError("Страница больше 32 МиБ.")
     text = _page(path)
@@ -287,7 +310,7 @@ def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[
     # A page with the whole book has a block for every chapter.
     chapters = [node for node in (best.getparent() if best.getparent() is not None else [best]) if node.tag == best.tag and _own_text(node, letters) > 0 and opens(next((line for line in _lines(node) if line), ""))]
     blocks = chapters if len(chapters) > 1 and best in chapters else [best]
-    lines = [line for block in blocks for line in _from_page("\n".join(_lines(block))).split("\n") if line and not site_line(line)]
+    lines = _signed([line for block in blocks for line in _from_page("\n".join(_lines(block, marked=True))).split("\n") if line and not site_line(_unmarked(line))], 3)
     if any(opens(line) for line in lines[:5]):
         return lines
     headings = [" ".join("".join(node.itertext()).split()) for node in root.iter(*_HEADINGS)]

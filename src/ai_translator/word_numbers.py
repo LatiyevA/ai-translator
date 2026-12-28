@@ -117,6 +117,22 @@ class Numbers:
             return name, _number(level)
         return name, next((place for place, one in self.lists[name][1].items() if one.style is not None and one.style in (first, *seen)), 0)
 
+    def level_of(self, paragraph: etree._Element) -> int:
+        """1 for the outermost headings of the document and 0 for its text."""
+        named = paragraph.find(f"{_W}pPr/{_W}pStyle")
+        look, style = paragraph.find(f"{_W}pPr/{_W}outlineLvl"), named.get(_VALUE) if named is not None else None
+        seen: set[str | None] = set()
+        while look is None and style in self.styles and style not in seen:
+            seen.add(style)
+            node = self.styles[style]
+            title = node.find(f"{_W}name")
+            if title is not None and (found := re.fullmatch(r"(?:heading|标题)\s*([1-6])", title.get(_VALUE, ""), re.IGNORECASE)) is not None:
+                return int(found[1])
+            look, above = node.find(f"{_W}pPr/{_W}outlineLvl"), node.find(f"{_W}basedOn")
+            style = above.get(_VALUE) if above is not None else None
+        level = _number(look, 9)
+        return level + 1 if level < 6 else 0
+
     def of(self, paragraph: etree._Element) -> str:
         """What Word prints before the paragraph, or an empty text. The marks of a list without numbers are left out."""
         if (place := self._place(paragraph)) is None:

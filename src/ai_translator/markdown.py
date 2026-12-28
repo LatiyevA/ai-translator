@@ -4,11 +4,13 @@ import re
 from html import unescape
 from pathlib import Path
 
-from .markup import note_lines, shifted
+from .markup import HEADING, note_lines, shifted
 from .txt_reading import read_txt_document
 
 MARKDOWN = frozenset({".md", ".markdown"})
-_HEADING = re.compile(r"\s{0,3}#{1,6}\s+(.*?)\s*#*\s*")
+_HEADING = re.compile(r"\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*")
+# A line under which a row of signs makes it a heading; a sentence has a scene end there.
+_TITLE = re.compile(r"[^。！？!?.…”]{1,40}")
 _UNDERLINE = re.compile(r"\s{0,3}(?:=+|-{3,})\s*")
 _RULE = re.compile(r"\s{0,3}([-*_])(?:\s*\1){2,}\s*")
 _LEAD = re.compile(r"^\s*(?:>\s?)+|^\s{0,3}[*+]\s+(?=\S)")
@@ -100,10 +102,15 @@ def markdown_lines(path: Path) -> list[str]:
         if line.strip().startswith("```") or _TARGET.fullmatch(line):
             continue
         if _UNDERLINE.fullmatch(line) and lines and lines[-1]:
+            if _TITLE.fullmatch(lines[-1]) and not lines[-1].startswith(HEADING):
+                lines[-1] = HEADING * (1 if "=" in line else 2) + lines[-1]
             continue
         if _RULE.fullmatch(line):
             lines.append("***")
             continue
         heading = _HEADING.fullmatch(line)
-        lines += _plain(heading[1] if heading else _LEAD.sub("", line, count=1))
+        plain = _plain(heading[2] if heading else _LEAD.sub("", line, count=1))
+        if heading and plain[0]:
+            plain[0] = HEADING * len(heading[1]) + plain[0]
+        lines += plain
     return lines

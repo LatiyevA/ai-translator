@@ -209,6 +209,10 @@ def _credits(lines: Iterable[Line]) -> tuple[str, str, set[int]]:
     return title, author, used
 
 
+# The sign of a heading in a TXT, which the other formats need no more.
+_SIGNS = re.compile(r"^#{1,6}\s+|\s+#+$")
+
+
 def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, moment: datetime) -> Novel:
     """Arrange the translated lines; ``headings`` maps a line to its level and the title the user gave it, if any."""
     filled: list[int] = []
@@ -252,6 +256,7 @@ def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, mo
         if not text or index in credits:
             continue
         if index in headings:
+            text = _SIGNS.sub("", text) if source.lstrip().startswith("#") else text
             level, given = headings[index]
             repeated = previous is not None and previous in headings and lines[previous][0].strip() == source.strip()  # type: ignore[index]
             if repeated:
