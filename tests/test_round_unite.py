@@ -66,6 +66,20 @@ class UniteTests(TestCase):
         self.assertIsInstance(picture, Picture)
         self.assertEqual(picture.image, LAKE)
 
+    def test_a_long_book_is_divided(self):
+        sections = [Section("Том 1", 1, []), *(Section(f"Глава {number}", 2, [f"Текст {number}."]) for number in range(1, 5)),
+                    Section("Том 2", 1, []), *(Section(f"Глава {number}", 2, [f"Текст {number}." + (NOTE if number == 7 else "")]) for number in range(5, 8))]
+        source = self.save(Novel("Снег", "Линь Мо", sections, MOMENT, COVER, {1: "Ли — полкилометра."}), "книга.epub")
+        self.run_cli(source, "-o", self.folder / "части.fb2.zip", "--chapters-per-file", 4)
+        first, second = (read_novel(self.folder / f"части.{part}.fb2.zip", MOMENT) for part in ("1-4", "5-7"))
+        self.assertEqual((first.title, second.title, second.cover, first.notes, second.notes), ("Снег, главы 1–4", "Снег, главы 5–7", COVER, {}, {1: "Ли — полкилометра."}))
+        self.assertEqual([section.title for section in second.sections if section.title], ["Том 2", "Глава 5", "Глава 6", "Глава 7"])
+        self.assertNotEqual(first.identifier, second.identifier)
+        # Together they are the book again.
+        self.assertEqual(unite([first, second]).title, "Снег")
+        self.run_cli(source, "-o", self.folder / "целая.epub", "--chapters-per-file", 7)
+        self.assertTrue((self.folder / "целая.epub").exists())
+
     def test_the_original_of_a_bilingual_text_stays_apart(self):
         path = self.folder / "книга.zh-ru.txt"
         path.write_text("Глава 1. Снег\nОн ушёл.\n他走了。\n", encoding="utf-8")
@@ -133,6 +147,8 @@ class UniteTests(TestCase):
     def test_an_agent_asks_for_the_same(self):
         books = [str(self.save(volume(f"Снежная ночь {number}"), f"{number}.epub")) for number in (1, 2)]
         target = self.folder / "всё.fb2"
+        answer = Translator().unite_books(books, str(target.with_name("части.epub")), chapters_per_file=3)
+        self.assertEqual([Path(path).name for path in answer["saved"]], ["части.1-3.epub", "части.4-6.epub"])
         answer = Translator().unite_books(books, str(target), author="Другой")
         self.assertEqual((answer["book"], answer["chapters"], answer["title"], answer["books"]), (str(target), 8, "Снежная ночь", ["1.epub", "2.epub"]))
         self.assertEqual(read_novel(target, MOMENT).author, "Другой")

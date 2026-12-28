@@ -122,3 +122,32 @@ def united(paths: Sequence[Path], title: str = "", author: str = "") -> Novel:
         if not path.is_dir() and book_suffix(path) not in BOOK_FORMATS[:-1] and path.suffix.lower() not in PAGE_SUFFIXES:
             raise ValueError(f"Соединить можно книги TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, PDF и других читаемых форматов, а не {path.name}.")
     return unite([read_novel(path, moment) for path in paths], title, author)
+
+
+def divided(book: Novel, amount: int) -> list[tuple[int, int, Novel]]:
+    """The book in files of so many chapters, each with the numbers of its first and last one: a reader chokes on three thousand at once."""
+    parts: list[list[Section]] = [[]]
+    places: list[tuple[int, int]] = []
+    first = count = 0
+    for section in book.sections:
+        if section.title and section.paragraphs:
+            if count - first == amount:
+                # The heading of a volume goes with the chapter after it.
+                start = len(parts[-1])
+                while start and not parts[-1][start - 1].paragraphs:
+                    start -= 1
+                parts.append(parts[-1][start:])
+                del parts[-2][start:]
+                places.append((first + 1, count))
+                first = count
+            count += 1
+        parts[-1].append(section)
+    places.append((first + 1, count))
+    if len(parts) == 1:
+        return [(1, count, book)]
+    found = []
+    for (start, end), sections in zip(places, parts):
+        used = {int(mark[1]) for section in sections for line in (section.title, *section.paragraphs) for mark in _MARK.finditer(line)}
+        found.append((start, end, replace(book, title=f"{book.title}, {f'глава {start}' if start == end else f'главы {start}–{end}'}", sections=sections,
+                                          notes={number: note for number, note in book.notes.items() if number in used})))
+    return found

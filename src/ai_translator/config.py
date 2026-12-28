@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .errors import toml_error
 from .prices import Price
+from .txt_reading import typed_text
 
 STAGES = ("glossary", "translate", "edit", "review")
 MAX_PARALLEL = 8
@@ -63,7 +64,7 @@ class ModelSettingError(ValueError):
 def load_config(path: Path | None, provider: str | None, *, current: str | None = None) -> Settings:
     """``current`` is the provider in use: a profile without a provider line runs with it, not with the default."""
     try:
-        content = path.read_text(encoding="utf-8-sig") if path else ""
+        content = typed_text(path) if path else ""
         if provider is None and current is not None and not _names_provider(content):
             provider = current
         return parse_config(content, provider)

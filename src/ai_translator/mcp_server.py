@@ -551,20 +551,24 @@ class Translator:
             result["warning"] = found["chapter_gaps"]["message"]
         return result
 
-    def unite_books(self, books: list[str], output: str, title: str | None = None, author: str | None = None, overwrite: bool = False) -> dict[str, Any]:
+    def unite_books(self, books: list[str], output: str, title: str | None = None, author: str | None = None, overwrite: bool = False,
+                    chapters_per_file: int | None = None) -> dict[str, Any]:
         """One book of several finished ones, in the given order."""
         arguments = ["unite", "--json-events"]
         _optional_path(arguments, "-o", output, "выходной файл")
         for option, text in (("--title", title), ("--author", author)):
             if text:
                 arguments.append(f"{option}={text}")
+        if chapters_per_file is not None:
+            arguments.append(f"--chapters-per-file={chapters_per_file}")
         if overwrite:
             arguments.append("--force")
-        code, events, stderr = self._quick([*arguments, "--", *(str(existing_file(book, "книга")) for book in books)])
+        code, events, stderr = self._quick([*arguments, "--", *(str(existing_file(book, "перевод")) for book in books)])
         if code != 0:
             raise ServerError(failure_message(code, events, stderr))
         found = {event["event"]: event for event in events}
-        return {"book": found["output"]["path"], **_fields(found["united"])}
+        saved = [event["path"] for event in events if event["event"] == "output"]
+        return {"book": saved[0], **({"saved": saved} if len(saved) > 1 else {}), **_fields(found["united"])}
 
     def check_translation(self, original: str, translation: str, encoding: str | None = None, since: int = 0, glossary: str | None = None,
                           save_glossary: str | None = None, save_pairs: str | None = None, save_places: str | None = None, overwrite: bool = False) -> dict[str, Any]:
@@ -1280,14 +1284,15 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, save_places, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def unite_books(books: Annotated[list[str], Field(description="Абсолютные пути к готовым книгам по порядку.", min_length=1)],
+    def unite_books(books: Annotated[list[str], Field(description="Абсолютные пути к готовым книгам по порядку или к папке с главами.", min_length=1)],
                     output: Annotated[str, Field(description="Абсолютный путь к общей книге: .epub, .fb2, .docx, .html, .pdf или .txt.")],
                     title: str | None = None, author: str | None = None,
+                    chapters_per_file: Annotated[int | None, Field(description="Разделить книгу на файлы по столько глав.", ge=1)] = None,
                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди.
 
         Одна книга сохраняется в другом формате."""
-        return guarded(lambda: tools.unite_books(books, output, title, author, overwrite))
+        return guarded(lambda: tools.unite_books(books, output, title, author, overwrite, chapters_per_file))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     def save_fixes(book: Book, output: Annotated[str, Field(description="Абсолютный путь к новому файлу .txt.")],
