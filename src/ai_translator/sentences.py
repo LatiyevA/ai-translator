@@ -87,6 +87,37 @@ def paired_sentences(source: str, translation: str) -> tuple[tuple[str, str], ..
     return tuple(reversed(pairs))
 
 
+# Who does it tells more than what it is about.
+_PEOPLE = frozenset("父亲 母亲 爸爸 妈妈 哥哥 弟弟 姐姐 妹妹 丈夫 妻子 儿子 女儿 爷爷 奶奶 师父 徒弟 老师 学生 皇帝 将军 大夫 医生 警察 老人 孩子 朋友 敌人 男人 女人".split())
+_CLAUSE, _PIECE = re.compile("[^，,；;：:。！？!?…]+"), re.compile(r"[^,;:.!?…—–]+")
+
+
+@lru_cache(maxsize=256)
+def paired_clauses(source: str, translation: str) -> tuple[tuple[int, str, str], ...]:
+    """The parts of a sentence that speak of the same things and of no others: where one begins in the simplified ``source``, its words and theirs."""
+    ours, theirs = [(found.start(), found[0]) for found in _CLAUSE.finditer(source)], [part for part in _PIECE.findall(translation) if part.strip()]
+    if not 2 <= len(ours) <= _MOST or not 2 <= len(theirs) <= _MOST:
+        return ()
+    here, there = [things_here(part) for _, part in ours], [things_there(part) for part in theirs]
+    common = [[len(one & other) + len(one & other & _PEOPLE) for other in there] for one in here]
+    pairs: dict[int, int] = {}
+    for row in range(len(ours)):
+        best = max(common[row])
+        column = common[row].index(best)
+        if best and common[row].count(best) == 1 and [max(line[column], best) for line in common].count(best) == len(common) \
+                and [line[column] for line in common].count(best) == 1:
+            pairs[row] = column
+    if len(pairs) == len(ours) - 1 == len(theirs) - 1:
+        # What is left belongs together, unless it speaks of the same things as others.
+        row, column = min(set(range(len(ours))) - pairs.keys()), min(set(range(len(theirs))) - set(pairs.values()))
+        if common[row][column] == max(common[row]) and row == column and all(one == other for one, other in pairs.items()):
+            pairs[row] = column
+    # «Он сделал вид, что не слышит»: a part that belongs to nobody goes with those beside it.
+    taken = set(pairs.values())
+    whole = {column: ", ".join(part.strip() for place, part in enumerate(theirs) if place == column or (abs(place - column) == 1 and place not in taken)) for column in taken}
+    return tuple((*ours[row], whole[column]) for row, column in sorted(pairs.items()))
+
+
 def said_near(source: str, translation: str, start: int, word: re.Pattern[str]) -> bool:
     """Whether the word stands in the translation of the sentence with this place: another sentence may well speak of something else."""
     end = 0

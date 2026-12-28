@@ -28,6 +28,7 @@ from .minds import MINDS
 from .modes import MODES
 from .moments import MOMENTS
 from .motions import MOTIONS
+from .narrated import NARRATED
 from .nature import NATURE
 from .numerals import Rows
 from .outcomes import OUTCOMES
@@ -400,11 +401,13 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD, *CULTIVATION, *PROMISES, *WORLDS, *MOTIONS, *CASES, *MEALS, *RAISING))
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD, *CULTIVATION, *PROMISES, *WORLDS, *MOTIONS, *CASES, *MEALS, *RAISING, *NARRATED))
 
 
 @cache
 def _signs(unclear: str, trace: str, wrong: str) -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
+    # «Мне» ends in «не» too.
+    trace, wrong = (words.replace(r"(?<!не\s)", r"(?<!\bне\s)").replace("(?<!не )", r"(?<!\bне )") for words in (trace, wrong))
     return (re.compile(unclear or "(?!)"), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE),
             re.compile(rf"(?<!\bне )(?<!\bни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?<=никому)|(?<=нигде)|(?<=никуда)|(?<=ничего)|(?!\s+не(?!\w)))", re.IGNORECASE))
 

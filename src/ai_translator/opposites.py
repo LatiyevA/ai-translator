@@ -8,6 +8,7 @@ from .crossed import crossed
 from .numerals import DIGITS, UNITS, Rows, _simplified, plain_words
 from .order import added_negation, changed_order
 from .roles import changed_borrower, changed_owner, changed_roles, changed_turn, crossed_feelings
+from .sentences import paired_clauses
 from .swaps import swapped_thing
 from .versus import changed_sides
 
@@ -263,8 +264,8 @@ def _changed_comparison(source: str, translation: str) -> str | None:
     if (written := wrong.search(translation)) is None or right.search(translation):
         return None
     before = re.split(r"[.!?…\n]", translation[:written.start()])[-1]
-    who = re.search(r"(?<!\w)(?:я|ты|он|она|мы|вы|они|никто)(?!\w)", before, re.IGNORECASE)
-    if who is None or who[0].lower() != _WHO[found[1]] \
+    who = re.findall(r"(?<!\w)(?:я|ты|он|она|мы|вы|они|никто)(?!\w)", before, re.IGNORECASE)
+    if not who or who[-1].lower() != _WHO[found[1]] \
             or re.search(r"(?<!\w)не(?!\w)", translation, re.IGNORECASE):
         return None
     return f"В оригинале {found[0].strip('，。！？“「')}, а в переводе «{written[0].lower()}»."
@@ -272,6 +273,13 @@ def _changed_comparison(source: str, translation: str) -> str | None:
 
 def opposite_doubt(source: str, translation: str) -> str | None:
     """Why a word should be compared with the original: the translation has its opposite."""
+    if (told := _opposite(source, translation)) is not None:
+        return told
+    # 父亲反对，母亲支持 as «мать против, а отец за»: both words are there, but each in the other's place.
+    return next(filter(None, (_opposite(one, other) for _, one, other in paired_clauses(_simplified(source), translation))), None)
+
+
+def _opposite(source: str, translation: str) -> str | None:
     printed = _simplified(source)
     if (day := _changed_weekday(printed, translation)) is not None:
         return day
