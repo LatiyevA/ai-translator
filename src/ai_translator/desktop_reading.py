@@ -159,6 +159,11 @@ class ReadingView(QWidget):
         doubt.addWidget(self.right)
         layout.addLayout(doubt)
         middle.addWidget(self.search, 1)
+        self.worn = QPushButton("Обороты")
+        self.worn.setToolTip("Обороты, которые перевод повторяет слишком часто: выберите, чтобы пройти по ним")
+        self.worn.setMenu(QMenu(self.worn))
+        self.worn.hide()
+        middle.addWidget(self.worn)
         middle.addWidget(self.found)
         middle.addWidget(self.replacing)
         layout.addLayout(middle)
@@ -246,6 +251,7 @@ class ReadingView(QWidget):
         self.pairs, self.parts, self.same, self.words = pairs, [], [], []
         if not keep_place:
             self.earlier, self.rival = [], []
+            self.set_worn([])
         self._set_other()
         titles = []
         start = 0
@@ -416,6 +422,18 @@ class ReadingView(QWidget):
         item.setFont(font)
         item.setBackground(QBrush(DOUBTFUL) if doubt and not edited else QBrush())
         item.setToolTip("Ваш текст, в книге его ещё нет" if edited else doubt)
+
+    def set_worn(self, phrases: list[tuple[str, int]]) -> None:
+        """Offer the phrases that the book wears out: a choice finds them one after another."""
+        menu = self.worn.menu()
+        menu.clear()
+        for phrase, count in phrases:
+            menu.addAction(f"«{phrase}» · {count}", lambda phrase=phrase: self._find(phrase))
+        self.worn.setVisible(bool(phrases))
+
+    def _find(self, phrase: str) -> None:
+        self.search.setText(phrase)
+        self.find_next()
 
     def set_doubts(self, doubts: list[tuple[str, str, str]]) -> None:
         """Mark the paragraphs of the proofreading: the opening of the original, what is wrong and the remark for the model."""

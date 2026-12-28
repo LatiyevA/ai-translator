@@ -6,13 +6,21 @@ import json
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipIf
 from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.phrases import Phrases
 from ai_translator.provider import Usage
+
+try:
+    from PySide6.QtWidgets import QApplication
+    from ai_translator.desktop_reading import ReadingView
+except ModuleNotFoundError as exc:
+    if exc.name not in {"PySide6", "shiboken6"}:
+        raise
+    QApplication = None
 
 
 class PhraseTests(TestCase):
@@ -63,3 +71,29 @@ class PhraseTests(TestCase):
         with patch.object(pipeline, "provider_backend", lambda *_: Backend()), redirect_stdout(output), redirect_stderr(output):
             self.assertEqual(cli(["translate", "--no-auto-glossary", "--proofreading", str(book)]) or 0, 0, output.getvalue())
         self.assertIn("слишком часто: «покачал головой» (16).", output.getvalue())
+
+
+@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
+class PhrasesInTheWindowTests(TestCase):
+    def test_a_choice_finds_the_places(self):
+        app = QApplication.instance() or QApplication([])
+        view = ReadingView()
+        try:
+            view.show()
+            view.set_pairs([("", "雪。", "Снег."), ("", "他。", "Он покачал головой."), ("", "雨。", "Дождь."), ("", "她。", "И он покачал головой.")])
+            self.assertTrue(view.worn.isHidden())
+            view.set_worn([("покачал головой", 40), ("холодно хмыкнул", 12)])
+            first, second = view.worn.menu().actions()
+            self.assertEqual((view.worn.isHidden(), first.text(), second.text()), (False, "«покачал головой» · 40", "«холодно хмыкнул» · 12"))
+            first.trigger()
+            self.assertEqual((view.table.currentRow(), view.found.text()), (1, "1 из 2"))
+            first.trigger()
+            self.assertEqual((view.table.currentRow(), view.found.text()), (3, "2 из 2"))
+            second.trigger()
+            self.assertEqual(view.found.text(), "Не найдено")
+            view.set_pairs([("", "雪。", "Снег.")])
+            self.assertTrue(view.worn.isHidden())
+        finally:
+            view.close()
+            view.deleteLater()
+            app.processEvents()

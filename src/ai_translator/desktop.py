@@ -1943,6 +1943,10 @@ class Window(QMainWindow):
             except (OSError, ValueError, csv.Error):
                 self.reading.set_pairs([])
 
+    def _offer_worn(self) -> None:
+        event = self.job_events.get("worn_phrases", {})
+        self.reading.set_worn([(str(phrase["text"]), int(phrase["count"])) for phrase in event.get("phrases", [])])
+
     def _mark_doubts(self) -> None:
         """Show in the tab «Чтение» the places that the proofreading of this book asks to look at."""
         rows = self.review_summary.items
@@ -3042,6 +3046,7 @@ class Window(QMainWindow):
                 if "proofreading" in events:
                     self.review_summary.set_report(events["proofreading"], self._take_pending_review())
                     self._mark_doubts()
+                    self._offer_worn()
                 self.results.setCurrentWidget(self.reading)
         elif self.job_action in OPERATIONS:
             rows = [OPERATIONS[self.job_action]]
@@ -3115,6 +3120,7 @@ class Window(QMainWindow):
                 self.review_summary.set_report(events.get("proofreading"), self._take_pending_review(), fixable=self.job_action == "translate")
                 if self.job_action == "translate":
                     self._mark_doubts()
+                    self._offer_worn()
             if (rows := self._take_pending_review()) is not None:
                 rows.close()
             if success and self.review_read_error and "proofreading" in events:
