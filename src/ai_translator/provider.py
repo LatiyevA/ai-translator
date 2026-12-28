@@ -495,8 +495,9 @@ class Usage:
             return
         details = data.get("input_tokens_details")
         cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        written = details.get("cache_write_tokens") if isinstance(details, dict) else None
         used = Tokens(*(_token_count(value) for value in (
-            data.get("input_tokens"), data.get("cached_input_tokens", cached), data.get("cache_write_input_tokens"), data.get("output_tokens"))))
+            data.get("input_tokens"), data.get("cached_input_tokens", cached), data.get("cache_write_input_tokens", written), data.get("output_tokens"))))
         with self._lock:
             self.input += used.input
             self.output += used.output
@@ -1125,6 +1126,9 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
         raise ProviderError("Ответ OpenAI API содержит повреждённый UTF-8.") from exc
 
 
+_GPT = re.compile(r"gpt-([0-9]+)(?:\.([0-9]+))?(?=-|$)")
+
+
 class OpenAIAPI:
     def __init__(self, timeout: int):
         self.timeout = timeout
@@ -1146,6 +1150,10 @@ class OpenAIAPI:
         }
         if model.reasoning:
             body["reasoning"] = {"effort": model.reasoning}
+        if (version := _GPT.match(model.name)) and (int(version[1]), int(version[2] or 0)) >= (5, 6):
+            # By default these models write every prompt to their cache for a quarter more than plain input. A batch is sent
+            # once, and the instructions are shorter than the 1024 tokens that can be cached, so nothing would be read back.
+            body["prompt_cache_options"] = {"mode": "explicit"}
         key = _openai_key()
         request = Request(
             "https://api.openai.com/v1/responses", data=json.dumps(body).encode(),

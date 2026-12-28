@@ -12,6 +12,7 @@ from unittest.mock import patch
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.config import Model
+from ai_translator.prices import Tokens
 from ai_translator.provider import AnswerTooLong, OpenAIAPI, ProviderError, ProviderRefusal, Usage, _cli_environment
 
 MODEL = Model("gpt-6.2-sol", "low")
@@ -38,6 +39,20 @@ class OpenAICutTests(TestCase):
 
     def test_an_unknown_cut_keeps_the_general_message(self):
         self.assertEqual(str(self.answer("other")), "OpenAI API вернул неполный ответ.")
+
+
+class OpenAICacheTests(TestCase):
+    def test_a_batch_is_not_written_to_the_cache_that_nothing_reads(self):
+        answer = {"status": "completed", "usage": {"input_tokens": 9, "output_tokens": 3, "input_tokens_details": {"cached_tokens": 2, "cache_write_tokens": 4}},
+                  "output": [{"type": "message", "status": "completed", "content": [{"type": "output_text", "text": '{"result": "да"}'}]}]}
+        for name, sent in (("gpt-6.2-sol", True), ("gpt-6-luna", True), ("gpt-5.6-sol-2026-07-01", True), ("gpt-5.5", False), ("gpt-4o", False), ("o9", False)):
+            with self.subTest(name), patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}), patch(
+                    "ai_translator.provider._api_open", return_value=io.BytesIO(json.dumps(answer).encode())) as opened:
+                backend = OpenAIAPI(3)
+                self.assertEqual(backend.complete(Model(name, "low"), "instructions", "{}", SCHEMA), {"result": "да"})
+                body = json.loads(opened.call_args[0][0].data)
+                self.assertEqual(body.get("prompt_cache_options"), {"mode": "explicit"} if sent else None)
+                self.assertEqual(backend.usage.by_model, {name: Tokens(9, 2, 4, 3)})
 
 
 class EnvironmentTests(TestCase):
