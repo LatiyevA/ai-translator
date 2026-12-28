@@ -44,6 +44,12 @@ class WebPageTests(TestCase):
                 path.write_bytes(text.encode(encoding))
                 self.assertEqual(story_lines(path), [*([heading] if heading else []), *STORY])
 
+    def test_a_page_with_the_whole_book(self):
+        path = self.folder / "page.html"
+        blocks = "".join(f"<section><h2>第{number}章 雪</h2><p>{'</p><p>'.join(STORY[:number])}</p></section>" for number in (1, 2, 3))
+        path.write_text(f"<body><h1>雪夜</h1><nav><a>第1章 雪</a></nav>{blocks}<section><p>欢迎大家来到本站阅读更多更好的小说。</p></section></body>", encoding="utf-8")
+        self.assertEqual(story_lines(path), [line for number in (1, 2, 3) for line in (f"第{number}章 雪", *STORY[:number])])
+
     def test_the_blocks_that_a_site_names_as_its_own_go(self):
         path = self.folder / "page.html"
         page = f"<body><div class='book-ad'><h1>第一章 雪</h1><p>{PARAGRAPHS}</p>{{}}</div></body>"

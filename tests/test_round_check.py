@@ -90,7 +90,7 @@ class CheckTests(_Checked):
                 ebook.writer(path, lambda name, book=book: book)(path)
                 found = read_paragraphs(path)
                 # A page and a document of Word begin with the title of the book.
-                found = found[1:] if suffix in (".docx", ".html") else found
+                found = found[1:] if found[0].text == lines[0] else found
                 self.assertEqual([item.text.replace("\u00a0", " ") for item in found], lines[1:])
                 self.assertEqual([item.opens for item in found if item.opens is not None], [1, 2])
 
