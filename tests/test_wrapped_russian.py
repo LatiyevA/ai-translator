@@ -36,6 +36,9 @@ class WrappedTextTests(TestCase):
     def test_a_short_line_ends_a_paragraph_where_nothing_else_does(self):
         self.assertEqual(whole_paragraphs(wrapped(72)), STORY)
 
+    def test_a_margin_of_the_page_is_no_indent(self):
+        self.assertEqual(whole_paragraphs([f"  {line}" for line in wrapped(70, indent="    ")]), STORY)
+
     def test_a_line_to_a_paragraph_stays(self):
         self.assertEqual(whole_paragraphs(STORY), STORY)
 

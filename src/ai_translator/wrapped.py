@@ -44,6 +44,9 @@ def whole_paragraphs(lines: list[str]) -> list[str]:
     """The text with a line to a paragraph; one that has it already is returned as it is."""
     if (width := _width(lines)) is None:
         return lines
+    # A margin of the whole page is no indent.
+    margin = min(_margin(line) for line in lines if line.strip())
+    lines, width = [line[margin:] for line in lines], width - margin
     pairs = [(before, line) for before, line in zip(["", *lines], lines) if line.strip()]
     begun = [line for before, line in pairs if not before.strip() or _ENDS.search(before)]
     # Either the first line of a paragraph is set in, or an empty line parts them, or only a short line tells the end.

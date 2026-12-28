@@ -13,10 +13,12 @@ from lxml import etree
 
 from . import __version__
 from .formats import Book, Unit
+from .markup import HAN
 
 COLUMNS = ("Глава", "Оригинал", "Перевод")
 # The formats of the table: for Excel, for any program and for the translation memory of a CAT tool.
 TABLES = (".xlsx", ".csv", ".tmx")
+_CYRILLIC = re.compile("[А-Яа-яЁё]")
 MAX_CELL = 2 ** 31 - 1
 # Excel takes no longer text in a cell.
 SHEET_CELL = 32_767
@@ -200,6 +202,19 @@ def table_cells(path: Path) -> list[list[str]]:
                key=lambda rows: len(set(rows[0]) & set(COLUMNS)) if rows else 0)
 
 
+def _columns(rows: list[list[str]]) -> tuple[int, int] | None:
+    """The column in Chinese and the one in Russian of a table where the first line is a pair already."""
+    if not rows or HAN.search("".join(rows[0])) is None:
+        return None
+    found: list[int] = []
+    for ours, other in ((HAN, _CYRILLIC), (_CYRILLIC, HAN)):
+        amounts = [sum(place < len(row) and ours.search(row[place]) is not None and other.search(row[place]) is None for row in rows) for place in range(max(map(len, rows)))]
+        if max(amounts) < 0.8 * len(rows):
+            return None
+        found.append(amounts.index(max(amounts)))
+    return found[0], found[1]
+
+
 def read_pairs(path: Path) -> list[tuple[str, str, str]]:
     """The rows of a table that ``write_pairs`` made, with the texts as the book has them.
 
@@ -210,6 +225,9 @@ def read_pairs(path: Path) -> list[tuple[str, str, str]]:
         return _read_memory(data, path.name)
     rows = table_cells(path)
     heading = [cell.strip() for cell in rows[0]] if rows else []
+    if (columns := _columns(rows)) is not None:
+        # The table of somebody else has no line that names the columns.
+        return [("", _text(row[columns[0]]), _text(row[columns[1]])) for row in rows if len(row) > max(columns) and row[columns[0]]]
     if not {"Оригинал", "Перевод"} <= set(heading):
         raise ValueError(f"В таблице {path.name} нет столбцов «Оригинал» и «Перевод».")
     places = [heading.index(name) if name in heading else len(heading) for name in COLUMNS]

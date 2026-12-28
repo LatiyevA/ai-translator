@@ -132,6 +132,9 @@ def two_spellings(books: Sequence[Iterable[str]]) -> dict[str, str]:
     return pairs
 
 
+TORN = "Абзац обрывается посреди фразы."
+
+
 def ends(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
     for place, text in enumerate(texts):
         ending = text.rstrip("»“”\"’)） ")[-1:]
@@ -141,7 +144,7 @@ def ends(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
         if after[:1].islower():
             yield place, "unverified", "Абзац разорван: фраза продолжается в следующем."
         else:
-            yield place, "unverified", "Абзац обрывается посреди фразы."
+            yield place, "unverified", TORN
 
 
 def quotes(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:

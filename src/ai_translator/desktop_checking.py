@@ -16,7 +16,7 @@ from .publication import validate_job_paths, write_outputs
 from .renaming import Renames
 from .uniting import renamed, tidied, united, without_site_lines
 
-BOOKS = "Книги и архивы с главами (*.txt *.epub *.fb2 *.fb2.zip *.docx *.doc *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.zip)"
+BOOKS = "Книги и архивы с главами (*.txt *.epub *.fb2 *.fb2.zip *.docx *.doc *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.zip);;Таблица пар (*.xlsx *.csv *.tmx)"
 # A longer list is read in the file.
 ROWS_SHOWN = 1000
 
