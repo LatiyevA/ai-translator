@@ -225,7 +225,7 @@ _PREPOSITION = re.compile(r"(?<![\w-])(из)(?: - ?| -)(за|под)(?![\w-])", 
 _LAUGH = re.compile(r"(?<![\w-])([А-Яа-яЁё]{1,3})((?:(?: - ?| -)[а-яё]{1,3}){1,9})(?![\w-])")
 _SHOUT = re.compile(r"([!?])\1{3,}")
 _YEARS = re.compile(r"(?<![\w.-])(1[0-9]{3}|20[0-9]{2})-(1[0-9]{3}|20[0-9]{2})(?![\w-])")
-# «10-15 лет» and «5-ти летний».
+# «10-15 лет», but «5-6 дней», which stands for «пять-шесть», and «5-ти летний».
 _RANGE = re.compile(r"(?<![\w.,–-])([0-9]{1,4})-([0-9]{1,4})(?=[ \u00a0](?:лет|год|месяц|недел|дн[еяё]|час|минут|секунд|раза?(?!\w)|человек|метр|шаг|верст|вёрст|"
                     r"юан|рубл|процент|градус|страниц|тысяч|(?:км|кг|см|м|л|г)(?!\w)))")
 _ENDING = re.compile(r"(?<![\w-])([0-9]+)-(?:ти|и|х|ми)[ -](?=(?:летн(?![а-яё]+ (?:месяц|дн|ноч|вечер|утр|каникул))|годов|метров|этажн|дневн|часов|минутн|"
@@ -257,7 +257,7 @@ def printed_numbers(text: str) -> str:
     text = _SHOUT.sub(lambda match: match[1] * 3, text)
     if not re.search("[0-9]", text):
         return text
-    text = _RANGE.sub(lambda match: f"{match[1]}–{match[2]}" if int(match[1]) < int(match[2]) else match[0], _ENDING.sub(r"\1-", text))
+    text = _RANGE.sub(lambda match: f"{match[1]}–{match[2]}" if int(match[1]) + 1 < int(match[2]) else match[0], _ENDING.sub(r"\1-", text))
     text = _POINT.sub(r"\1,\2", _MINUS.sub("−", _YEARS.sub(r"\1–\2", text)))
     return _THOUSANDS.sub(lambda match: f"{int(match[1]):,}".replace(",", "\u00a0"), text)
 
