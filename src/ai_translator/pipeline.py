@@ -806,7 +806,7 @@ class Requests:
 
     def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable[[Any], Any],
             *, keep_rejection: bool = False, announce: Callable[[], None] | None = None, cached_only: bool = False,
-            renew: bool = False) -> Any:
+            renew: bool = False, repair: Callable[[Any], Any] | None = None) -> Any:
         """Return the validated answer. With ``keep_rejection`` a final rejection is stored and raised again later.
 
         After it the glossary and the translation go on another way, without the terms or in smaller parts, which
@@ -814,6 +814,7 @@ class Requests:
 
         With ``cached_only`` a request that the cache cannot answer raises CacheMiss instead of being sent.
         With ``renew`` a stored answer is dropped and asked for again.
+        ``repair`` may put right what the correction has not: its answer is checked and stored in place of the model's.
 
         ``announce`` reports the stage as started: once the answer comes from the cache, or once a request has
         passed the limits, so a stage that a limit stopped never shows as started.
@@ -929,7 +930,13 @@ class Requests:
                 if _has_lone_surrogate(response):
                     # SQLite cannot store it and lxml cannot write it, so the answer is sent back for a correction.
                     raise InvalidStructuredOutput("Ответ содержит повреждённый символ: одиночную половину пары UTF-16.")
-                value = validate(response)
+                try:
+                    value = validate(response)
+                except InvalidAnswer:
+                    if correction is None or repair is None:
+                        raise
+                    response = repair(response)
+                    value = validate(response)
             except TransientProviderError as exc:
                 with self.lock:
                     budget_left = self._budget_left()
@@ -1585,6 +1592,42 @@ def changed_by_tidying(terms: Glossary) -> list[str]:
             if form.strip() and _tidy(form, "", []) != form.strip()]
 
 
+_WORD_ENDS = re.compile(r"(?<=\S)(?=\s)|$")
+_SENTENCE_ENDS = re.compile(r"(?<=[.!?…»”])(?=\s)")
+
+
+def _with_marks(piece: Piece, response: Any) -> Any:
+    """The answer with the marks of the markup that the model has lost twice put back about where the original has them.
+
+    A paragraph set in many <span> would otherwise stop the book. At worst another word is in italics or a line of a
+    poem breaks a word earlier. A link or a note must keep its own words, so such a paragraph stays as it is.
+    """
+    items = response.get("translations") if isinstance(response, dict) else None
+    markers = [match for match in ANCHOR.finditer(piece.text) if match[0] in piece.unit.markup_markers]
+    if (not markers or piece.link_labels or piece.positioned_labels or not isinstance(items, list) or len(items) != 1
+            or not isinstance(items[0], dict) or not isinstance(items[0].get("text"), str)
+            or len(markers) != len(ANCHOR.findall(piece.text))):
+        return response
+    text = " ".join(ANCHOR.sub(" ", items[0]["text"]).split())
+    whole = len(ANCHOR.sub("", piece.text)) or 1
+    words, sentences = ([match.start() for match in pattern.finditer(text)] for pattern in (_WORD_ENDS, _SENTENCE_ENDS))
+    parts, written, behind = [], 0, 0
+    for marker in markers:
+        # How much of the paragraph stands before the mark.
+        share = (marker.start() - behind) / whole
+        behind += len(marker[0])
+        wanted = round(share * len(text))
+        place = 0 if share == 0 else len(text) if share >= 1 else min(words, key=lambda end: abs(end - wanted))
+        if marker[0] in piece.unit.line_breaks and sentences and 0 < share < 1:
+            near = min(sentences, key=lambda end: abs(end - wanted))
+            place = near if abs(near - wanted) * 5 <= len(text) else place
+        place = max(place, written)
+        parts += [text[written:place], marker[0]]
+        # A line does not open with a space.
+        written = place + (marker[0] in piece.unit.line_breaks and text[place:place + 1] == " ")
+    return {"translations": [{**items[0], "text": "".join([*parts, text[written:]])}]}
+
+
 def _translations(
     response: dict, group: list[Piece], glossary: dict[str, str] | None = None,
     strict: dict[str, GlossaryEntry] | None = None, notes: list[tuple[int, str]] | None = None,
@@ -2206,7 +2249,8 @@ def _translate_group(
 
         try:
             texts = requests.run("translate", TRANSLATE_PROMPT + added, payload, TRANSLATION_SCHEMA, check,
-                                 keep_rejection=len(part) > 1 or requests.leave_failed, announce=announce)
+                                 keep_rejection=len(part) > 1 or requests.leave_failed, announce=announce,
+                                 repair=partial(_with_marks, part[0]) if len(part) == 1 else None)
         except (RejectedAnswer, AnswerTooLong) as exc:
             if len(part) == 1 and requests.leave_failed:
                 if not requests.paragraph_failed():
