@@ -36,6 +36,7 @@ from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip, only
 from .errors import os_error, xml_error
 from .fonts import spaced_cyrillic
 from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
+from .kindle import KINDLE
 from .markup import EPUB_TYPE, HAN, LEGACY_XML_ENCODINGS, XHTML, XLINK_HREF, _chinese_language, _name
 from .pagination import page_lines
 from .paths import book_suffix
@@ -2277,7 +2278,7 @@ def repeated_passages(book: Book) -> list[tuple[str, int]]:
 
 # What to do with a book in another format; the names are those of the files readers actually have.
 _PAGES = {".html", ".htm", ".xhtml", ".shtml"}
-_EBOOKS = {".mobi", ".azw", ".azw3", ".pdf", ".doc", ".rtf", ".odt", ".djvu", ".lit", ".chm", ".umd"}
+_EBOOKS = {".doc", ".djvu", ".lit", ".chm", ".umd"}
 _PLAIN_TEXT = {".md", ".text", ".log", ".srt", ""}
 
 
@@ -2288,8 +2289,12 @@ def unsupported_format(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix in _EBOOKS:
         return f"{message} Преобразуйте {suffix[1:].upper()} в EPUB, например программой Calibre."
-    if suffix == ".docx":
-        return f"{message} Документ Word превратит в книгу TXT команда ai-translator join."
+    if suffix in KINDLE:
+        return f"{message} Книгу Kindle превратит в TXT команда ai-translator join."
+    if suffix == ".pdf":
+        return f"{message} PDF с текстом превратит в TXT команда ai-translator join. Если в нём только картинки страниц, поищите книгу в другом формате."
+    if suffix in (".docx", ".rtf", ".odt"):
+        return f"{message} Документ {'Word' if suffix == '.docx' else suffix[1:].upper()} превратит в книгу TXT команда ai-translator join."
     if suffix in _PAGES:
         return f"{message} Сохранённые страницы сайта положите в папку: в одну книгу их соберёт команда ai-translator join."
     if suffix in _PLAIN_TEXT:

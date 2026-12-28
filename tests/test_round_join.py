@@ -156,7 +156,7 @@ class JoinInTheWindowTests(TestCase):
         other = self.directory / "book.pdf"
         other.write_bytes(b"%PDF")
         target = self.directory / "сборник.txt"
-        for chosen, words in ((page, "Книга собрана"), (self.directory / "雪夜.zip", "Книга собрана из архива"), (other, "PDF в EPUB")):
+        for chosen, words in ((page, "Книга сохранена в TXT и выбрана: сборник.txt"), (self.directory / "雪夜.zip", "Книга собрана из архива"), (other, "не похож на PDF"), (self.directory / "book.djvu", "DJVU в EPUB")):
             with self.subTest(chosen.name), patch("ai_translator.desktop.QFileDialog.getOpenFileNames", return_value=([str(chosen)], "")), \
                     patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(target), "")):
                 self.window._browse_books()

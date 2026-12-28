@@ -7,12 +7,18 @@ from pathlib import Path
 
 from lxml import etree
 
+from .kindle import KINDLE, kindle_page
 from .markup import HAN, LEGACY_XML_ENCODINGS, _name
+from .pdf import pdf_lines
+from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page
 from .txt_structure import site_line, txt_auto_title
 
-# A document of Word may hold a chapter or a whole book as well.
-PAGE_SUFFIXES = frozenset((".html", ".htm", ".xhtml", ".shtml", ".docx"))
+# Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
+EBOOKS = KINDLE | {".pdf"}
+DOCUMENTS = EBOOKS | {".docx", ".rtf", ".odt"}
+PAGE_SUFFIXES = DOCUMENTS | {".html", ".htm", ".xhtml", ".shtml"}
+_TITLE_PAGE = 12
 _MAX_PAGE = 32 * 1024 * 1024
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
 _NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head".split())
@@ -56,20 +62,20 @@ def _own_text(node: etree._Element) -> int:
 
 def _lines(node: etree._Element) -> list[str]:
     parts: list[str] = []
-
-    def visit(element: etree._Element) -> None:
-        breaks = _name(element) in _LINES
-        if breaks:
-            parts.append("\n")
-        parts.append(re.sub(r"[ \t\r\n]+", " ", element.text or ""))
-        for child in element:
+    # Tags that a page forgets to close stand in one another by the thousand, too deep for a call in a call.
+    ahead: list[etree._Element | str] = [node]
+    while ahead:
+        element = ahead.pop()
+        if isinstance(element, str):
+            parts.append(element)
+            continue
+        end = "\n" if _name(element) in _LINES else ""
+        parts += [end, re.sub(r"[ \t\r\n]+", " ", element.text or "")]
+        ahead.append(end)
+        for child in reversed(element):
+            ahead.append(re.sub(r"[ \t\r\n]+", " ", child.tail or ""))
             if isinstance(child.tag, str) and _name(child) not in _NOT_STORY:
-                visit(child)
-            parts.append(re.sub(r"[ \t\r\n]+", " ", child.tail or ""))
-        if breaks:
-            parts.append("\n")
-
-    visit(node)
+                ahead.append(child)
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).split("\n")]
 
 
@@ -113,15 +119,29 @@ def word_lines(path: Path) -> list[str]:
 
 
 def every_line(path: Path) -> list[str]:
-    """The lines of a page in any language, or of a document of Word: a translation has no Chinese to tell the story by."""
+    """The lines of a page in any language, of a document, a PDF or a Kindle book: a translation has no Chinese to tell the story by."""
     if path.suffix.lower() == ".docx":
         return word_lines(path)
-    if path.stat().st_size > _MAX_PAGE * 8:
+    if path.suffix.lower() == ".pdf":
+        return pdf_lines(path)
+    if path.suffix.lower() == ".rtf":
+        return rtf_lines(path)
+    if path.suffix.lower() == ".odt":
+        return odt_lines(path)
+    credits: list[str] = []
+    if path.suffix.lower() in KINDLE:
+        text = f"<html><body>{kindle_page(path, credits)}</body></html>"
+    elif path.stat().st_size > _MAX_PAGE * 8:
         raise ValueError("Страница больше 256 МиБ.")
-    text = _decoded(path.read_bytes())
+    else:
+        text = _decoded(path.read_bytes())
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True)) if text.strip() else None
     body = root.find(".//body") if root is not None else None
-    return _lines(body) if body is not None else []
+    lines = _lines(body) if body is not None else []
+    if credits and HAN.search(credits[0]) and not any(credits[0] in line for line in [line for line in lines if line][:_TITLE_PAGE]):
+        # The book knows its title, though it has no page with it.
+        lines[:0] = [f"《{credits[0]}》", *([f"作者：{credits[1]}"] if credits[1] else [])]
+    return lines
 
 
 def _opens_chapter(node: etree._Element) -> bool:
@@ -131,8 +151,8 @@ def _opens_chapter(node: etree._Element) -> bool:
 
 def story_lines(path: Path) -> list[str]:
     """The heading of the chapter, if the page has one, and its paragraphs."""
-    if path.suffix.lower() == ".docx":
-        return [line for line in word_lines(path) if not site_line(line)]
+    if path.suffix.lower() in DOCUMENTS:
+        return [line for line in every_line(path) if not site_line(line)]
     if path.stat().st_size > _MAX_PAGE:
         raise ValueError("Страница больше 32 МиБ.")
     text = _decoded(path.read_bytes())

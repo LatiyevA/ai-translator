@@ -12,20 +12,21 @@ from pathlib import Path
 
 from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
-from .formats import Unit
+from .formats import Unit, read_book
 from .markup import HAN
 from .numerals import NUMBER, _integer, _simplified
 from .learning import learned_glossary
-from .pairs import TABLES, read_pairs, write_pairs
+from .pairs import TABLES, read_pairs, write_pairs, write_text_table, write_workbook
 from .paths import book_suffix
 from .pipeline import Glossary, Piece, _GroupResult, expand_glossary, glossary_notes, load_glossary, paragraph_doubts
-from .proofreading import Proofreading
+from .proofreading import Proofreading, same_title
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .sentence_numbers import russian_numbers
 from .term_table import write_glossary
+from .titles import Titles
 from .txt_reading import read_txt_document
 from .txt_structure import txt_auto_titles
-from .webpage import PAGE_SUFFIXES, every_line, story_lines
+from .webpage import DOCUMENTS, PAGE_SUFFIXES, every_line, story_lines
 
 _SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回节節话話]")
 _HEADING = re.compile(r"\W*(?:глава|chapter|часть|раздел)\s+№?\s*([0-9]{1,5}|[а-яё]+(?:\s+[а-яё]+){0,3})", re.IGNORECASE)
@@ -43,10 +44,17 @@ _LONG, _SHORT_SHARE, _ENOUGH = 20, 0.4, 5
 _SAME_BOOK = 0.5
 # With less of the original paired, the two books hardly belong together.
 _POOR_MATCH = 0.6
+# So many paragraphs in a row are told of once.
+_MISSING = 8
 # A shorter line without an original, «***» or «12», says nothing.
 _LEAST_ADDED = 10
 # What a paragraph speaks of may be named in the paragraphs of the same batch.
 _BATCH = 8
+# So many remarks in one chapter say something about the chapter itself.
+_CROWD = 5
+KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}
+PLACES = (".txt", ".xlsx", ".csv")
+PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
 
 @dataclass(frozen=True)
@@ -64,6 +72,8 @@ class Pair:
     # The last heading above, as the translation or the original has it, and the number of the paragraph of the translation.
     chapter: str
     place: int
+    # Whether a chapter of the original begins here.
+    opens: bool = False
 
 
 def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
@@ -74,7 +84,7 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     if path.suffix.lower() in PAGE_SUFFIXES:
         # Chinese pages carry a menu of the site, and a page or a document in Russian is taken whole.
         lines = every_line(path)
-        if any(HAN.search(line) for line in lines) and path.suffix.lower() != ".docx" and not any(_CYRILLIC.search(line) for line in lines):
+        if any(HAN.search(line) for line in lines) and path.suffix.lower() not in DOCUMENTS and not any(_CYRILLIC.search(line) for line in lines):
             lines = story_lines(path)
         return [item for item in _numbered(lines) if item.text]
     moment = datetime(2000, 1, 1, tzinfo=timezone.utc)
@@ -85,7 +95,7 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     elif suffix == ".fb2.zip":
         novel = novel_from_fb2_zip(path, "", moment)
     else:
-        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX или HTML.")
+        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, HTML, PDF, MOBI или AZW3.")
     found = []
     for section in novel.sections:
         if section.title:
@@ -170,20 +180,45 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float) -> Iter
     yield from reversed(steps)
 
 
-def _steps(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[int, int, int, int]]:
-    """The places and amounts of the paragraphs that stand for each other. Chapters with the same number hold the two books together."""
+def _ratio(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> float:
+    """How many Russian letters stand for a Chinese character in these paragraphs."""
+    whole = sum(_size(item.text) for item in source)
+    return min(_MOST_RATIO, max(_LEAST_RATIO, sum(len(_CYRILLIC.findall(item.text)) for item in translation) / whole)) if whole else _USUAL_RATIO
+
+
+def _segments(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[range, range]]:
+    """The parts of both books between chapters with the same number."""
     ours, theirs = ([(place, item.opens) for place, item in enumerate(side) if item.opens is not None] for side in (source, translation))
     borders = [(0, 0)]
     for block in SequenceMatcher(None, [number for _, number in ours], [number for _, number in theirs], autojunk=False).get_matching_blocks():
         borders += [(ours[block.a + step][0], theirs[block.b + step][0]) for step in range(block.size)]
     borders = sorted(set(borders))
-    whole = sum(_size(item.text) for item in source)
-    ratio = sum(len(_CYRILLIC.findall(item.text)) for item in translation) / whole if whole else _USUAL_RATIO
-    ratio = min(_MOST_RATIO, max(_LEAST_RATIO, ratio))
-    for (first, second), (last, end) in zip(borders, [*borders[1:], (len(source), len(translation))]):
-        left, right = [item.text for item in source[first:last]], [item.text for item in translation[second:end]]
-        for place, take, other, give in _aligned(left, right, ratio):
-            yield first + place, take, second + other, give
+    parts = [(range(first, last), range(second, end)) for (first, second), (last, end) in zip(borders, [*borders[1:], (len(source), len(translation))])]
+    headings = [place for place, _ in ours]
+    # Where a chapter of one book stands for a chapter of the other, the length of the translation can be trusted.
+    even = [(left, right) for left, right in parts if right and not any(place in left and place != left.start for place in headings)]
+    ratio = _ratio([source[place] for left, _ in even for place in left], [translation[place] for _, right in even for place in right])
+    for left, right in parts:
+        later = next((place for place in headings if place in left and place != left.start), None)
+        if later is not None and right:
+            letters = sum(len(_CYRILLIC.findall(translation[place].text)) for place in right)
+            one, all_of_them = (sum(_size(source[place].text) for place in range(left.start, stop)) * ratio for stop in (later, left.stop))
+            if abs(letters - one) < abs(letters - all_of_them):
+                # The translation has no other chapter here: those after the first are not translated.
+                yield range(left.start, later), right
+                yield range(later, left.stop), range(right.stop, right.stop)
+                continue
+        yield left, right
+
+
+def _steps(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[int, int, int, int]]:
+    """The places and amounts of the paragraphs that stand for each other. Chapters with the same number hold the two books together."""
+    parts = list(_segments(source, translation))
+    paired = [(left, right) for left, right in parts if right]
+    ratio = _ratio([source[place] for left, _ in paired for place in left], [translation[place] for _, right in paired for place in right])
+    for left, right in parts:
+        for place, take, other, give in _aligned([source[place].text for place in left], [translation[place].text for place in right], ratio):
+            yield left.start + place, take, right.start + other, give
 
 
 def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> list[Pair]:
@@ -194,7 +229,7 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
         if take and source[first].opens is not None or give and translation[second].opens is not None:
             chapter = (translation[second] if give else source[first]).text[:80]
         pairs.append(Pair(" ".join(item.text for item in source[first:first + take]), " ".join(item.text for item in translation[second:second + give]),
-                          chapter, second + 1))
+                          chapter, second + 1, bool(take) and source[first].opens is not None))
     return pairs
 
 
@@ -225,14 +260,36 @@ def shortened(pairs: Sequence[Pair]) -> set[int]:
     return {place for place, (characters, letters) in enumerate(sizes) if characters >= _LONG and 0 < letters < characters * least}
 
 
+def _paragraphs(amount: int) -> str:
+    if amount % 10 == 1 and amount % 100 != 11:
+        return "абзац"
+    return "абзаца" if amount % 10 in (2, 3, 4) and amount % 100 not in (12, 13, 14) else "абзацев"
+
+
+def untranslated(pairs: Sequence[Pair]) -> list[range]:
+    """The long runs of paragraphs without a translation: a chapter or more is missing there."""
+    runs = []
+    start = 0
+    for place in range(len(pairs) + 1):
+        if place == len(pairs) or pairs[place].translation or not pairs[place].source:
+            if place - start >= _MISSING:
+                runs.append(range(start, place))
+            start = place + 1
+    return runs
+
+
 def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) -> list[tuple[Pair, str, str]]:
     """Everything that proofreading tells about these paragraphs: the pair, the kind and the words of every doubt, in the order of the book."""
     rows: list[tuple[int, str, str]] = []
     proofreading = Proofreading(lambda row: rows.append((row["block"], row["status"], row["reason"])) if row["attention"] else None)
     pieces: list[Piece] = []
+    runs = {run.start: run for run in untranslated(pairs)}
+    told = {place for run in runs.values() for place in run}
     for number, pair in enumerate(pairs):
         if not pair.translation or not pair.source:
-            if len(HAN.findall(pair.source)) > 1:
+            if number in runs:
+                rows.append((number, "not_translated", f"Отсюда подряд {len(runs[number])} {_paragraphs(len(runs[number]))} без перевода."))
+            elif len(HAN.findall(pair.source)) > 1 and number not in told:
                 rows.append((number, "not_translated", "Этому абзацу не нашлось перевода."))
             elif not pair.source and len(_CYRILLIC.findall(pair.translation)) >= _LEAST_ADDED:
                 rows.append((number, "not_in_original", "Этому абзацу не нашлось оригинала: возможно, это вставка сайта или примечание."))
@@ -268,6 +325,7 @@ class Check:
     """A ready translation beside its original, with everything that can be told and saved about the two."""
 
     def __init__(self, original: Path, translation: Path, encoding: str | None = None, glossary: Path | None = None):
+        self.original, self.encoding = original, encoding
         self.entries = load_glossary(glossary)
         # Nobody held this translation to the required forms, so every term is looked for in the finished text.
         self.terms: Glossary = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in expand_glossary(self.entries).items()}
@@ -284,19 +342,56 @@ class Check:
 
     @cached_property
     def names(self) -> dict[str, str]:
-        """The names that the glossary lacks, as this translation writes them."""
-        return learned_glossary(((pair.source, pair.translation) for pair in self.pairs if pair.source and pair.translation), self.terms)
+        """The names that the glossary lacks, as this translation writes them, then what stands in brackets: 《九阳真经》 and 【系统】."""
+        both = [pair for pair in self.pairs if pair.source and pair.translation]
+        named: Titles[int] = Titles(same_title)
+        for place, pair in enumerate(both):
+            named.read(pair.source, pair.translation, place)
+        found = learned_glossary(((pair.source, pair.translation) for pair in both), self.terms)
+        return found | {term: name for term, name in named.settled() if term not in found and term not in self.terms}
+
+    @cached_property
+    def unfinished(self) -> tuple[int, int, str] | None:
+        """The first chapter after which nothing more is translated: its number in the list of chapters, their amount and its heading."""
+        runs = untranslated(self.pairs)
+        # Lines of the translator may follow the last chapter.
+        if not runs or any(pair.source for pair in self.pairs[runs[-1].stop:]):
+            return None
+        first = next((place for place in runs[-1] if self.pairs[place].opens), None)
+        if first is None or self.original.suffix.lower() in PAGE_SUFFIXES:
+            return None
+        heading = " ".join(self.pairs[first].source.split())
+        # Every volume may have a chapter with the same heading.
+        before = sum(pair.opens and " ".join(pair.source.split()) == heading for pair in self.pairs[:first])
+        chapters = read_book(self.original, self.encoding, with_chapters=True).chapters
+        numbers = [number for number, chapter in enumerate(chapters, 1) if " ".join(chapter.title.split()) == heading]
+        return (numbers[before], len(chapters), heading) if before < len(numbers) else None
+
+    def crowded(self) -> list[tuple[str, int]]:
+        """The chapters with the most remarks of a long list, when a few stand out."""
+        counts = Counter(pair.chapter for pair, _, _ in self.found if pair.chapter)
+        usual = len(self.found) / len(counts) if counts else 0
+        return [(chapter, count) for chapter, count in counts.most_common(3) if count >= _CROWD and count >= 2 * usual and len(counts) > 3]
 
     def summary(self) -> str:
-        words = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}
-        listed = ", ".join(f"{words.get(kind, kind)} {count}" for kind, count in self.kinds.most_common())
+        listed = ", ".join(f"{KIND_NAMES.get(kind, kind)} {count}" for kind, count in self.kinds.most_common())
         text = (f"Абзацев в оригинале {self.paragraphs}, в переводе {self.translated}. "
                 f"Стоит проверить мест: {len(self.found)}{f' ({listed})' if listed else ''}.")
+        if crowded := self.crowded():
+            text += f" Больше всего мест: {', '.join(f'{chapter[:60]} ({count})' for chapter, count in crowded)}."
         if self.matched < _POOR_MATCH:
             text += f" Перевод нашёлся только для {self.matched:.0%} оригинала: похоже, это другая книга, её часть или пересказ."
         return text
 
     def write_places(self, path: Path, kind: str = ".txt") -> None:
+        """A list to read, or a table to sort by the kind of the remark and to tick off."""
+        if kind != ".txt":
+            rows = [(pair.chapter, str(pair.place), reason, pair.translation, pair.source) for pair, _, reason in self.found]
+            if kind == ".xlsx":
+                write_workbook(path, rows, PLACE_COLUMNS, (24, 9, 45, 70, 50))
+            else:
+                write_text_table(path, rows, PLACE_COLUMNS)
+            return
         path.write_text("\n\n".join([self.summary(), *(place_text(pair, reason) for pair, _, reason in self.found)]) + "\n", encoding="utf-8")
 
     def write_table(self, path: Path, kind: str) -> None:

@@ -520,8 +520,10 @@ class Translator:
     def join_chapters(self, folder: str, output: str | None = None, encoding: str | None = None,
                       overwrite: bool = False) -> dict[str, Any]:
         """One TXT from a folder where every chapter is a file."""
+        from .webpage import DOCUMENTS
+
         source = _absolute(folder, "папка")
-        if not source.is_dir() and not (source.suffix.lower() in (".zip", ".docx") and source.is_file()):
+        if not source.is_dir() and not (source.suffix.lower() in {".zip", *DOCUMENTS} and source.is_file()):
             raise ServerError(f"Папка с главами не найдена: {source}")
         arguments = ["join", "--json-events"]
         _optional_path(arguments, "-o", output, "выходной файл")
@@ -565,6 +567,9 @@ class Translator:
         for event in events:
             if event["event"] == "names_learned":
                 result["names"] = event["names"]
+            elif event["event"] == "check_unfinished":
+                # What start_job takes as from_chapter to go on from here.
+                result["from_chapter"] = event["chapter"]
         return result
 
     def save_fixes(self, book: str, output: str, state: str | None = None, encoding: str | None = None,
@@ -1214,10 +1219,10 @@ def build_server(translator: Translator | None = None):
                                                   proofreading, until_chapter, footnotes, from_chapter))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке или архиву ZIP, где каждая глава — свой файл TXT, страница HTML или документ Word, либо к одному документу DOCX.")],
+    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке или архиву ZIP, где каждая глава — свой файл TXT, страница HTML или документ Word, либо к одному документу DOCX, RTF, ODT, PDF или книге Kindle MOBI, AZW3.")],
                       output: OptionalFile = None, encoding: str | None = None,
                       overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
-        """Собрать папку с главами TXT, страницами HTML или документами Word в одну книгу TXT по порядку номеров. Без output книга ложится рядом с папкой."""
+        """Собрать папку с главами TXT, страницами HTML или документами Word в одну книгу TXT по порядку номеров; PDF с текстом и книга Kindle тоже становятся TXT. Без output книга ложится рядом с папкой."""
         return guarded(lambda: tools.join_chapters(folder, output, encoding, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
@@ -1232,7 +1237,8 @@ def build_server(translator: Translator | None = None):
         """Сверить любой готовый перевод с оригиналом без обращения к модели, в том числе сделанный другой программой или человеком.
 
         Абзацы сопоставляются по главам и длине. В items места, где в переводе другое число, вещь, лицо или отрицание, и абзацы без перевода.
-        С save_glossary имена из перевода становятся глоссарием, например для следующего тома."""
+        С save_glossary имена из перевода становятся глоссарием, например для следующего тома. Если перевод оборвался, from_chapter
+        называет главу, с которой его продолжит start_job."""
         return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))

@@ -75,6 +75,12 @@ class CheckTests(_Checked):
         self.assertNotIn("правой руке", printed)
         self.assertIn("Глава вторая. Ночь · абзац 7\n    В оригинале 左手, а в переводе «правой руке».", target.read_text(encoding="utf-8"))
         self.assertIn("уже существует", self.check(RIGHT, "-o", target, code=1))
+        for suffix in (".xlsx", ".csv"):
+            table = self.folder / f"места{suffix}"
+            self.check([line.replace("левой", "правой") for line in RIGHT], "-o", table)
+            [(chapter, original, translation)] = read_pairs(table)
+            self.assertEqual((chapter, original[:5], "правой" in translation), ("Глава вторая. Ночь", "她左手拿着", True))
+        self.assertIn("Список мест сохраняется в файл .txt, .xlsx, .csv.", self.check(RIGHT, "-o", self.folder / "места.pdf", code=2))
 
     def test_what_does_not_fit_is_said(self):
         self.assertIn("нет китайского текста", self.check(RIGHT, code=1, original=RIGHT))
@@ -93,6 +99,32 @@ class CheckTests(_Checked):
                 found = found[1:] if found[0].text == lines[0] else found
                 self.assertEqual([item.text.replace("\u00a0", " ") for item in found], lines[1:])
                 self.assertEqual([item.opens for item in found if item.opens is not None], [1, 2])
+
+    def test_the_chapters_with_the_most_places_are_named(self):
+        original, translation = [], []
+        for number in range(1, 9):
+            original += [f"第{number}章 雪", *["他左手拿着灯。"] * 6]
+            translation += [f"Глава {number}. Снег", *[f"В {'правой' if number == 5 or number == 2 and step == 0 else 'левой'} руке он держал лампу." for step in range(6)]]
+        self.assertNotIn("Больше всего мест", self.check(translation, original=original))
+        for number in (3, 7):
+            translation[7 * number - 1] = "В правой руке он держал лампу."
+        self.assertIn("Больше всего мест: Глава 5. Снег (6).", self.check(translation, original=original))
+
+    def test_a_translation_that_stopped_halfway(self):
+        original = [line for number in range(1, 7) for line in (f"第{number}章 雪", *ORIGINAL[2:5], *ORIGINAL[6:])]
+        translation = [line for number in range(1, 4) for line in (f"Глава {number}. Снег", *RIGHT[2:5], *RIGHT[6:])]
+        names = self.folder / "имена.json"
+        printed = self.check([*translation, "Продолжение следует, подписывайтесь на канал."], "--save-glossary", names, original=original)
+        self.assertIn("Отсюда подряд 21 абзац без перевода.", printed)
+        self.assertEqual(printed.count("без перевода"), 2)
+        self.assertIn(f'Перевод кончается перед главой «第4章 雪», это 4 из 6. Остальное переведёт translate "{self.original}" --from-chapter 4 --glossary "{names}".', printed)
+        books = [str(path.resolve()) for path in (self.original, self.translation)]
+        self.assertEqual(Translator().check_translation(*books)["from_chapter"], 4)
+        # A chapter lost in the middle is named, and the book goes on.
+        printed = self.check([*translation[:7], *translation[14:]], original=original[:21])
+        self.assertIn("абзацы без перевода 7", printed)
+        self.assertNotIn("Перевод кончается", printed)
+        self.assertNotIn("Перевод кончается", self.check(translation, original=original[:21]))
 
     def test_an_agent_asks_for_the_same(self):
         self.check([line.replace("левой", "правой") for line in RIGHT])
@@ -138,6 +170,18 @@ class LearnedGlossaryTests(_Checked):
             printed = self.check(translation, "--save-glossary", target, original=source)
             self.assertEqual(json.loads(target.read_text(encoding="utf-8")), wanted)
             self.assertIn("Найдено имён и названий: 4 (", printed)
+
+    def test_what_stands_in_brackets_is_learned_too(self):
+        source, translation = self.book()
+        for place, (original, text) in enumerate((("他在读《九阳真经》。", "Он читал «Канон Девяти Солнц»."), ("【叮！获得经验值】", "[Дзинь! Получен опыт]"), ("【新手村】", "[Деревня новичков]"), ("【获得经验10点】", "[Получено 10 очков опыта]"))):
+            for step in range(4):
+                source.insert(5 + 6 * step + place, original)
+                translation.insert(5 + 6 * step + place, text)
+        target = self.folder / "имена.json"
+        self.check(translation, "--save-glossary", target, original=source)
+        found = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual({term: found[term] for term in found if term not in {name for name, *_ in PEOPLE}},
+                         {"九阳真经": "Канон Девяти Солнц", "新手村": "Деревня новичков"})
 
     def test_the_given_glossary_stays_and_checks_the_names(self):
         source, translation = self.book()

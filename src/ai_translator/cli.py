@@ -33,7 +33,7 @@ from dataclasses import replace
 from . import __version__
 from .awake import awake
 from .comparison import Earlier, side_by_side, tally
-from .checking import Check, place_text
+from .checking import PLACES, Check, place_text
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -197,7 +197,7 @@ def _parser() -> argparse.ArgumentParser:
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     join = commands.add_parser("join", help="Собрать главы TXT, страницы HTML или документы Word в одну книгу TXT.")
-    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT, HTML или DOCX, либо один такой документ.")
+    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT, HTML или DOCX, либо одна книга DOCX, RTF, ODT, PDF, MOBI или AZW3.")
     join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
     join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
     join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
@@ -205,9 +205,9 @@ def _parser() -> argparse.ArgumentParser:
     check = commands.add_parser("check", help="Сверить готовый перевод с оригиналом без обращения к модели.",
                                 description="Сверить любой готовый перевод с китайским оригиналом: числа, имена вещей, отрицания, потерянные абзацы. "
                                             "Модель не нужна, поэтому проверка бесплатна.")
-    check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX или HTML.")
+    check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, HTML, PDF, MOBI или AZW3.")
     check.add_argument("translation", type=Path, metavar="ПЕРЕВОД", help="Её русский перевод в любом из этих форматов.")
-    check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест в TXT, а не печатать его.")
+    check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, XLSX или CSV.")
     check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
     check.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий, по которому сверить имена и термины.")
     check.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить глоссарий с именами, найденными в переводе: JSON, XLSX или CSV.")
@@ -429,7 +429,7 @@ def _run(args: argparse.Namespace) -> None:
         archive = is_archive(args.folder)
         single = args.folder.suffix.lower() in PAGE_SUFFIXES and args.folder.is_file()
         if not archive and not single and not args.folder.is_dir():
-            raise UsageError(f"Команда join ждёт папку с файлами TXT, архив ZIP или документ Word: {args.folder}")
+            raise UsageError(f"Команда join ждёт папку с файлами TXT, архив ZIP, документ Word, PDF или книгу Kindle: {args.folder}")
         folder = args.folder.resolve()
         output = args.output or joined_name(folder)
         if output.suffix.lower() != ".txt" or output.is_dir():
@@ -1792,8 +1792,8 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         if not book.is_file():
             raise UsageError(f"Файл книги не найден: {book}")
     save_pairs, save_glossary = args.save_pairs, args.save_glossary
-    if args.output is not None and args.output.suffix.lower() != ".txt":
-        raise UsageError("Список мест сохраняется в файл с расширением .txt.")
+    if args.output is not None and args.output.suffix.lower() not in PLACES:
+        raise UsageError(f"Список мест сохраняется в файл {', '.join(PLACES)}.")
     if save_pairs is not None and save_pairs.suffix.lower() not in TABLES:
         raise UsageError(f"--save-pairs сохраняет таблицу {', '.join(TABLES)}.")
     if save_glossary is not None and save_glossary.suffix.lower() not in GLOSSARY_FILES:
@@ -1814,6 +1814,12 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         write_outputs([(path, partial(writer, kind=path.suffix.lower())) for path, writer, _ in outputs], args.force)
     report("checked", check.summary(), error_stream=True, paragraphs=check.paragraphs, translated=check.translated, doubts=len(check.found),
            kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3))
+    if check.unfinished is not None:
+        number, total, heading = check.unfinished
+        glossary = f' --glossary "{save_glossary}"' if save_glossary is not None else ""
+        advice = "" if save_glossary is not None else " Имена этого перевода соберёт --save-glossary."
+        report("check_unfinished", f"Перевод кончается перед главой «{heading[:80]}», это {number} из {total}. Остальное переведёт "
+               f'translate "{args.original}" --from-chapter {number}{glossary}.{advice}', error_stream=True, chapter=number, total=total, title=heading)
     if save_glossary is not None:
         names = ", ".join(f"{term} «{name}»" for term, name in list(check.names.items())[:NAME_DOUBTS_SHOWN])
         more = f" и ещё {len(check.names) - NAME_DOUBTS_SHOWN}" if len(check.names) > NAME_DOUBTS_SHOWN else ""

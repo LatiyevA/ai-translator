@@ -69,7 +69,8 @@ class Titles(Generic[Place]):
             elif match["sign"]:
                 self._sign(match["sign"], text, place)
 
-    def others(self) -> Iterator[OtherTitle[Place]]:
+    def _renderings(self) -> Iterator[tuple[str, list[list[tuple[str, Place]]]]]:
+        """Every original with the places of its renderings, the most frequent first."""
         for original, places in self.found.items():
             kinds: list[list[tuple[str, Place]]] = []
             for text, place in places:
@@ -79,12 +80,25 @@ class Titles(Generic[Place]):
                 else:
                     kind.append((text, place))
             kinds.sort(key=len, reverse=True)
+            yield original, kinds
+
+    def settled(self) -> Iterator[tuple[str, str]]:
+        """What the book names in one way nearly everywhere, with the form that stands most often."""
+        for original, kinds in self._renderings():
+            if len(kinds[0]) >= _SETTLED and len(kinds[0]) * 4 >= sum(map(len, kinds)) * 3 and all(map(HAN.fullmatch, original)):
+                yield original, _usual(kinds[0])
+
+    def others(self) -> Iterator[OtherTitle[Place]]:
+        for original, kinds in self._renderings():
             if len(kinds) < 2 or len(kinds[0]) < _SETTLED:
                 continue
-            spelled = [text for text, _ in kinds[0]]
-            # The form that stands most often, the first of equals.
-            usual = max(dict.fromkeys(spelled), key=spelled.count)
             for kind in kinds[1:]:
                 if len(kind) * _RARER <= len(kinds[0]):
                     for text, place in kind:
-                        yield OtherTitle(original, usual, len(kinds[0]), text, place)
+                        yield OtherTitle(original, _usual(kinds[0]), len(kinds[0]), text, place)
+
+
+def _usual(kind: list[tuple[str, Place]]) -> str:
+    """The form that stands most often, the first of equals."""
+    spelled = [text for text, _ in kind]
+    return max(dict.fromkeys(spelled), key=spelled.count)

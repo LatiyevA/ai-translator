@@ -19,7 +19,8 @@ LEGACY_XML_ENCODINGS = {
 
 
 def _name(node: etree._Element) -> str:
-    return etree.QName(node).localname if isinstance(node.tag, str) else ""
+    # A page saved by Word has tags like <o:p>, which are no names for lxml itself.
+    return node.tag.rpartition("}")[2] if isinstance(node.tag, str) else ""
 
 
 CHINESE_LANGUAGES = frozenset(("zh", "cmn", "zho", "chi", "cn", "yue", "hak", "nan", "wuu"))

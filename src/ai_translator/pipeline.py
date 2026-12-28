@@ -1646,8 +1646,12 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
 
 def paragraph_doubts(source: str, translation: str) -> list[str]:
     """Everything that a paragraph alone tells against its translation."""
-    number = number_doubt(source, translation)
-    return ([Doubt(number, "number_changed")] if number else []) + list(_doubts(source, translation))
+    number, others = number_doubt(source, translation), list(_doubts(source, translation))
+    if number and (named := re.findall("«([^«»]+)»", number)):
+        # 数百 as «десятки» is told once, though it is both a number and a word of its own.
+        written = named[-1].lower()
+        others = [doubt for doubt in others if not doubt.lower().endswith(f"а в переводе «{written}».")]
+    return ([Doubt(number, "number_changed")] if number else []) + others
 
 
 def _tidy(text: str, source: str, spellings: list[str]) -> str:

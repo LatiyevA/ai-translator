@@ -4,15 +4,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from . import desktop_dialogs as dialogs
-from .checking import Check
+from .checking import KIND_NAMES, Check
 from .desktop_panels import EnterSafeDialog
 from .errors import describe
 from .publication import validate_job_paths, write_outputs
 
-BOOKS = "Книги (*.txt *.epub *.fb2 *.fb2.zip *.docx *.html *.htm)"
+BOOKS = "Книги (*.txt *.epub *.fb2 *.fb2.zip *.docx *.rtf *.odt *.html *.htm *.pdf *.mobi *.azw3)"
 # A longer list is read in the file.
 ROWS_SHOWN = 1000
 
@@ -35,7 +35,14 @@ class CheckDialog(EnterSafeDialog):
         self.summary = QLabel(self.check.summary() + (f" Показаны первые {ROWS_SHOWN}, остальные есть в списке." if len(found) > ROWS_SHOWN else ""))
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setWordWrap(True)
-        self.table = QTableWidget(min(len(found), ROWS_SHOWN), 4)
+        self.kind = QComboBox()
+        self.kind.setAccessibleName("Вид замечаний")
+        self.kind.addItem(f"Все замечания: {len(found)}", None)
+        for kind, count in self.check.kinds.most_common():
+            self.kind.addItem(f"{KIND_NAMES.get(kind, kind).capitalize()}: {count}", kind)
+        self.kind.setVisible(len(self.check.kinds) > 1)
+        self.kind.currentIndexChanged.connect(self._show_kind)
+        self.table = QTableWidget(0, 4)
         self.table.setAccessibleName("Места, которые стоит проверить")
         self.table.setHorizontalHeaderLabels(["Место", "Замечание", "Перевод", "Оригинал"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -43,32 +50,51 @@ class CheckDialog(EnterSafeDialog):
         self.table.setWordWrap(True)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for row, (pair, _, reason) in enumerate(found[:ROWS_SHOWN]):
-            for column, text in enumerate((f"{pair.chapter or 'Начало книги'}\nабзац {pair.place}", reason, pair.translation[:400], pair.source[:200])):
-                self.table.setItem(row, column, QTableWidgetItem(text))
+        self._show_kind()
         self.save_places, self.save_names, self.save_table = QPushButton("Сохранить список…"), QPushButton("Сохранить имена…"), QPushButton("Сохранить таблицей…")
         self.save_places.setEnabled(bool(found))
         self.save_names.setToolTip("Глоссарий с именами, как их пишет этот перевод. С ним следующий том назовёт героев так же.")
         self.save_table.setToolTip("Оригинал и перевод по абзацам, для Excel или программы переводчика")
-        self.save_places.clicked.connect(lambda: self._save("Сохранить список мест", ".check.txt", "Текст (*.txt)", self.check.write_places))
+        self.save_places.clicked.connect(lambda: self._save("Сохранить список мест", ".check.txt", "Текст (*.txt);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_places))
         self.save_names.clicked.connect(self._save_names)
         self.save_table.clicked.connect(lambda: self._save("Сохранить таблицу «оригинал и перевод»", ".table.xlsx",
                                                           "Excel (*.xlsx);;CSV (*.csv);;Память переводов (*.tmx)", self.check.write_table))
+        # What the reader chose to go on with: the chapter, and the names of this translation when they were saved.
+        self.go_on_from = 0
+        self.names_path: Path | None = None
+        self.go_on = QPushButton()
+        self.go_on.setVisible(self.check.unfinished is not None)
+        if self.check.unfinished is not None:
+            number, total, heading = self.check.unfinished
+            self.go_on.setText(f"Перевести дальше с главы {number}…")
+            self.go_on.setToolTip(f"Этот перевод кончается перед главой «{heading[:80]}», {number} из {total}. "
+                                  "Имена из него станут глоссарием, чтобы герои не сменили имён.")
+        self.go_on.clicked.connect(self._go_on)
         close = QPushButton("Закрыть")
         close.clicked.connect(self.accept)
         self.saved = QLabel()
         self.saved.setTextFormat(Qt.TextFormat.PlainText)
         self.saved.setWordWrap(True)
         bottom = QHBoxLayout()
-        for button in (self.save_places, self.save_names, self.save_table):
+        for button in (self.save_places, self.save_names, self.save_table, self.go_on):
             bottom.addWidget(button)
         bottom.addStretch()
         bottom.addWidget(close)
         layout = QVBoxLayout(self)
         layout.addWidget(self.summary)
+        layout.addWidget(self.kind)
         layout.addWidget(self.table, 1)
         layout.addWidget(self.saved)
         layout.addLayout(bottom)
+
+    def _show_kind(self) -> None:
+        kind = self.kind.currentData()
+        rows = [(pair, reason) for pair, own, reason in self.check.found if kind in (None, own)][:ROWS_SHOWN]
+        self.table.setRowCount(len(rows))
+        for row, (pair, reason) in enumerate(rows):
+            for column, text in enumerate((f"{pair.chapter or 'Начало книги'}\nабзац {pair.place}", reason, pair.translation[:400], pair.source[:200])):
+                self.table.setItem(row, column, QTableWidgetItem(text))
+        self.table.scrollToTop()
 
     def _save_names(self) -> None:
         if not self.check.names:
@@ -76,14 +102,23 @@ class CheckDialog(EnterSafeDialog):
             return
         self._save("Сохранить имена из перевода", ".names.json", "Глоссарий (*.json);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_names)
 
-    def _save(self, title: str, ending: str, kinds: str, write: Callable[..., None]) -> None:
+    def _go_on(self) -> None:
+        if self.check.names:
+            self.names_path = self._save("Сохранить имена из перевода для продолжения", ".names.json", "Глоссарий (*.json);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_names)
+            if self.names_path is None:
+                return
+        assert self.check.unfinished is not None
+        self.go_on_from = self.check.unfinished[0]
+        self.accept()
+
+    def _save(self, title: str, ending: str, kinds: str, write: Callable[..., None]) -> Path | None:
         name = self.translation.name
         for suffix in (".fb2.zip", self.translation.suffix):
             name = name.removesuffix(suffix)
         filename, chosen = QFileDialog.getSaveFileName(self, title, str(self.translation.with_name(name + ending)), kinds,
                                                        options=QFileDialog.Option.DontConfirmOverwrite)
         if not filename:
-            return
+            return None
         path = Path(filename)
         offered = [kind.partition("*")[2].rstrip(")") for kind in kinds.split(";;")]
         if path.suffix.lower() not in offered:
@@ -92,9 +127,10 @@ class CheckDialog(EnterSafeDialog):
             validate_job_paths(self.protected, None, [path], force=True)
             force = path.exists() or path.is_symlink()
             if force and not dialogs._confirm_replace(self, "Заменить файл?", str(path)):
-                return
+                return None
             write_outputs([(path, lambda target: write(target, kind=path.suffix.lower()))], force=force)
         except (ValueError, OSError) as exc:
             self.saved.setText(f"Не удалось сохранить. {describe(exc)}")
-            return
+            return None
         self.saved.setText(f"Сохранено · {path.name}")
+        return path
