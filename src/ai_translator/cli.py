@@ -1274,6 +1274,10 @@ def _run(args: argparse.Namespace) -> None:
             # The extra --save-glossary file is told apart from the result, which may be missing.
             role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "pairs" if path == save_pairs else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
+        if until is not None and args.command == "translate" and (left := len(book.chapters) - until) > 0:
+            report("chapters_left", f"Осталось глав: {left}. Чтобы читать дальше, повторите команду "
+                   + (f"с --until-chapter {2 * until}." if left > until else "без --until-chapter."),
+                   error_stream=True, left=left, next=2 * until if left > until else None)
         if proofreading is not None and spool is not None and groups:
             report_proofreading(proofreading, spool)
 

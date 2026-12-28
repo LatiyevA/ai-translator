@@ -2745,6 +2745,9 @@ class Window(QMainWindow):
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
             return
+        if kind == "chapters_left":
+            # The window has a button for it.
+            return
         if kind == "sample_pair":
             original, translation = event.get("original"), event.get("translation")
             if not isinstance(original, str) or not isinstance(translation, str):
