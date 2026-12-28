@@ -3,6 +3,7 @@
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Sequence
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from .checking import KIND_NAMES, Check, Pair, Paragraph, read_translation
@@ -11,6 +12,9 @@ from .grammar import disagreement
 from .markup import HAN
 from .names import CAPITALISED, SYLLABLES, WORDS, declined, misspelled, one_letter_apart
 from .pipeline import CYRILLIC, double_word, said_twice
+from .site_words import russian_site_line
+from .spelling import russian_spelling
+from .tidy import russian_words
 
 # A name that the text has as often is spelt as the translator wants it, and one that it has as rarely may be a slip.
 _KNOWN, _RARE = 5, 2
@@ -126,9 +130,26 @@ def _quotes(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
             yield place, "unverified", "Кавычка открыта и не закрыта или наоборот."
 
 
+def _changed(text: str, mended: str) -> str:
+    """The first words that the two texts write otherwise: «незнаю» → «не знаю»."""
+    first, second = text.split(), mended.split()
+    ways = SequenceMatcher(None, first, second, autojunk=False).get_opcodes()
+    one, other = next((" ".join(first[start:end]), " ".join(second[begin:stop])) for way, start, end, begin, stop in ways if way != "equal")
+    marks = " .,;:!?…«»„“\"()—"
+    return f"«{one.strip(marks)}» вместо «{other.strip(marks)}»"
+
+
 def _words(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
     foreign: defaultdict[str, list[int]] = defaultdict(list)
     for place, text in enumerate(texts):
+        if russian_site_line(text):
+            yield place, "site_lines", "Строка сайта или переводчика, не часть книги."
+            continue
+        # «Не смотря на него» may be about the eyes, and only the original tells.
+        if (mended := russian_spelling(text, "看")) != text:
+            yield place, "spelling", f"Опечатка: {_changed(text, mended)}."
+        if (mended := russian_words(text)) != text:
+            yield place, "spelling", f"Латинские буквы в русском слове: «{_changed(text, mended).partition('» вместо «')[2]}."
         if (slip := disagreement(text)) is not None:
             yield place, "grammar", f"Слова не согласуются: «{slip}»."
         if (double := double_word(text)) is not None:
@@ -159,7 +180,7 @@ def _genders(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
 class OwnCheck(Check):
     """A translation that is looked over by itself, since nobody has its original."""
 
-    kind_names = KIND_NAMES | {"unverified": "фразы и кавычки"}
+    kind_names = KIND_NAMES | {"unverified": "фразы и кавычки", "spelling": "опечатки"}
 
     def __init__(self, translation: Path) -> None:
         paragraphs = read_translation(translation)

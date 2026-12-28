@@ -14,7 +14,7 @@ from .ebook import writer
 from .errors import describe
 from .publication import validate_job_paths, write_outputs
 from .renaming import Renames
-from .uniting import renamed, tidied, united
+from .uniting import renamed, tidied, united, without_site_lines
 
 BOOKS = "Книги и архивы с главами (*.txt *.epub *.fb2 *.fb2.zip *.docx *.doc *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.zip)"
 # A longer list is read in the file.
@@ -71,7 +71,7 @@ class CheckDialog(EnterSafeDialog):
         self.mend.setVisible(self.check.mendable > 0)
         self.mend.clicked.connect(self._mend)
         self.put_right = QPushButton("Сохранить исправленным…")
-        self.put_right.setToolTip("Новый файл, где тире, кавычки и пробелы набраны по-русски, разорванные абзацы целы, а имена написаны как в остальной книге. Слова останутся прежними.")
+        self.put_right.setToolTip("Новый файл, где тире, кавычки и пробелы набраны по-русски, разорванные абзацы целы, строк сайта нет, а имена написаны как в остальной книге. Слова останутся прежними.")
         self.put_right.setVisible(original is None)
         self.put_right.clicked.connect(self._put_right)
         self.go_on = QPushButton()
@@ -144,15 +144,17 @@ class CheckDialog(EnterSafeDialog):
     def _put_right(self) -> None:
         assert isinstance(self.check, OwnCheck)
         renames, changed = Renames(self.check.renames), 0
+        gone: list[str] = []
 
         def write(target: Path, kind: str) -> None:
-            nonlocal changed
-            book, changed = tidied(renamed(united([self.translation]), renames))
+            nonlocal changed, gone
+            book, gone = without_site_lines(united([self.translation]))
+            book, changed = tidied(renamed(book, renames))
             writer(Path(f"{book.title or 'book'}{kind}"), lambda _: book)(target)
 
         if (path := self._save("Сохранить исправленный перевод", ".new.epub", "EPUB (*.epub);;FB2 (*.fb2);;Word (*.docx);;Текст (*.txt)", write)) is not None:
             names = ", ".join(f"«{old}» → «{new}»" for old, new in renames.pairs.items())
-            self.saved.setText(f"Сохранено · {path.name}. Приведено в порядок абзацев: {changed}.{f' Заменены имена: {names}.' if names else ''}")
+            self.saved.setText(f"Сохранено · {path.name}. Приведено в порядок абзацев: {changed}.{f' Убрано строк сайта: {len(gone)}.' if gone else ''}{f' Заменены имена: {names}.' if names else ''}")
 
     def _mend(self) -> None:
         self.mend_places = True

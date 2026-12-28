@@ -17,6 +17,7 @@ from .paths import BOOK_FORMATS, book_suffix
 from .pipeline import _tidy
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .renaming import Renames
+from .site_words import russian_site_line
 from .webpage import PAGE_SUFFIXES
 
 # «Снежная ночь, главы 1–50», «Снежная ночь. Том 2», «Снежная ночь (часть 1)»: the name of a part ends with its place in the whole.
@@ -179,7 +180,8 @@ _CUT = 60
 def _tidied(text: str) -> str:
     if not _CYRILLIC.search(text):
         return text
-    return _tidy(_QUOTED.sub(" ", _SPOKEN.sub("— ", text)), "", [])
+    # Nobody knows whether «не смотря на него» is about the eyes, so the original is taken to have a look in it.
+    return _tidy(_QUOTED.sub(" ", _SPOKEN.sub("— ", text)), "看", [])
 
 
 def _goes_on(text: str, after: str) -> bool:
@@ -206,6 +208,26 @@ def tidied(book: Novel) -> tuple[Novel, int]:
         changed += title != section.title
         sections.append(replace(section, title=title, paragraphs=paragraphs))
     return replace(book, sections=sections, notes={number: _tidied(note) for number, note in book.notes.items()}), changed
+
+
+def untidy(path: Path) -> int:
+    """How many paragraphs of the translation ``--tidy`` would set in order or leave out."""
+    book, gone = without_site_lines(united([path]))
+    return tidied(book)[1] + len(gone)
+
+
+def without_site_lines(book: Novel) -> tuple[Novel, list[str]]:
+    """The book without the lines of the site that it was read on, and these lines."""
+    gone: list[str] = []
+
+    def kept(line: str) -> bool:
+        if type(line) is str and russian_site_line(line):
+            gone.append(line.strip())
+            return False
+        return True
+
+    sections = [replace(section, paragraphs=[line for line in section.paragraphs if kept(line)]) for section in book.sections]
+    return replace(book, sections=sections) if gone else book, gone
 
 
 def renamed(book: Novel, renames: Renames) -> Novel:

@@ -156,17 +156,24 @@ _FLEETING = re.compile(r"(?<![\w-])(к|с|в|о|над|под|перед)(?= (?:
                        r"сне|рту|льду|льдом|многом|многих|стороны|стола|ста|льва|лба))(?![\w-]))", re.IGNORECASE)
 _DOTS = re.compile(r"(?:(?<![.!?])\.{3,}|…)[.…]*")
 # «Он ушёл..» is neither a stop nor an ellipsis; «и т. д..» is left to the reader.
-_TWO_DOTS = re.compile(r"(?<=[а-яё]{3})\.\.(?![.\w])")
+_TWO_DOTS = re.compile(r"(?:(?<=[а-яё]{3})|(?<=\b(?:[Дд]а|[Нн]у|[Нн]о|[Нн]е|[Оо]н|[Тт]ы|[Мм]ы|[Вв]ы|[Ии]х|[Её]ё)))\.\.(?![.a-zа-яё0-9])")
+# «Да…Нет.» and «Он ушёл … Она ждала».
+_DOTS_BEFORE_CAPITAL = re.compile("(?<=[а-яё])…(?=[А-ЯЁ](?:[а-яё]| ))")
+_SPACE_BEFORE_DOTS = re.compile(r"(?<=[а-яё])[ \u00a0]+…(?=\s|\Z|[»“)])")
+# Two marks where one of them is a slip: «Он,, ушёл», «Он ушёл,.», «Кто?!.» and «Он сказал: «Иди.».».
+_TWO_MARKS = re.compile(r",(?:[ \u00a0]?,)+|,[ \u00a0]?(?=\.(?![.\w]))|(?<=[!?])\.(?![.\w])|(?<=[А-Яа-яё]{3})\.(?=»\.(?!\.))")
 _INVISIBLE = "\u200b\u00ad\u2060\ufeff"
 _SPACES = "[ \u00a0]"
 # «Идём !» and «Он ушёл , а», but not a smile, « :)», an extension, « .txt», or « …и вот».
-_SPACE_BEFORE = re.compile(rf"(?<=[\w»“)!?…]){_SPACES}+(?=,(?!\d)|[!?](?!\w)|;(?![\w)(])|[.:](?![.\w)(]| ?[0-9]))")
+_SPACE_BEFORE = re.compile(rf"(?<=[\w»“)!?…]){_SPACES}+(?=,(?!\d)|[!?](?![^\WА-ЯЁ])|;(?![\w)(])|[.:](?![.\w)(]| ?[0-9]))")
 _SPACE_INSIDE = re.compile(rf"(?<=[«„]){_SPACES}+|{_SPACES}+(?=[»“])|(?<=\(){_SPACES}+(?=[А-Яа-яЁё])|(?<=[А-Яа-яЁё.!?…]){_SPACES}+(?=\))")
 # «Он ушёл,а она», «Что?Нет» and «Он ушёл.Она».
 _SPACE_AFTER = re.compile("(?<=[а-яё»)])[,;:](?=[А-Яа-яЁё«„])|(?<=[а-яё»)])[!?](?=[А-Яа-яЁё«„])|(?<=[а-яё]{2})\\.(?=[А-ЯЁ][а-яё ])")
 _OPENING_DASH = re.compile(rf"((?:\A|\n)(?:{ANCHOR.pattern}|{_SPACES})*)(?:[–—](?=[^\W\d_]|[«„…])|-(?=[А-ЯЁ«]))")
 _AUTHOR_DASH = re.compile(rf"(?<=[,.!?…»:]){_SPACES}?(?:[–—]|(?<=,)-(?=[ а-яё]))(?:{_SPACES}?(?=[А-Яа-яЁё«„]))")
 _CLOSE_DASH = re.compile("(?<=[а-яё])—(?=[а-яё])")
+# «Он —лучший» and «Он— лучший».
+_HALF_CLOSE_DASH = re.compile(rf"(?<=[а-яё»)]){_SPACES}[—–](?=[А-Яа-яЁё«])|(?<=[а-яё»)])—{_SPACES}(?=[А-Яа-яЁё«])")
 
 
 _SAID = (r"(?:(?:сказал|ответил|спросил|спрашивал|переспросил|проговорил|крикнул|воскликнул|вскрикнул|закричал|прошептал|шепнул|пробормотал|"
@@ -203,15 +210,16 @@ def russian_spacing(text: str, source: str) -> str:
         if character in text and character not in source:
             text = text.replace(character, "")
     # First, so that «Он... !» loses the space as «Он… !» does.
-    text = _TWO_DOTS.sub("…", _DOTS.sub("…", text))
+    text = _SPACE_BEFORE_DOTS.sub("…", _TWO_DOTS.sub("…", _DOTS.sub("…", text)))
+    text = _TWO_MARKS.sub(lambda match: "," if match[0][-1] == "," and len(match[0]) > 1 else "", text)
     text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
-    text = _SPACE_AFTER.sub(lambda match: match[0] + " ", text)
+    text = _DOTS_BEFORE_CAPITAL.sub("… ", _SPACE_AFTER.sub(lambda match: match[0] + " ", text))
     text = _BRACKET.sub(" (", text)
     text = _FLEETING.sub(_with_vowel, text)
     text = _TWICE.sub(lambda match: match[1] if match[2].islower() else match[0], text)
     if not any(mark in source for mark in "-–"):
         text = _OPENING_DASH.sub(r"\1— ", text)
-        text = _CLOSE_DASH.sub(" — ", _AUTHOR_DASH.sub(" — ", text))
+        text = _HALF_CLOSE_DASH.sub(" — ", _CLOSE_DASH.sub(" — ", _AUTHOR_DASH.sub(" — ", text)))
         text = _STOP_BEFORE_AUTHOR.sub(lambda match: match[0] if match[1] in _ABBREVIATIONS else f"{match[1]}, — ", text)
         text = _CAPITAL_AUTHOR.sub(lambda match: match[1][0].lower() + match[1][1:], text)
     if "  " in text and not re.search(r"\S(?:  |\t|\u3000)", source):

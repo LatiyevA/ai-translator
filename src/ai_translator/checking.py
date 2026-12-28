@@ -26,6 +26,7 @@ from .pipeline import Glossary, Piece, _GroupResult, expand_glossary, glossary_n
 from .proofreading import Proofreading, same_title
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .sentence_numbers import russian_numbers
+from .site_words import russian_site_line
 from .term_table import write_glossary
 from .titles import Titles
 from .txt_reading import MAX_TXT_BYTES, read_txt_document, russian_text
@@ -69,7 +70,7 @@ _LEAST_ADDED = 10
 _BATCH = 8
 # So many remarks in one chapter say something about the chapter itself.
 _CROWD = 5
-KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала", "chapters": "номера глав"}
+KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала", "chapters": "номера глав", "site_lines": "строки сайта"}
 PLACES = (".txt", ".html", ".xlsx", ".csv")
 PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
@@ -398,6 +399,8 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
                 rows.append((number, "not_translated", f"Отсюда подряд {len(runs[number])} {_paragraphs(len(runs[number]))} без перевода."))
             elif len(HAN.findall(pair.source)) > 1 and number not in told:
                 rows.append((number, "not_translated", "Этому абзацу не нашлось перевода."))
+            elif not pair.source and russian_site_line(pair.translation):
+                rows.append((number, "site_lines", "Строка сайта или переводчика, не часть книги."))
             elif not pair.source and len(_CYRILLIC.findall(pair.translation)) >= _LEAST_ADDED:
                 rows.append((number, "not_in_original", "Этому абзацу не нашлось оригинала: возможно, это вставка сайта или примечание."))
             continue

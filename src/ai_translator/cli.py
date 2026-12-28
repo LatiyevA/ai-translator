@@ -68,7 +68,7 @@ from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
 from .ebook import read_cover
-from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, volumes
+from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, untidy, volumes, without_site_lines
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
 from .proofreading import Proofreading
@@ -232,7 +232,7 @@ def _parser() -> argparse.ArgumentParser:
     unite.add_argument("--chapters-per-file", type=_positive, metavar="ЧИСЛО", help="Разделить книгу на файлы по столько глав: книга.1-200.epub, книга.201-400.epub.")
     unite.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
                        help="Заменить имя во всей книге, во всех падежах: \"Чен Вей=Чэнь Вэй\". Так тома разных переводчиков называют героя одинаково. Параметр можно повторять.")
-    unite.add_argument("--tidy", action="store_true", help="Привести в порядок чужой перевод: тире в репликах, кавычки «ёлочки», пробелы, многоточия и абзацы, разорванные посреди фразы.")
+    unite.add_argument("--tidy", action="store_true", help="Привести в порядок чужой перевод: тире в репликах, кавычки «ёлочки», пробелы, многоточия, опечатки и абзацы, разорванные посреди фразы. Строки сайта вроде «Спасибо за главу!» убираются.")
     unite.add_argument("--force", action="store_true", help="Разрешить замену существующего файла.")
     unite.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
@@ -1951,6 +1951,7 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     if missing := renames.missing(wanted):
         raise ValueError(f"В книге нет имени: {', '.join(f'«{old}»' for old in missing)}. Укажите его так, как оно написано в переводе, в именительном падеже.")
     if args.tidy:
+        book, gone = without_site_lines(book)
         book, changed = tidied(book)
     files = files_of(book, output, args.chapters_per_file)
     paths = [path for path, _ in files]
@@ -1966,7 +1967,10 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
         report("rename_advice", f"В книгах имена пишутся по-разному: {shown}. Одинаково их напишет та же команда с {options}.", error_stream=True,
                pairs=[{"old": old, "new": new} for old, new in apart.items()])
     if args.tidy:
-        report("tidied", f"Приведено в порядок абзацев: {changed}." if changed else "Тире, кавычки и абзацы уже в порядке.", error_stream=True, paragraphs=changed)
+        shown = "; ".join(f"«{line[:60]}»" for line in dict.fromkeys(gone[:NAME_DOUBTS_SHOWN]))
+        report("tidied", (f"Приведено в порядок абзацев: {changed}." if changed else "Тире, кавычки и абзацы уже в порядке.")
+               + (f" Убрано строк сайта: {len(gone)} ({shown}{' и другие' if len(gone) > NAME_DOUBTS_SHOWN else ''})." if gone else ""),
+               error_stream=True, paragraphs=changed, **({"site_lines": len(gone)} if gone else {}))
     for path in paths:
         report("output", str(path), path=str(path.resolve()), role="book")
 
@@ -2009,11 +2013,16 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
     report("checked", check.summary(), error_stream=True, paragraphs=check.paragraphs, translated=check.translated, doubts=len(check.found),
            kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3),
            **({"known": check.left_out[0], "gone": check.left_out[1]} if check.left_out else {}))
-    if isinstance(check, OwnCheck) and check.renames:
-        options = " ".join(f'--rename "{written}={usual}"' for written, usual in check.renames.items())
-        target = args.original.stem.removesuffix(".ru") + ".new.epub"
-        report("rename_advice", f"Имена во всём переводе исправит команда: ai-translator unite \"{args.original}\" -o \"{target}\" {options}.", error_stream=True,
-               pairs=[{"old": written, "new": usual} for written, usual in check.renames.items()])
+    if isinstance(check, OwnCheck):
+        amount, stem = untidy(args.original), args.original.stem.removesuffix(".ru")
+        command = f'ai-translator unite "{args.original}" -o "{stem}.new.epub"' + (" --tidy" if amount else "")
+        if check.renames:
+            options = " ".join(f'--rename "{written}={usual}"' for written, usual in check.renames.items())
+            report("rename_advice", f"Имена во всём переводе исправит команда: {command} {options}.", error_stream=True,
+                   pairs=[{"old": written, "new": usual} for written, usual in check.renames.items()])
+        if amount:
+            report("tidy_advice", f"Абзацев с опечатками, строками сайта, тире или кавычками не по-русски: {amount}. "
+                   + ("Их исправит та же команда." if check.renames else f"Их исправит команда: {command}."), error_stream=True, paragraphs=amount)
     if check.unfinished is not None:
         number, total, heading = check.unfinished
         glossary = f' --glossary "{save_glossary}"' if save_glossary is not None else ""

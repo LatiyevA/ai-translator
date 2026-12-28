@@ -43,7 +43,7 @@ from .pipeline import (
 )
 from .prices import PAID_PROVIDERS, Price
 from .publication import validate_job_paths, write_outputs
-from .uniting import chapters_in, files_of, in_order, names_apart, renamed, tidied, unite, volumes
+from .uniting import chapters_in, files_of, in_order, names_apart, renamed, tidied, unite, volumes, without_site_lines
 from .windows_job import taskkill_command
 
 try:
@@ -1808,10 +1808,11 @@ class Window(QMainWindow):
                     self, "Писать имена одинаково?", "В книгах одно имя написано по-разному: " + ", ".join(f"«{old}» и «{new}»" for old, new in list(spellings.items())[:10])
                     + ". Писать везде как во втором случае, так они встречаются чаще?", "Писать одинаково", "Оставить как есть"):
                 book = renamed(book, Renames(spellings))
-            tidy, untidy = tidied(book)
-            if untidy >= UNTIDY and dialogs.confirm(
+            tidy, gone = without_site_lines(book)
+            tidy, untidy = tidied(tidy)
+            if untidy + len(gone) >= UNTIDY and dialogs.confirm(
                     self, "Привести книгу в порядок?", f"Абзацев, где тире, кавычки или пробелы набраны не по-русски либо фраза разорвана посередине: {untidy}. "
-                    "Исправить их в новом файле? Слова останутся прежними.", "Исправить", "Оставить как есть"):
+                    + (f"Строк сайта вроде «{gone[0][:60]}»: {len(gone)}. " if gone else "") + ("Исправить абзацы и убрать строки сайта в новом файле?" if gone else "Исправить их в новом файле?") + " Слова останутся прежними.", "Исправить", "Оставить как есть"):
                 book = tidy
             amount = chapters_in(book)
             apart = amount > MANY_CHAPTERS and book_suffix(target) in (".epub", ".fb2", ".fb2.zip") and dialogs.confirm(
