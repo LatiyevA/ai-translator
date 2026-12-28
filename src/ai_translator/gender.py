@@ -134,3 +134,32 @@ class GenderUse(Generic[Place]):
             unusual = [mention for mention in mentions if mention[0] is rare]
             for _, verb, place, excerpt in unusual[:shown]:
                 yield GenderDoubt(place, name, verb, rare, usual, len(mentions), known is not None, excerpt)
+
+
+# 她笑了 as «Он улыбнулся». The pronoun opens a clause, so it is the one who acts, and nobody of the other sex is near.
+_HER = re.compile("(?:^|[，。！？；：、—…“”「」『』\\s])她(?![们們的俩倆])")
+_HIM = re.compile("(?:^|[，。！？；：、—…“”「」『』\\s])他(?![们們的俩倆妈媽人乡鄉日])")
+_MALE = re.compile("他|它|牠|男|[父爸爹哥兄弟爷爺叔伯舅公郎夫侄孙孫儿兒君王帝皇僧道]|先生|少[爷爺]|小子|老[头頭]|人")
+_FEMALE = re.compile("她|它|牠|女|[母妈媽娘姐姊妹婆奶姨姑婶嬸嫂妻妇婦妃后尼]|小姐|太太|夫人|丫[头頭]|人")
+# In the first clause or beside a verb of speech: further on the pronoun may stand for a thing, «Голос был тих, он едва долетал».
+_HE, _SHE = (re.compile(rf"(?:^[^,.!?;:…()]*?|[—–]\s+(?:\w+\s+){{0,2}}?\w+(?:л|ла|лся|лась)\s+)(?<![\w-])(?P<who>{word})(?![\w-])", re.IGNORECASE) for word in ("он", "она"))
+# Any sign of the right sex: a pronoun, a verb in the past or a short form.
+_SIGNS_HER = re.compile(r"(?<!\w)(?:она|е[её]|ей|ею|не[её]|ней|нею|самой?|одной?|должна|рада|готова|жива|мертва|права|девуш\w+|женщин\w+|\w+(?:ла|лась|вшая|вшаяся|[её]на|ана|ита|ыта|ута))(?!\w)", re.IGNORECASE)
+_SIGNS_HIM = re.compile(r"(?<!\w)(?:он|его|него|ему|нему|им|ним|н[её]м|самому?|один|одному|должен|рад|готов|жив|м[её]ртв|прав|мужчин\w+|юнош\w+|парень|(?:по|с|из)?мог|\w*л[её]г|(?:у|за)мер|\w*[её]с|\w*в[её]з"
+                        r"|\w*рос|исчез|\w+(?:л|лся|вший|вшийся|[её]н|ит|ыт|ут))(?!\w)", re.IGNORECASE)
+# Nouns that look like such a verb.
+_NOUNS = re.compile(r"(?<!\w)(?:стола|дела|тела|пола|угла|стула|стекла|зеркала|масла|числа|сила|школа|скала|зала|одеяла|покрывала|узла|котла|журнала|сигнала|вокзала"
+                    r"|стол|пол|угол|стул|зал|узел|кот[её]л|журнал|сигнал|вокзал|орел|ор[её]л|щит|быт|стыд|тут|минут)(?!\w)", re.IGNORECASE)
+# In a longer paragraph someone else may come in without a word that tells it.
+_LONGEST = 200
+
+
+def pronoun_doubt(source: str, translation: str) -> str | None:
+    """Why the one who acts should be compared with the original: 她 is «он», or 他 is «она», and nothing says otherwise."""
+    if len(source) > _LONGEST:
+        return None
+    for here, others, wrong, signs, sex in ((_HER, _MALE, _HE, _SIGNS_HER, "женщина"), (_HIM, _FEMALE, _SHE, _SIGNS_HIM, "мужчина")):
+        if here.search(source) and not others.search(source) and (written := wrong.search(translation)) \
+                and not signs.search(_NOUNS.sub("", translation)):
+            return f"В оригинале действует {sex} ({'她' if sex == 'женщина' else '他'}), а в переводе «{written['who'].lower()}»."
+    return None

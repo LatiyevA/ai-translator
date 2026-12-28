@@ -754,6 +754,31 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertTrue((self.directory / "-кеш").is_file())
         self.assertFalse(default_state_path(self.directory / source).exists())
 
+    def test_prices_of_a_profile_are_kept(self):
+        profile = self.directory / "prices.toml"
+        profile.write_text(self.window._profile_text() + '[prices."new «model»"]\ninput = 2\ncached_input = 0.1\noutput = 10\n', encoding="utf-8")
+        self.window._load_profile(profile)
+        prices = self.window.prices
+        self.assertEqual(prices["new «model»"].output, 10)
+        self.assertEqual(self.window._stored_prices(), prices)
+        profile.write_text(self.window._profile_text(), encoding="utf-8")
+        self.window.prices = {}
+        self.window._load_profile(profile)
+        self.assertEqual(self.window.prices, prices)
+        self.window.preferences.setValue("prices", "[broken")
+        self.assertEqual(self.window._stored_prices(), {})
+
+    def test_a_limit_in_dollars_is_for_providers_that_bill(self):
+        window, output = self.window, self.directory / "out.txt"
+        window.max_cost.setValue(7)
+        def arguments():
+            return window._arguments("translate", self.directory / "p.toml", self.source, output, [])
+        self.assertNotIn("--max-cost", arguments())
+        self.assertFalse(window.form.isRowVisible(window.max_cost))
+        window.provider.setCurrentIndex(window.provider.findData("openai-api"))
+        self.assertIn("7", arguments()[arguments().index("--max-cost") + 1])
+        self.assertTrue(window.form.isRowVisible(window.max_cost))
+
     def test_inspects_resumes_and_restores_cli_job_with_custom_cache(self):
         config = self.directory / "profile.toml"
         config.write_text(self.window._profile_text(), encoding="utf-8")

@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from .cli_messages import russian_argparse
-from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config
+from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
@@ -38,6 +38,7 @@ from .pipeline import (
     SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
     read_request_budget, state_for_reading,
 )
+from .prices import PAID_PROVIDERS, Price
 from .publication import validate_job_paths, write_outputs
 from .windows_job import taskkill_command
 
@@ -126,13 +127,14 @@ WINDOW_WORDS = (
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
     ("первых глав, --until-chapter ", "первых глав, поле «Первые главы»: "),
+    (": таблица [prices] в docs/providers.md", " и загрузите его, или уберите предел цены"),
     ("положите в папку: в одну книгу их соберёт команда ai-translator join", "перетащите в окно: из них соберётся одна книга"),
     ("Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join", "Архив с главами TXT или HTML перетащите в окно: из него соберётся одна книга"),
     ("соберёт в одну книгу команда ai-translator join", "соберутся в одну книгу, если перетащить папку в окно"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
-BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-total-calls": "Общий лимит запросов"}
+BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-cost": "Предел цены запуска, $", "--max-total-calls": "Общий лимит запросов"}
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -209,6 +211,8 @@ def config_text(provider: str, values: dict) -> str:
         rows.append("character_notes = true")
     if values.get("skip_site_lines"):
         rows.append("skip_site_lines = true")
+    for name, price in values.get("prices", {}).items():
+        rows.extend(("", f"[prices.{json.dumps(name, ensure_ascii=False)}]", *(f"{key} = {value}" for key, value in vars(price).items())))
     for stage, (model, effort) in zip(STAGES, values["models"]):
         rows.extend(("", f"[{stage}]", f"model = {json.dumps(model, ensure_ascii=False)}",
                      f"reasoning = {json.dumps(effort, ensure_ascii=False)}"))
@@ -529,6 +533,10 @@ class Window(QMainWindow):
         self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария, а также китайские меры, титулы и предметы, которые перевод\n"
                                   "оставил русскими буквами: «шичэнь», «лян», «сюцай». Новых запросов нет.")
         form.addRow(self.name_list)
+        self.footnotes = QCheckBox("Сноски к китайским словам")
+        self.footnotes.setToolTip("Меры, титулы и предметы, которые перевод оставил русскими буквами, поясняются сноской у первого упоминания:\n"
+                                  "«шичэнь», «ли», «сюцай». Новых запросов нет.")
+        form.addRow(self.footnotes)
         self.skip_site_lines = QCheckBox("Убрать вставки сайта")
         self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
                                         "в книгу. Отмечайте до начала перевода.")
@@ -552,6 +560,10 @@ class Window(QMainWindow):
         self.budget = self._spin(form, "Лимит запросов на запуск", -1, 100000, 20)
         self.budget.setSpecialValueText("Без лимита")
         self.budget.setToolTip("0 позволяет использовать только кеш. Лимит учитывает исправления.")
+        self.max_cost = self._spin(form, "Предел цены запуска, $", 0, 10000, 0)
+        self.max_cost.setSpecialValueText("Без предела")
+        self.max_cost.setToolTip("Запуск остановится, когда его запросы обойдутся примерно в столько долларов. Готовое останется в кеше. "
+                                 "Сколько стоит вся книга, скажет проба.")
         self.wait_for_limit = QCheckBox("Ждать сброса лимита подписки и продолжать")
         self.wait_for_limit.setToolTip("Codex, Claude Code и Antigravity сообщают, когда сбросится лимит. Сбой сети такой запуск тоже "
                                        "пережидает дольше, до двух часов. Отметьте, чтобы "
@@ -757,11 +769,13 @@ class Window(QMainWindow):
         self._set_style(self._stored_text("style"))
         # A hand-edited or damaged value falls back to the default rather than to 0, which would forbid requests.
         self.budget.setValue(self._stored_int("budget", 20, self.budget.minimum(), self.budget.maximum()))
+        self.max_cost.setValue(self._stored_int("maxCost", 0, 0, self.max_cost.maximum()))
         self.batch_size.setValue(self._stored_int("batchSize", 2400, self.batch_size.minimum(),
                                                   self.batch_size.maximum()))
         self.parallel.setValue(self._stored_int("parallel", 1, self.parallel.minimum(), self.parallel.maximum()))
         self.timeout.setValue(self._stored_int("timeout", DEFAULT_TIMEOUT, 1, MAX_TIMEOUT))
         self.context_chars = self._stored_context()
+        self.prices = self._stored_prices()
         self.provider.setCurrentIndex(max(0, self.provider.findData(self.preferences.value("provider", "codex"))))
         self._provider_changed()
         self.provider.currentIndexChanged.connect(self._provider_changed)
@@ -788,7 +802,7 @@ class Window(QMainWindow):
             self.glossary.textChanged, self.series.textChanged,
             self.auto_glossary.toggled, self.character_notes.toggled, self.skip_site_lines.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.retry_kept_drafts.toggled, self.leave_failed.toggled,
-            self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
+            self.budget.valueChanged, self.max_cost.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
             *(editor.currentTextChanged for models in self.models for editor in models),
         ):
             signal_.connect(self._invalidate_plan)
@@ -827,6 +841,13 @@ class Window(QMainWindow):
     def _stored_context(self) -> tuple[int, int]:
         return (self._stored_int("precedingChars", 700, 0, MAX_CONTEXT_CHARS),
                 self._stored_int("followingChars", 400, 0, MAX_CONTEXT_CHARS))
+
+    def _stored_prices(self) -> dict[str, Price]:
+        """The prices of the last profile. The window has no fields for them, but keeps them for the runs and the next profile."""
+        try:
+            return parse_prices(json.loads(self.preferences.value("prices", "{}", type=str)))
+        except (ValueError, TypeError, RecursionError):
+            return {}
 
     def _stored_int(self, key: str, default: int, low: int, high: int) -> int:
         raw = self.preferences.value(key, default)
@@ -1016,6 +1037,7 @@ class Window(QMainWindow):
         if self.provider_key is not None:
             self._store_models()
         self.provider_key = self.provider.currentData()
+        self.form.setRowVisible(self.max_cost, self.provider_key in PAID_PROVIDERS)
         if self.checked_provider is not None and self.checked_provider != self.provider_key and self.process is None:
             # The confirmed sign-in was for the provider chosen before.
             self.status.setText(f"Вход для «{PROVIDERS[self.provider_key]}» ещё не проверялся.")
@@ -1170,10 +1192,11 @@ class Window(QMainWindow):
             ("skipSiteLines", self.skip_site_lines.isChecked()),
             ("characterNotes", self.character_notes.isChecked()), ("waitForLimit", self.wait_for_limit.isChecked()),
             ("fandom", self.fandom.text()), ("style", self._style_text()),
-            ("budget", self.budget.value()), ("batchSize", self.batch_size.value()),
+            ("budget", self.budget.value()), ("maxCost", self.max_cost.value()), ("batchSize", self.batch_size.value()),
             ("parallel", self.parallel.value()),
             ("timeout", int(self.timeout.value())),
             ("precedingChars", self.context_chars[0]), ("followingChars", self.context_chars[1]),
+            ("prices", json.dumps({model: vars(price) for model, price in self.prices.items()})),
         ):
             self.preferences.setValue(key, value)
 
@@ -1183,8 +1206,8 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
-            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "mend": self.mend,
-            "cover": self.cover, "spread": self.spread, "until": self.until,
+            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "footnotes": self.footnotes, "mend": self.mend,
+            "cover": self.cover, "spread": self.spread, "until": self.until, "max_cost": self.max_cost,
         }
 
     def _history(self):
@@ -1381,8 +1404,8 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": "",
-                        "spread": False, "series": "", "until": 0}
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "footnotes": False, "mend": False, "cover": "",
+                        "spread": False, "series": "", "until": 0, "max_cost": 0}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1450,7 +1473,7 @@ class Window(QMainWindow):
             "batch_chars": self.batch_size.value(), "timeout": timeout, "parallel": self.parallel.value(),
             "preceding_chars": self.context_chars[0], "following_chars": self.context_chars[1],
             "character_notes": self.character_notes.isChecked(),
-            "skip_site_lines": self.skip_site_lines.isChecked(),
+            "skip_site_lines": self.skip_site_lines.isChecked(), "prices": self.prices,
         })
 
     def _load_profile(self, path: Path) -> None:
@@ -1467,6 +1490,7 @@ class Window(QMainWindow):
         self.parallel.setValue(settings.parallel)
         self.timeout.setValue(min(settings.timeout, MAX_TIMEOUT))
         self.context_chars = (settings.preceding_chars, settings.following_chars)
+        self.prices = settings.prices
         self.character_notes.setChecked(settings.character_notes)
         self.skip_site_lines.setChecked(settings.skip_site_lines)
 
@@ -2136,7 +2160,7 @@ class Window(QMainWindow):
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
         self.form.setRowVisible(self.cover_row, self._cover_wanted())
-        for control in (self.book_heading, self.bilingual, self.name_list):
+        for control in (self.book_heading, self.bilingual, self.name_list, self.footnotes):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         self.form.setRowVisible(self.until, operation != "sample")
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
@@ -2481,6 +2505,8 @@ class Window(QMainWindow):
             args.append("--bilingual")
         if action in BOOK_ACTIONS and self.name_list.isChecked():
             args.append("--name-list")
+        if action in BOOK_ACTIONS and self.footnotes.isChecked():
+            args.append("--footnotes")
         if action in (*BOOK_ACTIONS, "read"):
             args.append(f"--save-pairs={config.with_name(PAIRS_NAME)}")
         if self._cover_wanted() and action in BOOK_ACTIONS and (cover := self.cover.text().strip()):
@@ -2507,6 +2533,8 @@ class Window(QMainWindow):
                 args.append("--wait-for-limit")
             if self.budget.value() >= 0:
                 args += ["--max-calls", str(self.budget.value())]
+            if self.max_cost.value() and self.provider_key in PAID_PROVIDERS:
+                args += ["--max-cost", str(self.max_cost.value())]
             args += [f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif command != "inspect":
             args.append(f"--output={output}")
@@ -2518,6 +2546,8 @@ class Window(QMainWindow):
                 args.append("--wait-for-limit")
             if self.budget.value() >= 0:
                 args += ["--max-calls", str(self.budget.value())]
+            if self.max_cost.value() and self.provider_key in PAID_PROVIDERS:
+                args += ["--max-cost", str(self.max_cost.value())]
             mode = self.total_budget_mode.currentIndex()
             if mode:
                 flag = "--tighten-total-calls" if self.limit_tighten_only else "--max-total-calls"
@@ -2859,8 +2889,8 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "language", "repeated", "chapter_gaps", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
-                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "kept_drafts",
+        if kind in {"inspection", "language", "repeated", "chapter_gaps", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "expected_cost", "request_budget",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "footnotes", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
@@ -3024,7 +3054,7 @@ class Window(QMainWindow):
         rows = [
             title, "",
             plan["message"], events["cache_replay"]["message"],
-            *([events["new_requests"]["message"]] if "new_requests" in events else []), "",
+            *(events[kind]["message"] for kind in ("new_requests", "expected_cost") if kind in events), "",
             f"В базе · {ceiling_text}.",
             f"Лимит новых запросов на запуск · {run_text}.",
         ]
@@ -3118,8 +3148,9 @@ class Window(QMainWindow):
             if "proofreading" in events and success:
                 settled = self.pending_review.settled if self.pending_review is not None else 0
                 rows.append(events["proofreading"]["message"] + (f" Из них вы уже отметили как верные: {settled}." if settled else ""))
-            if "worn_phrases" in events:
-                rows.append(events["worn_phrases"]["message"])
+            for kind in ("worn_phrases", "footnotes"):
+                if kind in events:
+                    rows.append(events[kind]["message"])
             if "rename_advice" in events:
                 rows.append(window_words(events["rename_advice"]["message"]))
                 self._offer_rename(events["rename_advice"].get("pairs"))

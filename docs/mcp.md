@@ -56,12 +56,12 @@ Claude Desktop и другие клиенты с файлом настроек:
 | `read_glossary` | Читает и проверяет JSON-глоссарий. |
 | `update_glossary` | Добавляет, заменяет или удаляет записи. Файл сохраняется, только если весь глоссарий корректен. |
 
-Параметры повторяют флаги CLI: `edit`, `review` (`off`, `changes`, `repair`), `parallel`, `until_chapter`, `chapters`, `batches`, `start_batch`, `spread`, `glossary`, `series`, `config`, `state`, `encoding`, `txt_map`, `output`, `save_glossary`, `max_calls`, `max_total_calls`, `wait_for_limit`, `leave_failed`, `character_notes`, `fresh_context`, `proofreading`, `retry_kept_drafts`, `fix`, `unfix`, `remark`, `fix_text`, `fix_file`, `bilingual`, `name_list`, `mend`, `cover`, `rename`. Флаг `overwrite` соответствует `--force`. Пути указываются абсолютными, потому что рабочая папка сервера зависит от клиента.
+Параметры повторяют флаги CLI: `edit`, `review` (`off`, `changes`, `repair`), `parallel`, `until_chapter`, `chapters`, `batches`, `start_batch`, `spread`, `glossary`, `series`, `config`, `state`, `encoding`, `txt_map`, `output`, `save_glossary`, `max_calls`, `max_cost`, `max_total_calls`, `wait_for_limit`, `leave_failed`, `character_notes`, `fresh_context`, `proofreading`, `retry_kept_drafts`, `fix`, `unfix`, `remark`, `fix_text`, `fix_file`, `bilingual`, `name_list`, `footnotes`, `mend`, `cover`, `rename`. Флаг `overwrite` соответствует `--force`. Пути указываются абсолютными, потому что рабочая папка сервера зависит от клиента.
 
 ## Долгие и платные запуски
 
 Перевод книги может идти часами, а клиенты MCP обрывают ожидание ответа через несколько минут. Поэтому `start_job` и `translate_text` возвращают номер задания сразу, а клиент спрашивает `job_status`. Поле `next_since` из ответа передаётся в следующий вызов как `since`, чтобы получать только новые сообщения. Строка вычитки с полем `remark` подсказывает исправление: `original_excerpt` и `remark` подходят для `fix` и `remark`, а сразу несколько — для списка `fixes`: `[{"phrase": "…", "remark": "…"}]`. Файл для него не нужен. Пары пробы и строки вычитки приходят по 50: следующие показывает вызов, где `rows_since` равен `next_rows_since`. Для одной книги одновременно идёт только одно задание.
 
-Провайдеры `openai-api` и `anthropic-api` оплачивают каждый запрос. Для них `start_job` и `translate_text` требуют `max_calls`. Клиенту стоит сначала вызвать `estimate` (для отрывка `estimate_text`), показать пользователю план и передать одобренный лимит.
+Провайдеры `openai-api` и `anthropic-api` оплачивают каждый запрос. Для них `start_job` и `translate_text` требуют `max_calls` или `max_cost`. Клиенту стоит сначала вызвать `estimate` (для отрывка `estimate_text`), показать пользователю план и передать одобренный лимит.
 
 Задания хранятся в памяти сервера. Когда клиент закрывает сервер, идущие задания останавливаются так же, как кнопкой «Стоп». После перезапуска запустите задание снова: ответы возьмутся из кеша.

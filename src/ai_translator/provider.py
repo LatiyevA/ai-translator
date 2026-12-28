@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import Model
 from .errors import toml_error
+from .prices import Tokens
 from .posix_job import run_posix_supervised
 from .windows_job import run_supervised
 
@@ -486,23 +487,23 @@ class Usage:
 
     def __init__(self) -> None:
         self.input = self.output = self.cached_input = 0
+        # The same by model, for the price of a run with an API key.
+        self.by_model: dict[str, Tokens] = {}
 
-    def add(self, data: object) -> None:
+    def add(self, data: object, model: str | None = None) -> None:
         if not isinstance(data, dict):
             return
-        with self._lock:
-            self._add(data)
-
-    def _add(self, data: dict) -> None:
         details = data.get("input_tokens_details")
         cached = details.get("cached_tokens") if isinstance(details, dict) else None
-        for attribute, value in (
-            ("input", data.get("input_tokens")),
-            ("output", data.get("output_tokens")),
-            ("cached_input", data.get("cached_input_tokens", cached)),
-        ):
-            if type(value) is int and value >= 0:
-                setattr(self, attribute, getattr(self, attribute) + value)
+        written = details.get("cache_write_tokens") if isinstance(details, dict) else None
+        used = Tokens(*(_token_count(value) for value in (
+            data.get("input_tokens"), data.get("cached_input_tokens", cached), data.get("cache_write_input_tokens", written), data.get("output_tokens"), 1)))
+        with self._lock:
+            self.input += used.input
+            self.output += used.output
+            self.cached_input += used.cached_input
+            if model is not None:
+                self.by_model[model] = self.by_model.get(model, Tokens()) + used
 
 
 def _decode(text: str) -> dict:
@@ -1125,6 +1126,9 @@ def _read_openai_response(request: Request, key: str, timeout: int) -> dict:
         raise ProviderError("Ответ OpenAI API содержит повреждённый UTF-8.") from exc
 
 
+_GPT = re.compile(r"gpt-([0-9]+)(?:\.([0-9]+))?(?=-|$)")
+
+
 class OpenAIAPI:
     def __init__(self, timeout: int):
         self.timeout = timeout
@@ -1146,6 +1150,10 @@ class OpenAIAPI:
         }
         if model.reasoning:
             body["reasoning"] = {"effort": model.reasoning}
+        if (version := _GPT.match(model.name)) and (int(version[1]), int(version[2] or 0)) >= (5, 6):
+            # By default these models write every prompt to their cache for a quarter more than plain input. A batch is sent
+            # once, and the instructions are shorter than the 1024 tokens that can be cached, so nothing would be read back.
+            body["prompt_cache_options"] = {"mode": "explicit"}
         key = _openai_key()
         request = Request(
             "https://api.openai.com/v1/responses", data=json.dumps(body).encode(),
@@ -1153,7 +1161,7 @@ class OpenAIAPI:
                      "Content-Type": "application/json"},
         )
         result = _read_openai_response(request, key, self.timeout)
-        self.usage.add(result.get("usage") or {})
+        self.usage.add(result.get("usage") or {}, model.name)
         status = result.get("status")
         if status == "incomplete":
             details = result.get("incomplete_details")

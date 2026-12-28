@@ -36,8 +36,10 @@ from .provider import (
     TransientProviderError, UsageLimit,
     cancellable_sleep, check_cancelled,
 )
+from .prices import PAID_PROVIDERS, Tokens, cost, dollars
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
+from .gender import pronoun_doubt
 from .measures import measure_doubt
 from .negations import lost_negation
 from .opposites import opposite_doubt
@@ -409,6 +411,14 @@ def read_request_budget(connection: sqlite3.Connection) -> tuple[int, int | None
     return connection.execute("SELECT attempts, ceiling FROM request_budget WHERE id = 1").fetchone()
 
 
+def billed_tokens(connection: sqlite3.Connection) -> dict[str, Tokens]:
+    """What the requests of a provider with an API key have used with this cache, by model."""
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='billed_tokens'").fetchone() is None:
+        return {}
+    return {model: Tokens(*amounts) for model, *amounts in connection.execute(
+        "SELECT model, input, cached, written, output, requests FROM billed_tokens")}
+
+
 def _legacy_state_path(source: Path) -> Path:
     return source.with_name(f".{source.name}.ai-translator.sqlite3")
 
@@ -493,7 +503,7 @@ _CACHE_COLUMNS = {
     "response_seals": ("key", "mac"), "correction_seals": ("key", "mac"), "kept_drafts": ("key", "reason", "mac"),
     "request_budget": ("id", "attempts", "ceiling"), "response_contexts": ("key", "answer"),
     "fixes": ("key", "body", "mac"), "renames": ("old", "new", "mac"),
-    "series_names": ("id", "body", "mac"),
+    "series_names": ("id", "body", "mac"), "billed_tokens": ("model", "input", "cached", "written", "output", "requests"),
 }
 
 
@@ -537,9 +547,13 @@ class Requests:
         on_retry: Callable[[str, int, float, ProviderError], None] | None = None,
         retry_delays: tuple[float, ...] | None = None, sleep: Callable[[float], None] | None = None,
         on_limit: Callable[[str, float, ProviderError], None] | None = None, fresh_context: bool = False,
-        leave_failed: bool = False,
+        leave_failed: bool = False, max_cost: float | None = None, spent_before: float = 0,
     ):
         self.db = connection
+        # Dollars that the requests of this run may cost by the prices of the models.
+        self.max_cost = max_cost
+        # What the same run has already paid through other objects, one for each paragraph that is fixed.
+        self.spent_before = spent_before
         self.on_retry = on_retry
         # Set when the run is to wait for a spent subscription limit to reset; called with the end of the wait.
         self.on_limit = on_limit
@@ -620,7 +634,32 @@ class Requests:
                 "SELECT attempts, ceiling FROM request_budget WHERE id = 1"
             ).fetchone()
 
+    def spent(self) -> float | None:
+        """Dollars that this run has cost, for a provider that bills every request."""
+        if self.backend is None or self.settings.provider not in PAID_PROVIDERS:
+            return None
+        return cost(dict(self.backend.usage.by_model), self.settings.prices)
+
+    def remember_tokens(self) -> dict[str, Tokens]:
+        """Add the billed tokens of this run to those of the earlier ones with this cache. All of them, by model."""
+        used = {} if self.backend is None else dict(self.backend.usage.by_model)
+        with self.lock, self.db:
+            self.db.execute("CREATE TABLE IF NOT EXISTS billed_tokens (model TEXT PRIMARY KEY, input INTEGER NOT NULL, "
+                            "cached INTEGER NOT NULL, written INTEGER NOT NULL, output INTEGER NOT NULL, requests INTEGER NOT NULL)")
+            for model, tokens in used.items():
+                self.db.execute("INSERT INTO billed_tokens VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (model) DO UPDATE SET input = input + excluded.input, "
+                                "cached = cached + excluded.cached, written = written + excluded.written, output = output + excluded.output, "
+                                "requests = requests + excluded.requests",
+                                (model, tokens.input, tokens.cached_input, tokens.written, tokens.output, tokens.requests))
+            return billed_tokens(self.db)
+
+    def _too_dear(self) -> bool:
+        return self.max_cost is not None and self.spent_before + (self.spent() or 0) >= self.max_cost
+
     def _check_budget(self) -> None:
+        if self._too_dear():
+            raise BudgetExceeded(f"Запросы этого запуска стоили примерно {dollars(self.spent_before + (self.spent() or 0))}, предел достигнут. Запустите снова, "
+                                 "чтобы продолжить с места остановки.", "--max-cost")
         if self.max_calls is not None and self.calls >= self.max_calls:
             if self.max_calls == 0:
                 # Running again would stop at the same place: only a limit above zero lets the run go on.
@@ -794,7 +833,7 @@ class Requests:
             return self._failed_in_a_row < LEFT_IN_A_ROW
 
     def _budget_left(self) -> bool:
-        return ((self.max_calls is None or self.calls < self.max_calls)
+        return (not self._too_dear() and (self.max_calls is None or self.calls < self.max_calls)
                 and (self.total_limit is None or self.total_calls < self.total_limit))
 
     @property
@@ -946,6 +985,8 @@ class Requests:
                 if not budget_left:
                     # The limit, not the provider, ends the retries, so the user is told which one to change.
                     scope = "на один запуск" if run_limit else "общий"
+                    if self._too_dear():
+                        raise BudgetExceeded(f"{exc} Повторить запрос не удалось: запуск дошёл до заданной стоимости.", "--max-cost") from exc
                     raise BudgetExceeded(f"{exc} Повторить запрос не удалось: исчерпан лимит запросов {scope}.",
                                          "--max-calls" if run_limit else "--max-total-calls") from exc
                 if retries >= len(self.retry_delays):
@@ -1574,6 +1615,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield opposite
     if (lost := lost_negation(source, translation)) is not None:
         yield lost
+    if (another := pronoun_doubt(source, translation)) is not None:
+        yield another
     # «Цао Цао» is a name: 曹操.
     double = next((found for found in _DOUBLE_WORD.finditer(translation) if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
     if double is not None and _DOUBLE_HAN.search(source) is None:
