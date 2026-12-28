@@ -3,6 +3,8 @@
 The text of such a book is translated as a TXT, where a picture has no place. So its place is told by the letters that stand before it.
 """
 
+import base64
+import contextlib
 import re
 import zipfile
 import zlib
@@ -11,13 +13,14 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from struct import error as OutOfData
+from urllib.parse import unquote
 
 from lxml import etree
 
 from .ebook import Cover, cover_of, picture_size
 from .kindle import KINDLE, kindle_page, kindle_pictures
 from .markup import HAN
-from .webpage import own_cover
+from .webpage import PAGES, kept_pictures, main_part, own_cover, story_parts
 
 # The last letters of the paragraphs before a picture, the nearest last, and the picture.
 Drawn = tuple[tuple[str, ...], Cover]
@@ -32,6 +35,8 @@ _MOST_DATA = 200 * 1024 * 1024
 _MAX_PART = 256 * 1024 * 1024
 _NOT_PRINTED = frozenset(("Fallback", "del", "moveFrom", "rt", "instrText", "delText", "annotation", "tracked-changes", "ruby-text"))
 _BLOCKS = frozenset(("p", "h", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "blockquote", "section", "table", "hr"))
+# A page that loads its pictures as it is read keeps their addresses in attributes of its own.
+_ADDRESSES = ("src", "data-src", "data-original", "data-lazy-src", "file", "zoomfile", "href")
 _BROKEN = (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError, OutOfData, IndexError, ValueError)
 
 
@@ -85,8 +90,13 @@ def _attribute(node: etree._Element, *names: str) -> str | None:
     return next((str(value) for name, value in node.attrib.items() if str(name).rpartition("}")[2] in names), None)
 
 
-def _packed(path: Path, main: str, links: str | None) -> list[Drawn]:
+def _packed(path: Path, main: str | None) -> list[Drawn]:
     with zipfile.ZipFile(path) as archive:
+        links = None
+        if main is None:
+            main = main_part(archive)
+            folder, _, name_of = main.rpartition("/")
+            links = f"{folder}/_rels/{name_of}.rels"
         parts = {info.filename.lower(): info for info in archive.infolist() if info.file_size <= _MAX_PART}
         parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True)
 
@@ -101,7 +111,7 @@ def _packed(path: Path, main: str, links: str | None) -> list[Drawn]:
         def named(node: etree._Element, kind: str) -> str | None:
             # A newer document has a blip and an older one an image of VML.
             target = targets.get(_attribute(node, *(("embed",) if kind == "blip" else ("id",)))) if kind in ("blip", "imagedata") else None
-            return target and (target.removeprefix("/") if target.startswith("/") else f"word/{target}")
+            return target and (target.removeprefix("/") if target.startswith("/") else f"{folder}/{target}")
 
         return _walk(root, lambda node: str(node.tag).endswith("}t"), named, read)
 
@@ -124,12 +134,40 @@ def _kindle(path: Path) -> list[Drawn]:
     return _walk(root, lambda node: True, named, lambda name: pictures(int(name)))
 
 
+def _page(path: Path) -> list[Drawn]:
+    """The pictures that a browser saved beside the page or in it. Those that stay on the site are not asked for."""
+    beside, kept = path.resolve().parent, kept_pictures(path)
+
+    def named(node: etree._Element, kind: str) -> str | None:
+        if kind not in ("img", "image"):
+            return None
+        return next((address for name in _ADDRESSES if (address := _attribute(node, name)) and (address in kept or address.startswith("data:image/") or _file_of(address) is not None)), None)
+
+    def _file_of(address: str) -> Path | None:
+        if address.startswith("data:"):
+            return None
+        with contextlib.suppress(OSError, ValueError):
+            file = (beside / unquote(re.split(r"[?#]", address)[0])).resolve()
+            return file if file.is_relative_to(beside) and file.is_file() and file.stat().st_size <= _MAX_PART else None
+        return None
+
+    def read(address: str) -> bytes | None:
+        if address in kept:
+            return kept[address]
+        if address.startswith("data:"):
+            head, _, data = address.partition(",")
+            return base64.b64decode(data) if head.endswith(";base64") else None
+        return file.read_bytes() if (file := _file_of(address)) is not None else None
+
+    return [drawn for part in story_parts(path) for drawn in _walk(part, lambda node: True, named, read)]
+
+
 def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
     """The pictures of the book in their order, without its cover."""
     suffix = path.suffix.lower()
     try:
-        found = _kindle(path) if suffix in KINDLE else _packed(path, "word/document.xml", "word/_rels/document.xml.rels") if suffix == ".docx" \
-            else _packed(path, "content.xml", None) if suffix == ".odt" else []
+        found = _kindle(path) if suffix in KINDLE else _packed(path, None) if suffix == ".docx" \
+            else _packed(path, "content.xml") if suffix == ".odt" else _page(path) if suffix in PAGES else []
     except _BROKEN:
         # The text was read, and a book without its pictures is still a book.
         return []

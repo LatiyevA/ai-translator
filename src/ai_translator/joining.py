@@ -21,7 +21,7 @@ from .markup import HAN
 from .txt_reading import read_txt_document
 from .txt_structure import TXT_NUMBER, _heading_numbers, paged_headings, txt_auto_title, txt_auto_titles
 from .numerals import DIGITS, UNITS, _integer, _simplified
-from .webpage import EBOOKS, PAGE_SUFFIXES, story_lines
+from .webpage import EBOOKS, PAGE_SUFFIXES, PAGES, story_lines
 
 _PARTS = re.compile(rf"([0-9]+|[{TXT_NUMBER}]+)")
 _OPENING = re.compile(r"(?:序|楔子|引子|引言|前言|简介|簡介|内容简介|內容簡介|作品[简簡]介|作品相[关關]|封面)")
@@ -244,7 +244,7 @@ def pictures_of(source: Path) -> tuple[Cover | None, list[Drawn]]:
     with _opened(source) as folder:
         cover = next((picture for path in sorted(folder.rglob("*"), key=lambda path: (len(path.parts), path.name))
                       if _is_cover(path.name) and path.is_file() and path.stat().st_size <= LARGEST_COVER and (picture := cover_of(path.read_bytes())) is not None), None)
-        if not any(path.suffix.lower() in (".docx", ".odt") for path in chapter_files(folder)):
+        if not any(path.suffix.lower() in {".docx", ".odt"} | PAGES for path in chapter_files(folder)):
             return cover, []
         joined = join_folder(folder)
         found: list[Drawn] = []
