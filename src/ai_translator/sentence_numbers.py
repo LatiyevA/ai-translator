@@ -436,7 +436,9 @@ def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
     ordered, ordinals = list(_ORDERED.finditer(source)), list(_ORDINAL.finditer(plain))
     if len(ordered) == len(ordinals) == 1:
         value = _integer(ordered[0][1] or ordered[0][2])
-        if 0 < value <= 20 and ordinals[0].lastindex != value and value not in {number for number, _ in russian_numbers(plain)}:
+        # 二十岁那年 is «двадцатый год» beside 第一次, which Russian says in many ways without a number.
+        others = {_integer(numeral) for numeral in re.findall(NUMBER, source.replace(ordered[0][0], " ", 1))}
+        if 0 < value <= 20 and ordinals[0].lastindex != value and ordinals[0].lastindex not in others and value not in {number for number, _ in russian_numbers(plain)}:
             return ordered[0][0], ordinals[0][0]
     for here, own, other in _PART_WORDS:
         if (found := here.search(source)) and not own.search(translation) and (written := other.search(translation)):
