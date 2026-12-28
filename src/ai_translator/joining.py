@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from .formats import MAX_EPUB_EXPANDED, _checked_zip, _legacy_name
 from .markup import HAN
 from .txt_reading import read_txt_document
-from .txt_structure import TXT_NUMBER, paged_headings, txt_auto_title
+from .txt_structure import TXT_NUMBER, _heading_numbers, paged_headings, txt_auto_title, txt_auto_titles
 from .numerals import DIGITS, UNITS, _integer, _simplified
 from .webpage import PAGE_SUFFIXES, story_lines
 
@@ -26,6 +26,8 @@ _COUNTER = re.compile(r"\s*[\[【(（]?([0-9]+)[\]】)）]?[\s_.、．:：-]*")
 # A heading may follow the title of the book or an address.
 _HEAD_LINES = 5
 _COPIED_LEAST = 100
+# More files than a shelf holds are chapters, and a book has more chapters than a file of a few.
+_SHELF, _OWN_CHAPTERS = 30, 5
 _NOT_IN_NAMES = re.compile(r'[<>:"|?*\x00-\x1f]')
 
 
@@ -40,6 +42,28 @@ class Joined:
 
     def write(self, path: Path) -> None:
         path.write_text(self.text, encoding="utf-8", newline="")
+
+
+def whole_books(files: Sequence[Path], encoding: str | None = None) -> bool:
+    """Whether the files are books of their own rather than the chapters or the volumes of one.
+
+    Each has a name of its own, without a number that orders it, and its own chapters from the first one.
+    """
+    if not 2 <= len(files) <= _SHELF:
+        return False
+    names = [_simplified(path.stem).strip() for path in files]
+    plain = {re.sub(rf"[{TXT_NUMBER}\s上中下()（）]", "", name) for name in names}
+    if len(plain) < len(names) or any(_COUNTER.match(name) or txt_auto_title(name) is not None for name in names):
+        return False
+    for path in files:
+        try:
+            lines = read_txt_document(path, encoding, fingerprint=False).lines
+        except (ValueError, OSError):
+            return False
+        numbers = [number for title in txt_auto_titles(lines).values() for number, kind in _heading_numbers(title) if kind in "章节回"]
+        if len(set(numbers)) < _OWN_CHAPTERS or 1 not in numbers[:2]:
+            return False
+    return True
 
 
 def joined_name(folder: Path) -> Path:

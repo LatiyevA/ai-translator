@@ -27,7 +27,7 @@ from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
 from .markup import HAN
 from .txt_reading import StaleTxtMap, read_txt_document
 from .txt_structure import txt_auto_titles
-from .joining import is_archive, join_archive, join_folder, joined_name
+from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .webpage import PAGE_SUFFIXES
 from .pace import Pace
 from .pairs import TABLES, read_pairs, write_pairs
@@ -160,7 +160,7 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
 
 
@@ -2311,7 +2311,7 @@ class Window(QMainWindow):
             return
         if self.process is None and files and (files[0].is_dir() or is_archive(files[0])):
             event.acceptProposedAction()
-            QTimer.singleShot(0, lambda: self._join_folder(files[0].resolve()))
+            QTimer.singleShot(0, lambda: self._open_folder(files[0].resolve()))
             return
         event.ignore()
         self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
@@ -2320,7 +2320,13 @@ class Window(QMainWindow):
     @staticmethod
     def _are_chapters(books: list[Path]) -> bool:
         """Several TXT files of one folder are the chapters of a book rather than books of their own."""
-        return len(books) > 1 and all(path.suffix.lower() == ".txt" for path in books) and len({path.parent for path in books}) == 1
+        if len(books) < 2 or any(path.suffix.lower() != ".txt" for path in books) or len({path.parent for path in books}) > 1:
+            return False
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            return not whole_books(books)
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _choose_books(self, books: list[Path]) -> None:
         """Take the first book and let the others wait for it."""
@@ -2336,7 +2342,14 @@ class Window(QMainWindow):
             return
         self.preferences.setValue("lastDirectory", str(Path(names[0]).parent))
         books = [Path(name) for name in names]
-        if self._are_chapters(books):
+        if not all(map(is_book, books)):
+            if is_archive(books[0]):
+                self._join_folder(books[0].resolve())
+            elif pages := [path for path in books if path.suffix.lower() in PAGE_SUFFIXES]:
+                self._join_chapters(pages)
+            else:
+                self.status.setText(unsupported_format(books[0]))
+        elif self._are_chapters(books):
             self._join_chapters(books)
         else:
             self._choose_books(books)
@@ -2389,6 +2402,21 @@ class Window(QMainWindow):
         self.options.setCurrentIndex(0)
         self.source.setText(str(target))
         self.status.setText(f"Текст сохранён и выбран: {target.name}")
+
+    def _open_folder(self, folder: Path) -> None:
+        """A dropped folder or archive holds either the chapters of a book or several books, which are translated in turn."""
+        try:
+            found = [] if is_archive(folder) else sorted(
+                path for path in folder.rglob("*") if path.is_file() and is_book(path)
+                and not any(part.startswith(".") for part in path.relative_to(folder).parts))
+        except OSError:
+            found = []
+        if found and (not any(path.suffix.lower() == ".txt" for path in found) or whole_books(found)):
+            self._choose_books(found)
+            if len(found) == 1:
+                self.status.setText(f"Книга выбрана из папки: {found[0].name}")
+        else:
+            self._join_folder(folder)
 
     def _join_folder(self, folder: Path, only: list[Path] | None = None, target: Path | None = None) -> None:
         """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""

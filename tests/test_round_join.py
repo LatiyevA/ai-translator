@@ -131,6 +131,37 @@ class JoinInTheWindowTests(TestCase):
         self.assertIn("файлов 2", self.window.status.text())
         self.assertEqual(target.read_text(encoding="utf-8"), "第1章\n他走了。\n\n第2章\n天亮了。\n")
 
+    def test_a_dropped_folder_of_books_waits_in_turn(self):
+        folder = self.directory / "книги"
+        folder.mkdir()
+        book = "".join(f"第{number}章\n他走了{number}里。\n" for number in range(1, 8))
+        for name in ("雪夜.txt", "春江.txt", "三国.txt"):
+            (folder / name).write_text(f"{name}\n{book}", encoding="utf-8")
+        self.drop(folder)
+        self.assertIn("В очереди книг: 2", self.window.status.text())
+        self.assertFalse((self.directory / "книги.txt").exists())
+        # Volumes of one story have numbers and are joined.
+        volumes = self.directory / "тома"
+        volumes.mkdir()
+        for name in ("雪夜上.txt", "雪夜下.txt"):
+            (volumes / name).write_text(f"{name}\n{book}{name}", encoding="utf-8")
+        self.drop(volumes)
+        self.assertIn("Книга собрана из папки: файлов 2", self.window.status.text())
+
+    def test_the_choice_of_a_book_takes_chapters_too(self):
+        page = self.directory / "第1章.html"
+        page.write_text("<html><body><p>他走了。</p><p>天黑了。</p></body></html>", encoding="utf-8")
+        with zipfile.ZipFile(self.directory / "雪夜.zip", "w") as packed:
+            packed.writestr("1.txt", "他走了。")
+        other = self.directory / "book.pdf"
+        other.write_bytes(b"%PDF")
+        target = self.directory / "сборник.txt"
+        for chosen, words in ((page, "Книга собрана"), (self.directory / "雪夜.zip", "Книга собрана из архива"), (other, "PDF в EPUB")):
+            with self.subTest(chosen.name), patch("ai_translator.desktop.QFileDialog.getOpenFileNames", return_value=([str(chosen)], "")), \
+                    patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(target), "")):
+                self.window._browse_books()
+                self.assertIn(words, self.window.status.text())
+
     def test_a_dropped_archive_becomes_a_book(self):
         archive = self.directory / "雪夜.zip"
         with zipfile.ZipFile(archive, "w") as packed:

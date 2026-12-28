@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from ai_translator.cli import main as cli
-from ai_translator.joining import join_archive
+from ai_translator.joining import join_archive, whole_books
 
 
 class JoinArchiveTests(TestCase):
@@ -64,3 +64,19 @@ class JoinArchiveTests(TestCase):
         self.path.write_bytes(locked)
         with self.assertRaisesRegex(ValueError, "закрыт паролем"):
             join_archive(self.path)
+
+    def test_separate_books_are_noticed(self):
+        folder = self.path.parent / "книги"
+        folder.mkdir()
+        book = "".join(f"第{number}章\n他走了{number}里。\n" for number in range(1, 8))
+        for name, more in (("雪夜", ""), ("春江", "她来了。\n")):
+            (folder / f"{name}.txt").write_text(f"{name}\n{book}{more}", encoding="utf-8")
+        self.assertTrue(whole_books(sorted(folder.iterdir())))
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            cli(["join", str(folder)])
+        self.assertIn("похожи на отдельные книги", output.getvalue())
+        (folder / "春江.txt").rename(folder / "雪夜2.txt")
+        self.assertFalse(whole_books(sorted(folder.iterdir())))
+        (folder / "雪夜2.txt").write_text(book.replace("第1章", "第8章"), encoding="utf-8")
+        self.assertFalse(whole_books(sorted(folder.iterdir())))

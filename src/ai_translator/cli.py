@@ -50,7 +50,7 @@ from .pipeline import (
 from .renaming import Renames, parse_rename
 from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
-from .joining import is_archive, join_archive, join_folder, joined_name
+from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
@@ -365,9 +365,12 @@ def _run(args: argparse.Namespace) -> None:
         names = [str(path.relative_to(folder)) for path in joined.files]
         skipped = f" Без китайского текста, пропущено: {len(joined.skipped)}." if joined.skipped else ""
         skipped += f" Повторяют другой файл, пропущено: {len(joined.copies)}." if joined.copies else ""
+        separate = whole_books(joined.files, args.encoding) if not archive else False
+        if separate:
+            skipped += " Файлы похожи на отдельные книги: в каждом свои главы с первой. Тогда переводите их по одной."
         report("joined", f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}».{skipped}", error_stream=True,
                files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped],
-               copies=[str(path.relative_to(folder)) for path in joined.copies])
+               copies=[str(path.relative_to(folder)) for path in joined.copies], separate_books=separate)
         report_gaps(read_book(output))
         report("output", str(output), path=str(output.resolve()), role="book")
         return
