@@ -8,6 +8,7 @@ from pathlib import Path
 from lxml import etree
 
 from .markup import HEADING, note_lines, read_with, shifted
+from .word_numbers import open_numbers
 
 _MAX_FILE = 256 * 1024 * 1024
 _CODE = re.compile(rb"\\([a-zA-Z]{1,32})(-?[0-9]{1,10})? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|[\r\n]+|([^\\{}\r\n]+)", re.DOTALL)
@@ -185,9 +186,13 @@ def odt_lines(path: Path) -> list[str]:
                 raise ValueError(f"{path.name} не похож на документ ODT.")
             if entry.file_size > _MAX_FILE:
                 raise ValueError("Документ ODT больше 256 МиБ.")
-            root = etree.fromstring(archive.read(entry), etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True))
+            parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True)
+            root = etree.fromstring(archive.read(entry), parser)
+            look = next((info for info in archive.infolist() if info.filename == "styles.xml" and info.file_size <= _MAX_FILE // 8), None)
+            styles = etree.fromstring(archive.read(look), parser) if look is not None else None
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError) as exc:
         raise ValueError(f"Документ {path.name} повреждён или закрыт паролем.") from exc
+    numbers = open_numbers(root, styles)
     parts: list[str] = []
     # The names of the styles of raised and of lowered text, the latter with True.
     small = {style.get(f"{_STYLE}name"): place.startswith(("sub", "-")) for style in root.iter(f"{_STYLE}style") for kind in style.iter(f"{_STYLE}text-properties")
@@ -227,6 +232,7 @@ def odt_lines(path: Path) -> list[str]:
         if node.tag == f"{_TEXT}h":
             depth = node.get(f"{_TEXT}outline-level", "1")
             parts.append(HEADING * (int(depth) if depth in ("1", "2", "3", "4", "5", "6") else 0))
+        parts.append(numbers.get(node, ""))
         if inside:
             parts.append(re.sub(r"\s+", " ", node.text or ""))
         if block:

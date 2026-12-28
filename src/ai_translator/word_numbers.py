@@ -1,4 +1,4 @@
-"""The numbers that Word puts before a paragraph by itself: «第一章» of a heading is not in the text of the document."""
+"""The numbers that Word and LibreOffice put before a paragraph by themselves: «第一章» of a heading is not in the text of the document."""
 
 import re
 from collections.abc import Callable
@@ -163,3 +163,80 @@ class Numbers:
 def _number_of(level: etree._Element) -> int:
     value = level.get(f"{_W}ilvl", "0")
     return int(value) if re.fullmatch(r"[0-9]{1,2}", value) else 0
+
+
+_T, _S = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}", "{urn:oasis:names:tc:opendocument:xmlns:style:1.0}"
+# LibreOffice names a kind by its first numbers.
+_OPEN_KINDS: dict[str, Callable[[int], str]] = {"1": str, "a": _letter, "A": _KINDS["upperLetter"], "i": _roman, "I": _KINDS["upperRoman"], "一": chinese, "①": _circle}
+
+
+def _whole(node: etree._Element, name: str, otherwise: int) -> int:
+    value = node.get(f"{_T}{name}", "")
+    return int(value) if re.fullmatch(r"[0-9]{1,6}", value) else otherwise
+
+
+def _label(levels: dict[int, etree._Element], counts: dict[int, int], level: int) -> str:
+    own = levels.get(level)
+    kind = own.get(f"{_S}num-format", "") if own is not None else ""
+    if own is None or not kind:
+        return ""
+
+    def shown(above: int) -> str:
+        one = levels.get(above, own)
+        # 一, 二, 三, ... with its first number.
+        return _OPEN_KINDS.get((one.get(f"{_S}num-format") or kind).partition(",")[0], str)(max(1, counts.get(above, _whole(one, "start-value", 1))))
+
+    whole = next((value for name, value in own.attrib.items() if str(name).endswith("}num-list-format")), None)
+    if whole is not None:
+        text = re.sub(r"%([0-9]{1,2})%", lambda match: shown(int(match[1])), str(whole))
+    else:
+        text = own.get(f"{_S}num-prefix", "") + ".".join(shown(above) for above in range(max(1, level - _whole(own, "display-levels", 1) + 1), level + 1)) + own.get(f"{_S}num-suffix", "")
+    return text and f"{text.strip()} "
+
+
+def open_numbers(root: etree._Element, styles: etree._Element | None) -> dict[etree._Element, str]:
+    """What LibreOffice prints before the paragraphs of an ODT."""
+    parts = [part for part in (styles, root) if part is not None]
+    lists = {style.get(f"{_S}name"): {_whole(level, "level", 1): level for level in style if isinstance(level.tag, str) and level.tag.endswith("-number")}
+             for part in parts for style in part.iter(f"{_T}list-style")}
+    outline = {_whole(level, "level", 1): level for part in parts for style in part.iter(f"{_T}outline-style") for level in style if isinstance(level.tag, str)}
+    # A heading like a preface is often left without a number by its style.
+    without = {style.get(f"{_S}name") for part in parts for style in part.iter(f"{_S}style") if style.get(f"{_S}list-style-name") == ""}
+    found: dict[etree._Element, str] = {}
+    before: dict[str | None, dict[int, int]] = {}
+
+    def visit(node: etree._Element, name: str | None, level: int, counts: dict[int, int]) -> None:
+        for item in node:
+            if item.tag not in (f"{_T}list-item", f"{_T}list-header"):
+                continue
+            levels = lists.get(name, {})
+            own = levels.get(level)
+            for deeper in [other for other in counts if other > level]:
+                del counts[deeper]
+            fresh = item.tag == f"{_T}list-item"
+            if fresh:
+                counts[level] = _whole(item, "start-value", counts[level] + 1 if level in counts else _whole(own, "start-value", 1) if own is not None else 1)
+            for child in item:
+                if child.tag == f"{_T}list" and level < 10:
+                    visit(child, child.get(f"{_T}style-name") or name, level + 1, counts)
+                elif child.tag in (f"{_T}p", f"{_T}h"):
+                    found[child] = _label(levels, counts, level) if fresh and "".join(child.itertext()).strip() else ""
+                    fresh = fresh and not "".join(child.itertext()).strip()
+
+    for node in root.iter(f"{_T}list"):
+        if next(node.iterancestors(f"{_T}list"), None) is None:
+            name = node.get(f"{_T}style-name")
+            goes_on = node.get(f"{_T}continue-numbering") == "true" or node.get(f"{_T}continue-list") is not None
+            before[name] = before.get(name, {}) if goes_on else {}
+            visit(node, name, 1, before[name])
+    counts: dict[int, int] = {}
+    for node in root.iter(f"{_T}h"):
+        level = _whole(node, "outline-level", 1)
+        if found.get(node) or node.get(f"{_T}is-list-header") == "true" or node.get(f"{_T}style-name") in without or not "".join(node.itertext()).strip():
+            continue
+        start = _whole(outline[level], "start-value", 1) if level in outline else 1
+        counts[level] = _whole(node, "start-value", start) if node.get(f"{_T}restart-numbering") == "true" else counts[level] + 1 if level in counts else start
+        for deeper in [other for other in counts if other > level]:
+            del counts[deeper]
+        found[node] = _label(outline, counts, level)
+    return found
