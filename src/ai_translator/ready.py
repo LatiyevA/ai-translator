@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from .checking import _CYRILLIC, Paragraph, _numbered, _size, _steps, read_paragraphs, read_translation, with_genders
+from .checking import _CYRILLIC, Paragraph, _in_one_order, _numbered, _size, _steps, read_paragraphs, read_translation, with_genders
 from .formats import ANCHOR, Unit
 from .markup import HAN
 from .learning import learned_glossary
@@ -44,6 +44,7 @@ def _of_book(path: Path, source: Sequence[Paragraph]) -> Iterator[tuple[str, str
     translation = [item for item in read_translation(path) if (_CYRILLIC.search(item.text) or not HAN.search(item.text)) and not russian_site_line(item.text)]
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
+    source, translation, _ = _in_one_order(list(source), translation)
     paired = characters = 0
     found: list[tuple[str, str]] = []
     whole_ones: list[tuple[str, str, str]] = []

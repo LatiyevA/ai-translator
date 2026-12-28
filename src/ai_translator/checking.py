@@ -11,6 +11,7 @@ from itertools import count
 from math import sqrt
 from pathlib import Path
 
+from .chapter_order import as_translated
 from .contents import disguised
 from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
@@ -384,6 +385,13 @@ def _by_order(source: list[Paragraph], translation: list[Paragraph]) -> tuple[li
     return first, second
 
 
+def _in_one_order(source: list[Paragraph], translation: list[Paragraph]) -> tuple[list[Paragraph], list[Paragraph], dict[int, tuple[int | None, int | None]]]:
+    """The original in the order of the chapters of its translation, with the chapters that stand elsewhere."""
+    source, translation = _by_order(source, translation)
+    changed = as_translated([item.opens for item in source], [item.opens for item in translation])
+    return (source, translation, {}) if changed is None else ([source[place] for place in changed[0]], translation, changed[1])
+
+
 def _segments(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[range, range]]:
     """The parts of both books between chapters with the same number."""
     ours, theirs = ([(place, item.opens) for place, item in enumerate(side) if item.opens is not None] for side in (source, translation))
@@ -451,6 +459,8 @@ def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, s
     source, translation = _numbered([" ".join(text.split()) for text in originals]), [item for item in read_translation(path) if not russian_site_line(item.text)]
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
+    if (changed := as_translated([item.opens for item in source], [item.opens for item in translation])) is not None:
+        source, originals = [source[place] for place in changed[0]], [originals[place] for place in changed[0]]
     found = []
     for first, take, second, give in _steps(source, translation):
         if take and give:
@@ -601,10 +611,23 @@ class Check:
         if not any(_CYRILLIC.search(item.text) for item in target):
             raise ValueError(f"В книге {translation.name} нет русского текста. Первым укажите оригинал, вторым перевод.")
         self.paragraphs, self.translated = len(source), len(target)
-        self.pairs = pair_up(*_by_order(source, target))
+        source, target, moved = _in_one_order(source, target)
+        self.pairs = pair_up(source, target)
         self.matched = matched(self.pairs)
-        self.found = look_over(self.pairs, self.terms, glossary_notes(self.entries))
+        self.found = [*self._moved(target, moved), *look_over(self.pairs, self.terms, glossary_notes(self.entries))]
+        if moved:
+            order = {id(pair): number for number, pair in enumerate(self.pairs)}
+            self.found.sort(key=lambda row: order[id(row[0])])
         self.kinds = Counter(kind for _, kind, _ in self.found)
+
+    def _moved(self, translation: Sequence[Paragraph], moved: dict[int, tuple[int | None, int | None]]) -> Iterator[tuple[Pair, str, str]]:
+        """The headings of the chapters that the translation has in another place."""
+        heading = {item.opens: place for place, item in enumerate(translation, 1) if item.opens is not None}
+        by_place = {pair.place: pair for pair in self.pairs if pair.translation}
+        for number, around in moved.items():
+            here, there = ("первой" if before is None else f"после главы {before}" for before in around)
+            if (pair := by_place.get(heading[number])) is not None:
+                yield pair, "chapters", f"В переводе глава {number} стоит {here}, а в оригинале {there}."
 
     # What an earlier list has told already: the places that are still there, and those that are gone.
     left_out: tuple[int, int] | None = None
