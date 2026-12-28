@@ -663,6 +663,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
     units: list[Unit] = []
     slots: list[tuple[etree._Element, str]] = []
     deferred: list[etree._Element | Unit] = []
+    # The elements whose paragraphs are parted by <br/> alone.
+    parted: set[etree._Element] = set()
     skipped = XML_EMPTY | XHTML_OPAQUE | XHTML_VOID if xhtml else XML_EMPTY
     blocks = XHTML_BLOCKS if xhtml else FB2_BLOCKS
 
@@ -716,9 +718,13 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                 marker for marker, (node, field) in zip(anchors, slots[1:])
                 if xhtml and field == "tail" and _name(node) == "br"
             )
-            units.append(Unit(source.strip(), replace, tuple(link_labels), line_breaks, frozenset(anchors),
-                              tuple(positioned_labels), partial(_show_original, slots[0][0], xhtml)
-                              if slots[0][1] == "text" and _bilingual_paragraph(slots[0][0]) and not only_links else None))
+            holder = slots[0][0] if slots[0][1] == "text" else slots[0][0].getparent()
+            show: Callable[[], None] | None = None
+            if not only_links and holder in parted:
+                show = partial(_show_original_line, *slots[-1], ANCHOR.sub("", source).strip())
+            elif slots[0][1] == "text" and _bilingual_paragraph(slots[0][0]) and not only_links:
+                show = partial(_show_original, slots[0][0], xhtml)
+            units.append(Unit(source.strip(), replace, tuple(link_labels), line_breaks, frozenset(anchors), tuple(positioned_labels), show))
         slots.clear()
         for content in deferred:
             if isinstance(content, Unit):
@@ -781,9 +787,14 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
         is_block = name in blocks or node.tag == SVG + "desc"
         if is_block:
             flush()
+        breaks = _paragraph_breaks(node) if xhtml else ()
+        if breaks:
+            parted.add(node)
         slots.append((node, "text"))
         for child in node:
             visit(child)
+            if child in breaks:
+                flush()
             slots.append((child, "tail"))
         if is_block:
             flush()
@@ -794,6 +805,53 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
         visit(root)
         flush()
     return units
+
+
+_PARTED = frozenset(("p", "div", "body", "section", "article", "main", "blockquote", "td"))
+_INDENTED = re.compile(r"\s*(?:\u3000{2}|[\u00a0\u3000]{4})")
+_LINE_END = re.compile(r"[。！？!?…”」』）)]\s*$")
+
+
+def _paragraph_breaks(node: etree._Element) -> set[etree._Element]:
+    """The <br/> of the element that part paragraphs: two in a row, before an indent, or in a page that has nothing else.
+
+    A book made from web pages often keeps a whole chapter in one <div>. As one block it would be translated and checked
+    all at once. The lines of a poem or an address stay together.
+    """
+    parent = node.getparent()
+    if _name(node) in ("span", "font") and parent is not None and _name(parent) in _PARTED:
+        # The whole text of the page in one <span> of its <div>.
+        if len(parent) > 1 or (parent.text or "").strip() or (node.tail or "").strip():
+            return set()
+    elif _name(node) not in _PARTED:
+        return set()
+    children = list(node)
+    lines = [child for child in children if _name(child) == "br"]
+    if not lines:
+        return set()
+    found = set()
+    for child, following in zip(children, [*children[1:], None]):
+        if _name(child) != "br":
+            continue
+        if _INDENTED.match(child.tail or ""):
+            found.add(child)
+        if following is not None and _name(following) == "br" and not (child.tail or "").strip():
+            found.update((child, following))
+    if len(lines) >= 3:
+        texts, current = [], node.text or ""
+        for child in children:
+            if _name(child) == "br":
+                texts.append(current)
+                current = child.tail or ""
+            elif _name(child) in XHTML_BLOCKS:
+                return found
+            else:
+                current += "".join(child.itertext()) + (child.tail or "")
+        texts = [text for text in [*texts, current] if HAN.search(text)]
+        if len(texts) >= 4 and sum(_LINE_END.search(text) is not None for text in texts) * 5 >= len(texts) * 4 \
+                and sum(len(HAN.findall(text)) for text in texts) >= len(texts) * 15:
+            found.update(lines)
+    return found
 
 
 def _bilingual_paragraph(node: etree._Element) -> bool:
@@ -820,6 +878,15 @@ def _show_original(paragraph: etree._Element, xhtml: bool) -> None:
         original.set("style", f"{original.get('style', '').rstrip('; ')}; opacity: 0.65".lstrip("; "))
     # What followed the paragraph in the file now follows its original.
     paragraph.addnext(original)
+
+
+def _show_original_line(node: etree._Element, field: str, original: str) -> None:
+    """Put the Chinese after a paragraph that ends with this text and that only <br/> parts from the next one."""
+    parent, place = (node, 0) if field == "text" else (node.getparent(), node.getparent().index(node) + 1)
+    line = etree.Element(XHTML + "span", {XML_LANG: "zh", "lang": "zh", "style": "opacity: 0.65"})
+    line.text = original
+    parent.insert(place, etree.Element(XHTML + "br"))
+    parent.insert(place + 1, line)
 
 
 _PICTURES = frozenset(("img", "svg", "image", "picture", "audio", "video", "object", "br"))
