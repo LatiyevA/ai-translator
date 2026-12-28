@@ -13,6 +13,7 @@ from pathlib import Path
 from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
 from .formats import Unit, read_book
+from .gender import GenderUse
 from .markup import HAN
 from .numerals import NUMBER, _integer, _simplified
 from .learning import learned_glossary
@@ -398,5 +399,11 @@ class Check:
         write_pairs(path, ((pair.chapter, pair.source, pair.translation) for pair in self.pairs if pair.source and pair.translation), kind)
 
     def write_names(self, path: Path, kind: str) -> None:
-        """The glossary that was given, with the names found in the translation."""
-        write_glossary(path, {**self.entries, **self.names}, kind)
+        """The glossary that was given, with the names found in the translation and whether the person is a man or a woman."""
+        use: GenderUse[int] = GenderUse(self.names.values())
+        for place, pair in enumerate(self.pairs):
+            use.read(pair.translation, place)
+        women = use.settled()
+        learned: Glossary = {term: {"ru": name, "forms": [], "strict": False, "note": "женщина" if women[name] else "мужчина"} if name in women else name
+                             for term, name in self.names.items()}
+        write_glossary(path, {**self.entries, **learned}, kind)

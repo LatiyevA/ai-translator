@@ -15,6 +15,7 @@ from ai_translator.cli import main as cli
 from ai_translator.comparison import Earlier
 from ai_translator.learning import learned_glossary
 from ai_translator.mcp_server import ServerError, Translator
+from ai_translator.pipeline import load_glossary
 from ai_translator.pairs import read_pairs, write_pairs
 
 ORIGINAL = ["《雪夜》", "第一章 雪", "他推开了门，外面下着大雪，院子里一个人也没有。", "“谁？”他问道。", "他三十多岁，身材很高。", "第二章 夜", "她左手拿着一盏灯，慢慢走下楼来。", "屋里很冷。", "两个人谁也没有说话，只听见风在窗外呼呼地吹。"]
@@ -182,6 +183,20 @@ class LearnedGlossaryTests(_Checked):
         found = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual({term: found[term] for term in found if term not in {name for name, *_ in PEOPLE}},
                          {"九阳真经": "Канон Девяти Солнц", "新手村": "Деревня новичков"})
+
+    def test_the_glossary_says_who_is_a_woman(self):
+        source, translation = self.book()
+        for _ in range(4):
+            source += ["徐峰笑了。", "林雪点了点头。", "赵敏走了。"]
+            translation += ["Сюй Фэн улыбнулся.", "Линь Сюэ кивнула.", "Чжао Минь ушёл."]
+        translation[-1] = "Чжао Минь ушла."
+        target = self.folder / "имена.json"
+        self.check(translation, "--save-glossary", target, original=source)
+        found = load_glossary(target)
+        self.assertEqual([found[term] if isinstance(found[term], str) else found[term]["note"] for term in ("徐峰", "林雪", "赵敏", "李青云")],
+                         ["мужчина", "женщина", "Чжао Минь", "Ли Цинъюнь"])
+        self.assertIn("в мужском роде («ушёл»), а пояснение в глоссарии требует женского",
+                      self.check(["Линь Сюэ ушёл."], "--glossary", target, original=["林雪走了。"]))
 
     def test_the_given_glossary_stays_and_checks_the_names(self):
         source, translation = self.book()

@@ -11,6 +11,7 @@ Place = TypeVar("Place")
 
 # Fewer mentions than this do not tell which gender the book has settled on.
 SETTLED = 4
+_NEARLY_ALL = 0.9
 # Every place needs a look of its own, but a character of two genders would fill the whole list.
 PLACES_SHOWN = 10
 
@@ -119,6 +120,15 @@ class GenderUse(Generic[Place]):
             feminine = verb.endswith(("ла", "лась")) if match["said"] else _gender_of(verb)
             if feminine is not None:
                 self.mentions[match["before"] or match["after"]].append((feminine, verb, place, snippet(text, *match.span())))
+
+    def settled(self) -> dict[str, bool]:
+        """The names that the text has nearly always in one gender → whether it is a woman's."""
+        found = {}
+        for name, mentions in self.mentions.items():
+            women = sum(feminine for feminine, *_ in mentions)
+            if max(women, len(mentions) - women) >= max(SETTLED, _NEARLY_ALL * len(mentions)):
+                found[name] = women * 2 > len(mentions)
+        return found
 
     def doubts(self, shown: int | None = PLACES_SHOWN) -> Iterator[GenderDoubt[Place]]:
         """The places in the unusual gender, of every name the first ``shown``."""
