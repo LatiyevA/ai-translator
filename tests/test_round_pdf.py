@@ -130,6 +130,14 @@ class PdfTests(TestCase):
         pages = [[(50, 500, "他来了。"), (50, -20, "她走了。")], [(50, 700, "他来了。"), (50, 500, "她走了。"), (50, 484, LONG[:WIDTH])]]
         self.assertEqual(pdf_lines(self.write(pages)), ["他来了。", "她走了。", LONG[:WIDTH]])
 
+    def test_the_number_of_a_footnote_is_left_out(self):
+        path = self.write([[(50, 500, LONG[:WIDTH]), (250, 503, "[1]"), (50, 484, LONG[WIDTH:])]])
+        data = path.read_bytes()
+        path.write_bytes(data.replace(b"BT /F1 10 Tf 1 0 0 1 250 503 Tm", b"BT /F1  6 Tf 1 0 0 1 250 503 Tm"))
+        self.assertEqual(pdf_lines(path), [LONG])
+        path.write_bytes(data)
+        self.assertEqual(pdf_lines(path), [LONG[:WIDTH] + "[1]" + LONG[WIDTH:]])
+
     def test_a_translation_in_russian(self):
         pages = [[(50, 500, "Глава 1. Снег"), (70, 480, "Он толкнул дверь, и снег упал ему на пле-"), (50, 464, "чи. Она подняла голову и увидела вдалеке"),
                   (50, 448, "огни."), (70, 432, "— Идём, — сказал старик.")]]
