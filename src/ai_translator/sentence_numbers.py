@@ -62,6 +62,11 @@ _AFTER_UNIT = re.compile(rf"({NUMBER})[米块塊元度]([{''.join(DIGITS)}0-9]{{
 # 九十分钟 is «полтора часа» and 一天 «двадцать четыре часа».
 _CONVERTED = {"分钟": 1 / 60, "分鐘": 1 / 60, "秒": 1 / 60, "小时": 60, "个小时": 60, "个钟头": 60, "天": 24, "个月": 1 / 12,
               "年": 12}
+# 五公里 is «пять тысяч метров» only with the metres: «пять тысяч километров» is a mistake.
+_RESCALED = [(units, factor, re.compile(rf"(?<!\w)(?:{written})(?!\w)", re.IGNORECASE)) for units, factor, written in (
+    (("公里", "千米"), 1000, r"метр\w*|м"), (("公斤", "千克"), 1000, r"грамм\w*|г"), (("吨", "噸"), 1000, r"кило\w*|кг"),
+    (("米",), 100, r"сантиметр\w*|см"), (("米",), 1 / 1000, r"километр\w*|км"), (("克",), 1 / 1000, r"кило\w*|кг"),
+    (("厘米", "公分"), 1 / 100, r"метр\w*|м"), (("厘米", "公分"), 10, r"миллиметр\w*|мм"), (("毫升",), 1 / 1000, r"литр\w*|л"), (("升",), 1000, r"миллилитр\w*|мл"))]
 _MINUTES = re.compile(rf"[点时:]钟?(?:差|过)?(?:半|{NUMBER})")
 _REPUBLIC = re.compile(rf"民[国國]({NUMBER})年")
 
@@ -191,6 +196,9 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
             values |= {value + century for value in values for century in (1900, 2000)}
         for unit, factor in _CONVERTED.items():
             if source.startswith(unit, match.end()):
+                values |= {round(value * factor, 6) for value in values}
+        for units, factor, written in _RESCALED:
+            if source.startswith(units, match.end()) and written.search(translation):
                 values |= {round(value * factor, 6) for value in values}
         originals.append((numeral, values))
     for match in _REPUBLIC.finditer(source):

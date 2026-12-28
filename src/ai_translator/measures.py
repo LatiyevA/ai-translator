@@ -88,12 +88,6 @@ _KINDS = [[(re.compile(rf"(?<![第0-9.{_NUMERALS}])({NUMBER})多?(?:{unit})"), r
     (("公里|千米", r"километр\w*|км"), ("米(?![饭粒粥色黄白面线糠])", r"метр\w*|м"), ("厘米|公分", r"сантиметр\w*|см"), ("毫米", r"миллиметр\w*|мм")),
     (("公斤|千克", r"кило\w*|кг"), ("克(?![拉制服隆己星里莱莫])", r"грамм\w*|г|гр"), ("吨", r"тонн\w*|т")),
 )]
-# 晚上八点 as «восемь утра». The parts of the day that a Russian may name for each.
-_CLOCK = re.compile(rf"(上午|早上|早晨|清晨|凌晨|中午|下午|傍晚|晚上|夜里|深夜|半夜)(?:的|将近|大约|大概)?{NUMBER}点")
-_PARTS_OF_DAY = {"上午": "утра дня", "早上": "утра", "早晨": "утра", "清晨": "утра", "凌晨": "ночи утра", "中午": "дня утра", "下午": "дня вечера",
-                 "傍晚": "вечера дня", "晚上": "вечера ночи", "夜里": "ночи вечера утра", "深夜": "ночи вечера утра", "半夜": "ночи утра вечера"}
-_HOUR_OF = re.compile(r"(?<!\w)([\w:.]+(?:\s+час(?:а|ов|ам|ах)?)?(?:\s+[\w-]+\s+минут\w*)?)\s+(утра|дня|вечера|ночи)(?!\w)", re.IGNORECASE)
-
 # 第三章 as «Том 3».
 _DIVISION = re.compile(rf"^\s*第{NUMBER}([章卷])")
 _DIVISIONS = {"章": ("глав", r"том|книга|часть"), "卷": ("том|книг|част|свит|цзюан|раздел", r"глава")}
@@ -104,10 +98,6 @@ def unit_doubt(source: str, translation: str) -> str | None:
     source = _simplified(source)
     if len(source) > 4000 or len(translation) > 12000:
         return None
-    clocks, hours = _CLOCK.findall(source), _HOUR_OF.findall(translation)
-    if len(clocks) == 1 and len(hours) == 1 and (russian_numbers(hours[0][0]) or "час" in hours[0][0].lower()) \
-            and hours[0][1].lower() not in _PARTS_OF_DAY[clocks[0]].split():
-        return f"В оригинале {clocks[0]}, а в переводе «{hours[0][0]} {hours[0][1]}»."
     if (division := _DIVISION.search(source)) is not None and source.count("第") == 1:
         right, wrong = _DIVISIONS[division[1]]
         if not re.search(rf"(?<!\w)(?:{right})", translation, re.IGNORECASE) \
