@@ -9,6 +9,7 @@ from .commas import russian_commas
 from .grammar import disagreement
 from .leftovers import not_the_book
 from .markup import HAN
+from .marks import other_language, slip_of_marks
 from .names import CAPITALISED, SYLLABLES, WORDS, declined, misspelled, one_letter_apart
 from .palladius import respelled
 from .gender import PLACES_SHOWN
@@ -24,6 +25,7 @@ _KNOWN, _RARE = 5, 2
 _SENTENCE = 60
 # The paragraph of this many letters is no phrase that a book repeats.
 _REPEATED = 30
+_SMALL, _ENDED = re.compile(r"[«\"(]?[а-яё]+(?:\s+[а-яё,]+){2}"), re.compile(r"[.!?…][»\")]*$")
 _FOREIGN = re.compile(r"(?<![\w@./:-])[a-z]{3,}(?![\w@/:]|\.\w)")
 
 # What only a peasant of the book may say; whether it is meant so is for the reader to tell.
@@ -173,6 +175,10 @@ def slips(text: str, _: str = "") -> list[tuple[str, str]]:
     if (mended := russian_commas(text)) != text:
         place = next(number for number, (one, other) in enumerate(zip(text, mended)) if one != other)
         found.append(("spelling", f"Нет запятой: «{mended[:place].split()[-1]}, {mended[place + 1:].split()[0]}»."))
+    if (mark := slip_of_marks(text)) is not None:
+        found.append(("spelling", mark))
+    if (foreign := other_language(text)) is not None:
+        found.append(("unverified", f"Абзац не на русском: «{foreign}»."))
     if (word := _WORDING.search(text)) is not None:
         found.append(("grammar", f"Так не говорят: «{word[0]}». Лучше {next(right for pattern, right in _SAID if re.fullmatch(pattern, word[0], re.IGNORECASE))}."))
     if (slip := disagreement(text)) is not None:
@@ -197,6 +203,9 @@ def words(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
             continue
         if len(CYRILLIC.findall(text)) >= _REPEATED and text in texts[max(0, place - 3):place]:
             yield place, "unverified", "Абзац повторяет соседний."
+        # A line of a poem or of a letter may begin so, and the line before it does not end then.
+        if place and _SMALL.match(text) and _ENDED.search(texts[place - 1]):
+            yield place, "spelling", f"Абзац начинается со строчной буквы: «{' '.join(text.split()[:3])}»."
         if CYRILLIC.search(text):
             for word in dict.fromkeys(_FOREIGN.findall(text)):
                 foreign[word].append(place)

@@ -4,7 +4,8 @@ from unittest import TestCase
 
 from ai_translator.checking import Pair, look_over
 from ai_translator.leftovers import not_the_book
-from ai_translator.own_words import slips
+from ai_translator.marks import other_language, slip_of_marks
+from ai_translator.own_words import slips, slips_beside
 from ai_translator.pipeline import paragraph_doubts
 
 SOURCE, TEXT = "他走进房间，看见桌子上放着一封信。", "Он вошёл в комнату и увидел на столе письмо."
@@ -31,6 +32,24 @@ class LeftoverTests(TestCase):
         self.assertEqual(not_the_book(SOURCE, f"1. {TEXT}"), "1.")
         self.assertIsNone(not_the_book("一、他走进房间。", "1. Он вошёл в комнату."))
         self.assertIsNone(not_the_book("", f"1. {TEXT}"))
+
+    def test_marks_in_the_wrong_place(self):
+        for text, reason in (("Он вошёл , и сел.", "Лишний пробел перед знаком: «вошёл ,»."), ("Он вошёл,и сел.", "Нет пробела после знака: «вошёл,и»."),
+                             ("Он вошёл. Сел.Встал.", "Нет пробела после знака: «Сел.Встал»."), ("Он устал.Она ушла.", "Нет пробела после знака: «устал.Она»."), ("Он вошёл,, и сел.", "Два знака вместо одного: «вошёл,,»."),
+                             ("Он вошёл и сел..", "Две точки вместо одной или трёх: «сел..»."), ("Он вошёл。", "Китайский знак в русском тексте: «вошёл。»."),
+                             ("Он сказал: « идём».", "Лишний пробел внутри кавычек или скобок: «« идём»."), ("Он вошёл в ком- нату.", "Слово разорвано: «ком- нату»."), ("Он сел.1", "Осталась цифра, должно быть от сноски: «сел.1»."), ("Двух- и трёхэтажные дома.", None), ("Он -старший брат.", "Дефис вместо тире: «Он -старший»."),
+                             ("Он — старший брат. — Да... — сказал он. Ну?.. «Да!» — т.е. 1,5 км, и т.д.", None), ("«Кто там?» — спросил он (тихо), садясь.", None)):
+            with self.subTest(text=text):
+                self.assertEqual(slip_of_marks(text), reason)
+
+    def test_a_paragraph_that_begins_with_a_small_letter(self):
+        self.assertEqual([place for place, kind, _ in slips_beside(["Он вошёл.", "он сел у окна.", "Она молчала,", "глядя на снег."]) if kind == "spelling"], [1])
+
+    def test_another_language(self):
+        text = "Він увійшов до кімнати і побачив на столі лист."
+        self.assertTrue(any("не на русском" in doubt for doubt in paragraph_doubts(SOURCE, text)))
+        self.assertIsNone(other_language("Онъ вошелъ въ комнату и увидѣлъ на столѣ письмо, а Іванъ и Марія сидѣли тамъ."))
+        self.assertIsNone(other_language("Он прочёл вывеску «Їжа» и вошёл."))
 
     def test_a_translation_beside_its_original_has_its_slips_told_too(self):
         def told(text):

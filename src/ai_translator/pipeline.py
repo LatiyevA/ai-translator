@@ -46,6 +46,7 @@ from .excerpts import Doubt
 from .gender import pronoun_doubt
 from .leftovers import is_note, not_the_book
 from .limits import changed_limit
+from .marks import other_language
 from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
 from .omitted import added_sentence, another_text, omitted_sentence
@@ -1649,6 +1650,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield f"В одной реплике и «{familiar[0].lower()}», и «{polite[0].lower()}», а в оригинале обращаются к одному человеку."
     if broken_off(source, translation):
         yield BROKEN_OFF
+    if (foreign := other_language(translation)) is not None:
+        yield f"Перевод не на русском: «{foreign}»."
     if (aside := not_the_book(source, translation)) is not None:
         yield f"В переводе «{aside}»: это примечание, которого нет в оригинале. Решите, нужно ли оно." if is_note(aside) \
             else f"В переводе «{aside}»: похоже, это слова о самом переводе, а не текст книги."
