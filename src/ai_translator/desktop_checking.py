@@ -54,13 +54,24 @@ class CheckDialog(EnterSafeDialog):
         self.save_names.clicked.connect(self._save_names)
         self.save_table.clicked.connect(lambda: self._save("Сохранить таблицу «оригинал и перевод»", ".table.xlsx",
                                                           "Excel (*.xlsx);;CSV (*.csv);;Память переводов (*.tmx)", self.check.write_table))
+        # What the reader chose to go on with: the chapter, and the names of this translation when they were saved.
+        self.go_on_from = 0
+        self.names_path: Path | None = None
+        self.go_on = QPushButton()
+        self.go_on.setVisible(self.check.unfinished is not None)
+        if self.check.unfinished is not None:
+            number, total, heading = self.check.unfinished
+            self.go_on.setText(f"Перевести дальше с главы {number}…")
+            self.go_on.setToolTip(f"Этот перевод кончается перед главой «{heading[:80]}», {number} из {total}. "
+                                  "Имена из него станут глоссарием, чтобы герои не сменили имён.")
+        self.go_on.clicked.connect(self._go_on)
         close = QPushButton("Закрыть")
         close.clicked.connect(self.accept)
         self.saved = QLabel()
         self.saved.setTextFormat(Qt.TextFormat.PlainText)
         self.saved.setWordWrap(True)
         bottom = QHBoxLayout()
-        for button in (self.save_places, self.save_names, self.save_table):
+        for button in (self.save_places, self.save_names, self.save_table, self.go_on):
             bottom.addWidget(button)
         bottom.addStretch()
         bottom.addWidget(close)
@@ -76,14 +87,23 @@ class CheckDialog(EnterSafeDialog):
             return
         self._save("Сохранить имена из перевода", ".names.json", "Глоссарий (*.json);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_names)
 
-    def _save(self, title: str, ending: str, kinds: str, write: Callable[..., None]) -> None:
+    def _go_on(self) -> None:
+        if self.check.names:
+            self.names_path = self._save("Сохранить имена из перевода для продолжения", ".names.json", "Глоссарий (*.json);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_names)
+            if self.names_path is None:
+                return
+        assert self.check.unfinished is not None
+        self.go_on_from = self.check.unfinished[0]
+        self.accept()
+
+    def _save(self, title: str, ending: str, kinds: str, write: Callable[..., None]) -> Path | None:
         name = self.translation.name
         for suffix in (".fb2.zip", self.translation.suffix):
             name = name.removesuffix(suffix)
         filename, chosen = QFileDialog.getSaveFileName(self, title, str(self.translation.with_name(name + ending)), kinds,
                                                        options=QFileDialog.Option.DontConfirmOverwrite)
         if not filename:
-            return
+            return None
         path = Path(filename)
         offered = [kind.partition("*")[2].rstrip(")") for kind in kinds.split(";;")]
         if path.suffix.lower() not in offered:
@@ -92,9 +112,10 @@ class CheckDialog(EnterSafeDialog):
             validate_job_paths(self.protected, None, [path], force=True)
             force = path.exists() or path.is_symlink()
             if force and not dialogs._confirm_replace(self, "Заменить файл?", str(path)):
-                return
+                return None
             write_outputs([(path, lambda target: write(target, kind=path.suffix.lower()))], force=force)
         except (ValueError, OSError) as exc:
             self.saved.setText(f"Не удалось сохранить. {describe(exc)}")
-            return
+            return None
         self.saved.setText(f"Сохранено · {path.name}")
+        return path

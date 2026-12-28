@@ -68,9 +68,34 @@ class CheckWindowTests(TestCase):
         self.assertEqual(json.loads((self.folder / "имена.json").read_text(encoding="utf-8")), {"徐峰": "Сюй Фэн"})
         self.assertEqual(save(dialog.save_table, self.folder / "пары", "CSV (*.csv)"), "Сохранено · пары.csv")
         self.assertEqual(len(read_pairs(self.folder / "пары.csv")), 6)
+        self.assertTrue(dialog.go_on.isHidden())
         # The books themselves are never written over, and another file only after a question.
         self.assertIn("Не удалось сохранить.", save(dialog.save_places, self.translation))
         with patch("ai_translator.desktop_dialogs._confirm_replace", return_value=False) as asked:
             save(dialog.save_places, self.folder / "места.txt")
         asked.assert_called_once()
         self.assertEqual(self.translation.read_text(encoding="utf-8"), "\n".join(TRANSLATION))
+
+    def test_the_translation_goes_on_from_where_it_stopped(self):
+        # Two volumes with the same headings: the translation has the first of them.
+        volume = [line for number in ("一", "二", "三") for line in (f"第{number}章", *ORIGINAL[1:], *ORIGINAL[2:])]
+        done = [line for number in (1, 2, 3) for line in (f"Глава {number}", *TRANSLATION[1:], *TRANSLATION[2:])]
+        self.original.write_text("\n".join([*volume, *volume]), encoding="utf-8")
+        self.translation.write_text("\n".join(done), encoding="utf-8")
+        with patch("ai_translator.desktop.QSettings", lambda *_: QSettings(str(self.folder / "settings.ini"), QSettings.Format.IniFormat)):
+            window = Window()
+        self.addCleanup(window.close)
+        window.source.setText(str(self.original))
+        names = self.folder / "имена.json"
+
+        def go_on(dialog):
+            self.assertEqual(dialog.go_on.text(), "Перевести дальше с главы 4…")
+            for chosen in ("", str(names)):
+                self.assertEqual(dialog.go_on_from, 0)
+                with patch("ai_translator.desktop_checking.QFileDialog.getSaveFileName", return_value=(chosen, "")):
+                    dialog.go_on.click()
+
+        with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(self.translation), "")), patch.object(CheckDialog, "exec", go_on):
+            window.reading.check.click()
+        self.assertEqual((window.first.value(), window.until.value(), window.glossary.text()), (4, 0, str(names)))
+        self.assertEqual(window.status.text(), "Перевод продолжится с главы 4, имена взяты из готового перевода. Проверьте параметры и запустите перевод.")

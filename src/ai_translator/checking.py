@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
-from .formats import Unit
+from .formats import Unit, read_book
 from .markup import HAN
 from .numerals import NUMBER, _integer, _simplified
 from .learning import learned_glossary
@@ -320,6 +320,7 @@ class Check:
     """A ready translation beside its original, with everything that can be told and saved about the two."""
 
     def __init__(self, original: Path, translation: Path, encoding: str | None = None, glossary: Path | None = None):
+        self.original, self.encoding = original, encoding
         self.entries = load_glossary(glossary)
         # Nobody held this translation to the required forms, so every term is looked for in the finished text.
         self.terms: Glossary = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in expand_glossary(self.entries).items()}
@@ -344,14 +345,22 @@ class Check:
         found = learned_glossary(((pair.source, pair.translation) for pair in both), self.terms)
         return found | {term: name for term, name in named.settled() if term not in found and term not in self.terms}
 
-    @property
-    def unfinished(self) -> str | None:
-        """The heading of the first chapter after which nothing more is translated."""
+    @cached_property
+    def unfinished(self) -> tuple[int, int, str] | None:
+        """The first chapter after which nothing more is translated: its number in the list of chapters, their amount and its heading."""
         runs = untranslated(self.pairs)
         # Lines of the translator may follow the last chapter.
         if not runs or any(pair.source for pair in self.pairs[runs[-1].stop:]):
             return None
-        return next((self.pairs[place].source for place in runs[-1] if self.pairs[place].opens), None)
+        first = next((place for place in runs[-1] if self.pairs[place].opens), None)
+        if first is None or self.original.suffix.lower() in PAGE_SUFFIXES:
+            return None
+        heading = " ".join(self.pairs[first].source.split())
+        # Every volume may have a chapter with the same heading.
+        before = sum(pair.opens and " ".join(pair.source.split()) == heading for pair in self.pairs[:first])
+        chapters = read_book(self.original, self.encoding, with_chapters=True).chapters
+        numbers = [number for number, chapter in enumerate(chapters, 1) if " ".join(chapter.title.split()) == heading]
+        return (numbers[before], len(chapters), heading) if before < len(numbers) else None
 
     def summary(self) -> str:
         words = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}

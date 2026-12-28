@@ -1744,6 +1744,13 @@ class Window(QMainWindow):
         finally:
             dialog.deleteLater()
         self.status.setText(dialog.check.summary())
+        if dialog.go_on_from:
+            self.first.setValue(dialog.go_on_from)
+            self.until.setValue(0)
+            if dialog.names_path is not None:
+                self.glossary.setText(str(dialog.names_path))
+            self.status.setText(f"Перевод продолжится с главы {dialog.go_on_from}" + (", имена взяты из готового перевода." if dialog.names_path else ".")
+                                + " Проверьте параметры и запустите перевод.")
 
     def _map_path(self):
         value = self.txt_map.text().strip()

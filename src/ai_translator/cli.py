@@ -1814,14 +1814,12 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         write_outputs([(path, partial(writer, kind=path.suffix.lower())) for path, writer, _ in outputs], args.force)
     report("checked", check.summary(), error_stream=True, paragraphs=check.paragraphs, translated=check.translated, doubts=len(check.found),
            kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3))
-    if (heading := check.unfinished) is not None and args.original.suffix.lower() not in PAGE_SUFFIXES:
-        chapters = read_book(args.original, args.encoding, with_chapters=True).chapters
-        number = next((place for place, chapter in enumerate(chapters, 1) if " ".join(chapter.title.split()) == " ".join(heading.split())), None)
-        if number is not None:
-            glossary = f' --glossary "{save_glossary}"' if save_glossary is not None else ""
-            advice = "" if save_glossary is not None else " Имена этого перевода соберёт --save-glossary."
-            report("check_unfinished", f"Перевод кончается перед главой «{heading[:80]}», это {number} из {len(chapters)}. Остальное переведёт "
-                   f'translate "{args.original}" --from-chapter {number}{glossary}.{advice}', error_stream=True, chapter=number, total=len(chapters), title=heading)
+    if check.unfinished is not None:
+        number, total, heading = check.unfinished
+        glossary = f' --glossary "{save_glossary}"' if save_glossary is not None else ""
+        advice = "" if save_glossary is not None else " Имена этого перевода соберёт --save-glossary."
+        report("check_unfinished", f"Перевод кончается перед главой «{heading[:80]}», это {number} из {total}. Остальное переведёт "
+               f'translate "{args.original}" --from-chapter {number}{glossary}.{advice}', error_stream=True, chapter=number, total=total, title=heading)
     if save_glossary is not None:
         names = ", ".join(f"{term} «{name}»" for term, name in list(check.names.items())[:NAME_DOUBTS_SHOWN])
         more = f" и ещё {len(check.names) - NAME_DOUBTS_SHOWN}" if len(check.names) > NAME_DOUBTS_SHOWN else ""
