@@ -17,6 +17,7 @@ from .contents import disguised
 from .drawn import Drawn, letters_in, own_pictures
 from .ebook import LARGEST_COVER, Cover, cover_of
 from .formats import MAX_EPUB_EXPANDED, _checked_zip, _legacy_name
+from .markdown import MARKDOWN
 from .markup import HAN
 from .txt_reading import read_txt_document
 from .txt_structure import TXT_NUMBER, _heading_numbers, paged_headings, txt_auto_title, txt_auto_titles
@@ -244,7 +245,7 @@ def pictures_of(source: Path) -> tuple[Cover | None, list[Drawn]]:
     with _opened(source) as folder:
         cover = next((picture for path in sorted(folder.rglob("*"), key=lambda path: (len(path.parts), path.name))
                       if _is_cover(path.name) and path.is_file() and path.stat().st_size <= LARGEST_COVER and (picture := cover_of(path.read_bytes())) is not None), None)
-        if not any(path.suffix.lower() in {".docx", ".odt"} | PAGES for path in chapter_files(folder)):
+        if not any(path.suffix.lower() in {".docx", ".odt"} | PAGES | MARKDOWN for path in chapter_files(folder)):
             return cover, []
         joined = join_folder(folder)
         found: list[Drawn] = []

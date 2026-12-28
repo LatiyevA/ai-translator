@@ -90,3 +90,27 @@ class WordPartsTests(Borrowed):
             with zipfile.ZipFile(path, "w") as archive:
                 archive.writestr("word/document.xml", text)
             self.assertEqual(["十-二点"], every_line(path))
+
+
+class MarkdownTests(Borrowed):
+    TEXT = "# 第一章 湖\n\n他来到湖边。\\\n![湖](img/lake.png \"湖\")\n\n水面很平静。\n\n## 第二章 路\n\n{}\n\n他打开地图。\n"
+
+    def test_the_pictures_beside_the_file(self) -> None:
+        (self.folder / "img").mkdir()
+        (self.folder / "img" / "lake.png").write_bytes(LAKE.data)
+        (self.folder / "my map.png").write_bytes(MAP.data)
+        path = self.folder / "湖.md"
+        for picture in ("![[my map.png|300]]", "![](my%20map.png)", "![x](<my map.png>)", '<img alt="" src="my%20map.png" width=3>'):
+            with self.subTest(picture):
+                path.write_text(self.TEXT.format(picture), encoding="utf-8")
+                self.assertEqual(self.CHAPTERS, self.translated(path)[1])
+                path.with_suffix(".txt").unlink()
+
+    def test_the_title_in_the_head_of_the_file(self) -> None:
+        path = self.folder / "湖.md"
+        head = "---\ntitle: '湖'\nauthor: 林木\ntags: [x]\n---\n\n"
+        path.write_text(head + "第一章 路\n\n他打开地图。\n", encoding="utf-8")
+        self.assertEqual(["《湖》", "作者：林木", "第一章 路", "他打开地图。"], [line for line in every_line(path) if line])
+        for text in (head + "# 湖\n\n他打开地图。\n", head.replace("湖", "Lake") + "他打开地图。\n"):
+            path.write_text(text, encoding="utf-8")
+            self.assertNotIn("作者：林木", every_line(path))

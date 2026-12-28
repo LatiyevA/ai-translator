@@ -19,6 +19,7 @@ from lxml import etree
 
 from .ebook import Cover, cover_of, picture_size
 from .kindle import KINDLE, kindle_page, kindle_pictures
+from .markdown import MARKDOWN, markdown_pictures
 from .markup import HAN
 from .webpage import PAGES, kept_pictures, main_part, own_cover, story_parts
 
@@ -134,32 +135,48 @@ def _kindle(path: Path) -> list[Drawn]:
     return _walk(root, lambda node: True, named, lambda name: pictures(int(name)))
 
 
-def _page(path: Path) -> list[Drawn]:
-    """The pictures that a browser saved beside the page or in it. Those that stay on the site are not asked for."""
-    beside, kept = path.resolve().parent, kept_pictures(path)
+class _Beside:
+    """The pictures that lie beside a page or are written in it. Those that stay on a site are not asked for."""
 
-    def named(node: etree._Element, kind: str) -> str | None:
-        if kind not in ("img", "image"):
-            return None
-        return next((address for name in _ADDRESSES if (address := _attribute(node, name)) and (address in kept or address.startswith("data:image/") or _file_of(address) is not None)), None)
+    def __init__(self, path: Path) -> None:
+        self.folder, self.kept = path.resolve().parent, kept_pictures(path)
 
-    def _file_of(address: str) -> Path | None:
-        if address.startswith("data:"):
-            return None
+    def _file(self, address: str) -> Path | None:
         with contextlib.suppress(OSError, ValueError):
-            file = (beside / unquote(re.split(r"[?#]", address)[0])).resolve()
-            return file if file.is_relative_to(beside) and file.is_file() and file.stat().st_size <= _MAX_PART else None
+            file = (self.folder / unquote(re.split(r"[?#]", address)[0])).resolve()
+            return file if file.is_relative_to(self.folder) and file.is_file() and file.stat().st_size <= _MAX_PART else None
         return None
 
-    def read(address: str) -> bytes | None:
-        if address in kept:
-            return kept[address]
+    def __contains__(self, address: str) -> bool:
+        return address in self.kept or address.startswith("data:image/") or not address.startswith("data:") and self._file(address) is not None
+
+    def read(self, address: str) -> bytes | None:
+        if address in self.kept:
+            return self.kept[address]
         if address.startswith("data:"):
             head, _, data = address.partition(",")
             return base64.b64decode(data) if head.endswith(";base64") else None
-        return file.read_bytes() if (file := _file_of(address)) is not None else None
+        return file.read_bytes() if (file := self._file(address)) is not None else None
 
-    return [drawn for part in story_parts(path) for drawn in _walk(part, lambda node: True, named, read)]
+
+def _markdown(path: Path) -> list[Drawn]:
+    beside, root = _Beside(path), etree.Element("body")
+    for said, place in markdown_pictures(path):
+        paragraph = etree.SubElement(root, "p")
+        if place in beside:
+            etree.SubElement(paragraph, "img", src=place)
+        else:
+            paragraph.text = "".join(_LETTERS.findall(said))
+    return _walk(root, lambda node: True, lambda node, kind: _attribute(node, "src"), beside.read)
+
+
+def _page(path: Path) -> list[Drawn]:
+    beside = _Beside(path)
+
+    def named(node: etree._Element, kind: str) -> str | None:
+        return next((address for name in _ADDRESSES if (address := _attribute(node, name)) and address in beside), None) if kind in ("img", "image") else None
+
+    return [drawn for part in story_parts(path) for drawn in _walk(part, lambda node: True, named, beside.read)]
 
 
 def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
@@ -167,7 +184,7 @@ def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
     suffix = path.suffix.lower()
     try:
         found = _kindle(path) if suffix in KINDLE else _packed(path, None) if suffix == ".docx" \
-            else _packed(path, "content.xml") if suffix == ".odt" else _page(path) if suffix in PAGES else []
+            else _packed(path, "content.xml") if suffix == ".odt" else _page(path) if suffix in PAGES else _markdown(path) if suffix in MARKDOWN else []
     except _BROKEN:
         # The text was read, and a book without its pictures is still a book.
         return []

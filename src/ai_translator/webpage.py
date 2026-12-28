@@ -346,16 +346,17 @@ def _marked_lines(path: Path) -> list[str]:
     return lines
 
 
-def _story(path: Path, letters: re.Pattern[str], opens: Callable[[str], bool]) -> tuple[etree._Element | None, list[etree._Element]]:
-    """The page and the parts of it that hold the story, without the menu and the notes of the site."""
+def _story(path: Path, letters: re.Pattern[str], opens: Callable[[str], bool]) -> tuple[str, etree._Element | None, list[etree._Element]]:
+    """The title of the page, the page and the parts of it that hold the story, without the menu and the notes of the site."""
     text = _page(path)
     if not text.strip():
-        return None, []
+        return "", None, []
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True))
     if root is None:
-        return None, []
+        return "", None, []
     drop_unseen(root)
     read_drawn_characters(root, _UNKNOWN)
+    title = "".join(root.xpath("//title//text()"))
     whole = len(letters.findall("".join(root.itertext())))
     for node in list(root.iter("div", "p", "section", "ul", "ins", "span", "table")):
         # A theme may call the whole page by such a name.
@@ -373,16 +374,16 @@ def _story(path: Path, letters: re.Pattern[str], opens: Callable[[str], bool]) -
     elements = root.xpath("//*[not(ancestor-or-self::a)]")
     best = max(elements, key=lambda node: _own_text(node, letters)) if elements else root
     if _own_text(best, letters) <= 0:
-        return None, []
+        return "", None, []
     # A page with the whole book has a block for every chapter.
     chapters = [node for node in (best.getparent() if best.getparent() is not None else [best]) if node.tag == best.tag and _own_text(node, letters) > 0 and opens(next((line for line in _lines(node) if line), ""))]
     blocks = chapters if len(chapters) > 1 and best in chapters else [best]
-    return root, blocks
+    return title, root, blocks
 
 
 def story_parts(path: Path) -> list[etree._Element]:
     """The parts of a saved page that hold the story in Chinese."""
-    return _story(path, HAN, lambda line: txt_auto_title(line) is not None)[1]
+    return _story(path, HAN, lambda line: txt_auto_title(line) is not None)[2]
 
 
 def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[str]:
@@ -393,10 +394,9 @@ def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[
         return [line for line in _signed(_marked_lines(path)) if not site_line(line)]
     if path.stat().st_size > _MAX_PAGE:
         raise ValueError("Страница больше 32 МиБ.")
-    root, blocks = _story(path, letters, opens)
+    title, root, blocks = _story(path, letters, opens)
     if root is None:
         return []
-    title = "".join(root.xpath("//title//text()"))
     lines = _signed([line for block in blocks for line in _from_page("\n".join(_lines(block, marked=True))).split("\n") if line and not site_line(_unmarked(line))], 3)
     if any(opens(line) for line in lines[:5]):
         return lines
