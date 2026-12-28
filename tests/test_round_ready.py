@@ -76,6 +76,14 @@ class ReadyTests(TestCase):
         self.assertEqual(self.backend.payloads[0]["glossary"], {"林雪": "Линь Сюэ"})
         self.assertEqual([line for line in self.read() if line], [russian for _, russian in LINES[:7]] + ["Модель. " + russian for _, russian in LINES[7:]])
 
+    def test_the_model_knows_who_is_a_woman(self):
+        more = [(f"林雪{verb}了。", f"Линь Сюэ {said}.") for verb, said in (("笑", "улыбнулась"), ("停", "остановилась"), ("哭", "заплакала"), ("走", "ушла"), ("答", "ответила"), ("坐", "села"))]
+        self.book.write_text("\n".join(source for source, _ in [*LINES[:3], *more, *LINES[3:]]) + "\n", encoding="utf-8")
+        self.write([*LINES[:3], *more, *LINES[3:7]])
+        status, text = self.run_cli("--ready", self.ready)
+        self.assertEqual(status, 0, text)
+        self.assertEqual(self.backend.payloads[0]["term_notes"], {"林雪": "женщина"})
+
     def test_the_plan_counts_only_what_is_asked(self):
         status, text = self.run_cli("--ready", self.ready, command="inspect")
         self.assertEqual(status, 0, text)

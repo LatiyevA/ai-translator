@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from ai_translator import ebook
-from ai_translator.checking import Paragraph, matched, other_translation, pair_up, read_paragraphs
+from ai_translator.checking import Paragraph, matched, opened_chapter, other_translation, pair_up, read_paragraphs
 from ai_translator.cli import main as cli
 from ai_translator.comparison import Earlier
 from ai_translator.learning import learned_glossary
@@ -263,3 +263,22 @@ class OtherTranslationTests(_Checked):
         self.assertEqual([(row["translation"], row["other"]) for row in result["pairs"]], [(mine[7], RIGHT[7])])
         with self.assertRaisesRegex(ServerError, "не похож на перевод"):
             Translator().read_pairs(str(table), other=str(self.rival(".txt", ["Глава 1", "Да."])))
+
+
+class HeadingTests(TestCase):
+    def test_the_ways_to_number_a_chapter(self):
+        for line, number in (("Глава 5. Снег", 5), ("Глава двадцать первая: Снег", 21), ("Том 2. Глава 5", 5), ("Книга первая, глава 5", 5), ("Гл. 5 Снег", 5), ("Ch. 5 Snow", 5),
+                             ("5-я глава", 5), ("Двадцать пятая глава", 25), ("ГЛАВА IV. СНЕГ", 4), ("Глава XLIX", 49), ("Эпизод 5", 5), ("第2卷 第5章 雪", 5),
+                             ("5. Снег", 5), ("5、雪", 5), ("005 雪", 5), ("Глава семьи вошёл в дом.", None), ("Глава клана сказал: пять лет назад", None),
+                             ("Пятая глава была скучной.", None), ("5 лет назад", None), ("Том Сойер", None), ("Глава Ли", None), ("В пятой главе", None)):
+            with self.subTest(line):
+                self.assertEqual(opened_chapter(line), number)
+
+    def test_bare_numbers_in_a_txt(self):
+        story = ["Он вошёл.", "Она молчала.", "Шёл снег.", "Стемнело."]
+        with TemporaryDirectory() as folder:
+            book = Path(folder) / "book.txt"
+            book.write_text("\n".join([*("1. Снег", *story), *("2. Ночь", *story), *("3. Дорога", *story)]), encoding="utf-8")
+            self.assertEqual([item.opens for item in read_paragraphs(book) if item.opens], [1, 2, 3])
+            book.write_text("\n".join([*story, "1. Рис", "2. Чай", "3. Соль", *story]), encoding="utf-8")
+            self.assertEqual([item.opens for item in read_paragraphs(book) if item.opens], [])

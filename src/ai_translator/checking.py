@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
@@ -30,9 +30,15 @@ from .txt_reading import read_txt_document
 from .txt_structure import txt_auto_titles
 from .webpage import DOCUMENTS, PAGE_SUFFIXES, every_line, story_lines
 
-_SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回节節话話]")
-_HEADING = re.compile(r"\W*(?:глава|chapter|часть|раздел)\s+№?\s*([0-9]{1,5}|[а-яё]+(?:\s+[а-яё]+){0,3})", re.IGNORECASE)
-_LONGEST_HEADING = 160
+_SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回節节話话]")
+_VOLUME = r"(?:(?:том|книга|часть|volume|vol\.?|book)\s+№?\s*(?:[0-9]{1,3}|[ivxlc]{1,7}|[а-яё]+)\s*[.,:;—–-]?\s+)?"
+_HEADING = re.compile(rf"\W*{_VOLUME}(?:глава|гл\.|chapter|ch\.|часть|раздел|эпизод)\s*№?\s*([0-9]{{1,5}}|[ivxlc]{{1,7}}(?!\w)|(?<=\s)[а-яё]+(?:\s+[а-яё]+){{0,3}})", re.IGNORECASE)
+# «Пятая глава», «5 глава. Снег», «5-я глава».
+_TURNED = re.compile(r"\W*([0-9]{1,5}|[а-яё]+(?:\s+[а-яё]+){0,2})(?:-?[а-я]{1,2})?\s+глава\s*(?=$|[.:—–\])-])", re.IGNORECASE)
+# «5. Снег» and 5、雪, only where the book itself says that it is a heading.
+_NUMBERED = re.compile(r"\W*(?:0*([0-9]{1,5})\s*(?=[.、:：)）—–-]|$)|0+([0-9]{1,4})(?=\s))")
+_ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100}
+_LONGEST_HEADING, _SHORT_HEADING = 160, 80
 _CYRILLIC = re.compile("[А-Яа-яЁё]")
 # How far from the straight line between two chapters the pairs may go.
 _BAND = 40
@@ -115,7 +121,14 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
 
 def _numbered(lines: list[str]) -> list[Paragraph]:
     titles = set(txt_auto_titles(lines))
-    return [Paragraph(line, _opens(line, index in titles)) for index, line in enumerate(lines, 1)]
+    found = [Paragraph(line, _opens(line, index in titles)) for index, line in enumerate(lines, 1)]
+    if any(item.opens is not None for item in found):
+        return found
+    # «5. Снег»: a list has its items one after another, and chapters stand far apart.
+    counted = {place: number for place, item in enumerate(found) if len(item.text) <= _SHORT_HEADING and (number := _opens(item.text, True)) is not None}
+    if len(counted) < 2 or len(found) < len(counted) * 4 or list(counted.values()) != list(range(1, len(counted) + 1)):
+        return found
+    return [Paragraph(item.text, counted.get(place)) for place, item in enumerate(found)]
 
 
 def _opens(line: str, heading: bool) -> int | None:
@@ -123,10 +136,26 @@ def _opens(line: str, heading: bool) -> int | None:
         return None
     if heading and (numbers := _SOURCE_HEADING.findall(_simplified(line))):
         return _integer(numbers[-1])
-    if (match := _HEADING.match(line)) is not None:
-        for amount in range(len(words := match[1].split()), 0, -1):
-            if len(numbers := russian_numbers(" ".join(words[:amount]))) == 1 and russian_numbers(words[0]):
-                return int(numbers[0][0])
+    for pattern in (_HEADING, _TURNED):
+        if (match := pattern.match(line)) is not None and (number := _number(match[1])) is not None:
+            return number
+    if heading and (match := _NUMBERED.match(_simplified(line))) is not None:
+        return int(match[1] or match[2])
+    return None
+
+
+def _number(text: str) -> int | None:
+    """The number that a heading begins with: 5, V or «двадцать первая»."""
+    text = text.lower()
+    if text.isdecimal():
+        return int(text)
+    if set(text) <= _ROMAN.keys():
+        values = [_ROMAN[sign] for sign in text]
+        return sum(-value if value < max(values[place:]) else value for place, value in enumerate(values))
+    words = text.split()
+    for amount in range(len(words), 0, -1):
+        if len(numbers := russian_numbers(" ".join(words[:amount]))) == 1 and russian_numbers(words[0]):
+            return int(numbers[0][0])
     return None
 
 
@@ -348,6 +377,15 @@ def place_text(pair: Pair, reason: str) -> str:
     return "\n    ".join(filter(None, (where, reason, " ".join(pair.translation.split())[:200], " ".join(pair.source.split())[:100])))
 
 
+def with_genders(names: dict[str, str], translation: Iterable[str]) -> Glossary:
+    """The names as entries of a glossary, with a note where the translation speaks of the person as a man or as a woman."""
+    use: GenderUse[int] = GenderUse(names.values())
+    for place, text in enumerate(translation):
+        use.read(text, place)
+    women = use.settled()
+    return {term: {"ru": name, "forms": [], "strict": False, "note": "женщина" if women[name] else "мужчина"} if name in women else name for term, name in names.items()}
+
+
 class Check:
     """A ready translation beside its original, with everything that can be told and saved about the two."""
 
@@ -436,10 +474,4 @@ class Check:
 
     def write_names(self, path: Path, kind: str) -> None:
         """The glossary that was given, with the names found in the translation and whether the person is a man or a woman."""
-        use: GenderUse[int] = GenderUse(self.names.values())
-        for place, pair in enumerate(self.pairs):
-            use.read(pair.translation, place)
-        women = use.settled()
-        learned: Glossary = {term: {"ru": name, "forms": [], "strict": False, "note": "женщина" if women[name] else "мужчина"} if name in women else name
-                             for term, name in self.names.items()}
-        write_glossary(path, {**self.entries, **learned}, kind)
+        write_glossary(path, {**self.entries, **with_genders(self.names, (pair.translation for pair in self.pairs))}, kind)

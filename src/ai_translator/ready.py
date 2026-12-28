@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from .checking import _CYRILLIC, Paragraph, _numbered, _size, _steps, read_paragraphs
+from .checking import _CYRILLIC, Paragraph, _numbered, _size, _steps, read_paragraphs, with_genders
 from .formats import ANCHOR, Unit
 from .markup import HAN
 from .learning import learned_glossary
@@ -23,7 +23,7 @@ _PAIRED = 0.6
 class Ready(NamedTuple):
     # The place of the paragraph in the book → its translation with the marks of the markup.
     texts: dict[int, str]
-    names: dict[str, str]
+    names: Glossary
 
 
 def _key(text: str) -> str:
@@ -97,4 +97,4 @@ def read_ready(path: Path, original: Path, units: Iterable[Unit], encoding: str 
             text = _with_marks(piece, {"translations": [{"id": 1, "text": text}]})["translations"][0]["text"]
         if ANCHOR.findall(text) == ANCHOR.findall(unit.source):
             taken[place] = text
-    return Ready(taken, learned_glossary(rows, known))
+    return Ready(taken, with_genders(learned_glossary(rows, known), (translation for _, translation in rows)))
