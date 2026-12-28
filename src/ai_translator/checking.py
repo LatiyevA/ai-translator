@@ -20,6 +20,7 @@ from .markup import HAN
 from .mending import MENDABLE
 from .numerals import NUMBER, _integer, _simplified
 from .own_words import slips_beside
+from .people import People
 from .joining import chapters_of, is_archive, number_of
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs, table_cells, write_pairs, write_text_table, write_workbook
@@ -451,6 +452,12 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
         doubts = [(key, "translate", doubt) for key, found in enumerate(told_alone[start:start + _BATCH], 1) for doubt in found]
         proofreading.batch(group, _GroupResult(source, texts, None, texts, {}, set(), [], doubts), [None] * len(group), glossary, notes)
     proofreading.finish(glossary)
+    both = [(pair.source, pair.translation) for pair in pairs if pair.source and pair.translation]
+    named = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in glossary.items()}
+    people = People(learned_glossary(both, named) | named)
+    for number, pair in enumerate(pairs):
+        if pair.source and pair.translation and (confused := people.confused(pair.source, pair.translation)) is not None:
+            rows.append((number, "name_unexpected", confused))
     told_of = {(number, reason) for number, _, reason in rows}
     places = [number for number, pair in enumerate(pairs) if pair.translation]
     for place, kind, reason in slips_beside([" ".join(pairs[number].translation.split()) for number in places]):

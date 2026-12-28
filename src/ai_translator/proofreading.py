@@ -15,6 +15,7 @@ from .markup import HAN
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .known_names import is_known, known_names
 from .names import CAPITALISED, LearnedNames, Strangers, misspelled
+from .people import People
 from .phrases import Phrases
 from .roles import names_changed_roles
 from .titles import Titles
@@ -92,6 +93,7 @@ class Proofreading:
         # The characters without a note on their gender → for every slip, whether the book has them as a woman.
         self.unsure_genders: dict[str, list[bool]] = {}
         self.strangers: Strangers | None = None
+        self.people = People({})
         self.unexpected: Counter[str] = Counter()
         self.names: LearnedNames[Piece] | None = None
         # The people whom the glossary lacks, as the book writes them.
@@ -316,13 +318,15 @@ class Proofreading:
         """Report a character whom the translation names although nothing in the original nearby does."""
         if self.strangers is None:
             renderings = {term: ru if isinstance(ru, str) else ru["ru"] for term, ru in glossary.items()}
-            self.strangers, self.names = Strangers(renderings), LearnedNames(renderings)
+            self.strangers, self.names, self.people = Strangers(renderings), LearnedNames(renderings), People(renderings)
         assert self.names is not None
         here = "\n".join(source)
         nearby, self.source_before = f"{self.source_before}\n{here}", here
         for piece, original, translation in zip(group, source, result):
             translation = piece.unit.visible_text(translation)
             self.names.read(translation, original, piece)
+            if (confused := self.people.confused(original, translation)) is not None:
+                self.decision(piece, "translate", "name_unexpected", confused, confused, _place(translation))
             for name, written in self.strangers.find(translation, nearby):
                 self.unexpected[name] += 1
                 if self.unexpected[name] <= PLACES_SHOWN:
