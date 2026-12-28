@@ -122,6 +122,11 @@ def _opens(line: str, heading: bool) -> int | None:
     return None
 
 
+def opened_chapter(title: str) -> int | None:
+    """The number of the chapter that a heading names."""
+    return _opens(title, True)
+
+
 def _size(text: str) -> int:
     return len(HAN.findall(text)) or len(re.findall(r"\w", text)) // 3 or 1
 

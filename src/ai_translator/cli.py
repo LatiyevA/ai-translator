@@ -46,7 +46,7 @@ from .numerals import NUMBER, _integer
 from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
 from .pairs import TABLES, book_pairs, book_paragraphs, read_pairs, translated_title, write_pairs
-from .paths import book_suffix, default_output, output_suffixes
+from .paths import BOOK_FORMATS, book_suffix, default_output, output_suffixes
 from .phrases import SHOWN as WORN_SHOWN
 from .posix_job import SUPERVISOR_FLAG
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars, expected_cost, price_note, price_of
@@ -63,6 +63,8 @@ from .term_table import GLOSSARY_FILES, write_glossary
 from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
+from .ebook import writer as book_writer
+from .uniting import books_in, united
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
 from .proofreading import Proofreading
@@ -214,6 +216,15 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ", help="Сохранить таблицу «оригинал и перевод» по абзацам: XLSX, CSV или TMX.")
     check.add_argument("--force", action="store_true", help="Разрешить замену существующих файлов.")
     check.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
+    unite = commands.add_parser("unite", help="Соединить готовые книги, тома или части, в одну.",
+                                description="Соединить готовые книги в одну, в порядке, в котором они указаны. Тома, где главы считаются заново, получают свои "
+                                            "заголовки, а части одного романа просто продолжают друг друга. Модель не нужна.")
+    unite.add_argument("books", type=Path, nargs="+", metavar="КНИГА", help="Книги EPUB, FB2, FB2.ZIP, TXT, DOCX и других читаемых форматов либо папка с ними.")
+    unite.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", required=True, help=f"Итоговая книга: {', '.join(BOOK_FORMATS)}.")
+    unite.add_argument("--title", metavar="НАЗВАНИЕ", help="Название общей книги.")
+    unite.add_argument("--author", metavar="АВТОР", help="Автор общей книги.")
+    unite.add_argument("--force", action="store_true", help="Разрешить замену существующего файла.")
+    unite.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
         ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
         ("sample", "Перевести начало книги и сохранить двуязычный TXT для оценки."),
@@ -423,6 +434,10 @@ def _run(args: argparse.Namespace) -> None:
 
     if args.command == "check":
         _check_translation(args, report)
+        return
+
+    if args.command == "unite":
+        _unite_books(args, report)
         return
 
     if args.command == "join":
@@ -1784,6 +1799,28 @@ def _part_name(titles: Sequence[str], first: int, last: int) -> str:
         numbers[0] = 1
     start, end = numbers if None not in numbers else (first, last)
     return f"глава {start}" if start == end else f"главы {start}–{end}"
+
+
+def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
+    books: list[Path] = []
+    for path in args.books:
+        if path.is_dir():
+            books += books_in(path)
+        elif path.is_file():
+            books.append(path)
+        else:
+            raise UsageError(f"Файл книги не найден: {path}")
+    output: Path = args.output
+    if book_suffix(output) not in BOOK_FORMATS or output.is_dir():
+        raise UsageError(f"Общая книга сохраняется в одном из форматов: {', '.join(BOOK_FORMATS)}.")
+    validate_job_paths(books, None, [output], args.force)
+    title, author = (" ".join(INVALID_TEXT.sub(" ", text or "").split()) for text in (args.title, args.author))
+    book = united(books, title, author)
+    write_outputs([(output, book_writer(output, lambda name: book))], args.force)
+    chapters = sum(bool(section.title) for section in book.sections)
+    report("united", f"Собрано книг: {len(books)}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
+           chapters=chapters, title=book.title)
+    report("output", str(output), path=str(output.resolve()), role="book")
 
 
 def _check_translation(args: argparse.Namespace, report: Callable[..., None]) -> None:
