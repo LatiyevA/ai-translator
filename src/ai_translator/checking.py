@@ -119,6 +119,16 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     return found
 
 
+def read_translation(path: Path) -> list[Paragraph]:
+    """The paragraphs of a book in Russian. A bilingual one has the original under every paragraph, and an unfinished one after the last: they are left out."""
+    found = read_paragraphs(path)
+    russian = [item for item in found if _CYRILLIC.search(item.text) or not HAN.search(item.text)]
+    if not any(_CYRILLIC.search(item.text) for item in russian):
+        return found
+    # A paragraph that stayed in Chinese among the others is told of as such.
+    return russian if (len(found) - len(russian)) * 5 >= len(found) else found
+
+
 def _numbered(lines: list[str]) -> list[Paragraph]:
     titles = set(txt_auto_titles(lines))
     found = [Paragraph(line, _opens(line, index in titles)) for index, line in enumerate(lines, 1)]
@@ -293,7 +303,7 @@ def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, s
     """Another translation of these paragraphs, from a table of pairs or from a book in Russian of any format."""
     if path.suffix.lower() in TABLES:
         return read_pairs(path)
-    source, translation = _numbered([" ".join(text.split()) for text in originals]), read_paragraphs(path)
+    source, translation = _numbered([" ".join(text.split()) for text in originals]), read_translation(path)
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
     found = []
@@ -394,7 +404,7 @@ class Check:
         self.entries = load_glossary(glossary)
         # Nobody held this translation to the required forms, so every term is looked for in the finished text.
         self.terms: Glossary = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in expand_glossary(self.entries).items()}
-        source, target = read_paragraphs(original, encoding), read_paragraphs(translation)
+        source, target = read_paragraphs(original, encoding), read_translation(translation)
         if not any(HAN.search(item.text) for item in source):
             raise ValueError(f"В книге {original.name} нет китайского текста. Первым укажите оригинал, вторым перевод.")
         if not any(_CYRILLIC.search(item.text) for item in target):
