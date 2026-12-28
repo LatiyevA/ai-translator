@@ -20,6 +20,7 @@ from .numerals import NUMBER, _integer, _simplified
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs, write_pairs, write_text_table, write_workbook
 from .paths import book_suffix
+from .places_page import Doubt, write_page
 from .pipeline import Glossary, Piece, _GroupResult, expand_glossary, glossary_notes, load_glossary, paragraph_doubts
 from .proofreading import Proofreading, same_title
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
@@ -68,7 +69,7 @@ _BATCH = 8
 # So many remarks in one chapter say something about the chapter itself.
 _CROWD = 5
 KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}
-PLACES = (".txt", ".xlsx", ".csv")
+PLACES = (".txt", ".html", ".xlsx", ".csv")
 PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
 
@@ -400,6 +401,7 @@ class Check:
     """A ready translation beside its original, with everything that can be told and saved about the two."""
 
     def __init__(self, original: Path, translation: Path, encoding: str | None = None, glossary: Path | None = None):
+        self.translation = translation
         self.original, self.encoding = original, encoding
         self.entries = load_glossary(glossary)
         # Nobody held this translation to the required forms, so every term is looked for in the finished text.
@@ -469,7 +471,12 @@ class Check:
         return text
 
     def write_places(self, path: Path, kind: str = ".txt") -> None:
-        """A list to read, or a table to sort by the kind of the remark and to tick off."""
+        """A list to read, a page to tick off, or a table to sort by the kind of the remark and to tick off."""
+        if kind == ".html":
+            write_page(path, f"Что проверить: {self.translation.name}", self.summary(), (
+                Doubt(kind, f"{pair.chapter or 'Начало книги'} · абзац {pair.place}", reason, pair.translation, pair.source)
+                for pair, kind, reason in self.found), KIND_NAMES)
+            return
         if kind != ".txt":
             rows = [(pair.chapter, str(pair.place), reason, pair.translation, pair.source) for pair, _, reason in self.found]
             if kind == ".xlsx":

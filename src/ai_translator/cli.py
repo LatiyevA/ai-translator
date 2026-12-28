@@ -212,7 +212,7 @@ def _parser() -> argparse.ArgumentParser:
                                             "Модель не нужна, поэтому проверка бесплатна.")
     check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, HTML, PDF, MOBI или AZW3.")
     check.add_argument("translation", type=Path, metavar="ПЕРЕВОД", help="Её русский перевод в любом из этих форматов.")
-    check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, XLSX или CSV.")
+    check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, HTML, XLSX или CSV.")
     check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
     check.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий, по которому сверить имена и термины.")
     check.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить глоссарий с именами, найденными в переводе: JSON, XLSX или CSV.")

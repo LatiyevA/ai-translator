@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
+import lxml.html
+
 from ai_translator import ebook
 from ai_translator.checking import Paragraph, matched, opened_chapter, other_translation, pair_up, read_paragraphs
 from ai_translator.cli import main as cli
@@ -81,7 +83,22 @@ class CheckTests(_Checked):
             self.check([line.replace("левой", "правой") for line in RIGHT], "-o", table)
             [(chapter, original, translation)] = read_pairs(table)
             self.assertEqual((chapter, original[:5], "правой" in translation), ("Глава вторая. Ночь", "她左手拿着", True))
-        self.assertIn("Список мест сохраняется в файл .txt, .xlsx, .csv.", self.check(RIGHT, "-o", self.folder / "места.pdf", code=2))
+        self.assertIn("Список мест сохраняется в файл .txt, .html, .xlsx, .csv.", self.check(RIGHT, "-o", self.folder / "места.pdf", code=2))
+
+    def test_the_list_is_a_page_to_tick_off(self):
+        target = self.folder / "места.html"
+        self.check([line.replace("левой", "правой") + (" <b>&" if "левой" in line else "") for line in RIGHT], "-o", target)
+        page = lxml.html.fromstring(target.read_bytes())
+        [place] = page.findall(".//article")
+        where, reason, translation, original = [item.text_content().strip() for item in place.findall("p")]
+        self.assertEqual((where, reason), ("Глава вторая. Ночь · абзац 7", "В оригинале 左手, а в переводе «правой руке»."))
+        self.assertIn(" <b>&", translation)
+        self.assertTrue(original.startswith("她左手拿着"))
+        self.assertEqual([box.get("data-kind") for box in page.findall(".//form//input")], [place.get("data-of"), None])
+        # A list made again keeps the ticks.
+        before = place.get("id")
+        self.check([line.replace("левой", "правой") + (" <b>&" if "левой" in line else "") for line in RIGHT], "-o", target, "--force")
+        self.assertEqual(lxml.html.fromstring(target.read_bytes()).find(".//article").get("id"), before)
 
     def test_what_does_not_fit_is_said(self):
         self.assertIn("нет китайского текста", self.check(RIGHT, code=1, original=RIGHT))
