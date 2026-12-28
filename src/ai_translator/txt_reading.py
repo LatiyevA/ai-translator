@@ -160,6 +160,30 @@ def _utf16_without_mark(data: bytes) -> tuple[str, str] | None:
     return None
 
 
+_ONLY_CHINESE = re.compile("[\u4e00-\u9fff\u3000-\u303f\uff01-\uffee\u2014-\u2026 -~\r\n]{6,}")
+
+
+def _utf16_in_one_line(data: bytes) -> tuple[str, str] | None:
+    """The same for a text without line ends. In any other encoding some pairs of bytes would give characters of other scripts."""
+    for encoding in ("utf-16-le", "utf-16-be") if len(data) % 2 == 0 else ():
+        with contextlib.suppress(UnicodeDecodeError):
+            content = data.decode(encoding)
+            if _ONLY_CHINESE.fullmatch(content) and _han_share(content[:20_000]) > 0.5:
+                return encoding, content
+    return None
+
+
+def _from_hz(data: bytes) -> str | None:
+    """他走了 as ~{K{WAKK~}: how the network newsgroups of the nineties sent Chinese in seven bits."""
+    if b"~{" not in data or b"~}" not in data or not data.isascii():
+        return None
+    with contextlib.suppress(UnicodeDecodeError):
+        content = data.decode("hz")
+        if _han_share(content[:20_000]) > 0.3:
+            return content
+    return None
+
+
 def _misread(content: str) -> str:
     """The text of a file that was once read in a Western encoding and saved so: «ä»–èµ°» for 他走."""
     sample = content[:20_000]
@@ -301,6 +325,8 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
             content = data.decode(encoding) if wide is None else wide[1]
             if wide is not None:
                 encoding = wide[0]
+            elif (seven := _from_hz(data)) is not None:
+                encoding, content = "hz", seven
             elif encoding.startswith("utf-8"):
                 content = _misread(content)
         except UnicodeDecodeError as utf8_error:
@@ -312,6 +338,8 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                     f"TXT начинается с метки {encoding.upper()}, но дальше повреждён: недопустимые байты на позиции "
                     f"{utf8_error.start}. Исправьте или заново скачайте файл."
                 ) from None
+            elif encoding == "utf-8" and (one := _utf16_in_one_line(data)) is not None:
+                encoding, content = one
             elif (mixed := _mixed_lines(data)) is not None:
                 content = mixed
             elif not _mostly_not_utf8(data):
