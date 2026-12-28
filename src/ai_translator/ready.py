@@ -45,6 +45,7 @@ def _of_book(path: Path, source: Sequence[Paragraph]) -> Iterator[tuple[str, str
         raise ValueError(f"В книге {path.name} нет русского текста.")
     paired = characters = 0
     found: list[tuple[str, str]] = []
+    whole_ones: list[tuple[str, str, str]] = []
     for first, take, second, give in _steps(source, translation):
         if not take or not give:
             continue
@@ -55,9 +56,18 @@ def _of_book(path: Path, source: Sequence[Paragraph]) -> Iterator[tuple[str, str
             found.append((source[first].text, text))
         elif (halves := _halves(text, _size(source[first].text) / (_size(source[first].text) + _size(source[first + 1].text)))) is not None:
             found += zip((source[first].text, source[first + 1].text), halves)
+        else:
+            whole_ones.append((source[first].text, source[first + 1].text, text))
     whole = sum(len(_CYRILLIC.findall(item.text)) for item in translation)
     if not characters or paired < whole * _PAIRED or not _LETTERS[0] <= paired / characters <= _LETTERS[1]:
         raise ValueError(f"{path.name} не похож на перевод этой книги: большинству его абзацев не нашлось пары.")
+    ratio = paired / characters
+    for one, other, text in whole_ones:
+        # A single sentence for two paragraphs: more often one of them was left out than both were made one.
+        letters = len(_CYRILLIC.findall(text)) / ratio
+        nearest = min((one, other, one + other), key=lambda sources: abs(_size(sources) - letters))
+        if nearest in (one, other):
+            found.append((nearest, text))
     yield from found
 
 

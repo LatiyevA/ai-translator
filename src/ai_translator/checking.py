@@ -37,6 +37,13 @@ _CYRILLIC = re.compile("[А-Яа-яЁё]")
 _BAND = 40
 # What it costs to leave a paragraph alone, to join two, and what a sign that only one side has adds.
 _ALONE, _JOINED, _SIGN = 3.5, 3.0, 1.6
+# What it costs to say that the translation stops before the end of the original, however much is left.
+_STOPPED = 3.0
+# So many characters show how many letters this translation has for each.
+_MEASURED = 100
+_RATIOS = 2.6, 3.2, 4.0, 5.0, 6.0
+# A longer book without chapters has enough to measure by, and every try takes its time.
+_BRIEF = 1000
 # Russian letters for a Chinese character: from a terse translation to a wordy one.
 _LEAST_RATIO, _USUAL_RATIO, _MOST_RATIO = 1.5, 3.2, 6.0
 # A paragraph of so many characters whose translation has less than this share of the usual letters has lost something.
@@ -136,13 +143,14 @@ def _signs(text: str, source: bool) -> tuple[bool, bool, frozenset[str]]:
     return "？" in text or "?" in text, spoken, frozenset(re.findall(r"[0-9]+", text))
 
 
-def _aligned(source: Sequence[str], target: Sequence[str], ratio: float) -> Iterator[tuple[int, int, int, int]]:
-    """The cheapest way to pair two runs of paragraphs, one to one or two to one: places and amounts on both sides."""
+def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool = False) -> tuple[float, list[tuple[int, int, int, int]]]:
+    """The cheapest way to pair two runs of paragraphs, one to one or two to one: its price, places and amounts on both sides.
+
+    With ``unfinished`` the translation may stop before the end of the original.
+    """
     rows, columns = len(source), len(target)
     if not rows or not columns:
-        yield from ((place, 1, 0, 0) for place in range(rows))
-        yield from ((rows, 0, place, 1) for place in range(columns))
-        return
+        return 0.0, [*((place, 1, 0, 0) for place in range(rows)), *((rows, 0, place, 1) for place in range(columns))]
     ours, theirs = [_size(text) * ratio for text in source], [float(len(_CYRILLIC.findall(text)) or len(text)) for text in target]
     our_signs, their_signs = [_signs(text, True) for text in source], [_signs(text, False) for text in target]
     band = max(_BAND, abs(rows - columns) + _BAND // 2)
@@ -179,11 +187,16 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float) -> Iter
                 best[row][column] = chosen
     steps = []
     row, column = rows, columns
+    price = best[rows][columns][0]
+    if unfinished:
+        row = min((place for place in range(1, rows + 1) if columns in best[place]), key=lambda place: best[place][columns][0] + (_STOPPED if place < rows else 0.0), default=rows)
+        price = best[row][columns][0]
+        steps += [(place, 1, columns, 0) for place in range(rows - 1, row - 1, -1)]
     while row or column:
         _, take, give = best[row][column]
         row, column = row - take, column - give
         steps.append((row, take, column, give))
-    yield from reversed(steps)
+    return price, steps[::-1]
 
 
 def _ratio(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> float:
@@ -221,9 +234,16 @@ def _steps(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Ite
     """The places and amounts of the paragraphs that stand for each other. Chapters with the same number hold the two books together."""
     parts = list(_segments(source, translation))
     paired = [(left, right) for left, right in parts if right]
-    ratio = _ratio([source[place] for left, _ in paired for place in left], [translation[place] for _, right in paired for place in right])
-    for left, right in parts:
-        for place, take, other, give in _aligned([source[place].text for place in left], [translation[place].text for place in right], ratio):
+    # The translation may stop in the middle of its last chapter, and the length of what it has says nothing there.
+    ended = paired[:-1] if sum(_size(source[place].text) for left, _ in paired[:-1] for place in left) >= _MEASURED else paired
+    ratio = _ratio([source[place] for left, _ in ended for place in left], [translation[place] for _, right in ended for place in right])
+    # With nothing to measure by, the paragraphs themselves show which length fits them best.
+    ratios = (ratio,) if len(ended) < len(paired) or len(source) > _BRIEF else (ratio, *_RATIOS)
+    last = max((number for number, (_, right) in enumerate(parts) if right), default=-1)
+    for number, (left, right) in enumerate(parts):
+        ours, theirs = [source[place].text for place in left], [translation[place].text for place in right]
+        _, steps = min((_aligned(ours, theirs, size, number == last) for size in ratios), key=lambda found: found[0])
+        for place, take, other, give in steps:
             yield left.start + place, take, right.start + other, give
 
 
