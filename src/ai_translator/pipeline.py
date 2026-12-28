@@ -28,6 +28,7 @@ from .errors import describe, json_error
 from .formats import ANCHOR, HAN, Book, Chapter, Unit
 from .headings import parse_heading, uniform_headings
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
+from .palladius import transcription
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
     CANCELLED, AnswerTooLong, Antigravity, ClaudeCode, Codex, InvalidStructuredOutput, OpenAIAPI, ProviderError, ProviderRefusal,
@@ -44,7 +45,7 @@ from . import seal as seal_key
 from .seal import seal, sealed
 from .term_table import table_entries, text_rows, workbook_rows
 from .spelling import russian_spelling
-from .tidy import printed_numbers, russian_dashes, russian_hyphens, russian_letters, russian_punctuation, russian_quotes, russian_spacing, russian_words, uniform_dialogue, uniform_yo, without_formatting
+from .tidy import printed_numbers, russian_dashes, russian_hyphens, russian_letters, russian_punctuation, russian_quotes, russian_spacing, russian_words, uniform_dialogue, uniform_signs, uniform_yo, without_formatting
 
 if TYPE_CHECKING:
     from .proofreading import Proofreading
@@ -1568,7 +1569,7 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if (lost := lost_negation(source, translation)) is not None:
         yield lost
     # «Цао Цао» is a name: 曹操.
-    double = next((found for found in _DOUBLE_WORD.finditer(translation) if not all(word[:1].isupper() for word in found[0].split())), None)
+    double = next((found for found in _DOUBLE_WORD.finditer(translation) if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
     if double is not None and _DOUBLE_HAN.search(source) is None:
         yield f"В переводе слово написано дважды: «{double[0]}»."
     if (repeated := _said_twice(translation, source)) is not None:
@@ -2384,7 +2385,8 @@ def translate(requests: Requests, groups: list[Group], glossary: Glossary, edit:
         parsed = [parse_heading(source, text) for _, text, source in finished if source is not None]
         uniform = iter(uniform_headings(parsed))
         texts = [text if source is None else next(uniform) or text for _, text, source in finished]
-        texts = uniform_dialogue(texts, [unit.visible_text(unit.source) for unit, *_ in finished])
+        sources = [unit.visible_text(unit.source) for unit, *_ in finished]
+        texts = uniform_signs(uniform_dialogue(texts, sources), sources)
         own_terms = options.get("own_terms")
         kept = [form for entry in (glossary if own_terms is None else own_terms).values()
                 for form in ([entry] if isinstance(entry, str) else [entry["ru"], *entry["forms"]])]

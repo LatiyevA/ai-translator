@@ -7,8 +7,10 @@ import unicodedata
 from .formats import ANCHOR, HAN
 
 _PLAIN = {"，": ",", "、": ",", "。": ".", "！": "!", "？": "?", "：": ":", "；": ";", "（": "(", "）": ")", "％": "%", "\u3000": " "}
+# Глава １, А＆Б, ［1］: letters, digits and signs as wide as a Chinese character.
+_PLAIN = {**{chr(code): chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)}, **_PLAIN, "・": "·", "⋯": "…"}
 _OPENING, _CLOSING = "《「『〈", "》」』〉"
-_CHINESE = re.compile(rf"[{''.join(_PLAIN)}{_OPENING}{_CLOSING}]|…{{2,}}|—{{2,}}")
+_CHINESE = re.compile(rf"[…⋯]{{2,}}|—{{2,}}|[{''.join(_PLAIN)}{_OPENING}{_CLOSING}]")
 _CYRILLIC = re.compile("[А-Яа-яЁё]")
 _MARKS = rf"(?:{ANCHOR.pattern})*"
 _BEFORE = re.compile(rf"([^⟦⟧]){_MARKS}$")
@@ -268,7 +270,7 @@ def russian_punctuation(text: str) -> str:
         depth += text.count("«", match.start() - len(parts[-1]), match.start()) - text.count(
             "»", match.start() - len(parts[-1]), match.start())
         leading = trailing = False
-        if mark[0] == "…":
+        if mark[0] in "…⋯":
             mark = "…"
         elif mark[0] == "—":
             mark = "—"
@@ -348,6 +350,32 @@ def uniform_yo(texts: list[str], kept: list[str]) -> list[str]:
         return "".join(("Ё" if old.isupper() else "ё") if new == "ё" else old for old, new in zip(word, found))
 
     return [_RUSSIAN_WORD.sub(written, text) for text in texts]
+
+
+# A message of a game, 【任务完成】, in the brackets that a translation may choose.
+_SIGN = re.compile(r"【([^【】]*)】")
+_SIGN_KINDS = (re.compile(r"\[([^\[\]]*)\]"), _SIGN)
+_WHOLE_QUOTE = re.compile(r"«([^«»]*)»[.]?")
+_SIGNS_ENOUGH, _SIGNS_MORE = 5, 3
+
+
+def uniform_signs(texts: list[str], sources: list[str]) -> list[str]:
+    """«Задание выполнено» and 【Задание выполнено】 in a book whose messages stand in [square] brackets become [Задание выполнено]."""
+    signs = {index: len(found) for index, source in enumerate(sources) if (found := _SIGN.findall(source))}
+    square, wide = (sum(1 for index in signs if len(kind.findall(texts[index])) == signs[index]) for kind in _SIGN_KINDS)
+    most, least = max(square, wide), min(square, wide)
+    if most < _SIGNS_ENOUGH or most < least * _SIGNS_MORE:
+        return texts
+    first, last = "[]" if square > wide else "【】"
+    other = _SIGN_KINDS[square > wide]
+    changed = list(texts)
+    for index, amount in signs.items():
+        text = texts[index]
+        if len(other.findall(text)) == amount:
+            changed[index] = other.sub(lambda match: first + match[1] + last, text)
+        elif _SIGN.fullmatch(sources[index].strip()) and (quoted := _WHOLE_QUOTE.fullmatch(text)):
+            changed[index] = first + quoted[1].replace("„", "«").replace("“", "»") + last
+    return changed
 
 
 # “走吧。” is speech, “英雄” is a word in quotation marks.
