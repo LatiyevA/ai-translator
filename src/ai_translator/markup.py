@@ -5,6 +5,9 @@ import re
 
 from lxml import etree
 
+XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
+EPUB_TYPE = "{http://www.idpf.org/2007/ops}type"
+XHTML = "{http://www.w3.org/1999/xhtml}"
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
 # Chinese files often declare a legacy charset but use characters of its superset; libxml2 then rejects the file.
 LEGACY_XML_ENCODINGS = {

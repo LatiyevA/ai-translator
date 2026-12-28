@@ -33,7 +33,8 @@ from .ebook import Cover, Line, Novel, Section, novel, typeset
 from .ebook import writer as ebook_writer
 from .errors import os_error, xml_error
 from .fonts import spaced_cyrillic
-from .markup import HAN, LEGACY_XML_ENCODINGS, _chinese_language, _name
+from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
+from .markup import EPUB_TYPE, HAN, LEGACY_XML_ENCODINGS, XHTML, XLINK_HREF, _chinese_language, _name
 from .pagination import page_lines
 from .paths import book_suffix
 from .styles import MAX_FONT_SIZE, _chinese_faces, _horizontal_markup, _horizontal_stylesheet
@@ -51,11 +52,8 @@ ANCHOR = re.compile(r"⟦A[0-9]{1,18}⟧")
 HTML_CHARSET = re.compile(r"(\bcharset\s*=\s*)[\"']?[^\s;\"']*[\"']?", re.IGNORECASE)
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
-XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
-EPUB_TYPE = "{http://www.idpf.org/2007/ops}type"
 DC = "{http://purl.org/dc/elements/1.1/}"
 SVG = "{http://www.w3.org/2000/svg}"
-XHTML = "{http://www.w3.org/1999/xhtml}"
 SVG_TEXT_POSITION = frozenset(("x", "y", "dx", "dy", "rotate"))
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
@@ -155,6 +153,8 @@ class Book:
     copies: tuple[str, ...] = ()
     # Adds a chapter with this title and these paragraphs at the end of the book, before it is written.
     append: Callable[[str, list[str]], None] | None = None
+    # Turns the marks of the footnotes in the translated text into links to these notes.
+    annotate: Callable[[Notes], None] | None = None
     # For a book made of a TXT.
     cover: Cover | None = None
     # Leaves so many paragraphs of a TXT in the file and drops the rest.
@@ -970,6 +970,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
             beside.__setitem__, start, source)))
 
     extra: list[tuple[str, list[str]]] = []
+    noted: Notes = {}
     end = len(lines)
 
     def cut(amount: int) -> None:
@@ -991,6 +992,12 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
             closed = not written or written[-1].endswith(("\r", "\n"))
             written = [*written, "" if closed else ending,
                        *(line + ending for title, paragraphs in extra for line in ("", title, "", *paragraphs))]
+        if noted:
+            for index, line in enumerate(written):
+                plain, under = with_notes(line, noted)
+                if under:
+                    ending = plain[len(plain.rstrip("\r\n")):]
+                    written[index] = (plain if ending else plain + "\n") + "".join(f"{note}{ending or chr(10)}" for note in under)
         output.write_bytes("".join(written).encode("utf-8"))
 
     def arrange(name: str) -> Novel:
@@ -1003,6 +1010,10 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
                                  *[("", "")] * (stop - start - 1)]
         arranged = novel(pairs[:end], _txt_headings(originals, segments, anchors), name, moment)
         arranged.sections += [Section(title, 1, paragraphs) for title, paragraphs in extra]
+        arranged.notes = noted
+        arranged.title, arranged.author = without_marks(arranged.title), without_marks(arranged.author)
+        for section in arranged.sections:
+            section.title = without_marks(section.title)
         return arranged
 
     chapters: tuple[Chapter, ...] = ()
@@ -1011,7 +1022,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         chapters = _txt_catalog(len(units), starts, txt_map is not None)
     return Book([units], write, chapters=chapters, encoding=document.encoding, copies=tuple(title for *_, title in copies), arrange=arrange, cut=cut,
                 site_lines=(*(originals[index].strip() for index in site_lines), *(words for _, inside in site_words.values() for words in inside)),
-                append=lambda title, paragraphs: extra.append((title, paragraphs)))
+                append=lambda title, paragraphs: extra.append((title, paragraphs)), annotate=noted.update)
 
 
 def _fb2_note_targets(root: etree._Element) -> set[str]:
@@ -1241,7 +1252,7 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
     def write(output: Path) -> None:
         output.write_bytes(serialize())
 
-    return Book(sections, write, chapters=tuple(chapters) if with_chapters else (), append=append), serialize
+    return Book(sections, write, chapters=tuple(chapters) if with_chapters else (), append=append, annotate=partial(link_fb2, root)), serialize
 
 
 # Elements of title-info that come before lang in the FB2 schema.
@@ -2109,6 +2120,11 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
 
     added: list[str] = []
 
+    def annotate(notes: Notes) -> None:
+        epub3 = (package.getroot().get("version") or "").strip().startswith("3")
+        for name in xhtml_documents & rewritten:
+            link_page(documents[name].getroot(), notes, epub3=epub3)
+
     def append(heading: str, paragraphs: list[str]) -> None:
         folder = posixpath.dirname(package_name)
         taken = {name.casefold() for name in (*names, *added)}
@@ -2187,7 +2203,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if _file_version(stream) != version:
                 raise ValueError("Исходный EPUB изменился во время записи результата.")
 
-    return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts), append=append)
+    return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts), append=append, annotate=annotate)
 
 
 def repeated_passages(book: Book) -> list[tuple[str, int]]:

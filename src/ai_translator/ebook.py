@@ -11,6 +11,8 @@ from pathlib import Path
 
 from lxml import etree
 
+from .footnotes import Notes, link_fb2, link_page
+
 # A paragraph of the original beside its translation. None stands for an empty line, a pair of empty strings
 # for a line that belongs to the paragraph above.
 Line = tuple[str, str] | None
@@ -92,6 +94,8 @@ class Novel:
     sections: list[Section]
     moment: datetime
     cover: Cover | None = None
+    # The footnotes that the marks in the paragraphs stand for.
+    notes: Notes = field(default_factory=dict)
 
     @property
     def identifier(self) -> str:
@@ -275,6 +279,8 @@ def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
                 separated = not text
             if len(body) == 0:
                 continue
+            if book.notes:
+                link_page(html, book.notes, epub3=True)
             yield f"part{number:05}.xhtml", section if start == 0 else Section(), _bytes(html, "<!DOCTYPE html>")
 
 
@@ -351,7 +357,7 @@ def write_epub(book: Novel, output: Path) -> None:
 
 
 def _fb2(book: Novel) -> bytes:
-    root = _tree("FictionBook", FB2_NS, {"l": XLINK_NS} if book.cover is not None else None)
+    root = _tree("FictionBook", FB2_NS, {"l": XLINK_NS} if book.cover is not None or book.notes else None)
     description = _add(root, "description")
     information = _add(description, "title-info")
     _add(information, "genre", "unrecognised")
@@ -401,6 +407,8 @@ def _fb2(book: Novel) -> bytes:
                 section(node, "", part.paragraphs)
         elif not part.paragraphs:
             _add(node, "empty-line")
+    if book.notes:
+        link_fb2(root, book.notes)
     if book.cover is not None:
         _add(root, "binary", base64.b64encode(book.cover.data).decode("ascii"), id=book.cover.filename,
              **{"content-type": book.cover.media_type})

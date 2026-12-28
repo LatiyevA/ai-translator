@@ -62,18 +62,28 @@ _REALIA = (
 _KNOWN = tuple((term, re.compile(han), re.compile(rf"(?<![\w-])(?:{written})(?![\w-])"), note) for term, han, written, note in _REALIA)
 
 
+class Mentions:
+    """The terms that the translation keeps, each at its first mention."""
+
+    def __init__(self) -> None:
+        self.left = list(_KNOWN)
+
+    def take(self, source: str, translation: str) -> list[tuple[int, str, str, str]]:
+        """Where the first mentions in this paragraph end, each with the term, the explanation and the characters of the original."""
+        found = []
+        plain = _simplified(source)
+        for known in tuple(self.left):
+            term, han, written, note = known
+            if (original := han.search(source) or han.search(plain)) is not None and (place := written.search(translation)) is not None:
+                found.append((place.end(), term, note, original[0]))
+                self.left.remove(known)
+        return found
+
+
 def explained(paragraphs: Iterable[tuple[str, str]]) -> dict[str, tuple[str, str]]:
     """The terms that the translation keeps: the characters of the book and the explanation for each.
 
     ``paragraphs`` are pairs of the original and the translation.
     """
-    left = list(_KNOWN)
-    found: dict[str, tuple[str, str]] = {}
-    for source, translation in paragraphs:
-        plain = _simplified(source)
-        for known in tuple(left):
-            term, han, written, note = known
-            if (original := han.search(source) or han.search(plain)) is not None and written.search(translation) is not None:
-                found[term] = original[0], note
-                left.remove(known)
-    return found
+    mentions = Mentions()
+    return {term: (original, note) for pair in paragraphs for _, term, note, original in mentions.take(*pair)}

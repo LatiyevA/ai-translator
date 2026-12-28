@@ -33,6 +33,7 @@ from .awake import awake
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
+from .footnotes import Footnotes
 from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
 from .markup import HAN
 from .names import name_doubts
@@ -247,6 +248,9 @@ def _parser() -> argparse.ArgumentParser:
             finished.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
+            finished.add_argument("--footnotes", action="store_true",
+                                  help="Пояснить сноской меры, титулы и предметы, которые перевод называет по-китайски: «шичэнь», «ли», «сюцай». "
+                                       "Сноска стоит у первого упоминания. Новых запросов нет.")
             names.add_argument("--name-list", action="store_true",
                              help="Добавить в конец книги главу «Имена и термины» по глоссарию, с пояснением слов вроде «шичэнь». Новых запросов нет.")
             finished.add_argument("--cover", type=Path, metavar="ФАЙЛ",
@@ -864,6 +868,8 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError("--tighten-total-calls должен быть неотрицательным целым числом.")
     collect = args.command == "glossary"
     fixing = bool(wishes or renaming or fix_table is not None)
+    # From here on, so that the text of every paragraph is remembered.
+    footnotes = Footnotes(unit for section in book.sections for unit in section) if getattr(args, "footnotes", False) else None
     if (partial or fixing) and (proofreading_enabled and not partial or mending or save_doubts is not None or args.save_glossary is not None or args.max_total_calls is not None
                                 or args.tighten_total_calls is not None):
         raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix' if wishes or fix_table is not None else '--rename'} берёт готовый перевод из "
@@ -988,6 +994,14 @@ def _run(args: argparse.Namespace) -> None:
             book.append(NAME_LIST_TITLE, lines)
         else:
             report("notice", "В книге не нашлось имён из глоссария и слов, которые стоит пояснить: глава «Имена и термины» не добавлена.", error_stream=True)
+
+    def add_footnotes() -> None:
+        if footnotes is None or book.annotate is None:
+            return
+        if notes := footnotes.place():
+            book.annotate(notes)
+        report("footnotes", f"Сносок добавлено: {len(notes)}." if notes else "Слов, которые стоит пояснить сноской, в книге не нашлось.",
+               error_stream=True, notes=list(notes.values()))
 
     def report_renames(renames: Renames, undone: tuple[str, ...] | list[str] = ()) -> None:
         if undone:
@@ -1160,6 +1174,7 @@ def _run(args: argparse.Namespace) -> None:
             report_renames(fixes.renames, [old for old, new in renaming if not new])
         if args.name_list and terms is not None:
             add_name_list(terms, fixes)
+        add_footnotes()
         table = [(save_pairs, table_writer(fixes))] if save_pairs is not None else []
         write_outputs([(output, book.writer(output, args.input)), *table], overwrite)
         printing["saved"] = True
@@ -1301,6 +1316,7 @@ def _run(args: argparse.Namespace) -> None:
         elif not collect:
             if args.name_list:
                 add_name_list(glossary, fixes)
+            add_footnotes()
             writers.append((output, book.writer(output, args.input)))
             if save_pairs is not None:
                 writers.append((save_pairs, table_writer(fixes)))
