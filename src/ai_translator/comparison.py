@@ -1,12 +1,16 @@
 """Samples of one book side by side: the same paragraphs from other models or settings."""
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
-from .pairs import TABLES, read_pairs
+from .checking import other_translation
+from .markup import HAN
+from .pairs import TABLES
+from .paths import book_suffix
 from .pipeline import paragraph_doubts
 from .txt_reading import _read_limited
+from .webpage import PAGE_SUFFIXES
 
 _LABEL = re.compile(r"\[[^\[\]\n]{1,80}\] ")
 _MAX_BYTES = 32 * 1024 * 1024
@@ -17,16 +21,26 @@ def _name(path: Path) -> str:
     return re.sub(r"[\[\]\s]+", " ", re.sub(r"\.(?:sample|pairs)(?:\.ru)?$", "", name)).strip()[:80] or "другая проба"
 
 
-class Earlier:
-    """The translations of an earlier sample, or of a table that --save-pairs made."""
+def _is_book(path: Path) -> bool:
+    """A sample has the original above every paragraph, and a finished translation in TXT has none."""
+    if path.suffix.lower() != ".txt":
+        return book_suffix(path) in (".epub", ".fb2", ".fb2.zip") or path.suffix.lower() in PAGE_SUFFIXES
+    try:
+        return HAN.search(_read_limited(path, _MAX_BYTES).decode("utf-8-sig")) is None
+    except UnicodeDecodeError:
+        return False
 
-    def __init__(self, path: Path):
+
+class Earlier:
+    """The translations of an earlier sample, of a table that --save-pairs made, or of another translation of the whole book."""
+
+    def __init__(self, path: Path, originals: Callable[[], Sequence[str]] = tuple):
         self.name = _name(path)
         self.found = 0
         self._table: dict[str, str] = {}
         self._blocks: dict[str, list[str]] = {}
-        if path.suffix.lower() in TABLES:
-            for _, original, translation in read_pairs(path):
+        if path.suffix.lower() in TABLES or _is_book(path):
+            for _, original, translation in other_translation(path, originals()):
                 self._table.setdefault(original.strip(), translation.strip())
         elif path.suffix.lower() == ".txt":
             try:
@@ -36,7 +50,7 @@ class Earlier:
             for block in re.split(r"\n{2,}", re.sub(r"\r*\n|\r", "\n", text).strip()):
                 self._blocks.setdefault(block.partition("\n")[0].strip(), []).append(block)
         else:
-            raise ValueError(f"--beside ждёт пробу TXT или таблицу {', '.join(TABLES)}, а не {path.name}.")
+            raise ValueError(f"--beside ждёт пробу TXT, таблицу {', '.join(TABLES)} или другой перевод книги, а не {path.name}.")
 
     def of(self, original: str) -> list[str]:
         """The lines of this paragraph, each with the name of its sample."""

@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import re
+import struct
 import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -50,6 +51,8 @@ p.break { margin-top: 1.2em; }
 p.cover { text-align: center; text-indent: 0; }
 p.cover img { max-width: 100%; max-height: 95vh; }
 p.original { opacity: 0.65; margin-bottom: 0.4em; }
+p.picture { text-align: center; text-indent: 0; margin: 1em 0; }
+p.picture img { max-width: 100%; max-height: 95vh; }
 """
 
 
@@ -69,6 +72,36 @@ class Cover:
     @property
     def filename(self) -> str:
         return "cover.png" if self.media_type == "image/png" else "cover.jpg"
+
+
+def picture_size(cover: Cover, unknown: tuple[int, int] = (2, 3)) -> tuple[int, int]:
+    """The width and the height in pixels; a page of a book when the picture does not tell."""
+    data = cover.data
+    if cover.media_type == "image/png" and data[12:16] == b"IHDR" and len(data) >= 24:
+        width, height = struct.unpack(">II", data[16:24])
+        return (width, height) if width and height else unknown
+    place = 2
+    while cover.media_type == "image/jpeg" and place + 9 <= len(data) and data[place] == 0xFF:
+        marker = data[place + 1]
+        if marker == 0xFF:
+            place += 1
+        elif marker in range(0xC0, 0xD0) and marker not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack(">HH", data[place + 5:place + 9])
+            return (width, height) if width and height else unknown
+        else:
+            place += 2 + struct.unpack(">H", data[place + 2:place + 4])[0]
+    return unknown
+
+
+class Picture(str):
+    """An illustration between the paragraphs. As a text it says what is drawn, for a reader who cannot see it."""
+
+    image: Cover
+
+    def __new__(cls, text: str, image: Cover) -> "Picture":
+        picture = super().__new__(cls, text or "Иллюстрация")
+        picture.image = image
+        return picture
 
 
 def read_cover(path: Path) -> Cover:
@@ -100,6 +133,12 @@ class Novel:
     cover: Cover | None = None
     # The footnotes that the marks in the paragraphs stand for.
     notes: Notes = field(default_factory=dict)
+
+    @property
+    def pictures(self) -> dict[Cover, str]:
+        """Every illustration of the text once, with the name of its file."""
+        images = dict.fromkeys(line.image for section in self.sections for line in section.paragraphs if isinstance(line, Picture))
+        return {image: image.filename.replace("cover", f"picture{number}") for number, image in enumerate(images, 1)}
 
     @property
     def identifier(self) -> str:
@@ -274,6 +313,7 @@ def _page(book: Novel, title: str) -> tuple[etree._Element, etree._Element]:
 def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
     """The name, the section and the content of every page; only the first page of a section carries its heading."""
     number = 0
+    pictures = book.pictures
     if book.cover is not None:
         html, body = _page(book, "Обложка")
         _add(_add(body, "p", **{"class": "cover"}), "img", src=book.cover.filename, alt="Обложка")
@@ -291,7 +331,9 @@ def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
                 _add(body, f"h{max(1, section.level)}", section.title)
             separated = False
             for text in section.paragraphs[start:start + PARAGRAPHS_PER_FILE]:
-                if isinstance(text, Original):
+                if isinstance(text, Picture):
+                    _add(_add(body, "p", **{"class": "picture"}), "img", src=pictures[text.image], alt=text)
+                elif isinstance(text, Original):
                     _add(body, "p", text, lang="zh", **{"class": "original"})
                 elif text:
                     _add(body, "p", typeset(text), **({"class": "break"} if separated else {}))
@@ -355,6 +397,9 @@ def write_epub(book: Novel, output: Path) -> None:
     _add(manifest, "item", id="nav", href="nav.xhtml", properties="nav", **{"media-type": "application/xhtml+xml"})
     _add(manifest, "item", id="ncx", href="toc.ncx", **{"media-type": "application/x-dtbncx+xml"})
     _add(manifest, "item", id="style", href="style.css", **{"media-type": "text/css"})
+    pictures = book.pictures
+    for image, name in pictures.items():
+        _add(manifest, "item", id=name.partition(".")[0], href=name, **{"media-type": image.media_type})
     spine = _add(package, "spine", toc="ncx")
     for name, _, _ in pages:
         identifier = name.partition(".")[0]
@@ -367,7 +412,8 @@ def write_epub(book: Novel, output: Path) -> None:
     files = [("META-INF/container.xml", _bytes(container)), ("OEBPS/content.opf", _bytes(package)),
              ("OEBPS/nav.xhtml", _bytes(nav, "<!DOCTYPE html>")), ("OEBPS/toc.ncx", _bytes(ncx)),
              ("OEBPS/style.css", _STYLE.encode("utf-8")),
-             *([(f"OEBPS/{book.cover.filename}", book.cover.data)] if book.cover is not None else []), *((f"OEBPS/{name}", content) for name, _, content in pages)]
+             *([(f"OEBPS/{book.cover.filename}", book.cover.data)] if book.cover is not None else []),
+             *((f"OEBPS/{name}", image.data) for image, name in pictures.items()), *((f"OEBPS/{name}", content) for name, _, content in pages)]
     with zipfile.ZipFile(output, "w") as archive:
         # The first entry names the format and must not be compressed.
         archive.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip", zipfile.ZIP_STORED)
@@ -376,7 +422,8 @@ def write_epub(book: Novel, output: Path) -> None:
 
 
 def _fb2(book: Novel) -> bytes:
-    root = _tree("FictionBook", FB2_NS, {"l": XLINK_NS} if book.cover is not None or book.notes else None)
+    pictures = book.pictures
+    root = _tree("FictionBook", FB2_NS, {"l": XLINK_NS} if book.cover is not None or book.notes or pictures else None)
     description = _add(root, "description")
     information = _add(description, "title-info")
     _add(information, "genre", "unrecognised")
@@ -405,6 +452,9 @@ def _fb2(book: Novel) -> bytes:
         if title:
             _add(_add(node, "title"), "p", title)
         for text in paragraphs:
+            if isinstance(text, Picture):
+                _add(node, "image", **{f"{{{XLINK_NS}}}href": f"#{pictures[text.image]}", "alt": text})
+                continue
             plain = isinstance(text, Original)
             line = _add(node, "p" if text else "empty-line", (text if plain else typeset(text)) or None)
             if isinstance(text, Original):
@@ -428,9 +478,8 @@ def _fb2(book: Novel) -> bytes:
             _add(node, "empty-line")
     if book.notes:
         link_fb2(root, book.notes)
-    if book.cover is not None:
-        _add(root, "binary", base64.b64encode(book.cover.data).decode("ascii"), id=book.cover.filename,
-             **{"content-type": book.cover.media_type})
+    for image, name in [*([(book.cover, book.cover.filename)] if book.cover is not None else []), *pictures.items()]:
+        _add(root, "binary", base64.b64encode(image.data).decode("ascii"), id=name, **{"content-type": image.media_type})
     return _bytes(root)
 
 
@@ -452,6 +501,8 @@ header img { max-width: 100%; max-height: 80vh; }
 p { margin: 0; text-indent: 1.5em; hyphens: auto; overflow-wrap: break-word; }
 header p, .note p { text-indent: 0; }
 .break { margin-top: 1.4em; }
+.picture { text-align: center; text-indent: 0; margin: 1em 0; }
+.picture img { max-width: 100%; max-height: 95vh; }
 .original { opacity: 0.65; margin-bottom: 0.5em; }
 .note { margin-top: 1em; font-size: 0.85em; }
 sup { line-height: 0; }
@@ -484,6 +535,10 @@ _PAGE_SCRIPT = """(function () {
 """
 
 
+def _inside(image: Cover) -> str:
+    return f"data:{image.media_type};base64,{base64.b64encode(image.data).decode('ascii')}"
+
+
 def _html(book: Novel) -> bytes:
     def add(parent: etree._Element, tag: str, text: str | None = None, **attributes: str) -> etree._Element:
         node = etree.SubElement(parent, tag, attributes)
@@ -499,7 +554,7 @@ def _html(book: Novel) -> bytes:
     body = add(page, "body")
     header = add(body, "header")
     if book.cover is not None:
-        add(header, "img", src=f"data:{book.cover.media_type};base64,{base64.b64encode(book.cover.data).decode('ascii')}", alt="Обложка")
+        add(header, "img", src=_inside(book.cover), alt="Обложка")
     add(header, "h1", book.title)
     if book.author:
         add(header, "p", book.author)
@@ -528,7 +583,9 @@ def _html(book: Novel) -> bytes:
             add(part, f"h{min(3, max(1, section.level))}", section.title)
         separated = False
         for text in section.paragraphs:
-            if isinstance(text, Original):
+            if isinstance(text, Picture):
+                add(add(part, "p", **{"class": "picture"}), "img", src=_inside(text.image), alt=text, loading="lazy")
+            elif isinstance(text, Original):
                 add(part, "p", text, lang="zh", **{"class": "original"})
             elif text:
                 add(part, "p", typeset(text), **({"class": "break"} if separated else {}))
@@ -560,13 +617,14 @@ def write_chapters(book: Novel, output: Path) -> None:
     chapters: list[tuple[str, list[str]]] = []
     above: list[str] = []
     for section in book.sections:
-        if not section.paragraphs:
+        paragraphs = [line for line in section.paragraphs if not isinstance(line, Picture)]
+        if not paragraphs:
             # The name of a volume goes to the first chapter of it.
-            above.append(section.title)
+            above += [section.title] if section.title else []
             continue
         lines = [*above, section.title] if section.title else above
         text = [*(line for title in lines for line in (title, ""))]
-        for paragraph in section.paragraphs:
+        for paragraph in paragraphs:
             plain, under = with_notes(paragraph, book.notes)
             text += [plain, *under]
         chapters.append((section.title or "Начало книги", text))
@@ -581,16 +639,30 @@ def write_chapters(book: Novel, output: Path) -> None:
             archive.writestr(zipfile.ZipInfo(f"{number:0{width}} {name}.txt", moment), "\n".join(text) + "\n", zipfile.ZIP_DEFLATED)
 
 
+def write_txt(book: Novel, output: Path) -> None:
+    lines = [book.title, *([book.author] if book.author else [])]
+    for section in book.sections:
+        lines += ["", *([section.title, ""] if section.title else [])]
+        for paragraph in section.paragraphs:
+            if isinstance(paragraph, Picture):
+                continue
+            plain, under = with_notes(paragraph, book.notes)
+            lines += [plain, *under]
+    output.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+
+
 def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], None]:
     """What writes the book for ``target``. The file itself is first prepared under a temporary name."""
     lowered = target.name.lower()
-    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".html", ".docx", ".zip") if lowered.endswith(ending))
+    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".html", ".docx", ".txt", ".zip") if lowered.endswith(ending))
     stem = target.name[:-len(suffix)]
     name = re.sub(r"(?<=.)\.(?:zh-)?ru$", "", stem, flags=re.IGNORECASE)
     if suffix == ".epub":
         return lambda output: write_epub(arrange(name), output)
     if suffix == ".fb2":
         return lambda output: write_fb2(arrange(name), output)
+    if suffix == ".txt":
+        return lambda output: write_txt(arrange(name), output)
     if suffix == ".html":
         return lambda output: write_html(arrange(name), output)
     if suffix == ".docx":

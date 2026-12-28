@@ -112,6 +112,23 @@ def word_lines(path: Path) -> list[str]:
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).rstrip("\n").split("\n")]
 
 
+def every_line(path: Path) -> list[str]:
+    """The lines of a page in any language, or of a document of Word: a translation has no Chinese to tell the story by."""
+    if path.suffix.lower() == ".docx":
+        return word_lines(path)
+    if path.stat().st_size > _MAX_PAGE * 8:
+        raise ValueError("Страница больше 256 МиБ.")
+    text = _decoded(path.read_bytes())
+    root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True)) if text.strip() else None
+    body = root.find(".//body") if root is not None else None
+    return _lines(body) if body is not None else []
+
+
+def _opens_chapter(node: etree._Element) -> bool:
+    first = next((line for line in _lines(node) if line), "")
+    return txt_auto_title(first) is not None
+
+
 def story_lines(path: Path) -> list[str]:
     """The heading of the chapter, if the page has one, and its paragraphs."""
     if path.suffix.lower() == ".docx":
@@ -143,7 +160,10 @@ def story_lines(path: Path) -> list[str]:
     best = max(elements, key=_own_text) if elements else root
     if _own_text(best) <= 0:
         return []
-    lines = [line for line in _from_page("\n".join(_lines(best))).split("\n") if line and not site_line(line)]
+    # A page with the whole book has a block for every chapter.
+    chapters = [node for node in (best.getparent() if best.getparent() is not None else [best]) if node.tag == best.tag and _own_text(node) > 0 and _opens_chapter(node)]
+    blocks = chapters if len(chapters) > 1 and best in chapters else [best]
+    lines = [line for block in blocks for line in _from_page("\n".join(_lines(block))).split("\n") if line and not site_line(line)]
     if any(txt_auto_title(line) is not None for line in lines[:5]):
         return lines
     headings = [" ".join("".join(node.itertext()).split()) for node in root.iter(*_HEADINGS)]

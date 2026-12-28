@@ -538,6 +538,35 @@ class Translator:
             result["warning"] = found["chapter_gaps"]["message"]
         return result
 
+    def check_translation(self, original: str, translation: str, encoding: str | None = None, since: int = 0, glossary: str | None = None,
+                          save_glossary: str | None = None, save_pairs: str | None = None, overwrite: bool = False) -> dict[str, Any]:
+        """The doubtful places of anyone's ready translation, a page at a time."""
+        if since < 0:
+            raise ServerError("since не может быть отрицательным.")
+        arguments = ["check", "--json-events"]
+        if encoding:
+            arguments += ["--encoding", encoding]
+        _optional_file(arguments, "--glossary", glossary, "глоссарий")
+        _optional_path(arguments, "--save-glossary", save_glossary, "глоссарий")
+        _optional_path(arguments, "--save-pairs", save_pairs, "таблица")
+        if overwrite:
+            arguments.append("--force")
+        books = [str(existing_file(original, "оригинал")), str(existing_file(translation, "перевод"))]
+        code, events, stderr = self._quick([*arguments, "--", *books])
+        if code != 0:
+            raise ServerError(failure_message(code, events, stderr))
+        rows = [_fields(event) for event in events if event["event"] == "check_item"]
+        summary = next(event for event in events if event["event"] == "checked")
+        shown = rows[since:since + ROW_PAGE]
+        result = {**_fields(summary), "summary": summary["message"], "items_total": len(rows), "items": shown}
+        if since + len(shown) < len(rows):
+            result["next_since"] = since + len(shown)
+        result.update({event["role"]: event["path"] for event in events if event["event"] == "output"})
+        for event in events:
+            if event["event"] == "names_learned":
+                result["names"] = event["names"]
+        return result
+
     def save_fixes(self, book: str, output: str, state: str | None = None, encoding: str | None = None,
                    txt_map: str | None = None, skip_site_lines: bool = False) -> dict[str, Any]:
         """The fixed paragraphs of a book as a list for fix_file."""
@@ -926,7 +955,8 @@ class Translator:
     def read_pairs(path: str, find: str | None = None, since: int = 0, other: str | None = None) -> dict[str, Any]:
         """A page of the table that --save-pairs made: all of it, the paragraphs with the words or those that differ in ``other``."""
         from .fixes import _searched, equal_numbers, other_texts
-        from .pairs import read_pairs
+        from .checking import other_translation
+        from .pairs import TABLES, read_pairs
 
         def table(name: str) -> list[tuple[str, str, str]]:
             file = existing_file(name, "таблица")
@@ -938,11 +968,20 @@ class Translator:
                 from .errors import os_error
                 raise ServerError(f"Не удалось прочитать таблицу: {os_error(exc)}") from None
 
+        def rival(name: str) -> list[tuple[str, str, str]]:
+            file = existing_file(name, "другой перевод")
+            if file.suffix.lower() in TABLES:
+                return table(name)
+            try:
+                return other_translation(file, [original for _, original, _ in pairs])
+            except (ValueError, OSError) as exc:
+                raise ServerError(client_words(str(exc))) from None
+
         pairs = table(path)
         rows = list(enumerate(pairs, 1))
         # Equal paragraphs are told apart by their number, as a fix names them.
         same = equal_numbers([_searched(original) for _, original, _ in pairs])
-        differing = other_texts(pairs, table(other)) if other is not None else {}
+        differing = other_texts(pairs, rival(other)) if other is not None else {}
         if other is not None:
             rows = [row for row in rows if row[0] - 1 in differing]
         if find is not None:
@@ -1181,6 +1220,21 @@ def build_server(translator: Translator | None = None):
         """Собрать папку с главами TXT, страницами HTML или документами Word в одну книгу TXT по порядку номеров. Без output книга ложится рядом с папкой."""
         return guarded(lambda: tools.join_chapters(folder, output, encoding, overwrite))
 
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
+    def check_translation(original: Annotated[str, Field(description="Абсолютный путь к китайской книге TXT, EPUB, FB2 или FB2.ZIP.")],
+                          translation: Annotated[str, Field(description="Абсолютный путь к её русскому переводу в любом из этих форматов.")],
+                          encoding: str | None = None,
+                          since: Annotated[int, Field(description="С какого места продолжить: next_since из прошлого ответа.")] = 0,
+                          glossary: OptionalFile = None,
+                          save_glossary: Annotated[str | None, Field(description="Куда сохранить глоссарий с именами, найденными в переводе: .json, .xlsx или .csv.")] = None,
+                          save_pairs: Annotated[str | None, Field(description="Куда сохранить таблицу «оригинал и перевод»: .xlsx, .csv или .tmx.")] = None,
+                          overwrite: Annotated[bool, Field(description="Разрешить замену существующих файлов.")] = False) -> dict[str, Any]:
+        """Сверить любой готовый перевод с оригиналом без обращения к модели, в том числе сделанный другой программой или человеком.
+
+        Абзацы сопоставляются по главам и длине. В items места, где в переводе другое число, вещь, лицо или отрицание, и абзацы без перевода.
+        С save_glossary имена из перевода становятся глоссарием, например для следующего тома."""
+        return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, overwrite))
+
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     def save_fixes(book: Book, output: Annotated[str, Field(description="Абсолютный путь к новому файлу .txt.")],
                    state: OptionalFile = None, encoding: str | None = None, txt_map: OptionalFile = None,
@@ -1205,7 +1259,7 @@ def build_server(translator: Translator | None = None):
                       description="Максимум новых запросов за запуск. Для openai-api и anthropic-api обязателен он или max_cost.")] = None,
                   output: Annotated[str | None, Field(description="Абсолютный путь результата. По умолчанию рядом с "
                                                                   "книгой: книга.ru.epub, книга.sample.ru.txt. "
-                                                                  "Перевод TXT можно сохранить в .epub, .fb2, .fb2.zip, .docx, .html (одна страница для браузера) или .zip, где каждая глава — свой TXT.")] = None,
+                                                                  "Перевод можно сохранить и в другом формате: .txt, .epub, .fb2, .fb2.zip, .docx, .html (одна страница для браузера) или .zip, где каждая глава — свой TXT.")] = None,
                   edit: bool = False, review: Review = "off", parallel: int | None = None, chapters: Chapters = None,
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: OptionalFile = None, save_glossary: OptionalFile = None, config: OptionalFile = None,
@@ -1235,7 +1289,7 @@ def build_server(translator: Translator | None = None):
                       "«фраза := свой текст». Или таблица save_pairs, где изменён перевод."))] = None,
                   bilingual: Bilingual = False, name_list: NameList = False,
                   cover: Annotated[str | None, Field(description=(
-                      "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB, FB2, DOCX или HTML из TXT."))] = None,
+                      "Обложка: абсолютный путь к JPEG или PNG. Только для книги другого формата, например EPUB из TXT."))] = None,
                   spread: Spread = False,
                   rename: Annotated[dict[str, str] | None, Field(description=(
                       "Заменить имена во всей готовой книге, во всех падежах и без запросов к модели: {\"Чен Вей\": \"Чэнь Вэй\"}. "
@@ -1250,10 +1304,10 @@ def build_server(translator: Translator | None = None):
                   mend_of: Annotated[list[str] | None, Field(description=(
                       "Кроме явных ошибок перевести заново и сомнительные места этих видов: meaning_changed, number_changed, speech_lost, unverified. "
                       "Новый текст принимается, если сомнение исчезло. По запросу на абзац, не больше 50 за запуск."))] = None,
-                  title: Annotated[str | None, Field(description="Название книги по-русски. Только для EPUB, FB2, DOCX или HTML из TXT.")] = None,
-                  author: Annotated[str | None, Field(description="Автор книги. Только для EPUB, FB2, DOCX или HTML из TXT.")] = None,
+                  title: Annotated[str | None, Field(description="Название книги по-русски. Только для книги другого формата, например EPUB из TXT.")] = None,
+                  author: Annotated[str | None, Field(description="Автор книги. Только для книги другого формата, например EPUB из TXT.")] = None,
                   beside: Annotated[list[str] | None, Field(description=(
-                      "Другие пробы этой книги, TXT или таблицы save_pairs, абсолютные пути: их перевод встанет под каждым "
+                      "Другие пробы этой книги TXT, таблицы save_pairs или готовые переводы в TXT, EPUB, FB2, абсолютные пути: их перевод встанет под каждым "
                       "абзацем пробы, чтобы сравнить модели или настройки. Только для action=sample."))] = None,
                   from_chapter: FromChapter = None,
                   ) -> dict[str, Any]:
@@ -1304,7 +1358,7 @@ def build_server(translator: Translator | None = None):
                    find: Annotated[str | None, Field(description="Только абзацы с этими словами, русскими или китайскими.")] = None,
                    since: Annotated[int, Field(description="С какой строки продолжить (next_since прошлого ответа).")] = 0,
                    other: Annotated[str | None, Field(description=(
-                       "Таблица с другим переводом той же книги: останутся абзацы, которые звучат иначе, с полем other."))] = None,
+                       "Другой перевод той же книги, таблица или сама книга в TXT, EPUB, FB2: останутся абзацы, которые звучат иначе, с полем other."))] = None,
                    ) -> dict[str, Any]:
         """Прочитать готовый перевод рядом с оригиналом, по абзацам: глава, оригинал, перевод.
 

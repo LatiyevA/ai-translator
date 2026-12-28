@@ -142,6 +142,9 @@ class ReadingView(QWidget):
         self.load = QPushButton("Открыть переведённую книгу")
         self.load.setToolTip("Показать готовый перевод из кеша. Новых запросов нет, файлы не меняются.")
         layout.addWidget(self.load, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.check = QPushButton("Проверить чужой перевод…")
+        self.check.setToolTip("Сверить с этой книгой её перевод из другого источника: числа, имена вещей, отрицания, потерянные абзацы. Модель не нужна.")
+        layout.addWidget(self.check, alignment=Qt.AlignmentFlag.AlignLeft)
         top, middle, bottom = QHBoxLayout(), QHBoxLayout(), QHBoxLayout()
         top.addWidget(self.previous)
         top.addWidget(self.chapter, 1)
@@ -197,7 +200,7 @@ class ReadingView(QWidget):
         self.compare.setToolTip("Показать рядом другой перевод этой книги и взять из него лучшие абзацы")
         choices = QMenu(self.compare)
         self.compare_earlier = choices.addAction("С прежним переводом", lambda: self.compare_with(self.earlier))
-        self.compare_table = choices.addAction("С таблицей…", self.choose_table.emit)
+        self.compare_table = choices.addAction("С другой книгой или таблицей…", self.choose_table.emit)
         self.compare_end = choices.addAction("Убрать сравнение", lambda: self.compare_with([]))
         self.compare.setMenu(choices)
         choices.aboutToShow.connect(self._compare_choices)
@@ -266,7 +269,7 @@ class ReadingView(QWidget):
         self.chapter.addItems(titles)
         self.chapter.blockSignals(blocked)
         self.search.clear()
-        for widget in (self.empty, self.load):
+        for widget in (self.empty, self.load, self.check):
             widget.setVisible(not pairs)
         for widget in (self.chapter, self.previous, self.next, self.table, self.search, self.found, self.fix, self.save, self.replacing, self.compare):
             widget.setVisible(bool(pairs))

@@ -18,9 +18,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
+from .checking import other_translation
 from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
+from .desktop_checking import BOOKS, CheckDialog
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
 from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
@@ -469,7 +471,9 @@ class Window(QMainWindow):
         form.addRow(self.save_fixes)
         self.book_format = QComboBox()
         self.book_format.setAccessibleName("Формат перевода")
-        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера или архив, где каждая глава — свой файл TXT.")
+        # The format of the book that the choice belongs to.
+        self.format_of = ".txt"
+        self.book_format.setToolTip("Перевод можно сохранить в другом формате: собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера или архив, где каждая глава — свой файл TXT.")
         for extension in output_suffixes(Path("book.txt")):
             self.book_format.addItem({".zip": "Главы отдельными файлами, ZIP", ".docx": "Документ Word, DOCX", ".html": "Страница для браузера, HTML"}.get(extension, extension[1:].upper()), extension)
         form.addRow("Формат", self.book_format)
@@ -730,6 +734,7 @@ class Window(QMainWindow):
             self.reading.set_zoom(int(self.preferences.value("readingZoom", 0)))
         self.reading.zoomed.connect(lambda points: self.preferences.setValue("readingZoom", points))
         self.reading.load.clicked.connect(lambda: self.start("read"))
+        self.reading.check.clicked.connect(self._check_translation)
         self.results.addTab(self.reading, "Чтение")
 
         self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
@@ -985,7 +990,7 @@ class Window(QMainWindow):
             if save and not selection:
                 extensions = [extension] if extension else []
                 if field is self.output and self._formats_offered():
-                    extensions += [other for other in output_suffixes(Path("book.txt")) if other != extension]
+                    extensions += [other for other in output_suffixes(Path(f"book{self.format_of}")) if other != extension]
                 elif field is self.output and extension == ".json":
                     extensions = list(GLOSSARY_FILES)
                 offered = {f"{ending[1:].upper()} (*{ending})": ending for ending in extensions}
@@ -1703,19 +1708,42 @@ class Window(QMainWindow):
         self.status.setText(f"Таблица сохранена · {path.name}. Исправленную таблицу примет поле «Или список исправлений».")
 
     def _compare_table(self) -> None:
-        """Show another translation of the book, saved as a table, beside the one in the tab «Чтение»."""
+        """Show another translation, a book or a table of pairs, beside the one in the tab «Чтение»."""
         source = self.source.text().strip()
-        filename, _ = QFileDialog.getOpenFileName(self, "Таблица с другим переводом", str(Path(source).parent), "Таблица (*.xlsx *.csv *.tmx)")
+        filename, _ = QFileDialog.getOpenFileName(self, "Другой перевод этой книги", str(Path(source).parent),
+                                                  "Книга или таблица (*.txt *.epub *.fb2 *.fb2.zip *.docx *.html *.htm *.xlsx *.csv *.tmx)")
         if not filename:
             return
         try:
-            pairs = read_pairs(Path(filename))
+            pairs = other_translation(Path(filename), [original for _, original, _ in self.reading.pairs])
         except (OSError, ValueError, csv.Error) as exc:
-            self.status.setText(f"Не удалось открыть таблицу. {describe(exc)}")
+            self.status.setText(f"Не удалось открыть другой перевод. {describe(exc)}")
             return
         count = self.reading.compare_with(pairs)
         self.status.setText(f"Другой перевод показан рядом, отличий: {count}." if count else
-                            "Этот перевод не отличается, или таблица сделана для другой книги.")
+                            "Этот перевод не отличается, или он сделан для другой книги.")
+
+    def _check_translation(self) -> None:
+        """Hold a translation from elsewhere against the chosen book and show the doubtful places."""
+        source = Path(self.source.text().strip())
+        if not self.source.text().strip() or not source.is_file():
+            self.status.setText("Сначала выберите оригинал на китайском.")
+            return
+        filename, _ = QFileDialog.getOpenFileName(self, "Готовый перевод этой книги", str(source.parent), BOOKS)
+        if not filename:
+            return
+        glossary = self.glossary.text().strip()
+        try:
+            dialog = CheckDialog(source, Path(filename), self.encoding.text().strip() or None if source.suffix.lower() == ".txt" else None,
+                                 self._beside_book(glossary) if glossary else None, self)
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Не удалось проверить перевод. {describe(exc)}")
+            return
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+        self.status.setText(dialog.check.summary())
 
     def _map_path(self):
         value = self.txt_map.text().strip()
@@ -2105,12 +2133,12 @@ class Window(QMainWindow):
         return self.operation.currentData() in BOOK_ACTIONS and len(output_suffixes(Path(source))) > 1
 
     def _cover_wanted(self) -> bool:
-        """Whether the run makes an EPUB or an FB2 out of a TXT; other books bring their own cover."""
-        return self._formats_offered() and self.book_format.currentData() not in (".txt", ".zip")
+        """Whether the run makes a book of another format, which may get another cover and title."""
+        return self._formats_offered() and self.book_format.currentData() not in (".txt", ".zip", self.format_of)
 
     def _suggested_output(self, source: Path, action: str, chapter) -> Path:
         book_format = (self.book_format.currentData()
-                       if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
+                       if action in BOOK_ACTIONS and book_suffix(source) == self.format_of else None)
         # The corrected paragraph goes into the translated book itself.
         return default_output(source, "translate" if action in ("fix", "rename") else action, chapter=chapter, book_format=book_format,
                               bilingual=self.bilingual.isChecked(), until=self.until.value() or None if action != "sample" else None,
@@ -2124,7 +2152,8 @@ class Window(QMainWindow):
 
     def _format_chosen(self) -> None:
         extension = self.book_format.currentData()
-        self.preferences.setValue("bookFormat", extension)
+        if self.format_of == ".txt":
+            self.preferences.setValue("bookFormat", extension)
         typed = self.output.text().strip()
         if typed and (old := book_suffix(Path(typed))) in output_suffixes(Path("book.txt")):
             self.output.setText(typed[:-len(old)] + extension)
@@ -2133,6 +2162,10 @@ class Window(QMainWindow):
     def _update_form(self):
         operation = self.operation.currentData()
         source = self.source.text().strip()
+        if is_book(Path(source)) and (own := book_suffix(Path(source))) != self.format_of:
+            # A TXT gets the format chosen for the last one, and other books keep their own unless told otherwise.
+            self.format_of = own
+            self.book_format.setCurrentIndex(max(0, self.book_format.findData(self.preferences.value("bookFormat", ".txt") if own == ".txt" else own)))
         if self.output_selection is not None and source != self.output_selection[0]:
             self._clear_source_results()
             previous_source = self.output_selection[0]
