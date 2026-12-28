@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
-from .alone import two_spellings
+from .own_words import two_spellings
 from .checking import Paragraph, opened_chapter, read_paragraphs
 from .commas import russian_commas
 from .drawn import book_cover, own_pictures, placed
@@ -197,10 +197,13 @@ _COLOURED = re.compile(r".+(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ог�
 _TYPED = [(re.compile(pattern), right) for pattern, right in (
     (r"(?<=[а-яё]) ([.!?…])(?=[А-ЯЁ])", r"\1 "),
     (r"(?<![а-яёА-ЯЁ.])((?:[Оо]н|[Яя]|[Дд]а|[Тт]ы|[Мм]ы|[Вв]ы|[Её]ё|[Ии]х|[Ии]м|[Ее]й|[Нн]у)[.!?…])(?=[А-ЯЁ][а-яё])", r"\1 "),
-    (r"(?<=[а-яё]{2}…)(?=[а-яё]{2})", " "), (r"(?<=[а-яё]:)\s?[-–—]\s?(?=[А-ЯЁ])", " — "),
+    (r"(?<=[а-яё]:)\s?[-–—]\s?(?=[А-ЯЁ])", " — "),
     (r"(?<=[0-9])(?=(?:км/ч|км|кг|см|мм|мин|сек|руб|юаней|юаня|лет|года?|раз|человек|метр(?:ов|а)?|минут|час(?:ов|а)?|дней|дня)(?![а-яё]))", " "),
     (r"^((?:Глава|Том|Часть|Книга))(?=[0-9])", r"\1 "), (r"(?<![\w’'])'(?=[^'\n]*[а-яё])([^'\n]+)'(?![\w’'])", r"«\1»"),
     (r"(?<=[:,] )«([^«»]+[^«»?!….])\.»$", r"«\1»."))]
+
+
+_TAB = re.compile(r"(?<=\S)\t+ *(?=\S)")
 
 
 def _whole_word(match: re.Match[str]) -> str:
@@ -214,7 +217,7 @@ def _whole_word(match: re.Match[str]) -> str:
 def _tidied(text: str, _: str = "") -> str:
     if not _CYRILLIC.search(text):
         return text
-    text = _BROKEN_WORD.sub(_whole_word, text)
+    text = _BROKEN_WORD.sub(_whole_word, _TAB.sub(" ", text))
     for pattern, right in _TYPED:
         text = pattern.sub(right, text)
     # Nobody knows whether «не смотря на него» is about the eyes, so the original is taken to have a look in it.

@@ -15,9 +15,12 @@ from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
 from .formats import Unit, read_book
 from .gender import GenderUse
+from .lexicon import things_here, things_there
 from .markup import HAN
 from .mending import MENDABLE
 from .numerals import NUMBER, _integer, _simplified
+from .own_words import slips_beside
+from .people import People
 from .joining import chapters_of, is_archive, number_of
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs, table_cells, write_pairs, write_text_table, write_workbook
@@ -47,7 +50,9 @@ _LONGEST_HEADING, _SHORT_HEADING = 160, 80
 _CYRILLIC = re.compile("[А-Яа-яЁё]")
 _LETTER = re.compile("[А-Яа-яЁё\u3400-\u9fff]")
 # How far from the straight line between two chapters the pairs may go.
-_BAND = 40
+_BAND, _NEAR = 40, 10
+# How much the same things in both paragraphs weigh.
+_THINGS = 4.0
 # What it costs to leave a paragraph alone, to join two, and what a sign that only one side has adds.
 _ALONE, _JOINED, _SIGN = 3.5, 3.0, 1.6
 # What it costs to say that the translation stops before the end of the original, however much is left.
@@ -69,11 +74,13 @@ _POOR_MATCH = 0.6
 _MISSING = 8
 # A shorter line without an original, «***» or «12», says nothing.
 _LEAST_ADDED = 10
+# A shorter line, «Он кивнул.», may well come twice.
+_TWICE = 25
 # What a paragraph speaks of may be named in the paragraphs of the same batch.
 _BATCH = 8
 # So many remarks in one chapter say something about the chapter itself.
 _CROWD = 5
-KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала", "chapters": "номера глав", "site_lines": "строки сайта"}
+KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала", "chapters": "номера глав", "site_lines": "строки сайта", "spelling": "опечатки"}
 PLACES = (".txt", ".html", ".xlsx", ".csv")
 PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
@@ -241,6 +248,18 @@ def _signs(text: str, source: bool) -> tuple[bool, bool, frozenset[str]]:
 
 
 def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool = False) -> tuple[float, list[tuple[int, int, int, int]]]:
+    """The same as ``_aligned_within``, looked for near the middle first: hardly any chapter wanders far from there."""
+    rows, columns = len(source), len(target)
+    if not unfinished and min(rows, columns) > 2 * _NEAR:
+        band = abs(rows - columns) + _NEAR
+        price, steps = _aligned_within(source, target, ratio, False, band)
+        # A path along the border may be pressed against it.
+        if band >= _BAND or all(abs(column - row * columns // rows) < band - 2 for row, _, column, _ in steps):
+            return price, steps
+    return _aligned_within(source, target, ratio, unfinished, max(_BAND, abs(rows - columns) + _BAND // 2))
+
+
+def _aligned_within(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool, band: int) -> tuple[float, list[tuple[int, int, int, int]]]:
     """The cheapest way to pair two runs of paragraphs, one to one or two to one: its price, places and amounts on both sides.
 
     With ``unfinished`` the translation may stop before the end of the original.
@@ -250,7 +269,7 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinis
         return 0.0, [*((place, 1, 0, 0) for place in range(rows)), *((rows, 0, place, 1) for place in range(columns))]
     ours, theirs = [_size(text) * ratio for text in source], [float(len(_CYRILLIC.findall(text)) or len(text)) for text in target]
     our_signs, their_signs = [_signs(text, True) for text in source], [_signs(text, False) for text in target]
-    band = max(_BAND, abs(rows - columns) + _BAND // 2)
+    our_things, their_things = [things_here(_simplified(text)) for text in source], [things_there(text) for text in target]
 
     def cost(first: int, take: int, second: int, give: int) -> float:
         wanted = ours[first] if take == 1 else ours[first] + ours[first + 1]
@@ -264,6 +283,8 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinis
                 price += -1.5 if left[2] & right[2] else 1.0
         elif take == give == 1 and our_signs[first][2]:
             price -= 1.5
+        if (here := our_things[first] if take == 1 else our_things[first] | our_things[first + 1]) and (there := their_things[second] if give == 1 else their_things[second] | their_things[second + 1]):
+            price += -min(_THINGS, 1.5 * common) if (common := len(here & there)) else _THINGS / 2 * (len(here) > 1)
         return price
 
     best: list[dict[int, tuple[float, int, int]]] = [{} for _ in range(rows + 1)]
@@ -275,7 +296,7 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinis
             chosen = None
             for take, give, extra in moves:
                 before = best[row - take].get(column - give) if row >= take and column >= give else None
-                if before is None or chosen is not None and before[0] + extra - 1.5 >= chosen[0]:
+                if before is None or chosen is not None and before[0] + extra - 1.5 - _THINGS >= chosen[0]:
                     continue
                 price = before[0] + extra + (cost(row - take, take, column - give, give) if take and give else 0.0)
                 if chosen is None or price < chosen[0]:
@@ -444,6 +465,20 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
         doubts = [(key, "translate", doubt) for key, found in enumerate(told_alone[start:start + _BATCH], 1) for doubt in found]
         proofreading.batch(group, _GroupResult(source, texts, None, texts, {}, set(), [], doubts), [None] * len(group), glossary, notes)
     proofreading.finish(glossary)
+    both = [(pair.source, pair.translation) for pair in pairs if pair.source and pair.translation]
+    named = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in glossary.items()}
+    people = People(learned_glossary(both, named) | named)
+    for number, pair in enumerate(pairs):
+        if len(_CYRILLIC.findall(pair.translation)) >= _TWICE and (twin := next((other for other in pairs[max(0, number - 3):number]
+                                                                              if other.translation == pair.translation and other.source and other.source != pair.source), None)):
+            rows.append((number, "meaning_changed", f"Точно так же переведён абзац {twin.place}, хотя оригиналы разные."))
+        if pair.source and pair.translation and (confused := people.confused(pair.source, pair.translation)) is not None:
+            rows.append((number, "name_unexpected", confused))
+    told_of = {(number, reason) for number, _, reason in rows}
+    places = [number for number, pair in enumerate(pairs) if pair.translation]
+    for place, kind, reason in slips_beside([" ".join(pairs[number].translation.split()) for number in places]):
+        if (places[place], reason) not in told_of:
+            rows.append((places[place], kind, reason))
     # A long paragraph is judged by the length once, also in a short book.
     short = shortened(pairs) - {number for number, kind, _ in rows if kind == "length_unusual"}
     rows += [(number, "length_unusual", "Перевод намного короче оригинала: возможно, часть пропущена.") for number in short]

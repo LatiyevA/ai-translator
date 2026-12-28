@@ -15,6 +15,8 @@ from .markup import HAN
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .known_names import is_known, known_names
 from .names import CAPITALISED, LearnedNames, Strangers, misspelled
+from .one_name import NamedThings
+from .people import People
 from .phrases import Phrases
 from .roles import names_changed_roles
 from .titles import Titles
@@ -92,6 +94,8 @@ class Proofreading:
         # The characters without a note on their gender → for every slip, whether the book has them as a woman.
         self.unsure_genders: dict[str, list[bool]] = {}
         self.strangers: Strangers | None = None
+        self.people = People({})
+        self.things: NamedThings[Piece] = NamedThings()
         self.unexpected: Counter[str] = Counter()
         self.names: LearnedNames[Piece] | None = None
         # The people whom the glossary lacks, as the book writes them.
@@ -178,6 +182,7 @@ class Proofreading:
         self.changed_genders()
         self.left_latin()
         self.uneven_names()
+        self.other_things(glossary)
         self.other_titles(glossary)
         self.other_ways()
 
@@ -267,6 +272,16 @@ class Proofreading:
                           f"Имя {slip.term} в книге обычно пишется «{slip.name}» ({slip.usual}), а здесь «{slip.written}».",
                           f"Имя {slip.term} пишется «{slip.name}».", sure=True)
 
+    def other_things(self, glossary: Glossary) -> None:
+        """Report where a place or a school that the glossary lacks has another name than in the rest of the book."""
+        shown: Counter[str] = Counter()
+        for other in self.things.others({*glossary, *self.learned}):
+            shown[other.term] += 1
+            if shown[other.term] <= PLACES_SHOWN:
+                self.decision(other.place, "translate", "title_varies",
+                              f"{other.term} в книге обычно «{other.usual}» ({other.times}), а здесь «{other.written}».",
+                              f"Название {other.term} переводится с «{other.usual}».")
+
     def terms(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Count the batches where the translation uses the rendering that the glossary gives for a term.
 
@@ -316,13 +331,16 @@ class Proofreading:
         """Report a character whom the translation names although nothing in the original nearby does."""
         if self.strangers is None:
             renderings = {term: ru if isinstance(ru, str) else ru["ru"] for term, ru in glossary.items()}
-            self.strangers, self.names = Strangers(renderings), LearnedNames(renderings)
+            self.strangers, self.names, self.people = Strangers(renderings), LearnedNames(renderings), People(renderings)
         assert self.names is not None
         here = "\n".join(source)
         nearby, self.source_before = f"{self.source_before}\n{here}", here
         for piece, original, translation in zip(group, source, result):
             translation = piece.unit.visible_text(translation)
             self.names.read(translation, original, piece)
+            self.things.read(translation, original, piece)
+            if (confused := self.people.confused(original, translation)) is not None:
+                self.decision(piece, "translate", "name_unexpected", confused, confused, _place(translation))
             for name, written in self.strangers.find(translation, nearby):
                 self.unexpected[name] += 1
                 if self.unexpected[name] <= PLACES_SHOWN:

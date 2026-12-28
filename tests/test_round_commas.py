@@ -3,7 +3,7 @@
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 from unittest import TestCase
 
-from ai_translator.alone import _slips
+from ai_translator.own_words import slips as _slips
 from ai_translator.commas import russian_commas
 from ai_translator.uniting import _tidied
 

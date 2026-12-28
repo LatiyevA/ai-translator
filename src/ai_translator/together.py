@@ -12,10 +12,10 @@ from typing import TypeVar
 Result = TypeVar("Result")
 Texts = tuple[str, str]
 
-# Another process takes about half a second to start: a shorter book is ready before that pays off.
-LEAST = 6000
+# Another process takes two seconds to start and to read its tables: a shorter book is ready before that pays off.
+LEAST = 1500
 _MOST_PROCESSES = 4
-_PART = 500
+_PART = 200
 
 
 def _leave_the_stop_to_the_first() -> None:

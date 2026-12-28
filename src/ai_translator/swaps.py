@@ -288,15 +288,19 @@ def _anything() -> re.Pattern[str]:
 
 
 @cache
-def _groups() -> list[list[tuple[re.Pattern[str], ...]]]:
-    return [[(re.compile(here), re.compile(trace), _own(own), _name(name)) for here, trace, own, name in group] for group in (*_KINDS, *THINGS)]
+def _groups() -> list[tuple[re.Pattern[str], list[tuple[re.Pattern[str], ...]]]]:
+    """Every kind with a pattern for any thing of it."""
+    return [(re.compile("|".join(here for here, *_ in group)), [(re.compile(here), re.compile(trace), _own(own), _name(name)) for here, trace, own, name in group])
+            for group in (*_KINDS, *THINGS)]
 
 
 def swapped_thing(source: str, translation: str) -> tuple[int, int, str] | None:
     """Where in the simplified ``source`` stands a thing that the translation calls another thing of the same kind."""
     if _anything().search(source) is None:
         return None
-    for group in _groups():
+    for kind, group in _groups():
+        if kind.search(source) is None:
+            continue
         for here, _, own, _ in group:
             if (found := here.search(source)) is None or own.search(translation) \
                     or _LIKENED.search(source, max(0, found.start() - 6), found.end() + 3):

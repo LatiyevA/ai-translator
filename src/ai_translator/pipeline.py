@@ -44,12 +44,16 @@ from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .excerpts import Doubt
 from .gender import pronoun_doubt
+from .leftovers import is_note, not_the_book, without_talk
 from .limits import changed_limit
+from .marks import other_language
 from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
+from .omitted import added_sentence, another_text, omitted_sentence
 from .opposites import opposite_doubt
 from .sayings import literal_saying
 from .sentences import paired_sentences
+from .kinds import other_of_its_kind
 from .sentence_numbers import number_doubt
 from . import seal as seal_key
 from .seal import seal, sealed
@@ -1546,10 +1550,6 @@ def _normalize_form(text: str) -> str:
     return _cased_form(text).casefold()
 
 
-# «(прим. перев.: игра слов)»: an explanation of the model's own, which the reader would take for the author's edition.
-TRANSLATOR_NOTE = re.compile(r"(?<!\w)прим(?:\.|ечани[ея])\s*(?:пер(?:\.|ев)|ред(?:\.|ак))", re.IGNORECASE)
-
-
 # Speech in the original, “走吧。” or 「走吧。」, and the marks that show it in Russian.
 _SPEECH = re.compile(r"^[“「『\"]|[：:]\s*[“「『]")
 _SPEECH_MARKS = re.compile("[«„“”\"—–]|(?:^|\n)\\s*-")
@@ -1651,6 +1651,11 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield f"В одной реплике и «{familiar[0].lower()}», и «{polite[0].lower()}», а в оригинале обращаются к одному человеку."
     if broken_off(source, translation):
         yield BROKEN_OFF
+    if (foreign := other_language(translation)) is not None:
+        yield f"Перевод не на русском: «{foreign}»."
+    if (aside := not_the_book(source, translation)) is not None:
+        yield f"В переводе «{aside}»: это примечание, которого нет в оригинале. Решите, нужно ли оно." if is_note(aside) \
+            else f"В переводе «{aside}»: похоже, это слова о самом переводе, а не текст книги."
     if translation.count("«") != translation.count("»") \
             and all(source.count(first) == source.count(last) for first, last in (("“", "”"), ("「", "」"), ("『", "』"))):
         yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
@@ -1662,11 +1667,21 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(changed, "number_changed")
     elif (amount := amount_doubt(plain, translation)) is not None:
         yield Doubt(f"В оригинале {amount[0]}, а в переводе «{amount[1]}».", "number_changed")
+    told = False
     for check in (opposite_doubt, lost_negation):
         if (changed_sense := _by_sentences(check, source, translation)) is not None:
+            told = True
             yield Doubt(changed_sense, "meaning_changed")
+    if not told and (swap := other_of_its_kind(source, translation)) is not None:
+        yield Doubt(f"В оригинале {swap[0]}, а в переводе «{swap[1]}».", "meaning_changed")
     if (another := pronoun_doubt(source, translation)) is not None:
         yield Doubt(another, "meaning_changed")
+    if (lost_part := omitted_sentence(source, translation)) is not None:
+        yield Doubt(f"Похоже, в переводе нет предложения «{lost_part}».", "meaning_changed")
+    elif (strange := another_text(source, translation)) is not None:
+        yield Doubt(f"В переводе «{strange}» нет ни одного слова из этого места оригинала. Возможно, это перевод другого абзаца.", "meaning_changed")
+    elif (extra := added_sentence(source, translation)) is not None:
+        yield Doubt(f"Похоже, предложения «{extra}» в оригинале нет.", "meaning_changed")
     if (literal := _by_sentences(_literal, source, translation)) is not None:
         yield Doubt(literal, "literal")
     if (person := wrong_surname(plain, translation)) is not None:
@@ -1696,7 +1711,7 @@ def _tidy(text: str, source: str, spellings: list[str]) -> str:
     text = text.strip()
     if any(spelling in text for spelling in spellings):
         return text
-    tidied = russian_punctuation(russian_letters(without_formatting(text, source), source))
+    tidied = russian_punctuation(russian_letters(without_formatting(without_talk(text, source), source), source))
     tidied = russian_spacing(russian_dashes(russian_hyphens(russian_quotes(tidied)), source), source)
     tidied = printed_numbers(russian_spelling(tidied, source)).strip()
     # The repairs must not touch the markup markers or leave the block empty.
@@ -1875,8 +1890,6 @@ def _translations(
             unchecked.append((identifier, Doubt(doubt, "number_changed")))
         if check_numbers and han_source:
             unchecked.extend((identifier, reason) for reason in _doubts(src, raw))
-        if check_numbers and "注" not in src and TRANSLATOR_NOTE.search(raw):
-            unchecked.append((identifier, "Модель добавила примечание, которого нет в оригинале. Решите, нужно ли оно."))
         if len(han_source) >= 8 and letters >= 20:
             prose[identifier] = (sources.canonical(src), " ".join(raw.casefold().split()))
         result[identifier] = text.strip()
