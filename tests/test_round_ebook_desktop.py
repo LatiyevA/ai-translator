@@ -75,14 +75,16 @@ class BookFormatTests(TestCase):
         window = self.window
         window.bilingual.setChecked(True)
         window.name_list.setChecked(True)
+        window.footnotes.setChecked(True)
         self.assertEqual(window.output.placeholderText(), str(self.source.with_suffix(".zh-ru.txt")))
         for action, wanted in (("translate", True), ("partial", True), ("fix", True), ("sample", False), ("inspect", False)):
             with self.subTest(action=action):
                 args = window._arguments(action, self.directory / "settings.toml", self.source, self.directory / "x.txt", [])
                 self.assertEqual("--bilingual" in args, wanted)
                 self.assertEqual("--name-list" in args, wanted)
+                self.assertEqual("--footnotes" in args, wanted)
         window.operation.setCurrentIndex(window.operation.findData("sample"))
-        self.assertFalse(window.form.isRowVisible(window.bilingual))
+        self.assertFalse(window.form.isRowVisible(window.bilingual) or window.form.isRowVisible(window.footnotes))
 
     def test_sure_slips_are_mended_only_with_the_check(self):
         window = self.window
