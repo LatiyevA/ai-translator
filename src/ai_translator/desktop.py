@@ -526,6 +526,10 @@ class Window(QMainWindow):
         self.mend.setToolTip("Имя не по глоссарию, сменившийся род героя и слово латиницей модель переведёт заново, "
                              "по одному запросу на абзац.\nОстальные места останутся во вкладке «Вычитка».")
         form.addRow(self.mend)
+        self.mend_doubts = QCheckBox("И места, где изменился смысл или число")
+        self.mend_doubts.setToolTip("Модель переведёт заново и сомнительные места: потерянное «не», слово наоборот, другое число или единицу.\n"
+                                    "По одному запросу на абзац. Новый текст принимается, если сомнение исчезло.")
+        form.addRow(self.mend_doubts)
         self.book_heading = self._heading(form, "Готовая книга")
         self.bilingual = QCheckBox("Китайский оригинал под каждым абзацем")
         self.bilingual.setToolTip("Двуязычная книга собирается из готового перевода без новых запросов.")
@@ -786,6 +790,7 @@ class Window(QMainWindow):
         self.book_format.activated.connect(self._format_chosen)
         self.bilingual.toggled.connect(self._update_form)
         self.proofreading.toggled.connect(self._update_form)
+        self.mend.toggled.connect(self._update_form)
         self.source.textChanged.connect(self._update_form)
         self.operation.currentIndexChanged.connect(self._update_form)
         self.chapter.currentIndexChanged.connect(self._update_form)
@@ -1211,7 +1216,7 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
-            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "footnotes": self.footnotes, "mend": self.mend,
+            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "footnotes": self.footnotes, "mend": self.mend, "mend_doubts": self.mend_doubts,
             "cover": self.cover, "spread": self.spread, "until": self.until, "max_cost": self.max_cost,
         }
 
@@ -1409,7 +1414,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "footnotes": False, "mend": False, "cover": "",
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "footnotes": False, "mend": False, "mend_doubts": False, "cover": "",
                         "spread": False, "series": "", "until": 0, "max_cost": 0}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
@@ -2181,6 +2186,7 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, operation == "sample" and bool(self.chapter_entries))
         self.form.setRowVisible(self.proofreading, operation in ("translate", "sample"))
         self.form.setRowVisible(self.mend, operation == "translate")
+        self.form.setRowVisible(self.mend_doubts, operation == "translate")
         self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
@@ -2191,6 +2197,7 @@ class Window(QMainWindow):
         self.txt_map_editor.setEnabled(is_txt and self.process is None)
         self.proofreading.setEnabled(operation in ("translate", "sample"))
         self.mend.setEnabled(operation == "translate" and self.proofreading.isChecked())
+        self.mend_doubts.setEnabled(self.mend.isEnabled() and self.mend.isChecked())
         self.chapter_search.setEnabled(operation == "sample" and bool(self.chapter_entries))
         self.chapter_multiple.setEnabled(operation == "sample" and bool(self.chapter_entries))
         self.chapter_boundaries.setEnabled(valid and operation == "sample" and self.process is None)
@@ -2547,6 +2554,8 @@ class Window(QMainWindow):
                 args.append("--proofreading")
                 if action == "translate" and self.mend.isChecked():
                     args.append("--mend")
+                    if self.mend_doubts.isChecked():
+                        args.append("--mend-of=meaning_changed,number_changed")
             if self.wait_for_limit.isChecked():
                 args.append("--wait-for-limit")
             if self.budget.value() >= 0:
