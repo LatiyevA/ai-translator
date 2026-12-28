@@ -23,7 +23,7 @@ from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelS
 from .console import configure_output
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
-from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
+from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_titles, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
 from .pairs import TABLES, read_pairs, write_pairs
@@ -1707,8 +1707,7 @@ class Window(QMainWindow):
                         # The book changed after the map was made; the editor starts over from the headings.
                         stale = exc
                 if anchors is None:
-                    anchors = {line: title for line, text in enumerate(document.lines, 1)
-                               if (title := txt_auto_title(text))}
+                    anchors = txt_auto_titles(document.lines)
                 dialog = TxtMapEditor(document, anchors, self, source=source, save=save)
             finally:
                 QApplication.restoreOverrideCursor()
