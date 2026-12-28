@@ -24,6 +24,7 @@ from html.entities import name2codepoint
 from io import BytesIO
 from itertools import accumulate, count
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
@@ -31,6 +32,7 @@ from lxml import etree
 
 from .ebook import Cover, Line, Novel, Section, credit_lines, novel, typeset
 from .ebook import writer as ebook_writer
+from .rearrange import novel_from_epub, novel_from_fb2, only_translated
 from .errors import os_error, xml_error
 from .fonts import spaced_cyrillic
 from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
@@ -163,7 +165,7 @@ class Book:
     part: str = ""
     # Leaves out of the file of a TXT the paragraphs with these numbers.
     cut: Callable[[Collection[int]], None] | None = None
-    # The paragraphs that name the book and its author: a part of the book is called so too.
+    # What names and describes the book: a part of the book is called so too.
     credits: tuple[Unit, ...] = ()
 
     def beyond(self, last: int, first: int = 1) -> set[int]:
@@ -188,17 +190,33 @@ class Book:
 
     def writer(self, output: Path, source: Path) -> Callable[[Path], None]:
         """What writes the translation into a file with the extension of ``output``."""
-        if self.arrange is None or book_suffix(output) == book_suffix(source):
+        if book_suffix(output) == book_suffix(source):
             return self.write
-        arrange = self.arrange
+        arrange = self.arrange or partial(self._rearranged, source)
 
         def described(name: str) -> Novel:
             # A file called новелла.51-100 says the same.
             arranged = arrange(re.sub(r"(?<=.)\.\d+(?:-(?:\d+|end))?$", "", name) if self.part else name)
-            arranged.cover = self.cover
+            arranged.cover = self.cover or arranged.cover
             arranged.title, arranged.author = self.named or f"{arranged.title}{self.part and ', '}{self.part}", self.written_by or arranged.author
             return arranged
         return ebook_writer(output, described)
+
+
+    def _rearranged(self, source: Path, name: str) -> Novel:
+        """An EPUB or an FB2 in another format is made of the finished book: its chapters, paragraphs, notes and cover."""
+        suffix, moment = book_suffix(source), datetime.fromtimestamp(max(0, source.stat().st_mtime), timezone.utc)
+        with TemporaryDirectory(prefix="ai-translator-") as folder:
+            finished = Path(folder, f"book{suffix}")
+            self.write(finished)
+            if suffix == ".epub":
+                novel = novel_from_epub(finished, name, moment)
+            elif suffix == ".fb2":
+                novel = novel_from_fb2(finished.read_bytes(), name, moment)
+            else:
+                with zipfile.ZipFile(finished) as archive:
+                    novel = novel_from_fb2(archive.read(next(entry for entry in archive.namelist() if entry.lower().endswith(".fb2"))), name, moment)
+        return only_translated(novel) if self.part else novel
 
 
 def chapter_revision(path: Path, encoding: str | None, txt_map: Path | None = None) -> str:
@@ -1180,6 +1198,7 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
     if _name(root) != "FictionBook":
         raise ValueError("В файле FB2 отсутствует корневой элемент FictionBook.")
     sections = []
+    described: list[Unit] = []
     title = root.find("./{*}description/{*}title-info")
     lang = None
     original_title = None
@@ -1192,7 +1211,8 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
             for element in original_title.iter():
                 for name in ("id", XML_ID):
                     element.attrib.pop(name, None)
-        sections.append(_fb2_title_units(title))
+        described = _fb2_title_units(title)
+        sections.append(described)
         lang = title.find("{*}lang")
     _language(root)
     chapters = []
@@ -1273,7 +1293,8 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
     def write(output: Path) -> None:
         output.write_bytes(serialize())
 
-    return Book(sections, write, chapters=tuple(chapters) if with_chapters else (), append=append, annotate=partial(link_fb2, root)), serialize
+    return Book(sections, write, chapters=tuple(chapters) if with_chapters else (), append=append, annotate=partial(link_fb2, root),
+                credits=tuple(described)), serialize
 
 
 # Elements of title-info that come before lang in the FB2 schema.
@@ -1929,6 +1950,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         if spine_node.get("page-progression-direction", "").strip().lower() == "rtl":
             spine_node.set("page-progression-direction", "ltr")
         metadata = package.find("./{*}metadata")
+        metadata_units: list[Unit] = []
         if metadata is not None:
             metadata_units = _xml_units(child for child in metadata if child.tag in EPUB_METADATA or (
                 _name(child) == "meta" and child.get("property") == "belongs-to-collection"))
@@ -2224,7 +2246,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if _file_version(stream) != version:
                 raise ValueError("Исходный EPUB изменился во время записи результата.")
 
-    return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts), append=append, annotate=annotate)
+    return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts), append=append, annotate=annotate,
+                credits=tuple(metadata_units))
 
 
 def repeated_passages(book: Book) -> list[tuple[str, int]]:

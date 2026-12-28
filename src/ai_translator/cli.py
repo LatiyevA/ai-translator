@@ -959,13 +959,14 @@ def _run(args: argparse.Namespace) -> None:
     formats = output_suffixes(args.input)
     if not collect and not preview and book_suffix(output) not in formats:
         raise UsageError(f"Выходной файл должен иметь тот же формат, что и исходный: {formats[0]}." if len(formats) == 1
-                         else f"Перевод TXT сохраняется в одном из форматов: {', '.join(formats)}.")
+                         else f"Перевод сохраняется в одном из форматов: {', '.join(formats)}.")
     cover = getattr(args, "cover", None)
     for option in ("cover", "title", "author"):
-        if getattr(args, option, None) is not None and (len(formats) == 1 or book_suffix(output) in (".txt", ".zip")):
+        same = book_suffix(output) == book_suffix(args.input)
+        if getattr(args, option, None) is not None and (same or book_suffix(output) in (".txt", ".zip")):
             own = {"cover": "обложка уже своя", "title": "название уже своё", "author": "автор уже свой"}[option]
-            raise UsageError(f"--{option} нужен книге EPUB, FB2, DOCX или HTML, собранной из TXT: задайте её в --output, например -o книга.epub." if len(formats) > 1
-                             else f"--{option} нужен только книге из TXT: у EPUB и FB2 {own}.")
+            raise UsageError(f"--{option} нужен книге EPUB, FB2, DOCX или HTML, собранной из TXT: задайте её в --output, например -o книга.epub."
+                             if formats[0] == ".txt" or not same else f"--{option} нужен только книге другого формата: у EPUB и FB2 {own}.")
     if cover is not None:
         book.cover = read_cover(cover)
     book.named, book.written_by = (" ".join(INVALID_TEXT.sub(" ", getattr(args, option, None) or "").split()) for option in ("title", "author"))

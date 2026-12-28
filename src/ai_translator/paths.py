@@ -30,7 +30,8 @@ def book_suffix(path: Path) -> str:
 def output_suffixes(source: Path) -> tuple[str, ...]:
     """The formats a translation of the book can be saved in, the book's own first."""
     own = book_suffix(source)
-    return (own, ".epub", ".fb2", ".fb2.zip", ".docx", ".html", ".zip") if own == ".txt" else (own,)
+    formats = (".txt", ".epub", ".fb2", ".fb2.zip", ".docx", ".html", ".zip")
+    return (own, *(suffix for suffix in formats if suffix != own)) if own in formats[:4] else (own,)
 
 
 def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ...] | None = None,

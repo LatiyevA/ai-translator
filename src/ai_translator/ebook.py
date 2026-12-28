@@ -581,16 +581,28 @@ def write_chapters(book: Novel, output: Path) -> None:
             archive.writestr(zipfile.ZipInfo(f"{number:0{width}} {name}.txt", moment), "\n".join(text) + "\n", zipfile.ZIP_DEFLATED)
 
 
+def write_txt(book: Novel, output: Path) -> None:
+    lines = [book.title, *([book.author] if book.author else [])]
+    for section in book.sections:
+        lines += ["", *([section.title, ""] if section.title else [])]
+        for paragraph in section.paragraphs:
+            plain, under = with_notes(paragraph, book.notes)
+            lines += [plain, *under]
+    output.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+
+
 def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], None]:
     """What writes the book for ``target``. The file itself is first prepared under a temporary name."""
     lowered = target.name.lower()
-    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".html", ".docx", ".zip") if lowered.endswith(ending))
+    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".html", ".docx", ".txt", ".zip") if lowered.endswith(ending))
     stem = target.name[:-len(suffix)]
     name = re.sub(r"(?<=.)\.(?:zh-)?ru$", "", stem, flags=re.IGNORECASE)
     if suffix == ".epub":
         return lambda output: write_epub(arrange(name), output)
     if suffix == ".fb2":
         return lambda output: write_fb2(arrange(name), output)
+    if suffix == ".txt":
+        return lambda output: write_txt(arrange(name), output)
     if suffix == ".html":
         return lambda output: write_html(arrange(name), output)
     if suffix == ".docx":
