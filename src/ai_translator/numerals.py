@@ -2,7 +2,9 @@
 
 import re
 import unicodedata
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
+from typing import Generic, TypeVar
 
 DIGITS = {
     **{character: str(index) for index, character in enumerate("零一二三四五六七八九")},
@@ -95,16 +97,74 @@ _WORDS = str.maketrans("寢聾腫腸褲語豎連厲墊奪燭風東話講後養�
                        "侧传区吨块寿够梦婴宁屉层帅帐弹复换挥摇数于欧历凉泪为烂现卢睁礼称简笼纪约级终绵紧线练脱脚脸腊脏荡艺亏觉许调购辈轮农运乡铺钥间阵灵顿颗饮饱饿余驾惊体闹复丧锐赚窝内写晕尔独画总赶响册坛将书码种诗辆顶鱼鸟")
 
 
-_OPTIONAL = re.compile(r"\(\?<?[=!][^()]*\)|(?:\((?:\?:)?[^()]*\)|\[[^\[\]]*\]|[^\[\]()\\])(?:[?*]|\{0,\d+\})\??")
+Row = TypeVar("Row")
+# The most frequent characters of a novel, the first of them the most: nearly every paragraph has some.
+_FREQUENT = {character: 1 / place for place, character in enumerate(
+    "的了是不他我一在她你这人有个上来着到们说那就去大中下子里也好出看得天小过时没地要还自能会可以后对么之面心手头只家身道为什把想然前样见老多起开又无真都很没已从再两三", 1)}
+_PARTS = re.compile(r"\(\?<?[=!]|\((?:\?:)?|\)|\||\[(?:\\.|[^\]\\])*\]|\\.|\{[0-9,]+\}|[?*+]|.", re.DOTALL)
 
 
 def characters(pattern: str) -> frozenset[str]:
-    """The Chinese characters of a regular expression: a text without any of them cannot match it, which is seen far sooner than searched."""
-    previous = ""
-    while pattern != previous:
-        # What may be absent, or only stands beside the match, does not count: 了 in 坐了?下(?!的).
-        previous, pattern = pattern, _OPTIONAL.sub("", pattern)
-    return frozenset(re.findall("[\u3400-\u9fff]", pattern))
+    """The rarest Chinese characters without which a regular expression cannot match: a text is searched for them far sooner than for the whole.
+
+    坐了?下(?!的)|站着 needs 坐 or 站, and says nothing of 了, which may be absent, nor of 的, which only stands beside the match.
+    """
+    parts = _PARTS.findall(pattern)
+    place = 0
+
+    def alternatives() -> frozenset[str] | None:
+        nonlocal place
+        found: list[frozenset[str] | None] = []
+        best: frozenset[str] | None = None
+        while place < len(parts):
+            part = parts[place]
+            place += 1
+            if part == ")":
+                break
+            if part == "|":
+                found.append(best)
+                best = None
+                continue
+            needed: frozenset[str] | None = None
+            if part.startswith("("):
+                inside = alternatives()
+                needed = inside if part in ("(", "(?:") else None
+            elif part.startswith("["):
+                # A sign such as ， in a class can stand there without any character.
+                needed = frozenset(part[1:-1]) if part[1] != "^" and all("\u3400" <= sign <= "\u9fff" for sign in part[1:-1]) else None
+            elif "\u3400" <= part <= "\u9fff":
+                needed = frozenset(part)
+            if place < len(parts) and (parts[place] in ("?", "*") or parts[place].startswith("{0")):
+                needed = None
+            if needed is not None and (best is None or weight(needed) < weight(best)):
+                best = needed
+        found.append(best)
+        return None if None in found else frozenset().union(*(some for some in found if some is not None))
+
+    def weight(signs: frozenset[str]) -> float:
+        return sum(_FREQUENT.get(sign, 0.001) for sign in signs)
+
+    needed = alternatives()
+    if needed is None:
+        raise ValueError(f"Выражение находит текст и без иероглифов: {pattern}")
+    return needed
+
+
+class Rows(Generic[Row]):
+    """A table of regular expressions by the characters that each of them needs: of nine hundred rows a paragraph is searched for a dozen."""
+
+    def __init__(self, rows: Iterable[tuple[str, Row]]):
+        self.rows: list[Row] = []
+        self._places: dict[str, list[int]] = {}
+        for place, (pattern, row) in enumerate(rows):
+            self.rows.append(row)
+            for character in characters(pattern):
+                self._places.setdefault(character, []).append(place)
+
+    def of(self, text: str) -> Iterator[Row]:
+        """The rows that this text may match, in the order of the table."""
+        for place in sorted({place for character in set(text) for place in self._places.get(character, ())}):
+            yield self.rows[place]
 
 
 # ``_simplified`` makes the full-width signs ASCII, and the rules about words name them as a Chinese book prints them.

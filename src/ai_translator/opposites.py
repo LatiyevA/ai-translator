@@ -4,7 +4,7 @@ import re
 from functools import cache
 
 from .antonyms import antonym, happened_after_all
-from .numerals import DIGITS, UNITS, _simplified, characters, plain_words
+from .numerals import DIGITS, UNITS, Rows, _simplified, plain_words
 from .order import added_negation, changed_order
 from .roles import changed_roles
 from .swaps import swapped_thing
@@ -157,9 +157,9 @@ _ROWS = (
 
 
 @cache
-def _pairs() -> list[tuple[frozenset[str], re.Pattern[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]]:
+def _pairs() -> Rows[tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]]:
     """Compiled when the first translation is checked, so that the program starts without a delay."""
-    return [(characters(here), re.compile(here), re.compile(there), _words(right), _words(f"(?<!\\bне )(?:{wrong})")) for here, there, right, wrong in _ROWS]
+    return Rows((here, (re.compile(here), re.compile(there), _words(right), _words(f"(?<!\\bне )(?:{wrong})"))) for here, there, right, wrong in _ROWS)
 
 
 _WEEKDAY = re.compile("(?:星期|礼拜|禮拜|[周週](?=[一二三四五六日末]))([一二三四五六日天])(?![个個年次回遍])")
@@ -246,9 +246,8 @@ def opposite_doubt(source: str, translation: str) -> str | None:
     source = plain_words(printed)
     if len(source) > 4000 or len(translation) > 12000:
         return None
-    signs = frozenset(source)
-    for needed, here, there, right, wrong in _pairs():
-        if not needed.isdisjoint(signs) and (found := here.search(source)) and not there.search(source) and not right.search(translation) \
+    for here, there, right, wrong in _pairs().of(source):
+        if (found := here.search(source)) and not there.search(source) and not right.search(translation) \
                 and (written := wrong.search(translation)):
             return f"В оригинале {printed[found.start():found.end()]}, а в переводе «{written[0].lower()}»."
     if (compared := _changed_comparison(source, translation)) is not None:

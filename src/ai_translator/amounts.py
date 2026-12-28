@@ -35,8 +35,8 @@ def _values(text: str) -> set[float]:
 def _adjective(source: str, translation: str) -> tuple[str, str] | None:
     """三层 and «двухэтажный», when nothing else in the paragraph is measured so."""
     for unit, adjective, other in _ADJECTIVES:
-        said = list(adjective.finditer(translation))
-        if len(said) != 1 or len(counted := unit.findall(source)) != 1 or (wanted := _integer(counted[0])) is None or wanted not in _COUNTS:
+        if len(counted := unit.findall(source)) != 1 or (wanted := _integer(counted[0])) is None or wanted not in _COUNTS \
+                or len(said := list(adjective.finditer(translation))) != 1:
             continue
         value = next((value for value, stem in _PREFIXES if stem.fullmatch(said[0][1])), None)
         # 三四天 is no thirty-four, and «три дня» beside «двухдневный» leaves nothing to tell.

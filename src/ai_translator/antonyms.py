@@ -7,7 +7,7 @@ from .acts import ACTS
 from .deeds import DEEDS
 from .fates import FATES
 from .looks import LOOKS
-from .numerals import characters
+from .numerals import Rows
 from .spans import SPANS
 from .turns import TURNS
 
@@ -362,9 +362,9 @@ _ROWS = (
 
 
 @cache
-def _table() -> list[tuple[frozenset[str], re.Pattern[str], str, str, str]]:
+def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return [(characters(here), re.compile(here), unclear, trace, wrong) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS)]
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS))
 
 
 @cache
@@ -380,9 +380,8 @@ _NEARLY_SAID = re.compile(r"(?<!\w)(?:чуть|едва|почти|еле|бы|�
 
 def antonym(source: str, translation: str) -> tuple[int, int, str] | None:
     """The place of the word in the original and its opposite in the translation, None when there is none."""
-    printed = frozenset(source)
-    for signs, here, unclear, trace, wrong in _table():
-        if signs.isdisjoint(printed) or (found := here.search(source)) is None:
+    for here, unclear, trace, wrong in _table().of(source):
+        if (found := here.search(source)) is None:
             continue
         doubtful, said, contrary = _signs(unclear, trace, wrong)
         if not doubtful.search(source[:found.start()] + source[found.end():]) and not said.search(translation) and (written := contrary.search(translation)):
