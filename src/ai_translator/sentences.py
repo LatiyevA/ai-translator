@@ -31,6 +31,10 @@ def chinese_sentences(text: str) -> list[str]:
     return _split(text, _CHINESE, _SPEAKER, "”」』")
 
 
+def russian_sentences(text: str) -> list[str]:
+    return _split(text, _RUSSIAN, _GOES_ON, "")
+
+
 def _length(text: str) -> int:
     return len(_LETTERS.findall(text)) + 1
 
@@ -40,7 +44,7 @@ def paired_sentences(source: str, translation: str) -> tuple[tuple[str, str], ..
     """The sentences of a paragraph side by side, one or two to a pair. Empty when they cannot be told apart for sure."""
     if len(source) > _LONGEST or len(translation) > 4 * _LONGEST:
         return ()
-    ours, theirs = chinese_sentences(source), _split(translation, _RUSSIAN, _GOES_ON, "")
+    ours, theirs = chinese_sentences(source), russian_sentences(translation)
     if not 2 <= len(ours) <= _MOST or not 2 <= len(theirs) <= _MOST or not len(ours) <= 2 * len(theirs) <= 4 * len(ours):
         return ()
     here, there = [_length(part) for part in ours], [_length(part) for part in theirs]
