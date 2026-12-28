@@ -15,9 +15,10 @@ import zipfile
 import zlib
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
+from difflib import get_close_matches
 from itertools import filterfalse
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -37,7 +38,7 @@ from .footnotes import Footnotes
 from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
 from .markup import HAN
 from .names import name_doubts
-from .mending import mend
+from .mending import MENDABLE, mend
 from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
 from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
@@ -54,6 +55,7 @@ from .realia import term_of_user
 from .renaming import Renames, parse_rename
 from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
+from .term_table import GLOSSARY_FILES, write_glossary
 from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -109,6 +111,26 @@ class _Parser(argparse.ArgumentParser):
                 pass
         super().error(message)
 
+    # The parser of every command, for the hints about options that belong to another one.
+    commands: Mapping[str, argparse.ArgumentParser] = {}
+
+    def parse_args(self, args=None, namespace=None):
+        found, extra = self.parse_known_args(args, namespace)
+        if extra:
+            self.error(f"неизвестные аргументы: {' '.join(extra)}" + self._hint(getattr(found, "command", None), extra))
+        return found
+
+    def _hint(self, command: str | None, extra: list[str]) -> str:
+        """Where an option that this command does not take belongs, or how it is really spelled."""
+        hints = []
+        for option in dict.fromkeys(word.partition("=")[0] for word in extra if word.startswith("--")):
+            owners = [name for name, parser in self.commands.items() if option in parser._option_string_actions]
+            if owners:
+                hints.append(f" Параметр {option} есть у {'команды' if len(owners) == 1 else 'команд'} {', '.join(owners)}.")
+            elif command is not None and command in self.commands and (close := get_close_matches(option, self.commands[command]._option_string_actions, 1, 0.75)):
+                hints.append(f" Может быть, {close[0]}?")
+        return "." + "".join(hints) if hints else ""
+
 
 def _chapter_reference(value: str) -> tuple[int, str | None]:
     number, separator, revision = value.partition("@")
@@ -121,6 +143,14 @@ def _chapter_reference(value: str) -> tuple[int, str | None]:
     if separator and not re.fullmatch(r"[0-9a-f]{16}", revision):
         raise argparse.ArgumentTypeError("Скопируйте идентификатор главы целиком из оглавления.")
     return chapter, revision if separator else None
+
+
+def _doubt_kinds(value: str) -> frozenset[str]:
+    kinds = frozenset(part.strip() for part in value.split(",") if part.strip())
+    if not kinds or kinds - Proofreading.ATTENTION.keys():
+        unknown = ", ".join(sorted(kinds - Proofreading.ATTENTION.keys())) or "ничего"
+        raise argparse.ArgumentTypeError(f"Такого вида замечаний нет: {unknown}. Есть: {', '.join(Proofreading.ATTENTION)}.")
+    return kinds
 
 
 def _positive(value: str) -> int:
@@ -168,7 +198,7 @@ def _parser() -> argparse.ArgumentParser:
     for command, help_text in (
         ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
         ("sample", "Перевести начало книги и сохранить двуязычный TXT для оценки."),
-        ("glossary", "Подготовить редактируемый JSON-глоссарий."),
+        ("glossary", "Подготовить редактируемый глоссарий: JSON, XLSX или CSV."),
         ("inspect", "Показать число блоков и пакетов без обращения к модели."),
     ):
         # The usage line would name forty options; the list below it has them by subject, as the window does.
@@ -243,9 +273,13 @@ def _parser() -> argparse.ArgumentParser:
         if command == "translate":
             quality.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
                              help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
+            quality.add_argument("--doubts-of", type=_doubt_kinds, metavar="ВИДЫ",
+                             help="Оставить в списке --save-doubts только эти виды через запятую: " + ", ".join(Proofreading.ATTENTION) + ".")
             quality.add_argument("--mend", action="store_true",
                              help="После перевода исправить явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей, оборванную фразу. "
                                   "По одному запросу на абзац. Включает --proofreading.")
+            quality.add_argument("--mend-of", type=_doubt_kinds, metavar="ВИДЫ",
+                             help="То же для сомнительных мест этих видов: " + ", ".join(MENDABLE) + ". Новый текст принимается, если сомнение исчезло. Включает --mend.")
             finished.add_argument("--partial", action="store_true",
                              help="Сохранить уже переведённую часть книги из кеша без запросов к модели. "
                                   "Остальной текст останется на китайском.")
@@ -290,12 +324,13 @@ def _parser() -> argparse.ArgumentParser:
         override.add_argument("--replace-existing", type=Path, action="append", default=[], metavar="ФАЙЛ",
                               help="Разрешить замену только указанного выходного файла. Можно повторить.")
         if command in ("translate", "sample"):
-            names.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий в JSON.")
+            names.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий: JSON, XLSX или CSV.")
         if command == "sample":
             output.add_argument("--sample-pairs", action="store_true",
                              help="Добавить пары оригинала и перевода в поток событий JSON (вместе с --json-events).")
             output.add_argument("--sample-versions", action="store_true",
                              help="Добавить в пары черновик, редактуру и выбор сверки. Требуются --sample-pairs и --edit.")
+    parser.commands = commands.choices
     return parser
 
 
@@ -408,11 +443,16 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError("--spread применяется к sample и inspect --for sample без --list-chapters.")
     if spread and (references or chapter_file is not None or args.start_batch is not None):
         raise UsageError("--spread сам выбирает места книги: уберите --start-batch, --chapter и --chapter-file.")
-    mending = getattr(args, "mend", False)
+    mend_of = getattr(args, "mend_of", None) or frozenset()
+    if unmendable := sorted(mend_of - set(MENDABLE)):
+        raise UsageError(f"--mend-of не исправляет {', '.join(unmendable)}. Допустимы: {', '.join(MENDABLE)}.")
+    mending = getattr(args, "mend", False) or bool(mend_of)
     proofreading_enabled = getattr(args, "proofreading", False) or mending
     save_doubts = getattr(args, "save_doubts", None)
     if save_doubts is not None and not proofreading_enabled:
         raise UsageError("--save-doubts применяется вместе с --proofreading.")
+    if (doubts_of := getattr(args, "doubts_of", None)) is not None and save_doubts is None:
+        raise UsageError("--doubts-of выбирает места для списка: задайте и --save-doubts.")
     if save_doubts is not None and save_doubts.suffix.lower() != ".txt":
         raise UsageError("--save-doubts ждёт путь к файлу с расширением .txt.")
     save_pairs = getattr(args, "save_pairs", None)
@@ -895,8 +935,8 @@ def _run(args: argparse.Namespace) -> None:
             raise UsageError("--cover добавляет обложку в книгу EPUB или FB2, собранную из TXT: задайте её в --output, например "
                              "-o книга.epub." if len(formats) > 1 else "--cover нужен только книге из TXT: у EPUB и FB2 обложка уже своя.")
         book.cover = read_cover(cover)
-    if glossary_output is not None and glossary_output.suffix.lower() != ".json":
-        raise UsageError("Выходной глоссарий должен иметь расширение .json.")
+    if glossary_output is not None and glossary_output.suffix.lower() not in GLOSSARY_FILES:
+        raise UsageError("Выходной глоссарий должен иметь расширение .json, .xlsx или .csv.")
 
     reads = [path for path in (args.input, args.config, args.glossary, args.series, args.txt_map, chapter_file, fix_file, cover) if path is not None]
     outputs = [output]
@@ -1057,7 +1097,7 @@ def _run(args: argparse.Namespace) -> None:
                                                                         before=before, after=after))
         if result.found:
             stopped = f" Остальные ждут следующего запуска: {result.stopped}" if result.stopped is not None else ""
-            report("mending", f"Явных ошибок: {result.found}, исправлено сразу: {result.mended}.{stopped}", error_stream=True,
+            report("mending", f"{'Мест для исправления' if mend_of else 'Явных ошибок'}: {result.found}, исправлено сразу: {result.mended}.{stopped}", error_stream=True,
                    found=result.found, mended=result.mended)
 
     def proofread(spool: IO[str], respelled: Renames) -> Proofreading:
@@ -1068,6 +1108,7 @@ def _run(args: argparse.Namespace) -> None:
 
         proofreading = Proofreading(keep)
         proofreading.respell = lambda text: respelled.apply(text, count=False)
+        proofreading.mended_kinds = mend_of
         return proofreading
 
     def report_proofreading(proofreading: Proofreading, spool: IO[str]) -> None:
@@ -1326,19 +1367,18 @@ def _run(args: argparse.Namespace) -> None:
                 writers.append((save_pairs, table_writer(fixes)))
         if glossary_output is not None:
             # A term collected from a TXT line with a control character inside would make the file unreadable.
-            glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},
-                                       ensure_ascii=False, indent=2) + "\n"
-            writers.append((glossary_output, _text_writer(glossary_json)))
+            readable, kind = {term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)}, glossary_output.suffix.lower()
+            writers.append((glossary_output, lambda path: write_glossary(path, readable, kind)))
         if save_doubts is not None and proofreading is not None and groups:
             assert spool is not None
             rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}"
                      + (f"\n{row['translation_excerpt']}" if "translation_excerpt" in row else ""), row["original_excerpt"], row["remark"])
-                    for row in _book_order(spool) if "remark" in row and not proofreading.outdated(row)]
+                    for row in _book_order(spool) if "remark" in row and not proofreading.outdated(row) and (doubts_of is None or row["status"] in doubts_of)]
             if rows:
                 writers.append((save_doubts, lambda path: write_doubts(path, rows)))
             else:
                 outputs.remove(save_doubts)
-                report("notice", "Мест, которые стоит проверить, не нашлось: список для --fix-file не создан.", error_stream=True)
+                report("notice", f"Мест, которые стоит проверить,{' среди этих видов' if doubts_of is not None else ''} не нашлось: список для --fix-file не создан.", error_stream=True)
         try:
             write_outputs(writers, overwrite)
         except OSError as exc:

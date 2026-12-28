@@ -139,6 +139,8 @@ def _name(words: str) -> re.Pattern[str]:
 
 
 _GROUPS = [[(re.compile(here), re.compile(trace), _own(own), _name(name)) for here, trace, own, name in group] for group in _KINDS]
+# «Зол, как тигр» for 像头狮子: a comparison may take another beast.
+_LIKENED = re.compile("[像如似般]|一样")
 # Every thing at once, so that a paragraph without any of them costs one look.
 _ANY = re.compile("|".join(here for group in _KINDS for here, *_ in group))
 
@@ -149,7 +151,8 @@ def swapped_thing(source: str, translation: str) -> tuple[int, int, str] | None:
         return None
     for group in _GROUPS:
         for here, _, own, _ in group:
-            if (found := here.search(source)) is None or own.search(translation):
+            if (found := here.search(source)) is None or own.search(translation) \
+                    or _LIKENED.search(source, max(0, found.start() - 6), found.end() + 3):
                 continue
             for other, trace, _, name in group:
                 if other is not here and not trace.search(source) and (written := name.search(translation)):

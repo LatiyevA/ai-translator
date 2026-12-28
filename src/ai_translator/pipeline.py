@@ -39,6 +39,7 @@ from .provider import (
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
+from .excerpts import Doubt
 from .gender import pronoun_doubt
 from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
@@ -1602,10 +1603,10 @@ _STATES = re.compile("[谁誰](?:不|会|會|能|敢|还|還|知道|[让讓叫])
 def _doubts(source: str, translation: str) -> Iterator[str]:
     """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
     if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation) and not _RETOLD_SPEECH.search(translation):
-        yield "В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит."
+        yield Doubt("В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит.", "speech_lost")
     if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation \
             and not _RETOLD_QUESTION.search(translation) and not _STATES.search(re.split("[。！!…](?=.)", source)[-1]):
-        yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
+        yield Doubt("Оригинал заканчивается вопросом, а в переводе вопроса нет.", "speech_lost")
     if "您" in source and "你" not in source and (familiar := _FAMILIAR.search(translation)) and not _POLITE.search(translation):
         yield f"В оригинале вежливое 您, а в переводе «{familiar[0].lower()}». Проверьте, на «вы» ли говорят герои."
     if source.count("“") <= 1 and "你" in source and not _SEVERAL.search(source) and (familiar := _FAMILIAR.search(translation)) \
@@ -1617,21 +1618,27 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
             and all(source.count(first) == source.count(last) for first, last in (("“", "”"), ("「", "」"), ("『", "』"))):
         yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
     if (measured := measure_doubt(source, translation)) is not None:
-        yield measured
+        yield Doubt(measured, "number_changed")
     elif (changed := unit_doubt(source, translation)) is not None:
-        yield changed
+        yield Doubt(changed, "number_changed")
     if (opposite := opposite_doubt(source, translation)) is not None:
-        yield opposite
+        yield Doubt(opposite, "meaning_changed")
     if (lost := lost_negation(source, translation)) is not None:
-        yield lost
+        yield Doubt(lost, "meaning_changed")
     if (another := pronoun_doubt(source, translation)) is not None:
-        yield another
+        yield Doubt(another, "meaning_changed")
     # «Цао Цао» is a name: 曹操.
     double = next((found for found in _DOUBLE_WORD.finditer(translation) if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
     if double is not None and _DOUBLE_HAN.search(source) is None:
         yield f"В переводе слово написано дважды: «{double[0]}»."
     if (repeated := _said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
+
+
+def paragraph_doubts(source: str, translation: str) -> list[str]:
+    """Everything that a paragraph alone tells against its translation."""
+    number = number_doubt(source, translation)
+    return ([Doubt(number, "number_changed")] if number else []) + list(_doubts(source, translation))
 
 
 def _tidy(text: str, source: str, spellings: list[str]) -> str:
@@ -1786,7 +1793,7 @@ def _translations(
                            and not any(char.isalpha() for char in raw)):
             if verdict is None and numeric_source(src):
                 # The original is a numeric form the checker cannot read, so the value is left to proofreading.
-                unchecked.append((identifier, "Число, дата или время не проверены автоматически. Сверьте с оригиналом."))
+                unchecked.append((identifier, Doubt("Число, дата или время не проверены автоматически. Сверьте с оригиналом.", "number_changed")))
                 result[identifier] = text.strip()
                 continue
             if verdict is False or looks_numeric(raw):
@@ -1815,7 +1822,7 @@ def _translations(
                 and letters < len(han_source) * LONG_BLOCK_LETTERS):
             raise InvalidAnswer(f"Блок {identifier} слишком короткий. Проверь, что переведена вся сцена.")
         if check_numbers and (doubt := number_doubt(src, raw)):
-            unchecked.append((identifier, doubt))
+            unchecked.append((identifier, Doubt(doubt, "number_changed")))
         if check_numbers and han_source:
             unchecked.extend((identifier, reason) for reason in _doubts(src, raw))
         if check_numbers and "注" not in src and TRANSLATOR_NOTE.search(raw):

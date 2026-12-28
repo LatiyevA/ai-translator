@@ -1,6 +1,22 @@
 """A place of a text quoted in a report."""
 
 
+class Doubt(str):
+    """Why a place should be compared with the original. ``kind`` groups the places in the report."""
+
+    __slots__ = ("kind",)
+    kind: str
+
+    def __new__(cls, reason: str, kind: str) -> "Doubt":
+        doubt = super().__new__(cls, reason)
+        doubt.kind = kind
+        return doubt
+
+
+def doubt_kind(reason: str) -> str:
+    return reason.kind if isinstance(reason, Doubt) else "unverified"
+
+
 def snippet(text: str, start: int, end: int, around: int = 40) -> str:
     """The text from ``start`` to ``end`` with a little of its surroundings, on one line and in whole Russian words."""
     first, last = max(0, start - around), min(len(text), end + around)

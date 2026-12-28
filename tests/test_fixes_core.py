@@ -648,4 +648,4 @@ class ProofreadingNoteTests(TestCase):
         with patch("ai_translator.pipeline.Codex", lambda timeout: backend):
             requests = Requests(self.enterContext(closing(sqlite3.connect(":memory:", check_same_thread=False))), parse_config(""))
             translate(requests, [group], {}, False, lambda *args: None, proofreading=proofreading)
-        self.assertEqual([(row["stage"], row["status"]) for row in rows], [("translate", "unverified")])
+        self.assertEqual([(row["stage"], row["status"]) for row in rows], [("translate", "number_changed")])

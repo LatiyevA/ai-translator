@@ -10,6 +10,8 @@ from .provider import ProviderError, ProviderRefusal
 
 # More slips than that come from one cause, such as a wrong name in the glossary, which is mended there.
 MENDED_AT_ONCE = 50
+# The doubts that --mend-of can take too: what one paragraph alone tells against its translation.
+MENDABLE = ("meaning_changed", "number_changed", "speech_lost", "unverified")
 
 
 class Mended(NamedTuple):

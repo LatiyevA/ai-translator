@@ -52,11 +52,23 @@ class DoubtListTests(TestCase):
             code = cli(["translate", "--no-auto-glossary", "--glossary", str(self.terms), "--force", *arguments, str(self.book)]) or 0
         return code, output.getvalue()
 
+    def test_the_list_may_hold_one_kind(self):
+        doubts = self.directory / "doubts.txt"
+        code, output = self.run_cli("--proofreading", "--save-doubts", str(doubts), "--doubts-of", "speech_lost, number_changed")
+        self.assertEqual(code, 0, output)
+        self.assertIn("вопроса нет", doubts.read_text(encoding="utf-8"))
+        self.assertNotIn("в мужском роде", doubts.read_text(encoding="utf-8"))
+        doubts.unlink()
+        self.assertIn("среди этих видов не нашлось", self.run_cli("--proofreading", "--save-doubts", str(doubts), "--doubts-of", "latin_left")[1])
+        self.assertFalse(doubts.exists())
+        with self.assertRaises(SystemExit):
+            self.run_cli("--doubts-of", "speech")
+
     def test_the_list_goes_straight_into_the_fix(self):
         doubts = self.directory / "doubts.txt"
         code, output = self.run_cli("--proofreading", "--save-doubts", str(doubts))
         self.assertEqual((code, output.count(str(doubts))), (0, 1), output)
-        self.assertIn("стоит проверить 2 (сверить с оригиналом 1, род героя 1)", output)
+        self.assertIn("стоит проверить 2 (речь и вопросы 1, род героя 1)", output)
         wish, = read_wishes(doubts)
         self.assertEqual(wish.phrase, "李梅想了很久，她为什么还不回来？")
         self.assertEqual(wish.remark, "Оригинал заканчивается вопросом, а в переводе вопроса нет. Ли Мэй — женщина.")
@@ -110,6 +122,7 @@ class DoubtListTests(TestCase):
         self.assertIn("Мест, которые стоит проверить, не нашлось", output)
 
     def test_the_option_needs_the_report_and_a_text_file(self):
+        self.assertIn("--doubts-of выбирает места для списка", self.run_cli("--proofreading", "--doubts-of", "speech_lost")[1])
         self.assertIn("--save-doubts применяется вместе с --proofreading", self.run_cli("--save-doubts", "x.txt")[1])
         self.assertIn("с расширением .txt", self.run_cli("--proofreading", "--save-doubts", "x.json")[1])
 

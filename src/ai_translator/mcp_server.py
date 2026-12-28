@@ -143,7 +143,7 @@ _PARAMETERS = {
     "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
     "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-cost": "max_cost", "--max-total-calls": "max_total_calls",
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
-    "--proofreading": "proofreading=true", "--mend": "mend=true", "--cover": "cover", "--provider": "provider", "--repair-review": "review=repair",
+    "--proofreading": "proofreading=true", "--mend": "mend=true", "--mend-of": "mend_of", "--cover": "cover", "--provider": "provider", "--repair-review": "review=repair",
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
     "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
     "--skip-site-lines": "skip_site_lines=true",
@@ -566,7 +566,7 @@ class Translator:
                   fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False,
                   cover: str | None = None, spread: bool = False, rename: dict[str, str] | None = None,
                   series: str | None = None, save_pairs: str | None = None, until_chapter: int | None = None,
-                  max_cost: float | None = None, footnotes: bool = False) -> dict[str, Any]:
+                  max_cost: float | None = None, footnotes: bool = False, mend_of: list[str] | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
@@ -577,7 +577,7 @@ class Translator:
         _check_parallel(parallel)
         if max_total_calls is not None and (type(max_total_calls) is not int or max_total_calls < -1):
             raise ServerError("max_total_calls должен быть целым числом не меньше 0, а -1 снимает общий лимит.")
-        if proofreading and action == "glossary" or mend and action != "translate":
+        if proofreading and action == "glossary" or (mend or mend_of) and action != "translate":
             raise ServerError("Сводка вычитки (proofreading) есть у перевода и пробы, а mend исправляет только готовую книгу (action=translate).")
         if until_chapter is not None and action == "sample":
             raise ServerError("until_chapter берёт первые главы для перевода и глоссария; главы пробы задаёт chapters.")
@@ -596,6 +596,8 @@ class Translator:
                 arguments.append("--proofreading")
             if mend:
                 arguments.append("--mend")
+            if mend_of:
+                arguments.append(f"--mend-of={','.join(mend_of)}")
         elif edit or review != "off":
             raise ServerError("Сбор глоссария не делает редактуру: уберите edit и review.")
         arguments += _request_arguments(action, leave_failed, character_notes, fresh_context, skip_site_lines)
@@ -1233,6 +1235,9 @@ def build_server(translator: Translator | None = None):
                       "один запрос."))] = None,
                   series: Series = None, save_pairs: SavePairs = None, until_chapter: UntilChapter = None, max_cost: MaxCost = None,
                   footnotes: WithFootnotes = False,
+                  mend_of: Annotated[list[str] | None, Field(description=(
+                      "Кроме явных ошибок перевести заново и сомнительные места этих видов: meaning_changed, number_changed, speech_lost, unverified. "
+                      "Новый текст принимается, если сомнение исчезло. По запросу на абзац, не больше 50 за запуск."))] = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -1243,7 +1248,7 @@ def build_server(translator: Translator | None = None):
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
                                                character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread, rename, series, save_pairs,
-                                               until_chapter, max_cost, footnotes))
+                                               until_chapter, max_cost, footnotes, mend_of))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,
@@ -1291,7 +1296,7 @@ def build_server(translator: Translator | None = None):
 
     @server.tool(annotations=read_only)
     def read_glossary(path: Annotated[str, Field(description="Абсолютный путь к глоссарию: JSON, таблица CSV или XLSX.")]) -> dict[str, Any]:
-        """Прочитать и проверить JSON-глоссарий."""
+        """Прочитать и проверить глоссарий."""
         return guarded(lambda: tools.read_glossary(path))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))

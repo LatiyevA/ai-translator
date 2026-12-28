@@ -59,6 +59,21 @@ class MendingTests(TestCase):
     def lines(self):
         return (self.folder / "book.ru.txt").read_text(encoding="utf-8").splitlines()
 
+    def test_doubts_of_the_chosen_kinds_are_translated_again_too(self):
+        answers = {"李梅走了三十五步。": "Ли Мэй прошла 53 шага.", "张伟笑了。": "Чжан Вэй улыбнулся.", "张伟说好。": "Чжан Вэй согласился.", "他打开门。": "Он открыл дверь.",
+                   "天亮了。": "Рассвело."}
+        with patch.dict(TEXTS, {"李梅走了三十五步。": "Ли Мэй прошла 53 шага.", "天亮了。": "Стемнело."}):
+            text, remarks = self.run_cli(answers, "--mend-of", "meaning_changed,number_changed")
+            self.assertEqual(len(remarks), 4)
+            self.assertIn("Мест для исправления: 4, исправлено сразу: 3.", text)
+            # The same number came again: the paragraph stays, the doubt too, and nobody asks a second time.
+            self.assertEqual(self.lines()[0], "Ли Мэй прошла 53 шага.")
+            self.assertEqual(self.lines()[-1], "Рассвело.")
+            self.assertIn("числа и единицы 1", text)
+            text, remarks = self.run_cli(answers, "--mend-of", "meaning_changed,number_changed")
+            self.assertEqual(remarks, [])
+        self.assertIn("--mend-of не исправляет latin_left", self.run_cli({}, "--mend-of", "latin_left", code=2)[0])
+
     def test_the_sure_slips_go_and_the_book_remembers_it(self):
         fixes = {"李梅走了三十五步。": "Ли Мэй прошла 53 шага.", "张伟说好。": "Чжан Вэй согласился.", "他打开门。": "Он открыл door."}
         text, remarks = self.run_cli(fixes, "--mend", "--save-doubts", str(self.folder / "doubts.txt"))
@@ -67,7 +82,7 @@ class MendingTests(TestCase):
         self.assertIn("Явных ошибок: 3, исправлено сразу: 2.", text)
         self.assertIn("Запросов к модели: 4.", text)
         # The new text of the first paragraph has another number; the third slip stays on the list.
-        self.assertIn("сверить с оригиналом 1, латиница 1", text)
+        self.assertIn("числа и единицы 1, латиница 1", text)
         self.assertNotIn("в мужском роде", text)
         doubts = (self.folder / "doubts.txt").read_text(encoding="utf-8")
         self.assertIn("他打开门。 => Напиши «door» по-русски.", doubts)

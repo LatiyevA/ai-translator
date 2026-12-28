@@ -6,9 +6,9 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import NamedTuple
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QPoint, QRect, QSize, Qt
 from PySide6.QtWidgets import (
-    QAbstractButton, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QAbstractButton, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLayout, QLayoutItem, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
     QWidget,
 )
@@ -16,6 +16,67 @@ from PySide6.QtWidgets import (
 from .errors import describe
 from .txt_structure import txt_number_gaps
 from .proofreading import Proofreading
+
+
+class Flow(QLayout):
+    """Controls in a row that goes on in the next line when the window is narrow, so that they do not widen it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.items: list[QLayoutItem] = []
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self.items.append(item)
+
+    def count(self) -> int:
+        return len(self.items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:
+        return self.items[index] if 0 <= index < len(self.items) else None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:
+        return self.items.pop(index) if 0 <= index < len(self.items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._place(QRect(0, 0, width, 0), move=False)
+
+    def setGeometry(self, area: QRect) -> None:
+        super().setGeometry(area)
+        self._place(area, move=True)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self.items:
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
+        return size
+
+    def _place(self, area: QRect, *, move: bool) -> int:
+        """Put the items into lines. The height that they take."""
+        gap = max(0, self.spacing())
+        x, y, line = area.x(), area.y(), 0
+        for item in self.items:
+            if item.isEmpty():
+                continue
+            size = item.sizeHint()
+            size.setWidth(min(size.width(), area.width()))
+            if line and x + size.width() > area.x() + area.width():
+                x, y, line = area.x(), y + line + gap, 0
+            if move:
+                item.setGeometry(QRect(QPoint(x, y), size))
+            x += size.width() + gap
+            line = max(line, size.height())
+        return y + line - area.y()
 
 
 def _input_dialog(parent, title: str, label: str) -> QInputDialog:
@@ -485,11 +546,12 @@ class ProofreadingView(QWidget):
         self.only_doubts.setToolTip("Без строк о том, что изменила редактура и что выбрала сверка")
         layout = QVBoxLayout(self)
         self.save = QPushButton("Сохранить сводку…")
-        top = QHBoxLayout()
+        top = Flow()
         self.kind = QComboBox()
         self.kind.setAccessibleName("Вид замечаний")
         self.kind.setToolTip("Показать и исправить списком замечания одного вида")
-        top.addWidget(self.only_doubts, 1)
+        self.kind.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        top.addWidget(self.only_doubts)
         top.addWidget(self.kind)
         top.addWidget(self.save)
         layout.addWidget(self.summary)
@@ -499,10 +561,10 @@ class ProofreadingView(QWidget):
         self.fix.setToolTip("Перевести заново абзац из строки, где стоит курсор")
         self.fix_all = QPushButton("Исправить списком…")
         self.fix_all.setToolTip("Выбрать среди мест, которые стоит проверить, и перевести их заново за один запуск")
-        bottom = QHBoxLayout()
+        bottom = Flow()
         self.read = QPushButton("Показать в книге")
         self.read.setToolTip("Открыть во вкладке «Чтение» абзац из строки, где стоит курсор")
-        bottom.addWidget(self.page, 1)
+        bottom.addWidget(self.page)
         bottom.addWidget(self.read)
         bottom.addWidget(self.fix)
         bottom.addWidget(self.fix_all)

@@ -1,14 +1,18 @@
 """A glossary kept as a plain table: a CSV or an XLSX from a spreadsheet, or lines such as «林黛玉 = Линь Дайюй»."""
 
 import csv
+import json
 import re
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from io import BytesIO, StringIO
+from pathlib import Path
+from typing import Any
 
 from lxml import etree
 
 from .markup import HAN
+from .pairs import write_text_table, write_workbook
 
 Row = tuple[int, list[str]]
 RUSSIAN = re.compile("[А-Яа-яЁё]")
@@ -45,6 +49,9 @@ def text_rows(text: str) -> list[Row]:
                     if any(cell.strip() for cell in cells) and not cells[0].lstrip().startswith("#")]
         except csv.Error:
             continue
+        if rows and {"оригинал", "перевод"} <= {cell.casefold() for cell in rows[0][1]}:
+            # The headings of the table show the sign between its columns.
+            return rows
         pairs = sum(any(HAN.search(cell) and not RUSSIAN.search(cell) for cell in cells)
                     and any(RUSSIAN.search(cell) and not HAN.search(cell) for cell in cells) for _, cells in rows)
         if pairs > most:
@@ -102,12 +109,60 @@ def workbook_rows(data: bytes) -> list[Row]:
         raise ValueError("Не удалось прочитать таблицу XLSX. Сохраните её как CSV в кодировке UTF-8.") from None
 
 
+# The headings of a glossary that the program has written as a table. With them every field finds its place.
+COLUMNS = ("Оригинал", "Перевод", "Пояснение для модели", "Сноска для читателя", "Варианты оригинала", "Формы", "Проверять")
+WIDTHS = (20, 30, 40, 40, 30, 40, 12)
+_YES = "да"
+
+
+def glossary_rows(glossary: Mapping[str, Any]) -> list[tuple[str, ...]]:
+    """The entries of a glossary for a spreadsheet. ``table_entries`` reads them back as they were."""
+    rows: list[tuple[str, ...]] = []
+    for term, entry in glossary.items():
+        fields: dict[str, Any] = {"ru": entry, "strict": False} if isinstance(entry, str) else entry
+        rows.append((term, fields["ru"], fields.get("note", ""), fields.get("footnote", ""), "; ".join(fields.get("aliases", [])),
+                     "; ".join(fields.get("forms", [])), _YES if fields.get("strict", True) else ""))
+    return rows
+
+
+def _written(cell: str) -> str:
+    """A CSV hides a leading sign from the spreadsheet behind an apostrophe."""
+    return cell[1:] if cell[:1] == "'" and cell[1:2] in ("=", "+", "@", "-") else cell
+
+
+def _own_entries(rows: list[Row], columns: list[int | None]) -> dict[str, object]:
+    entries: dict[str, object] = {}
+    for number, cells in rows:
+        term, russian, note, footnote, aliases, forms, strict = (
+            _written(cells[column].strip()) if column is not None and column < len(cells) else "" for column in columns)
+        if not term or not russian:
+            continue
+        entry: dict[str, object] = {"ru": russian}
+        for field, text in (("aliases", aliases), ("forms", forms)):
+            if parts := [part.strip() for part in text.split(";") if part.strip()]:
+                entry[field] = parts
+        entry |= {field: text for field, text in (("note", note), ("footnote", footnote)) if text}
+        checked = strict.casefold() in (_YES, "yes", "true", "истина", "1", "+")
+        if not checked and "forms" in entry:
+            raise ValueError(f"В строке {number} у термина {term!r} есть формы: поставьте «{_YES}» в столбце «Проверять» или уберите их.")
+        whole: object = entry | {"strict": checked} if checked or len(entry) > 1 else russian
+        if entries.setdefault(term, whole) != whole:
+            raise ValueError(f"Термин {term!r} записан по-разному в нескольких строках, одна из них {number}.")
+    return entries
+
+
 def table_entries(rows: list[Row]) -> dict[str, object]:
     """The entries of a glossary, as its JSON file has them.
 
     The columns may come in any order and with others among them, such as pinyin: the Chinese one and the Russian
     ones are told by their letters. The first Russian column is the translation, the second one the note.
     """
+    if rows:
+        headings = [cell.strip().casefold() for cell in rows[0][1]]
+        places = [headings.index(name.casefold()) if name.casefold() in headings else None for name in COLUMNS]
+        # «Перевод» alone may head a table of any kind; the third heading is this program's own.
+        if None not in places[:2] and any(place is not None for place in places[2:]):
+            return _own_entries(rows[1:], places)
     width = max((len(cells) for _, cells in rows), default=0)
 
     def filled(letters: re.Pattern[str], other: re.Pattern[str]) -> list[int]:
@@ -136,3 +191,18 @@ def table_entries(rows: list[Row]) -> dict[str, object]:
             raise ValueError(f"Термин {term!r} переведён по-разному в строках {lines[term]} и {number}.")
         lines.setdefault(term, number)
     return entries
+
+
+# What a glossary can be saved as.
+GLOSSARY_FILES = (".json", ".xlsx", ".csv")
+GLOSSARY_FILTERS = {"JSON (*.json)": ".json", "Excel (*.xlsx)": ".xlsx", "CSV (*.csv)": ".csv"}
+
+
+def write_glossary(path: Path, glossary: Mapping[str, Any], kind: str) -> None:
+    """``kind`` is one of ``GLOSSARY_FILES``; ``path`` may be a temporary file with another name."""
+    if kind == ".json":
+        path.write_text(json.dumps(glossary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    elif kind == ".xlsx":
+        write_workbook(path, glossary_rows(glossary), COLUMNS, WIDTHS)
+    else:
+        write_text_table(path, glossary_rows(glossary), COLUMNS)

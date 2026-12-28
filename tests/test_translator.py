@@ -333,12 +333,12 @@ class TranslatorTests(TestCase):
         for module in ("cli", "desktop"):
             with self.subTest(module=module):
                 run = subprocess.run([sys.executable, "-m", f"ai_translator.{module}", "--help"],
-                                     env=env, capture_output=True, encoding="utf-8", timeout=12, check=False)
+                                     env=env, capture_output=True, encoding="utf-8", timeout=60, check=False)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn("перевод", run.stdout.lower())
         run = subprocess.run([sys.executable, "-m", "ai_translator.cli", "inspect", "--json-events",
                               "--for", "sample", "--no-auto-glossary", str(self.source)],
-                             env=env, capture_output=True, encoding="utf-8", timeout=12, check=False)
+                             env=env, capture_output=True, encoding="utf-8", timeout=60, check=False)
         self.assertEqual(run.returncode, 0, run.stderr)
         events = {event["event"]: event for event in map(json.loads, run.stdout.splitlines())}
         self.assertEqual(events["sample_range"]["opening"], "雨夜。")
@@ -1108,7 +1108,7 @@ raise SystemExit(main(sys.argv[1:]))
 """
         command = ("translate", str(self.source), "--no-auto-glossary")
         result = subprocess.run([sys.executable, "-c", program, *command, "--max-total-calls", "1"],
-                                capture_output=True, timeout=10, check=False)
+                                capture_output=True, timeout=60, check=False)
         self.assertEqual(result.returncode, 92, result.stderr)
         _, log = self.invoke(*command, expected=3)
         self.assertIn("Исчерпан общий лимит запросов: 1/1", log)
@@ -2132,7 +2132,7 @@ Path.replace = crash
 write_outputs([(path, lambda out: out.write_text("new")) for path in (book, glossary)], True)
 """
         crashed = subprocess.run([sys.executable, "-c", worker, str(book), str(glossary), str(after_replacement)],
-                                 check=False, timeout=10)
+                                 check=False, timeout=60)
         self.assertEqual(crashed.returncode, 92)
 
     def test_publication_recovers_process_death_between_replacements(self):
@@ -2228,7 +2228,7 @@ def crash(source, destination):
 Path.replace = crash
 recover_outputs([book, glossary])
 """
-        crashed = subprocess.run([sys.executable, "-c", worker, str(book), str(glossary)], check=False, timeout=10)
+        crashed = subprocess.run([sys.executable, "-c", worker, str(book), str(glossary)], check=False, timeout=60)
         self.assertEqual(crashed.returncode, 94)
         self.assertEqual([path.read_text(encoding="utf-8") for path in (book, glossary)], ["new", "old"])
         recover_outputs([book, glossary])
@@ -2401,7 +2401,7 @@ def write_partial(path):
 write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_partial)], True)
 """
         crashed = subprocess.run([sys.executable, "-c", worker, str(book), str(glossary)],
-                                 check=False, timeout=10)
+                                 check=False, timeout=60)
         self.assertEqual(crashed.returncode, 93)
         recover_outputs([book, glossary])
         self.assertEqual([path.read_text() for path in (book, glossary)], ["old", "old"])

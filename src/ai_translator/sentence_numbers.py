@@ -341,6 +341,53 @@ def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
     return None
 
 
+# The order of things, their parts and groups of people: 第三 as «второй», 三分之一 as «четверть», 他们三个 as «двое».
+_ORDINALS = ("перв", "втор", "трет", "четв[её]рт", "пят", "шест", "седьм", "восьм", "девят", "десят", "одиннадцат", "двенадцат", "тринадцат", "четырнадцат",
+             "пятнадцат", "шестнадцат", "семнадцат", "восемнадцат", "девятнадцат", "двадцат")
+_ORDINAL = re.compile(rf"(?<![\w-])(?:{'|'.join(f'({stem})' for stem in _ORDINALS)})(?:ый|ая|ое|ой|ого|ому|ом|ую|ые|ых|ым|ыми|ий|ья|ье|ьего|ьему|ьей|ьем|ью|ьи|ьих|ьим)(?![\w-])", re.IGNORECASE)
+_ORDER_PHRASES = re.compile(r"перв\w+\s+(?:делом|время|очередь|взгляд\w*|попавш\w*|встречн\w*|встреч\w*)|(?:раз|один)\s+за\s+\w+|втор\w+\s+(?:половин\w*|рук\w*)", re.IGNORECASE)
+# «На второй год» may be said of 第三年.
+_ORDERED = re.compile(rf"第({NUMBER})(?![{''.join((*DIGITS, *UNITS))}年])|({NUMBER})(?:层?楼(?![梯房])|世纪|年级)")
+_PARTS = ((re.compile("三分之一"), "трет|33", "четверт(?:ь|и|ью)|половин"), (re.compile("四分之一"), "четверт|25", "трет(?:ь|и|ью)|половин"),
+          (re.compile("三分之二"), "трет|66|67", "четверт(?:ь|и|ью)|половин"), (re.compile("(?<![一两三四五六七八九])一半|半数"), "пол|50|пят\\w*\\s+на", "трет(?:ь|и|ью)|четверт(?:ь|и|ью)"),
+          (re.compile("(?<![了出])两倍"), "вдвое|дв|удв", "втрое|вчетверо|впятеро"), (re.compile("(?<![了出])三倍"), "втрое|тр|утр", "вдвое|вчетверо|впятеро"),
+          (re.compile("几十(?![万亿])|数十(?![万亿])"), "десят|дцат|пол", "сотн|тысяч"), (re.compile("几百(?![万亿])|数百(?![万亿])|上百"), "сот|сто|ст[аоу]", "десятк|тысяч"),
+          (re.compile("几千(?![万亿])|数千(?![万亿])|上千|成千"), "тысяч", "десятк|сотн"))
+_PART_WORDS = [(here, re.compile(rf"(?<!\w)(?:{own})", re.IGNORECASE), re.compile(rf"(?<!\w)(?:{other})\w*", re.IGNORECASE)) for here, own, other in _PARTS]
+_GROUP = re.compile("(?<![第一二两三四五六七八九十百千万几多])([两三四五六七])(?:个人|人(?![称民])|兄弟|姐妹|姐弟|兄妹)|[我你他她它]们([两三四五六七])个?")
+_TOGETHER = {"двое": 2, "двоих": 2, "двоим": 2, "вдвоём": 2, "вдвоем": 2, "оба": 2, "обе": 2, "трое": 3, "троих": 3, "троим": 3, "втроём": 3, "втроем": 3, "четверо": 4,
+             "четверых": 4, "вчетвером": 4, "пятеро": 5, "пятерых": 5, "впятером": 5, "шестеро": 6, "шестерых": 6, "вшестером": 6, "семеро": 7, "семерых": 7, "всемером": 7}
+_KINSHIP = re.compile(r"(?<!\w)(два|две|двух|три|тр[её]х|четыре|четыр[её]х|пять|пяти)\s+(?:брат|сест[её]?р)\w*", re.IGNORECASE)
+_KIN = {"два": 2, "две": 2, "двух": 2, "три": 3, "трех": 3, "трёх": 3, "четыре": 4, "четырех": 4, "четырёх": 4, "пять": 5, "пяти": 5}
+_PAST_TENS = re.compile("([二三四五六七八九])十(?:多|来|几|出头)岁?")
+_PAST = {"двадцать": 2, "тридцать": 3, "сорок": 4, "пятьдесят": 5, "шестьдесят": 6, "семьдесят": 7, "восемьдесят": 8, "девяносто": 9}
+_PAST_WORDS = re.compile(rf"(?<!\w)(?:за|под|лет)\s+({'|'.join(_PAST)})(?!\w)", re.IGNORECASE)
+
+
+def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
+    plain = _ORDER_PHRASES.sub(" ", translation)
+    ordered, ordinals = list(_ORDERED.finditer(source)), list(_ORDINAL.finditer(plain))
+    if len(ordered) == len(ordinals) == 1:
+        value = _integer(ordered[0][1] or ordered[0][2])
+        if 0 < value <= 20 and ordinals[0].lastindex != value and value not in {number for number, _ in russian_numbers(plain)}:
+            return ordered[0][0], ordinals[0][0]
+    for here, own, other in _PART_WORDS:
+        if (found := here.search(source)) and not own.search(translation) and (written := other.search(translation)):
+            return found[0], written[0]
+    groups = list(_GROUP.finditer(source))
+    together = [(match[0], _TOGETHER[match[0].lower()]) for match in re.finditer(r"[^\W\d_]+", translation) if match[0].lower() in _TOGETHER]
+    together += [(match[0], _KIN[match[1].lower()]) for match in _KINSHIP.finditer(translation)]
+    if len(groups) == len(together) == 1:
+        value = _integer(groups[0][1] or groups[0][2])
+        if together[0][1] != value and value not in {number for number, _ in russian_numbers(translation)}:
+            return groups[0][0], together[0][0]
+    if (age := _PAST_TENS.search(source)) and (past := _PAST_WORDS.search(translation)) and _PAST[past[1].lower()] != _integer(age[1]):
+        # «Под сорок» is thirty-something as well.
+        if not (past[0].lower().startswith("под") and _PAST[past[1].lower()] == _integer(age[1]) + 1):
+            return age[0], past[0]
+    return None
+
+
 def number_doubt(source: str, translation: str) -> str | None:
     """Why a sentence's number, time or date should be compared with the original, or None when all looks right."""
     if changed := changed_number(source, translation):
@@ -350,7 +397,7 @@ def number_doubt(source: str, translation: str) -> str | None:
     if len(source) > 4000 or len(translation) > 12000:
         return None
     if changed := _changed_day_part(source, translation) or _changed_month(source, translation) \
-            or _changed_count(source, translation):
+            or _changed_count(source, translation) or _changed_order(source, translation):
         return f"В оригинале «{changed[0]}», а в переводе «{changed[1]}». Сверьте с оригиналом."
     if (cold := _BELOW_ZERO.search(source)) and not _COLD.search(translation):
         return f"В оригинале температура ниже нуля («{cold[0]}»), а в переводе этого не видно. Сверьте с оригиналом."

@@ -24,7 +24,7 @@ from .excerpts import snippet
 from .names import NameDoubt, name_doubts
 from .pipeline import SamplePair, expand_glossary, load_glossary, parse_glossary
 from .publication import validate_job_paths, write_outputs
-from .term_table import table_entries, text_rows
+from .term_table import GLOSSARY_FILTERS, table_entries, text_rows, write_glossary
 
 
 def _html_text(text: str) -> str:
@@ -458,8 +458,8 @@ def term_places(paragraphs: list[str], spellings: list[str]) -> str:
 class GlossaryDialog(EnterSafeDialog):
     def __init__(self, path: Path | None, parent, *, protected: list[Path] | None = None, context=None,
                  suggestions: dict | None = None, suggested_path: Path | None = None,
-                 book: Callable[[], list[str]] | None = None):
-        """``book`` gives the paragraphs of the original, read when a term is first looked at."""
+                 book: Callable[[], list[str]] | None = None, tables: bool = True):
+        """``book`` gives the paragraphs of the original, read when a term is first looked at. ``tables``: XLSX and CSV may be saved too."""
         super().__init__(parent)
         self.book = book
         self.paragraphs: list[str] | None = None
@@ -467,6 +467,8 @@ class GlossaryDialog(EnterSafeDialog):
         self.resize(970, 450)
         self.path = path
         self.protected = protected or []
+        # The names of a series are kept only in JSON.
+        self.kinds = GLOSSARY_FILTERS if tables else {"JSON (*.json)": ".json"}
         self.saved_path = None
         self.suggested_path = suggested_path
         try:
@@ -532,7 +534,7 @@ class GlossaryDialog(EnterSafeDialog):
             buttons.addWidget(button)
         layout = QVBoxLayout(self)
         guide = QLabel("Варианты оригинала и допустимые формы разделяются точкой с запятой. Флажок включает проверку форм. "
-                       "Пояснение помогает модели выбрать род и тон: «девушка, говорит язвительно».")
+                       "Пояснение помогает модели выбрать род и тон: «девушка, говорит язвительно». Сноску увидит читатель, если включены сноски.")
         guide.setWordWrap(True)
         layout.addWidget(guide)
         if context:
@@ -780,29 +782,30 @@ class GlossaryDialog(EnterSafeDialog):
         return json.dumps(parse_glossary(json.dumps(data, ensure_ascii=False)), ensure_ascii=False, indent=2) + "\n"
 
     def _target(self) -> Path:
-        """Where the glossary is offered to be saved: a table is only read, so its terms go to a JSON beside it."""
+        """Where the glossary is offered to be saved: a table may have columns of its own, so the terms go to a JSON beside it."""
         path = self.path or self.suggested_path or Path("glossary.json")
         return path if path.suffix.lower() == ".json" else path.with_suffix(".json")
 
     def _save(self):
         try:
             content = self._content()
-            filename, _ = QFileDialog.getSaveFileName(
-                self, "Сохранить глоссарий", str(self._target()), "JSON (*.json)",
+            filename, chosen = QFileDialog.getSaveFileName(
+                self, "Сохранить глоссарий", str(self._target()), ";;".join(self.kinds),
                 options=QFileDialog.Option.DontConfirmOverwrite,
             )
             if not filename:
                 return
             path = Path(filename)
             if not path.suffix:
-                path = path.with_suffix(".json")
-            if path.suffix.lower() != ".json":
-                raise ValueError("Выберите обычный файл с расширением .json.")
+                path = path.with_suffix(self.kinds.get(chosen, ".json"))
+            kind = path.suffix.lower()
+            if kind not in self.kinds.values():
+                raise ValueError(f"Выберите обычный файл с расширением {' или '.join(self.kinds.values())}.")
             validate_job_paths(self.protected, None, [path], force=True)
             force = path.exists() or path.is_symlink()
             if force and not _confirm_replace(self, "Заменить глоссарий?", str(path)):
                 return
-            write_outputs([(path, lambda target: target.write_text(content, encoding="utf-8"))], force=force)
+            write_outputs([(path, lambda target: write_glossary(target, json.loads(content), kind))], force=force)
         except (ValueError, OSError, csv.Error) as exc:
             self.message.setText(f"Не удалось сохранить глоссарий. {describe(exc)}")
             return

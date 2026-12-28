@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from statistics import median
 
 from .addresses import Addresses
-from .excerpts import snippet
+from .excerpts import doubt_kind, snippet
 from .familiarity import Familiarity
 from .formats import Unit
 from .markup import HAN
@@ -19,7 +19,7 @@ from .phrases import Phrases
 from .titles import Titles
 from .pipeline import (
     BROKEN_OFF, CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders,
-    _renders_short, broken_off, said_nearby,
+    _renders_short, broken_off, paragraph_doubts, said_nearby,
 )
 
 # A rendering missing from fewer batches than this may be a pronoun or a synonym in its place.
@@ -63,7 +63,7 @@ class _Wishes:
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
     ATTENTION: dict[str, str] = {
-        "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
+        "meaning_changed": "смысл изменился", "number_changed": "числа и единицы", "speech_lost": "речь и вопросы", "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
         "gender_changes": "род героя", "name_misspelled": "написание имени", "name_unexpected": "чужое имя", "latin_left": "латиница",
         "title_varies": "разные названия", "address_varies": "«ты» и «вы»",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
@@ -82,6 +82,8 @@ class Proofreading:
         self.genders: GenderUse[Piece] | None = None
         # The paragraphs with a fix of the reader's: nothing about their text is worth reporting again.
         self.settled: set[int] = set()
+        # The kinds of doubts that --mend-of has translated again as well.
+        self.mended_kinds: frozenset[str] = frozenset()
         # Original → translation of every short line: a chapter is known to the reader by its Russian title.
         self.titles: dict[str, str] = {}
         # The characters without a note on their gender → for every slip, whether the book has them as a woman.
@@ -146,7 +148,9 @@ class Proofreading:
                 self.wish(piece, WHOLE)
                 self.decision(piece, stage, "unverified", reason, WHOLE, place, sure=True)
             else:
-                self.decision(piece, stage, "unverified", reason, reason, place)
+                if doubt_kind(reason) in self.mended_kinds:
+                    self.wish(piece, reason)
+                self.decision(piece, stage, doubt_kind(reason), reason, reason, place)
         for key, piece in enumerate(group, 1):
             choice = record.choices.get(key)
             edited_changed = record.edited is not None and record.draft[key - 1] != record.edited[key - 1]
@@ -447,6 +451,9 @@ class Proofreading:
         check.left_latin()
         if broken_off(source[0], piece.unit.visible_text(text)):
             return True
+        if self.mended_kinds and any(doubt_kind(reason) in self.mended_kinds for reason in paragraph_doubts(source[0], piece.unit.visible_text(text))):
+            # The model says the same again, so it may be the check that is wrong.
+            return True
         women = self.women.get(id(piece.unit), {})
         genders = GenderUse[Piece](women, women)
         genders.read(piece.unit.visible_text(text), piece)
@@ -460,7 +467,7 @@ class Proofreading:
         self.doubts.subtract(kind for kind in kinds if kind in self.ATTENTION)
         self.mended.add(piece.address[:2])
         for note in notes:
-            self.decision(piece, "edit", "unverified", note, note, _place(piece.unit.visible_text(text)))
+            self.decision(piece, "edit", doubt_kind(note), note, note, _place(piece.unit.visible_text(text)))
 
     def outdated(self, row: dict) -> bool:
         """Whether an emitted row speaks of a text that is no longer in the book."""

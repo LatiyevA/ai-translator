@@ -2,7 +2,10 @@
 
 from unittest import TestCase
 
+from ai_translator.excerpts import doubt_kind
 from ai_translator.negations import lost_negation
+from ai_translator.pipeline import _doubts
+from ai_translator.proofreading import Proofreading
 
 _LOST = """
 她不想走。|Она хотела уйти.
@@ -75,3 +78,13 @@ class LostDenialTests(TestCase):
         for line in _KEPT.strip().splitlines():
             with self.subTest(line):
                 self.assertIsNone(lost_negation(*line.split("|")))
+
+    def test_the_kind_of_a_doubt_is_told(self):
+        for source, translation, kind in (
+            ("她不想走。", "Она хотела уйти.", "meaning_changed"), ("一只猫。", "Собака.", "meaning_changed"), ("她笑了。", "Он улыбнулся.", "meaning_changed"),
+            ("他花了三十元。", "Он потратил тридцать долларов.", "number_changed"), ("他走了十里路。", "Он прошёл десять километров.", "number_changed"),
+            ("“走吧。”", "Пойдём.", "speech_lost"), ("他来了。", "Он пришёл, пришёл, «да.", "unverified"),
+        ):
+            with self.subTest(source):
+                self.assertEqual({doubt_kind(reason) for reason in _doubts(source, translation)}, {kind})
+                self.assertIn(kind, Proofreading.ATTENTION)
