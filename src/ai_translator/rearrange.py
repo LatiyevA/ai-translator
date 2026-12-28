@@ -5,15 +5,17 @@ import binascii
 import posixpath
 import re
 import zipfile
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from urllib.parse import unquote
 
 from lxml import etree
 
-from .ebook import LARGEST_COVER, Cover, Novel, Original, Section
+from .ebook import LARGEST_COVER, Cover, Novel, Original, Picture, Section, picture_size
 from .footnotes import _CLOSE, _MARK, _OPEN
 from .markup import EPUB_TYPE, HAN, XLINK_HREF, _chinese_language, _name
 
@@ -28,6 +30,10 @@ _HEADINGS = {f"h{level}": level for level in range(1, 7)}
 _SIGN = re.compile(r"[\s\[({（【〔]*(?:[0-9]{1,4}|[*†‡※↩↑^]+︎?|[①-⑳]|[注註]\s?[0-9]*|прим\w*\.?\s?[0-9]*)[\s\])}）】〕]*")
 _NOTE_KINDS = frozenset(("footnote", "endnote", "rearnote", "note"))
 _LONGEST_NOTE, _LONGEST_HEADING = 3000, 200
+# A picture that stands in so many places, or is smaller than so many pixels, is a line or a sign and no illustration.
+_ORNAMENT, _SMALL = 4, 80
+# The cover is shown again on the first pages of a book.
+_COVER_PAGES = 3
 
 
 def _words(text: str) -> str:
@@ -44,6 +50,7 @@ class _Piece:
     text: str
     kind: str = "text"
     level: int = 0
+    image: Cover | None = None
 
 
 @dataclass
@@ -52,6 +59,8 @@ class _Reader:
     notes: dict[tuple[str, str], etree._Element] = field(default_factory=dict)
     entries: dict[tuple[str, str], list[tuple[int, str]]] = field(default_factory=dict)
     texts: dict[int, str] = field(default_factory=dict)
+    # Reads an illustration by the page and the link that it stands under.
+    image: Callable[[str, str], Cover | None] = lambda page, link: None
 
     def __post_init__(self) -> None:
         self.blocks = set(self.notes.values())
@@ -84,12 +93,16 @@ class _Reader:
     def pieces(self, root: etree._Element, page: str = "") -> Iterator[_Piece]:
         waiting: list[str] = []
         found: list[_Piece] = []
+        drawn: list[_Piece] = []
 
         def flush(kind: str = "text", level: int = 0) -> None:
             text = _words("".join(waiting))
             waiting.clear()
             if text:
                 found.append(_Piece(text, kind, level))
+            # A picture inside a paragraph goes under it.
+            found.extend(drawn)
+            drawn.clear()
 
         def visit(node: etree._Element, kind: str, level: int) -> None:
             name = _name(node)
@@ -101,6 +114,10 @@ class _Reader:
                     waiting.clear()
                 found[place:place] = [_Piece(label, "entry", depth) for depth, label in entries]
             if name in _NOT_PRINTED or node in self.blocks:
+                return
+            if name in ("img", "image"):
+                if (image := self.image(page, node.get("src") or node.get(XLINK_HREF) or node.get("href") or "")) is not None:
+                    drawn.append(_Piece(_words(node.get("alt") or ""), "picture", image=image))
                 return
             block = name in _BLOCKS
             if block:
@@ -179,11 +196,17 @@ def _sections(pieces: list[_Piece]) -> list[Section]:
     sections = [Section()]
     waiting: _Piece | None = None
     depth = 0
+    # The pictures between an entry of the contents and its heading belong to the chapter that opens there.
+    held: list[str] = []
 
     def open_section(title: str, level: int) -> None:
-        sections.append(Section(title, min(3, max(1, level))))
+        sections.append(Section(title, min(3, max(1, level)), held.copy()))
+        held.clear()
 
     for piece in pieces:
+        if piece.image is not None:
+            (held if waiting is not None else sections[-1].paragraphs).append(Picture(piece.text, piece.image))
+            continue
         if piece.kind == "entry":
             if waiting is not None:
                 open_section(waiting.text, waiting.level)
@@ -222,8 +245,18 @@ def _cover(data: bytes | None) -> Cover | None:
     return None
 
 
+def _illustrations(pieces: list[_Piece]) -> list[_Piece]:
+    """The pieces without the small pictures and those that repeat, which only adorn the page."""
+    amounts = Counter(piece.image for piece in pieces if piece.image is not None)
+    return [piece for piece in pieces if piece.image is None
+            or amounts[piece.image] < _ORNAMENT and max(picture_size(piece.image, (_SMALL, _SMALL))) >= _SMALL]
+
+
 def _without_title_page(novel: Novel) -> Novel:
-    """The book gets a title page of its own, so the title and the author at its very beginning go."""
+    """The book gets a title page of its own, so the title and the author at its very beginning go, and the cover once more."""
+    for section in novel.sections[:_COVER_PAGES]:
+        section.paragraphs = [line for line in section.paragraphs if not isinstance(line, Picture) or line.image != novel.cover]
+    novel.sections = [section for section in novel.sections if section.title or section.paragraphs]
     said = {_key(novel.title), _key(novel.author), _key(f"{novel.title} {novel.author}"), ""}
     while novel.sections:
         first = novel.sections[0]
@@ -259,17 +292,21 @@ def novel_from_fb2(data: bytes, name: str, moment: datetime) -> Novel:
     for author in information.findall("{*}author") if information is not None else ():
         parts = [_words(author.findtext(f"{{*}}{part}") or "") for part in ("first-name", "middle-name", "last-name")]
         authors.append(" ".join(filter(None, parts)) or _words(author.findtext("{*}nickname") or ""))
-    picture = None
-    if information is not None and (image := information.find("./{*}coverpage/{*}image")) is not None:
-        wanted = image.get(XLINK_HREF, "").removeprefix("#")
-        binary = next((node for node in root.findall("{*}binary") if node.get("id") == wanted), None)
-        if binary is not None:
-            try:
-                picture = base64.b64decode("".join((binary.text or "").split()))
-            except (binascii.Error, ValueError):
-                picture = None
+    binaries = {node.get("id", ""): node for node in root.findall("{*}binary")}
+
+    @cache
+    def image(page: str, link: str) -> Cover | None:
+        if (binary := binaries.get(link.removeprefix("#"))) is None:
+            return None
+        try:
+            return _cover(base64.b64decode("".join((binary.text or "").split())))
+        except (binascii.Error, ValueError):
+            return None
+
+    shown = information.find("./{*}coverpage/{*}image") if information is not None else None
+    cover = image("", shown.get(XLINK_HREF, "")) if shown is not None else None
     bodies = root.findall("{*}body")
-    reader = _Reader(_collect_notes([("", body) for body in bodies]))
+    reader = _Reader(_collect_notes([("", body) for body in bodies]), image=image)
     pieces: list[_Piece] = []
 
     def walk(node: etree._Element, depth: int) -> None:
@@ -279,7 +316,9 @@ def novel_from_fb2(data: bytes, name: str, moment: datetime) -> Novel:
             if _name(child) == "section":
                 walk(child, depth + 1)
             elif _name(child) == "title":
-                pieces.append(_Piece(" ".join(piece.text for piece in reader.pieces(child) if piece.text), "heading", depth))
+                title = list(reader.pieces(child))
+                pieces.append(_Piece(" ".join(piece.text for piece in title if piece.text and piece.image is None), "heading", depth))
+                pieces.extend(piece for piece in title if piece.image is not None)
             else:
                 pieces.extend(reader.pieces(child))
 
@@ -287,8 +326,8 @@ def novel_from_fb2(data: bytes, name: str, moment: datetime) -> Novel:
         if index and all(section in reader.blocks or not _words("".join(section.itertext())) for section in body.findall("{*}section")):
             continue
         walk(body, 0)
-    pieces = [piece for piece in pieces if piece.text or piece.kind == "text"]
-    novel = Novel(said("{*}book-title") or name, ", ".join(filter(None, authors)), _sections(pieces), moment, _cover(picture), reader.texts)
+    pieces = _illustrations([piece for piece in pieces if piece.text or piece.kind in ("text", "picture")])
+    novel = Novel(said("{*}book-title") or name, ", ".join(filter(None, authors)), _sections(pieces), moment, cover, reader.texts)
     return _without_title_page(novel)
 
 
@@ -359,8 +398,14 @@ def novel_from_epub(path: Path, name: str, moment: datetime) -> Novel:
         for page, fragment in list(entries):
             if fragment and (page, fragment) not in identified:
                 entries.setdefault((page, ""), []).extend(entries.pop((page, fragment)))
-        reader = _Reader(_collect_notes([(page, body) for page, body, _ in pages]), entries)
-        pieces = [piece for page, body, linear in pages if linear for piece in reader.pieces(body, page)]
+
+        @cache
+        def image(page: str, link: str) -> Cover | None:
+            entry = posixpath.normpath(posixpath.join(posixpath.dirname(page), unquote(link.partition("#")[0])))
+            return _cover(archive.read(files[entry])) if ":" not in link and entry in files and files[entry].file_size <= LARGEST_COVER else None
+
+        reader = _Reader(_collect_notes([(page, body) for page, body, _ in pages]), entries, image=image)
+        pieces = _illustrations([piece for page, body, linear in pages if linear for piece in reader.pieces(body, page)])
         metadata = package.find("./{*}metadata")
 
         def said(tag: str) -> list[str]:
@@ -370,25 +415,26 @@ def novel_from_epub(path: Path, name: str, moment: datetime) -> Novel:
         for meta in metadata.findall("{*}meta") if metadata is not None else ():
             if meta.get("name") == "cover" and (item := manifest.get(meta.get("content"))) is not None:
                 pictures.append(item)
-        picture = next((entry for item in pictures if (entry := place(item.get("href", ""))) in files and files[entry].file_size <= LARGEST_COVER), None)
+        cover = next((drawn for item in pictures if (drawn := image(package_name, item.get("href", ""))) is not None), None)
         novel = Novel(next(iter(said("title")), name), ", ".join(said("creator")), _sections(pieces), moment,
-                      _cover(archive.read(files[picture])) if picture is not None else None, reader.texts)
+                      cover, reader.texts)
     return _without_title_page(novel)
 
 
 def only_translated(novel: Novel) -> Novel:
     """The book without the chapters that this run left in Chinese."""
     def russian(text: str) -> bool:
-        return isinstance(text, Original) or not HAN.search(text) or _CYRILLIC.search(text) is not None
+        return isinstance(text, (Original, Picture)) or not HAN.search(text) or _CYRILLIC.search(text) is not None
 
     left = {number for number, note in novel.notes.items() if not russian(note)}
     kept = []
     for section in novel.sections:
         if left:
-            section.paragraphs = [line if isinstance(line, Original) else _MARK.sub(lambda mark: "" if int(mark[1]) in left else mark[0], line)
+            section.paragraphs = [line if isinstance(line, (Original, Picture)) else _MARK.sub(lambda mark: "" if int(mark[1]) in left else mark[0], line)
                                   for line in section.paragraphs]
         lines = [line for line in section.paragraphs if russian(line)]
-        if (section.title and russian(section.title)) or any(lines):
+        told = any(line and not isinstance(line, Picture) for line in section.paragraphs)
+        if (section.title and russian(section.title)) or any(line and not (told and isinstance(line, Picture)) for line in lines):
             section.paragraphs = lines
             section.title = section.title if russian(section.title) else ""
             kept.append(section)

@@ -10,7 +10,7 @@ from functools import cached_property
 from math import sqrt
 from pathlib import Path
 
-from .ebook import Novel, Original
+from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
 from .formats import Unit
 from .markup import HAN
@@ -81,7 +81,7 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     for section in novel.sections:
         if section.title:
             found.append(Paragraph(without_marks(section.title), _opens(section.title, True)))
-        found += [Paragraph(without_marks(line)) for line in section.paragraphs if line and not isinstance(line, Original)]
+        found += [Paragraph(without_marks(line)) for line in section.paragraphs if line and not isinstance(line, (Original, Picture))]
     return found
 
 

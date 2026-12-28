@@ -1,14 +1,14 @@
 """A translation of a TXT as a Word document: headings, real footnotes and the cover."""
 
 import re
-import struct
 import zipfile
 from datetime import timezone
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 from lxml import etree
 
-from .ebook import Cover, Novel, Original, typeset
+from .ebook import Cover, Novel, Original, Picture, picture_size, typeset
 from .footnotes import _MARK, without_marks
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -34,6 +34,7 @@ _STYLES = f"""<w:styles xmlns:w="{_W}">
 <w:style w:type="paragraph" w:customStyle="1" w:styleId="Original"><w:name w:val="Original"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="120"/><w:ind w:firstLine="567"/></w:pPr><w:rPr><w:color w:val="707070"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:before="2400" w:after="240"/><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="48"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:sz w:val="28"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:customStyle="1" w:styleId="Picture"><w:name w:val="Picture"/><w:basedOn w:val="Normal"/><w:next w:val="BodyText"/><w:qFormat/><w:pPr><w:spacing w:before="240" w:after="240" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr></w:style>
 {_HEADINGS}
 <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="20"/></w:rPr></w:style>
 <w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
@@ -67,35 +68,20 @@ def _paragraph(parent: etree._Element, style: str, *, new_page: bool = False, ap
     return paragraph
 
 
-def picture_size(cover: Cover) -> tuple[int, int]:
-    """The width and the height in pixels; a page of a book when the picture does not tell."""
-    data = cover.data
-    if cover.media_type == "image/png" and data[12:16] == b"IHDR" and len(data) >= 24:
-        width, height = struct.unpack(">II", data[16:24])
-        return (width, height) if width and height else (2, 3)
-    place = 2
-    while cover.media_type == "image/jpeg" and place + 9 <= len(data) and data[place] == 0xFF:
-        marker = data[place + 1]
-        if marker == 0xFF:
-            place += 1
-        elif marker in range(0xC0, 0xD0) and marker not in (0xC4, 0xC8, 0xCC):
-            height, width = struct.unpack(">HH", data[place + 5:place + 9])
-            return (width, height) if width and height else (2, 3)
-        else:
-            place += 2 + struct.unpack(">H", data[place + 2:place + 4])[0]
-    return 2, 3
-
-
-def _picture(paragraph: etree._Element, cover: Cover) -> None:
+def _picture(paragraph: etree._Element, cover: Cover, number: int = 1, filename: str = "", text: str = "Обложка") -> None:
     width, height = picture_size(cover)
     scale = min(_WIDEST / width, _HIGHEST / height)
+    if number > 1:
+        # An illustration keeps its own size, 96 pixels to an inch, if the page is wide enough.
+        scale = min(scale, 9525)
     size = f'cx="{max(1, int(width * scale))}" cy="{max(1, int(height * scale))}"'
-    name = f'id="1" name="{cover.filename}" descr="Обложка"'
+    name = f'id="{number}" name="{filename or cover.filename}" descr={quoteattr(text)}'
+    link = (filename or cover.filename).partition(".")[0]
     _node(paragraph, "r").append(etree.fromstring(
         f'<w:drawing xmlns:w="{_W}" xmlns:r="{_R}" xmlns:wp="{_DRAWING}/wordprocessingDrawing" xmlns:a="{_DRAWING}/main" xmlns:pic="{_DRAWING}/picture">'
         f'<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent {size}/><wp:docPr {name}/>'
         f'<a:graphic><a:graphicData uri="{_DRAWING}/picture"><pic:pic><pic:nvPicPr><pic:cNvPr {name}/><pic:cNvPicPr/></pic:nvPicPr>'
-        f'<pic:blipFill><a:blip r:embed="cover"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        f'<pic:blipFill><a:blip r:embed="{link}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
         f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext {size}/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
         '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>'))
 
@@ -112,7 +98,7 @@ def _document(book: Novel) -> tuple[bytes, bytes]:
     _run(_paragraph(body, "Title", new_page=book.cover is not None), book.title)
     if book.author:
         _run(_paragraph(body, "Subtitle"), book.author)
-    placed = 0
+    placed, drawn, pictures = 0, 1, book.pictures
     # A chapter begins on a page of its own, but not under the name of its volume.
     after_text = first = True
     for section in book.sections:
@@ -123,6 +109,11 @@ def _document(book: Novel) -> tuple[bytes, bytes]:
         for text in section.paragraphs:
             if not text:
                 separated = True
+                continue
+            if isinstance(text, Picture):
+                drawn += 1
+                _picture(_paragraph(body, "Picture", new_page=first), text.image, drawn, pictures[text.image], text)
+                separated = first = False
                 continue
             original = isinstance(text, Original)
             paragraph = _paragraph(body, "Original" if original else "BodyText", new_page=first,
@@ -159,9 +150,10 @@ def write_docx(book: Novel, output: Path) -> None:
     created = etree.SubElement(core, "{http://purl.org/dc/terms/}created")
     created.set("{http://www.w3.org/2001/XMLSchema-instance}type", "dcterms:W3CDTF")
     created.text = book.moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    picture = "" if book.cover is None else f"media/{book.cover.filename}"
+    images = [*([(book.cover, book.cover.filename)] if book.cover is not None else []), *book.pictures.items()]
     links = "".join(f'<Relationship Id="{name}" Type="{_R}/{kind}" Target="{target}"/>' for name, kind, target in (
-        ("styles", "styles", "styles.xml"), ("settings", "settings", "settings.xml"), ("footnotes", "footnotes", "footnotes.xml"), ("cover", "image", picture)) if target)
+        ("styles", "styles", "styles.xml"), ("settings", "settings", "settings.xml"), ("footnotes", "footnotes", "footnotes.xml"),
+        *((name.partition(".")[0], "image", f"media/{name}") for _, name in images)))
     types = "".join(f'<Override PartName="/word/{name}.xml" ContentType="{_TYPES}.{kind}+xml"/>' for name, kind in (
         ("document", "document.main"), ("styles", "styles"), ("settings", "settings"), ("footnotes", "footnotes")))
     files: list[tuple[str, bytes]] = [
@@ -178,7 +170,7 @@ def write_docx(book: Novel, output: Path) -> None:
         ("word/settings.xml", _HEADER + _SETTINGS.encode()),
         ("word/footnotes.xml", notes),
         ("docProps/core.xml", _HEADER + etree.tostring(core, encoding="utf-8")),
-        *([(f"word/{picture}", book.cover.data)] if book.cover is not None else [])]
+        *((f"word/media/{name}", image.data) for image, name in images)]
     with zipfile.ZipFile(output, "w") as archive:
         for name, content in files:
             archive.writestr(zipfile.ZipInfo(name), content, zipfile.ZIP_DEFLATED)
