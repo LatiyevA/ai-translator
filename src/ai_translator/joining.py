@@ -17,11 +17,12 @@ from .contents import disguised
 from .drawn import Drawn, letters_in, own_pictures
 from .ebook import LARGEST_COVER, Cover, cover_of
 from .formats import MAX_EPUB_EXPANDED, _checked_zip, _legacy_name
+from .markdown import MARKDOWN
 from .markup import HAN
 from .txt_reading import read_txt_document
 from .txt_structure import TXT_NUMBER, _heading_numbers, paged_headings, txt_auto_title, txt_auto_titles
 from .numerals import DIGITS, UNITS, _integer, _simplified
-from .webpage import EBOOKS, PAGE_SUFFIXES, story_lines
+from .webpage import DOCUMENTS, EBOOKS, PAGE_SUFFIXES, PAGES, story_lines
 
 _PARTS = re.compile(rf"([0-9]+|[{TXT_NUMBER}]+)")
 _OPENING = re.compile(r"(?:序|楔子|引子|引言|前言|简介|簡介|内容简介|內容簡介|作品[简簡]介|作品相[关關]|封面)")
@@ -174,7 +175,13 @@ def _unpack(archive: Path, folder: Path) -> None:
         if largest is not None and largest.file_size > sum(entry.file_size for entry in wanted):
             book = largest.filename if largest.flag_bits & 0x800 else _legacy_name(largest.filename)
             raise ValueError(f"В архиве лежит книга {book}. Распакуйте архив и выберите её.")
-        for entry in wanted:
+        # A page and a file of Markdown have their pictures beside them.
+        names = {entry.filename for entry in wanted}
+        drawn = [entry for entry in entries if entry.filename not in names and entry.filename.lower().endswith((".png", ".jpg", ".jpeg"))] if any(
+            Path(entry.filename).suffix.lower() in PAGES | MARKDOWN for entry in wanted) else []
+        if sum(entry.file_size for entry in (*wanted, *drawn)) > MAX_EPUB_EXPANDED:
+            drawn = []
+        for entry in (*wanted, *drawn):
             name = entry.filename if entry.flag_bits & 0x800 else _legacy_name(entry.filename)
             # A name from the archive must not lead out of the folder, and Windows takes fewer characters than others.
             parts = [_NOT_IN_NAMES.sub("_", part)[-120:].strip() for part in re.split(r"[/\\]", name)]
@@ -244,7 +251,7 @@ def pictures_of(source: Path) -> tuple[Cover | None, list[Drawn]]:
     with _opened(source) as folder:
         cover = next((picture for path in sorted(folder.rglob("*"), key=lambda path: (len(path.parts), path.name))
                       if _is_cover(path.name) and path.is_file() and path.stat().st_size <= LARGEST_COVER and (picture := cover_of(path.read_bytes())) is not None), None)
-        if not any(path.suffix.lower() in (".docx", ".odt") for path in chapter_files(folder)):
+        if not any(path.suffix.lower() in DOCUMENTS | PAGES for path in chapter_files(folder)):
             return cover, []
         joined = join_folder(folder)
         found: list[Drawn] = []

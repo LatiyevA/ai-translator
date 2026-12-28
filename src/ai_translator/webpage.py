@@ -13,7 +13,7 @@ from .contents import disguised
 from .kindle import KINDLE, kindle_cover, kindle_page
 from .markdown import MARKDOWN, markdown_lines
 from .markup import HAN, HEADING, LEGACY_XML_ENCODINGS, _name, note_lines, read_drawn_characters, shifted
-from .old_word import OLD_WORD, SIGNATURE, old_word_lines
+from .old_word import NEW_WORD, OLD_WORD, SIGNATURE, old_word_lines
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page, russian_text
@@ -23,10 +23,12 @@ from .word_numbers import Numbers
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
-DOCUMENTS = EBOOKS | MARKDOWN | OLD_WORD | {".docx", ".rtf", ".odt"}
+ODT = frozenset({".odt", ".ott"})
+DOCUMENTS = EBOOKS | MARKDOWN | OLD_WORD | NEW_WORD | ODT | {".rtf"}
 # A page with its pictures in one file, as browsers of phones save it.
 _WHOLE_PAGES = frozenset({".mhtml", ".mht"})
-PAGE_SUFFIXES = DOCUMENTS | _WHOLE_PAGES | {".html", ".htm", ".xhtml", ".shtml"}
+PAGES = _WHOLE_PAGES | {".html", ".htm", ".xhtml", ".shtml"}
+PAGE_SUFFIXES = DOCUMENTS | PAGES
 _TITLE_PAGE = 12
 _MAX_PAGE = 32 * 1024 * 1024
 _RUSSIAN = re.compile("[А-Яа-яЁё]")
@@ -59,6 +61,19 @@ def _page(path: Path) -> str:
         raise ValueError(f"{path.name} не похож на сохранённую страницу сайта.")
     # The frames of the advertisements are pages too.
     return max(pages, key=lambda page: len(HAN.findall(page)) + len(_RUSSIAN.findall(page)))
+
+
+def kept_pictures(path: Path) -> dict[str, bytes]:
+    """The pictures that a page in one file has inside, by their addresses."""
+    if path.suffix.lower() not in _WHOLE_PAGES:
+        return {}
+    found: dict[str, bytes] = {}
+    for part in email.message_from_bytes(path.read_bytes()).walk():
+        if part.get_content_maintype() == "image" and isinstance(data := part.get_payload(decode=True), bytes):
+            for name in (part.get("Content-Location"), f"cid:{str(part.get('Content-ID', '')).strip('<> ')}"):
+                if name:
+                    found.setdefault("".join(str(name).split()), data)
+    return found
 
 
 def _decoded(data: bytes, said: object = None) -> str:
@@ -133,8 +148,22 @@ _NOT_PRINTED = frozenset(f"{_WORD}{name}" for name in ("del", "moveFrom", "instr
     "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"}
 
 
+# The strict kind of the format has other names for the same elements.
+_STRICT, _USUAL = b"http://purl.oclc.org/ooxml/wordprocessingml/main", _WORD[1:-1].encode()
+
+
+def main_part(archive: zipfile.ZipFile) -> str:
+    """Where the text of a DOCX is. Its folder names it, and Word on the web calls it word/document2.xml."""
+    names = {info.filename.lower(): info for info in archive.infolist() if info.file_size <= _MAX_PAGE}
+    if "word/document.xml" not in names and "_rels/.rels" in names:
+        for link in _word_part(archive, names["_rels/.rels"]):
+            if link.get("Type", "").endswith("/officeDocument"):
+                return link.get("Target", "").lower().lstrip("/")
+    return "word/document.xml"
+
+
 def _word_part(archive: zipfile.ZipFile, entry: zipfile.ZipInfo) -> etree._Element:
-    return etree.fromstring(archive.read(entry), etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True))
+    return etree.fromstring(archive.read(entry).replace(_STRICT, _USUAL), etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True))
 
 
 def _shift(run: etree._Element) -> int:
@@ -150,7 +179,8 @@ def word_cover(path: Path) -> bytes | None:
     try:
         with zipfile.ZipFile(path) as archive:
             names = {info.filename.lower(): info for info in archive.infolist() if info.file_size <= _MAX_PAGE}
-            root, links = (_word_part(archive, names[name]) for name in ("word/document.xml", "word/_rels/document.xml.rels"))
+            folder, _, main = main_part(archive).rpartition("/")
+            root, links = (_word_part(archive, names[name]) for name in (f"{folder}/{main}", f"{folder}/_rels/{main}.rels"))
             for node in root.iter():
                 if node.tag == f"{_WORD}t" and (node.text or "").strip():
                     return None
@@ -180,7 +210,8 @@ def word_lines(path: Path) -> list[str]:
     """The paragraphs of a DOCX as they are printed; an empty one stays, since it may part two scenes."""
     try:
         with zipfile.ZipFile(path) as archive:
-            entry = next((info for info in archive.infolist() if info.filename.lower() == "word/document.xml"), None)
+            main = main_part(archive)
+            entry = next((info for info in archive.infolist() if info.filename.lower() == main), None)
             if entry is None:
                 raise ValueError(f"{path.name} не похож на документ Word.")
             if entry.file_size > _MAX_PAGE * 8:
@@ -219,6 +250,8 @@ def word_lines(path: Path) -> list[str]:
             elif node.tag in (f"{_WORD}footnoteReference", f"{_WORD}endnoteReference"):
                 if note := notes.get((etree.QName(node).localname.removesuffix("Reference"), node.get(f"{_WORD}id"))):
                     waiting.append(note)
+            elif node.tag == f"{_WORD}noBreakHyphen":
+                parts.append("-")
             elif node.tag in (f"{_WORD}br", f"{_WORD}cr", f"{_WORD}tab"):
                 parts.append(" " if node.tag.endswith("tab") else "\n")
             elif node.tag == f"{_WORD}r" and (hidden := node.find(f"{_WORD}rPr/{_WORD}vanish")) is not None and hidden.get(f"{_WORD}val") not in ("0", "false"):
@@ -244,7 +277,7 @@ def word_lines(path: Path) -> list[str]:
 
 def own_cover(path: Path) -> bytes | None:
     """The cover that a book of Kindle or a DOCX has inside."""
-    return kindle_cover(path) if path.suffix.lower() in KINDLE else word_cover(path) if path.suffix.lower() == ".docx" else None
+    return kindle_cover(path) if path.suffix.lower() in KINDLE else word_cover(path) if path.suffix.lower() in NEW_WORD else None
 
 
 def _unmarked(line: str) -> str:
@@ -274,7 +307,7 @@ def _signed(lines: list[str], least: int = 2, letters: re.Pattern[str] = HAN) ->
 def _marked_lines(path: Path) -> list[str]:
     if (advice := disguised(path)) is not None:
         raise ValueError(advice)
-    if path.suffix.lower() in OLD_WORD | {".docx"}:
+    if path.suffix.lower() in OLD_WORD | NEW_WORD:
         # The name often says one kind of Word and the file is of another.
         with path.open("rb") as stream:
             start = stream.read(512).lstrip()
@@ -282,7 +315,7 @@ def _marked_lines(path: Path) -> list[str]:
             return rtf_lines(path)
         if start.startswith(SIGNATURE):
             return old_word_lines(path)
-        if path.suffix.lower() == ".docx" or start.startswith(b"PK"):
+        if path.suffix.lower() in NEW_WORD or start.startswith(b"PK"):
             return word_lines(path)
         if not start.startswith(b"<"):
             return old_word_lines(path)
@@ -290,7 +323,7 @@ def _marked_lines(path: Path) -> list[str]:
         return pdf_lines(path)
     if path.suffix.lower() == ".rtf":
         return rtf_lines(path)
-    if path.suffix.lower() == ".odt":
+    if path.suffix.lower() in ODT:
         return odt_lines(path)
     if path.suffix.lower() in MARKDOWN:
         return markdown_lines(path)
@@ -314,20 +347,14 @@ def _marked_lines(path: Path) -> list[str]:
     return lines
 
 
-def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[str]:
-    """The heading of the chapter, if the page has one, and its paragraphs. ``heads`` tells a heading of a page in Russian."""
-    letters = HAN if heads is None else _RUSSIAN
-    opens = heads or (lambda line: txt_auto_title(line) is not None)
-    if path.suffix.lower() in DOCUMENTS:
-        return [line for line in _signed(_marked_lines(path)) if not site_line(line)]
-    if path.stat().st_size > _MAX_PAGE:
-        raise ValueError("Страница больше 32 МиБ.")
+def _story(path: Path, letters: re.Pattern[str], opens: Callable[[str], bool]) -> tuple[str, etree._Element | None, list[etree._Element]]:
+    """The title of the page, the page and the parts of it that hold the story, without the menu and the notes of the site."""
     text = _page(path)
     if not text.strip():
-        return []
+        return "", None, []
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True))
     if root is None:
-        return []
+        return "", None, []
     drop_unseen(root)
     read_drawn_characters(root, _UNKNOWN)
     title = "".join(root.xpath("//title//text()"))
@@ -348,10 +375,29 @@ def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[
     elements = root.xpath("//*[not(ancestor-or-self::a)]")
     best = max(elements, key=lambda node: _own_text(node, letters)) if elements else root
     if _own_text(best, letters) <= 0:
-        return []
+        return "", None, []
     # A page with the whole book has a block for every chapter.
     chapters = [node for node in (best.getparent() if best.getparent() is not None else [best]) if node.tag == best.tag and _own_text(node, letters) > 0 and opens(next((line for line in _lines(node) if line), ""))]
     blocks = chapters if len(chapters) > 1 and best in chapters else [best]
+    return title, root, blocks
+
+
+def story_parts(path: Path) -> list[etree._Element]:
+    """The parts of a saved page that hold the story in Chinese."""
+    return _story(path, HAN, lambda line: txt_auto_title(line) is not None)[2]
+
+
+def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[str]:
+    """The heading of the chapter, if the page has one, and its paragraphs. ``heads`` tells a heading of a page in Russian."""
+    letters = HAN if heads is None else _RUSSIAN
+    opens = heads or (lambda line: txt_auto_title(line) is not None)
+    if path.suffix.lower() in DOCUMENTS:
+        return [line for line in _signed(_marked_lines(path)) if not site_line(line)]
+    if path.stat().st_size > _MAX_PAGE:
+        raise ValueError("Страница больше 32 МиБ.")
+    title, root, blocks = _story(path, letters, opens)
+    if root is None:
+        return []
     lines = _signed([line for block in blocks for line in _from_page("\n".join(_lines(block, marked=True))).split("\n") if line and not site_line(_unmarked(line))], 3)
     if any(opens(line) for line in lines[:5]):
         return lines

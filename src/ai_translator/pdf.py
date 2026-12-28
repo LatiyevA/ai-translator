@@ -1,7 +1,9 @@
 """The text of a PDF that has one: its lines are put together into paragraphs, its page numbers and running heads are left out."""
 
 import base64
+import contextlib
 import re
+import struct
 import zlib
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -17,6 +19,7 @@ _MAX_FILE = 512 * 1024 * 1024
 # What one stream and the whole book may take unpacked.
 _MAX_STREAM, _MAX_TEXT = 64 * 1024 * 1024, 1024 * 1024 * 1024
 _MAX_PAGES, _MAX_FORMS = 20_000, 100_000
+_MAX_POINTS, _MOST_PICTURES = 60_000_000, 200 * 1024 * 1024
 _TOKEN = re.compile(
     rb"[\x00\t\n\x0c\r ]*+(?:%[^\r\n]*+[\x00\t\n\x0c\r ]*+)*+(?:(<<|>>|[\[\]{}])|/([^\x00\t\n\x0c\r ()<>\[\]{}/%]*)|\(|<([0-9A-Fa-f\x00\t\n\x0c\r ]*)>"
     rb"|([+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?![^\x00\t\n\x0c\r ()<>\[\]{}/%]))|([^\x00\t\n\x0c\r ()<>\[\]{}/%]+)|(.))", re.DOTALL)
@@ -72,6 +75,15 @@ class _Piece(NamedTuple):
     # How low it ends, and whether its type runs down the page.
     low: float = 0.0
     down: bool = False
+
+
+class Drawn(NamedTuple):
+    """A picture of a page: where its middle is, how much of the paper it takes, and its object."""
+
+    x: float
+    y: float
+    area: float
+    stream: Stream
 
 
 @dataclass
@@ -196,6 +208,8 @@ class _Document:
         self.tails: list[dict[str, Any]] = []
         self.unpacked = self.forms = self.unread = 0
         self._fonts: dict[int, _Font] = {}
+        # The pictures of the page that is being read.
+        self.drawn: list[Drawn] = []
         place = 0
         while (match := _OBJECT.search(data, place)) is not None:
             place = self._read(data, int(match[1]), match.end())
@@ -459,6 +473,9 @@ class _Document:
                     matrix = self.value(form.entries.get("Matrix"))
                     inner = _times([float(self.value(item)) for item in matrix], whole) if isinstance(matrix, list) and len(matrix) == 6 else whole
                     yield from self.shown(self.data(form), self.entries(form.entries.get("Resources")) or resources, inner, depth + 1)
+                elif isinstance(form, Stream) and form.entries.get("Subtype") == "Image":
+                    corner, middle = _times((1.0, 0.0, 0.0, 1.0, 0.0, 0.0), whole), _times((1.0, 0.0, 0.0, 1.0, 0.5, 0.5), whole)
+                    self.drawn.append(Drawn(middle[4], middle[5], abs(corner[0] * corner[3] - corner[1] * corner[2]), form))
             given.clear()
 
 
@@ -631,28 +648,124 @@ def _usual(values: list[float]) -> float:
     return Counter(round(value) for value in values).most_common(1)[0][0] if values else 0.0
 
 
-def pdf_lines(path: Path) -> list[str]:
-    """The paragraphs of the book. A line goes on in the next one unless it is short, or the next one is indented or set apart."""
+def _opened(path: Path) -> _Document:
     if path.stat().st_size > _MAX_FILE:
         raise ValueError("Файл PDF больше 512 МиБ.")
     data = path.read_bytes()
     if b"%PDF-" not in data[:1024]:
         raise ValueError(f"{path.name} не похож на PDF.")
+    document = _Document(data)
+    if any(document.entries(tail.get("Encrypt")) for tail in document.tails):
+        raise ValueError(f"Файл {path.name} закрыт паролем или защищён от копирования, прочитать его текст нельзя.")
+    return document
+
+
+def _printed(document: _Document) -> Iterator[tuple[list[_Line], list[Drawn], float]]:
+    """The lines and the pictures of every page and how large its paper is. In a page of columns the places are turned as its lines are."""
+    columns = False
+    for entries, resources, borders in document.pages():
+        contents = document.value(entries.get("Contents"))
+        streams = map(document.value, contents) if isinstance(contents, list) else [contents]
+        whole = b"\n".join(document.data(stream) for stream in streams if isinstance(stream, Stream))
+        document.drawn = []
+        # Some programs draw the last lines of the page before once more, beyond the edge of the paper.
+        pieces = [piece for piece in document.shown(whole, resources)
+                  if not borders or borders[0] <= piece.x <= borders[2] and borders[1] <= piece.y <= borders[3]]
+        columns = _in_columns(pieces, columns)
+        drawn = [Drawn(-picture.y, picture.x, *picture[2:]) for picture in document.drawn] if columns else document.drawn
+        yield _page_lines(_turned(pieces) if columns else pieces, columns), drawn, (borders[2] - borders[0]) * (borders[3] - borders[1]) if borders else 0.0
+
+
+def pdf_pictures(path: Path) -> list[tuple[str, bytes]]:
+    """What the lines say and the pictures among them, in the order of the book; an empty pair ends a line."""
+    document = _opened(path)
+    pages = list(_printed(document))
+    # What stands on page after page is a sign of the publisher or the paper itself.
+    often = Counter(number for _, drawn, _ in pages for number in {id(picture.stream) for picture in drawn})
+    known: dict[int, bytes] = {}
+    found: list[tuple[str, bytes]] = []
+
+    def drew(pictures: list[Drawn]) -> None:
+        for picture in pictures:
+            if (number := id(picture.stream)) not in known:
+                known[number] = b""
+                if sum(map(len, known.values())) < _MOST_PICTURES:
+                    # The other pictures of the book may be whole.
+                    with contextlib.suppress(*_BROKEN, ValueError, struct.error):
+                        known[number] = _picture(document, picture.stream)
+            if known[number]:
+                found.extend((("", known[number]), ("", b"")))
+
+    for lines, drawn, paper in pages:
+        said = sum(len(line.text) for line in lines)
+        # A scan of the page lies under the words that a program has read in it.
+        kept = [picture for picture in drawn if often[id(picture.stream)] < 3 and not (said > 40 and paper and picture.area > paper * 0.7)]
+        for line in lines:
+            drew([picture for picture in kept if picture.y > line.y])
+            kept = [picture for picture in kept if picture.y <= line.y]
+            found += [(line.text, b""), ("", b"")]
+        drew(kept)
+    return found
+
+
+def _picture(document: _Document, stream: Stream) -> bytes:
+    """The picture as a JPEG or a PNG; nothing for one that is a mask or packed in another way."""
+    entries = stream.entries
+    filters = document.value(entries.get("Filter"))
+    names = [document.value(name) for name in filters] if isinstance(filters, list) else [filters] if filters else []
+    space = document.value(entries.get("ColorSpace"))
+    kind = document.value(space[0]) if isinstance(space, list) and space else space
+    if document.value(entries.get("ImageMask")) in (True, "true") or kind in ("DeviceCMYK", "Separation", "DeviceN", "Lab"):
+        return b""
+    if names and names[-1] in ("DCTDecode", "DCT"):
+        return document.data(Stream({**entries, "Filter": names[:-1], "DecodeParms": None}, stream.data)) if len(names) > 1 else stream.data
+    if names and names[-1] not in ("FlateDecode", "Fl"):
+        return b""
+    width, height, bits = (document.value(entries.get(key)) for key in ("Width", "Height", "BitsPerComponent"))
+    if not all(isinstance(size, int) and size > 0 for size in (width, height)) or bits not in (1, 2, 4, 8) or width * height > _MAX_POINTS:
+        return b""
+    palette, colors = b"", 3 if kind in ("DeviceRGB", "CalRGB") else 1
+    if kind == "ICCBased":
+        colors = document.entries(space[1]).get("N") or 3
+    elif kind == "Indexed":
+        listed = document.value(space[3])
+        palette = document.data(listed) if isinstance(listed, Stream) else listed if isinstance(listed, bytes) else b""
+        base = document.value(space[1])
+        if isinstance(base, list):
+            base = "DeviceGray" if len(base) > 1 and document.entries(base[1]).get("N") == 1 else "DeviceRGB" if base[0] in ("ICCBased", "CalRGB") else None
+        if base == "DeviceGray":
+            palette = bytes(value for point in palette for value in (point,) * 3)
+        elif base not in ("DeviceRGB", "CalRGB"):
+            return b""
+        palette = palette[:len(palette) // 3 * 3][:768]
+        if not palette:
+            return b""
+    if colors not in (1, 3) or colors == 3 and bits != 8:
+        return b""
+    settings = document.value(entries.get("DecodeParms"))
+    packed = document.entries(settings[-1] if isinstance(settings, list) and settings else settings)
+    predictor = document.value(packed.get("Predictor")) or 1
+    row = (width * colors * bits + 7) // 8
+    data = document.data(Stream({**entries, "Filter": names, "DecodeParms": None}, stream.data))
+    if predictor >= 10:
+        # The rows are packed as those of a PNG already.
+        if (packed.get("Columns") or 1) != width or len(data) < (row + 1) * height:
+            return b""
+        rows = data[:(row + 1) * height]
+    elif predictor == 1 and len(data) >= row * height:
+        rows = b"".join(b"\0" + data[start:start + row] for start in range(0, row * height, row))
+    else:
+        return b""
+    chunks = [(b"IHDR", struct.pack(">IIBBBBB", width, height, bits, 3 if palette else 2 if colors == 3 else 0, 0, 0, 0)), *([(b"PLTE", palette)] if palette else []),
+              (b"IDAT", zlib.compress(rows)), (b"IEND", b"")]
+    return b"\x89PNG\r\n\x1a\n" + b"".join(struct.pack(">I", len(content)) + name + content + struct.pack(">I", zlib.crc32(name + content)) for name, content in chunks)
+
+
+def pdf_lines(path: Path) -> list[str]:
+    """The paragraphs of the book. A line goes on in the next one unless it is short, or the next one is indented or set apart."""
     try:
-        document = _Document(data)
-        if any(document.entries(tail.get("Encrypt")) for tail in document.tails):
-            raise ValueError(f"Файл {path.name} закрыт паролем или защищён от копирования, прочитать его текст нельзя.")
-        pages = []
-        columns = False
-        for entries, resources, borders in document.pages():
-            contents = document.value(entries.get("Contents"))
-            streams = map(document.value, contents) if isinstance(contents, list) else [contents]
-            whole = b"\n".join(document.data(stream) for stream in streams if isinstance(stream, Stream))
-            # Some programs draw the last lines of the page before once more, beyond the edge of the paper.
-            pieces = [piece for piece in document.shown(whole, resources)
-                      if not borders or borders[0] <= piece.x <= borders[2] and borders[1] <= piece.y <= borders[3]]
-            columns = _in_columns(pieces, columns)
-            pages.append(_page_lines(_turned(pieces) if columns else pieces, columns))
+        document = _opened(path)
+        pages = [lines for lines, *_ in _printed(document)]
     except _BROKEN as exc:
         raise ValueError(f"Файл {path.name} повреждён.") from exc
     except ValueError as exc:

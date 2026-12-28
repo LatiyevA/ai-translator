@@ -4,7 +4,7 @@ import re
 from html import unescape
 from pathlib import Path
 
-from .markup import HEADING, note_lines, shifted
+from .markup import HAN, HEADING, note_lines, shifted
 from .txt_reading import read_txt_document
 
 MARKDOWN = frozenset({".md", ".markdown"})
@@ -14,18 +14,21 @@ _TITLE = re.compile(r"[^。！？!?.…”]{1,40}")
 _UNDERLINE = re.compile(r"\s{0,3}(?:=+|-{3,})\s*")
 _RULE = re.compile(r"\s{0,3}([-*_])(?:\s*\1){2,}\s*")
 _LEAD = re.compile(r"^\s*(?:>\s?)+|^\s{0,3}[*+]\s+(?=\S)")
-_NOTE = re.compile(r"\[\^([^\]\s]+)\](:\s*)?")
-_IMAGE = re.compile(r"!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])")
-_LINK = re.compile(r"\[([^\]]+)\]\((?:[^()\s]|\([^()]*\))*(?:\s+[\"'][^\"']*[\"'])?\)")
+_NOTE = re.compile(r"\[\^([^\]\s]{1,100})\](:\s*)?")
+_IMAGE = re.compile(r"!\[[^\[\]]{0,500}+\](?:\(\s*+<?(?P<at>[^)<>\"']{0,1000}+)>?\s*+(?:[\"'][^)]{0,1000}+)?\)|\[[^\]]{0,200}+\])|!\[\[(?P<inside>[^\[\]|]{1,1000}+)(?:\|[^\]]{0,200}+)?\]\]"
+                    r"|<img\b[^<>]{0,2000}?\bsrc\s{0,9}=\s{0,9}[\"']?(?P<src>[^\"'<>\s]{1,1000}+)[^<>]{0,2000}+>", re.IGNORECASE)
+# «title: 雪夜» at the head of a file for a site.
+_CREDIT = re.compile(r"\s*(title|书名|書名|标题|標題|author|作者)\s*[:：]\s*(.+?)\s*", re.IGNORECASE)
+_LINK = re.compile(r"\[([^\]]{1,1000})\]\((?:[^()\s]|\([^()]{0,200}\)){0,2000}+(?:\s+[\"'][^\"']*[\"'])?\)")
 _TARGET = re.compile(r"\s{0,3}\[[^\]^]+\]:\s*\S+.*")
 _BOLD = re.compile(r"(\*\*\*|\*\*|~~|(?<!\w)___|(?<!\w)__)(?=\S)(.+?)(?<=\S)\1")
 _SLANTED = re.compile(r"(?<!\*)\*(?=[^\s*])([^*]+?)(?<=[^\s*])\*(?!\*)|(?<![\w_])_(?=[^\s_])([^_]+?)(?<=[^\s_])_(?![\w_])")
 _CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _TAG = re.compile(r"</?[A-Za-z][^<>]{0,300}>|<!--.*?-->")
 _ESCAPED = re.compile(r"\\([\\`*_{}\[\]()#+\-.!>~|])")
-_MARKED = re.compile(r"(?<![=\w])==(?=[^\s=])(.+?)(?<=[^\s=])==(?![=\w])|(?<!=)==(?=[\u3400-\u9fff])([^=]+)==(?!=)")
-_READING = re.compile(r"<r[tp]\b[^>]*>.*?</r[tp]>", re.IGNORECASE)
-_SMALL = re.compile(r"<(su[pb])\b[^>]*>(.*?)</\1>|(?<=[0-9A-Za-z])([\^~])([0-9+-]{1,4}|n)\3", re.IGNORECASE)
+_MARKED = re.compile(r"(?<![=\w])==(?=[^\s=])(.{1,1000}?)(?<=[^\s=])==(?![=\w])|(?<!=)==(?=[\u3400-\u9fff])([^=]{1,1000}+)==(?!=)")
+_READING = re.compile(r"<r[tp]\b[^>]{0,99}>.{0,200}?</r[tp]>", re.IGNORECASE)
+_SMALL = re.compile(r"<(su[pb])\b[^>]{0,99}>(.{0,200}?)</\1>|(?<=[0-9A-Za-z])([\^~])([0-9+-]{1,4}|n)\3", re.IGNORECASE)
 # «|---|:-:|» under the names of the columns, and the cells of a row.
 _COLUMNS = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*|\s*\|\s*:?-+:?\s*\|\s*")
 _DEFINED = re.compile(r"\s{0,3}\[\^([^\]\s]+)\]:\s*(.*)")
@@ -34,8 +37,9 @@ _HIDDEN = 0xF0000
 
 
 def _plain(line: str) -> list[str]:
-    line = _ESCAPED.sub(lambda found: chr(_HIDDEN + ord(found[1])), line)
-    line = _READING.sub("", _IMAGE.sub("", line))
+    # A backslash at the end breaks the line and is not printed.
+    line = _ESCAPED.sub(lambda found: chr(_HIDDEN + ord(found[1])), line).rstrip()
+    line = _READING.sub("", _IMAGE.sub("", line.removesuffix("\\")))
     line = _SMALL.sub(lambda found: shifted(line[max(0, found.start() - 6):found.start()], found[2] if found[1] else found[4],
                                             lowered=(found[1] or "").lower() == "sub" or found[3] == "~"), line)
     line = _LINK.sub(r"\1", line)
@@ -79,11 +83,29 @@ def _tables(source: list[str]) -> set[int]:
     return rows
 
 
+def _titled(head: list[str], lines: list[str]) -> list[str]:
+    """The title and the author that the head of the file names, unless the text begins with them."""
+    said = {("title" if found[1].lower() in ("title", "书名", "書名", "标题", "標題") else "author"): found[2].strip("\"'《》 ") for line in reversed(head) if (found := _CREDIT.fullmatch(line)) is not None}
+    if not HAN.search(title := said.get("title", "")) or any(title in line for line in [line for line in lines if line][:12]):
+        return lines
+    return [f"《{title}》", *([f"作者：{said['author']}"] if said.get("author") else []), "", *lines]
+
+
+def markdown_pictures(path: Path) -> list[tuple[str, str]]:
+    """What the lines say and where their pictures are, in the order of the file."""
+    found: list[tuple[str, str]] = []
+    for line in read_txt_document(path, None, fingerprint=False).lines:
+        found += [("", place) for match in _IMAGE.finditer(line) if (place := (match["at"] or match["inside"] or match["src"] or "").strip())]
+        found.append((" ".join(_plain(line.rstrip("\r\n"))), ""))
+    return found
+
+
 def markdown_lines(path: Path) -> list[str]:
     source = [line.rstrip("\r\n") for line in read_txt_document(path, None, fingerprint=False).lines]
+    head: list[str] = []
     if source and source[0].strip() == "---" and "---" in (closing := [line.strip() for line in source[1:200]]):
         # The table of an author's site: title, date and tags.
-        source = source[closing.index("---") + 2:]
+        head, source = closing[:closing.index("---")], source[closing.index("---") + 2:]
     lines: list[str] = []
     notes, source = _notes(source)
     waiting: list[str] = []
@@ -113,4 +135,4 @@ def markdown_lines(path: Path) -> list[str]:
         if heading and plain[0]:
             plain[0] = HEADING * len(heading[1]) + plain[0]
         lines += plain
-    return lines
+    return _titled(head, lines)

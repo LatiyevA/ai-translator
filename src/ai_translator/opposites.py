@@ -7,7 +7,7 @@ from .antonyms import antonym, happened_after_all
 from .crossed import crossed
 from .numerals import DIGITS, UNITS, Rows, _simplified, plain_words
 from .order import added_negation, changed_order
-from .roles import changed_borrower, changed_owner, changed_roles
+from .roles import changed_borrower, changed_owner, changed_roles, changed_turn, crossed_feelings
 from .swaps import swapped_thing
 from .versus import changed_sides
 
@@ -295,7 +295,7 @@ def opposite_doubt(source: str, translation: str) -> str | None:
     if (turned_round := changed_roles(source, translation)) is not None:
         start, end, actor = turned_round
         return f"В оригинале {printed[start:end]}, а в переводе всё наоборот: действует «{actor}»."
-    if (owned := changed_owner(source, translation) or changed_borrower(source, translation)) is not None:
+    if (owned := changed_owner(source, translation) or changed_borrower(source, translation) or changed_turn(source, translation) or crossed_feelings(source, translation)) is not None:
         start, end, whose = owned
         return f"В оригинале {printed[start:end]}, а в переводе «{whose}»."
     if (moved := crossed(source, translation) or changed_sides(source, translation)) is not None:

@@ -3,21 +3,29 @@
 The text of such a book is translated as a TXT, where a picture has no place. So its place is told by the letters that stand before it.
 """
 
+import base64
+import contextlib
 import re
 import zipfile
 import zlib
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
+from functools import lru_cache
 from pathlib import Path
 from struct import error as OutOfData
+from urllib.parse import unquote
 
 from lxml import etree
 
 from .ebook import Cover, cover_of, picture_size
 from .kindle import KINDLE, kindle_page, kindle_pictures
+from .markdown import MARKDOWN, markdown_pictures
 from .markup import HAN
-from .webpage import own_cover
+from .old_word import NEW_WORD, OLD_WORD
+from .pdf import pdf_pictures
+from .rich_text import rtf_pictures
+from .webpage import ODT, PAGES, kept_pictures, main_part, own_cover, story_parts
 
 # The last letters of the paragraphs before a picture, the nearest last, and the picture.
 Drawn = tuple[tuple[str, ...], Cover]
@@ -32,7 +40,9 @@ _MOST_DATA = 200 * 1024 * 1024
 _MAX_PART = 256 * 1024 * 1024
 _NOT_PRINTED = frozenset(("Fallback", "del", "moveFrom", "rt", "instrText", "delText", "annotation", "tracked-changes", "ruby-text"))
 _BLOCKS = frozenset(("p", "h", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "blockquote", "section", "table", "hr"))
-_BROKEN = (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError, OutOfData, IndexError, ValueError)
+# A page that loads its pictures as it is read keeps their addresses in attributes of its own.
+_ADDRESSES = ("src", "data-src", "data-original", "data-lazy-src", "file", "zoomfile", "href")
+_BROKEN = (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError, OutOfData, IndexError, ValueError, TypeError, AttributeError, OverflowError, RecursionError)
 
 
 def letters_in(line: str) -> str:
@@ -85,8 +95,13 @@ def _attribute(node: etree._Element, *names: str) -> str | None:
     return next((str(value) for name, value in node.attrib.items() if str(name).rpartition("}")[2] in names), None)
 
 
-def _packed(path: Path, main: str, links: str | None) -> list[Drawn]:
+def _packed(path: Path, main: str | None) -> list[Drawn]:
     with zipfile.ZipFile(path) as archive:
+        links = None
+        if main is None:
+            main = main_part(archive)
+            folder, _, name_of = main.rpartition("/")
+            links = f"{folder}/_rels/{name_of}.rels"
         parts = {info.filename.lower(): info for info in archive.infolist() if info.file_size <= _MAX_PART}
         parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True)
 
@@ -101,7 +116,7 @@ def _packed(path: Path, main: str, links: str | None) -> list[Drawn]:
         def named(node: etree._Element, kind: str) -> str | None:
             # A newer document has a blip and an older one an image of VML.
             target = targets.get(_attribute(node, *(("embed",) if kind == "blip" else ("id",)))) if kind in ("blip", "imagedata") else None
-            return target and (target.removeprefix("/") if target.startswith("/") else f"word/{target}")
+            return target and (target.removeprefix("/") if target.startswith("/") else f"{folder}/{target}")
 
         return _walk(root, lambda node: str(node.tag).endswith("}t"), named, read)
 
@@ -124,12 +139,90 @@ def _kindle(path: Path) -> list[Drawn]:
     return _walk(root, lambda node: True, named, lambda name: pictures(int(name)))
 
 
+class _Beside:
+    """The pictures that lie beside a page or are written in it. Those that stay on a site are not asked for."""
+
+    def __init__(self, path: Path) -> None:
+        self.folder, self.kept = path.resolve().parent, kept_pictures(path)
+
+    def _file(self, address: str) -> Path | None:
+        with contextlib.suppress(OSError, ValueError):
+            file = (self.folder / unquote(re.split(r"[?#]", address)[0])).resolve()
+            return file if file.is_relative_to(self.folder) and file.is_file() and file.stat().st_size <= _MAX_PART else None
+        return None
+
+    def __contains__(self, address: str) -> bool:
+        return address in self.kept or address.startswith("data:image/") or not address.startswith("data:") and self._file(address) is not None
+
+    def read(self, address: str) -> bytes | None:
+        if address in self.kept:
+            return self.kept[address]
+        if address.startswith("data:"):
+            head, _, data = address.partition(",")
+            return base64.b64decode(data) if head.endswith(";base64") else None
+        return file.read_bytes() if (file := self._file(address)) is not None else None
+
+
+def _markdown(path: Path) -> list[Drawn]:
+    beside, root = _Beside(path), etree.Element("body")
+    for said, place in markdown_pictures(path):
+        paragraph = etree.SubElement(root, "p")
+        if place in beside:
+            etree.SubElement(paragraph, "img", src=place)
+        else:
+            paragraph.text = "".join(_LETTERS.findall(said))
+    return _walk(root, lambda node: True, lambda node, kind: _attribute(node, "src"), beside.read)
+
+
+def _told(told: Iterable[tuple[str, bytes]]) -> list[Drawn]:
+    """The pictures among the lines of a file that is read as lines."""
+    root = etree.Element("body")
+    pictures: list[bytes] = []
+    paragraph = etree.SubElement(root, "p")
+    for said, picture in told:
+        if picture:
+            etree.SubElement(paragraph, "img", src=str(len(pictures)))
+            pictures.append(picture)
+        elif said:
+            etree.SubElement(paragraph, "span").text = "".join(_LETTERS.findall(said))
+        else:
+            paragraph = etree.SubElement(root, "p")
+    return _walk(root, lambda node: True, lambda node, kind: _attribute(node, "src"), lambda number: pictures[int(number)])
+
+
+def _page(path: Path) -> list[Drawn]:
+    beside = _Beside(path)
+
+    def named(node: etree._Element, kind: str) -> str | None:
+        return next((address for name in _ADDRESSES if (address := _attribute(node, name)) and address in beside), None) if kind in ("img", "image") else None
+
+    return [drawn for part in story_parts(path) for drawn in _walk(part, lambda node: True, named, beside.read)]
+
+
+@lru_cache(maxsize=1)
+def _drawn(path: Path, _changed: int, _size: int) -> tuple[Drawn, ...]:
+    """The pictures of the book; the cover and the rest are asked for one after another, and a PDF takes a while to read."""
+    suffix = path.suffix.lower()
+    if suffix in OLD_WORD | NEW_WORD:
+        with path.open("rb") as stream:
+            start = stream.read(512).lstrip()
+        suffix = ".rtf" if start.startswith(b"{\\rtf") else ".docx" if start.startswith(b"PK") else suffix
+    if suffix in KINDLE:
+        return tuple(_kindle(path))
+    if suffix == ".docx" or suffix in ODT:
+        return tuple(_packed(path, "content.xml" if suffix in ODT else None))
+    if suffix in PAGES:
+        return tuple(_page(path))
+    if suffix in MARKDOWN:
+        return tuple(_markdown(path))
+    return tuple(_told(rtf_pictures(path) if suffix == ".rtf" else pdf_pictures(path) if suffix == ".pdf" else ()))
+
+
 def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
     """The pictures of the book in their order, without its cover."""
-    suffix = path.suffix.lower()
     try:
-        found = _kindle(path) if suffix in KINDLE else _packed(path, "word/document.xml", "word/_rels/document.xml.rels") if suffix == ".docx" \
-            else _packed(path, "content.xml", None) if suffix == ".odt" else []
+        state = path.stat()
+        found = _drawn(path, state.st_mtime_ns, state.st_size)
     except _BROKEN:
         # The text was read, and a book without its pictures is still a book.
         return []
@@ -138,7 +231,7 @@ def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
 
 def book_cover(path: Path) -> Cover | None:
     """The cover of the book: what a Kindle book calls so, or the picture before all the text of a document. One in a format of its own, such as GIF, stays behind."""
-    if path.suffix.lower() == ".odt":
+    if path.suffix.lower() in {*ODT, ".rtf", ".pdf"} | MARKDOWN:
         return next((picture for said, picture in own_pictures(path) if not said), None)
     return cover_of(data) if (data := own_cover(path)) is not None else None
 

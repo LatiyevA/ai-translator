@@ -10,7 +10,7 @@ from .numerals import plain_words
 # The people of the original: how the Russian text names them as the one who acts, and as the one who is acted on.
 _PEOPLE = (
     ("我们|咱们", "мы", "нас|нам"), ("你们", "вы", "вас|вам"), ("他们|她们|它们", "они", "их|им"),
-    ("我(?![们军])", "я", "меня|мне"), ("你(?!们)|您", "ты|вы", "тебя|тебе|вас|вам"), ("他(?!们)", "он", "его|него|ему"), ("她(?!们)", "она", "е[её]|не[её]|ей"),
+    ("我(?![们军])", "я", "меня|мне|(?<=передо )мной"), ("你(?!们)|您", "ты|вы", "тебя|тебе|вас|вам|(?<=перед )тобой"), ("他(?!们)", "он", "его|него|ему|(?<=перед )ним"), ("她(?!们)", "она", "е[её]|не[её]|ей|(?<=перед )ней"),
     ("父亲|爸爸|爹", "отец|папа", "отца|отцу|папу|папе"), ("母亲|妈妈|娘亲", "мама", "маму|маме|матери"), ("儿子", "сын", "сына|сыну"), ("女儿", "дочка", "дочку|дочке|дочери"),
     ("哥哥|弟弟|大哥|二哥", "брат", "брата|брату"), ("姐姐|妹妹|大姐", "сестра", "сестру|сестре"), ("丈夫|老公", "муж", "мужа|мужу"), ("妻子|老婆", "жена", "жену|жене"),
     ("师父|师傅|老师|先生", "учитель|наставник|мастер", "учителя|учителю|наставника|наставнику|мастера|мастеру"), ("徒弟|弟子|学生", "ученик", "ученика|ученику"),
@@ -54,6 +54,7 @@ _DEEDS = (
     ("追赶|追上|追", "гна|гон|пресле|догна|догон|нагна|бежал|погна|ловил"), ("咬|吃了|吃掉|吞了", "кус|укус|цапн|съе|сож|слопа|проглот|загрыз"), ("爱上|爱|喜欢|暗恋", "люб|влюб|полюб|обожа"),
     ("赏了|赐了|赏|赐", "дар|подар|пожал|награ|вруч|дал|отда"), ("嫁祸给|诬陷|陷害|冤枉", "свал|подстав|обвин|оклевет|оболга|огов|спихн|подвё|подве|напраслин"),
     ("叫|让|命令|命|吩咐|派|要求|求", "вел|приказ|попрос|прос|сказ|распоряд|застав|посл|потреб|поруч|умол|уговор|позвал"), ("写信|写了一封信|写了封信|写过信|洗澡|洗脸|梳头|喂饭|买了|做了|倒了|治病|看病|包扎", "пис|напис|купа|мы[лтв]|умы|помы|прич[её]с|расч[её]с|корм|накорм|купи|пригот|сдел|нали|леч|вылеч|осм|перевяз|бинт"),
+    ("道歉|赔罪|赔礼|认错", "извин|повин|попрос|прос"), ("求婚", "предлож|сдел"), ("求饶", "моли|взмол|прос|попрос"), ("撒谎|说谎", "лга|солга|вра|совра|налг|навр"), ("告白|表白", "призна|объясни"), ("挥手|招手", "мах|помах"), ("鞠躬|行礼|磕头", "кланя|поклон"), ("微笑|笑了笑|笑了一笑", "улыб"),
 )
 _HOW = r"(?:[^，。！？；：“”、]{1,4}地|[也又就还都便才却再正在只曾总]|已经|终于|忽然|突然|从来|一直|常常|经常|总是|真的|曾经|一把|一脚|一拳|一剑|不|没有?|偷偷|悄悄|刚才|刚刚|昨天|当时|果然){0,2}"
 _AFTER = "(?:了|过|着|到|住|倒|伤|死)?(?:一(?:下|眼|脚|拳|顿|巴掌|声))?"
@@ -79,6 +80,7 @@ def _patterns() -> tuple[re.Pattern[str], ...]:
             re.compile(f"{_ALONE}(?P<one>{person}){_HOW}把[^，。！？；：“”、]{{1,8}}?(?P<deed>递给|交给|送给|还给|借给|卖给|赐给|赏给|赠给|献给|传给|留给|寄给|嫁祸给|给)了?(?P<two>{person})(?![们的俩])"),
             re.compile(f"{_ALONE}(?P<one>{person}){_HOW}把(?P<two>{person})(?![们的俩])(?:给)?(?P<deed>打败|击败|打|揍|骂|救|杀|推倒|推开|推|拉住|抱住|抱|绑架|绑|叫醒|赶走|撵走|轰走|赶出|养大|开除|惯)"),
             re.compile(f"{_ALONE}(?P<one>{person}){_HOW}[替为](?P<two>{person})(?P<deed>挡|出头|求情|说情|报仇|撑腰)(?:了|住)?"),
+            re.compile(f"{_ALONE}(?P<one>{person}){_HOW}[向跟对](?P<two>{person}){_HOW}(?P<deed>道歉|赔罪|赔礼|认错|求婚|求饶|撒谎|说谎|告白|表白|挥手|招手|鞠躬|行礼|磕头|微笑|笑了笑|笑了一笑)"),
             # What a person owns or says stands for the person here.
             re.compile(f"{_ALONE}(?P<one>{person}){_HOW}(?P<deed>救)(?:了|过)?(?P<two>{person})的?一?命"),
             re.compile(f"{_ALONE}(?P<one>{person}){_HOW}(?P<deed>听)(?P<two>{person})的话"),
@@ -182,6 +184,39 @@ def changed_owner(source: str, translation: str) -> tuple[int, int, str] | None:
     for other in _NOT_OWNER[whose]:
         if other not in source and (written := re.search(rf"(?<!\w)(?:{_OWNER[other]})\s+(?:\w+(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ую|юю|ого|его)\s+)?(?:{_OWNED[thing]})\w*", translation, re.IGNORECASE)):
             return found[0].start(), found[0].end(), written[0].lower()
+    return None
+
+
+_TURN = re.compile("轮到([我你他她])(?!们)")
+_WHOSE = {"我": "мо[йяё]", "你": "тво[йяё]|ваш[а]?", "他": "его", "她": "её|ее"}
+
+
+def changed_turn(source: str, translation: str) -> tuple[int, int, str] | None:
+    """轮到我了 as «очередь была его»."""
+    if (found := _TURN.search(source)) is None or len(source) > 80:
+        return None
+    # «Настала очередь его сестры» names somebody else.
+    whose, turn = "|".join(_WHOSE.values()), "очередь|черёд|черед"
+    told = re.findall(rf"(?<!\w)(?:(?:{whose})\s+(?:{turn})|(?:{turn})\s+(?:теперь\s+)?(?:была?\s+)?(?:{whose})(?=\s*(?:[.,!?…]|$)))(?!\w)", translation, re.IGNORECASE)
+    if len(told) != 1 or re.search(rf"(?<!\w)(?:{_WHOSE[found[1]]})(?!\w)", told[0], re.IGNORECASE) or any(other in source for other in _NOT_OWNER[found[1]]):
+        return None
+    return found.start(), found.end(), told[0].lower()
+
+
+_LOVES = re.compile(r"([我你他她])(?:深深地?|一直|其实|虽然|是)?(爱|喜欢|恨|信任|相信|认识|了解)着?([我你他她])(?![们的])[，,；;](?:可是?|但是?|然而|而)?\3(?:却|可|并|根本|从来|从)*不再?\2[我你他她](?![们的])")
+
+
+def crossed_feelings(source: str, translation: str) -> tuple[int, int, str] | None:
+    """他爱她，她却不爱他 as «она любила его, а он её не любил»."""
+    if (found := _LOVES.search(source)) is None or len(source) > 80 or found[1] == found[3] or "нрав" in translation:
+        return None
+    actors = []
+    for part in re.split(r"[,;.!?…]", translation):
+        here = [who for who in (found[1], found[3]) if _forms(who)[0].search(part)]
+        if len(here) == 1:
+            actors.append((here[0], re.search(r"(?<!\w)(?:не|нет)(?!\w)", part, re.IGNORECASE) is not None, part.strip()))
+    if [actor[:2] for actor in actors] == [(found[3], False), (found[1], True)]:
+        return found.start(), found.end(), actors[1][2]
     return None
 
 

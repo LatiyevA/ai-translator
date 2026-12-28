@@ -68,5 +68,5 @@ class ContentsTests(TestCase):
         self.assertIsNone(disguised(self.folder / "c.fb2.zip"))
 
     def test_what_to_do_with_a_file_of_no_book(self):
-        for name, advice in (("a.jpg", "распознайте"), ("a.docm", "сохраните как DOCX"), ("a.kfx", "AZW3"), ("a.xyz", "Подойдут и DOCX")):
+        for name, advice in (("a.jpg", "распознайте"), ("a.pages", "сохраните как DOCX"), ("a.kfx", "AZW3"), ("a.xyz", "Подойдут и DOCX")):
             self.assertIn(advice, unsupported_format(Path(name)))

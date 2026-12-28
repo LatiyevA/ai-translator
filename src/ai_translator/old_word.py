@@ -9,6 +9,8 @@ from .markup import note_lines, read_with, shifted
 
 # WPS, the Chinese office, writes the same under a name of its own.
 OLD_WORD = frozenset({".doc", ".wps"})
+# With macros, and the templates that a writer may keep a book in.
+NEW_WORD = frozenset({".docx", ".docm", ".dotx", ".dotm"})
 SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _MAX = 256 * 1024 * 1024
 _LAST = 0xFFFFFFFA
