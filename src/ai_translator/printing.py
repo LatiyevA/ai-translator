@@ -25,7 +25,7 @@ _NUMBER_BELOW = 5.0
 def can_print() -> bool:
     """Whether Qt is there with all that it needs. Asked before a translation that is to become a PDF."""
     try:
-        import PySide6.QtGui  # noqa: F401
+        import PySide6.QtWidgets  # noqa: F401
     except ImportError:
         return False
     return True
@@ -51,13 +51,15 @@ def write_pdf(book: Novel, output: Path) -> None:
         QFont, QFontMetricsF, QGuiApplication, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter, QTextBlockFormat, QTextCharFormat, QTextCursor,
         QTextDocument, QTextImageFormat,
     )
+    from PySide6.QtWidgets import QApplication
 
     if QGuiApplication.instance() is None:
         if sys.platform.startswith("linux") and not os.environ.get("QT_QPA_PLATFORM"):
             # A command needs fonts, not a screen.
             os.environ["QT_QPA_PLATFORM"] = "offscreen"
         # Qt keeps no reference to the application, and without one it has no fonts.
-        write_pdf.application = QGuiApplication(["ai-translator"])  # type: ignore[attr-defined]
+        # The one of the window, so that a window may still be opened later in the same process.
+        write_pdf.application = QApplication(["ai-translator"])  # type: ignore[attr-defined]
 
     paper = QPdfWriter(str(output))
     paper.setPageLayout(QPageLayout(QPageSize(QPageSize.PageSizeId.A5), QPageLayout.Orientation.Portrait, QMarginsF(*_MARGINS), QPageLayout.Unit.Millimeter))

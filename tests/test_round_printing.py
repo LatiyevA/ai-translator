@@ -2,12 +2,15 @@
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
+import os
 import re
+import subprocess
+import sys
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase, skipIf, skipUnless
 from unittest.mock import patch
 
 from ai_translator.cli import main as cli
@@ -33,6 +36,7 @@ class PrintingTests(TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
 
+    @skipIf(sys.platform == "win32", "Без экрана у Qt в Windows нет шрифтов")
     def test_the_whole_text_is_printed_in_order(self):
         path = self.folder / "снег.pdf"
         writer(path, lambda name: BOOK)(path)
@@ -53,9 +57,10 @@ class PrintingTests(TestCase):
     def test_a_book_becomes_a_pdf_in_the_command(self):
         source, target = self.folder / "книга.txt", self.folder / "книга.pdf"
         source.write_text("Снег\n\nГлава 1\n\nОн вошёл.\n\nГлава 2\n\nОна ушла.\n", encoding="utf-8")
-        output = io.StringIO()
-        with redirect_stdout(output), redirect_stderr(output):
-            self.assertEqual(cli(["unite", str(source), "-o", str(target)]), 0, output.getvalue())
+        # As a reader runs it, with the screen or without.
+        environment = {name: value for name, value in os.environ.items() if name != "QT_QPA_PLATFORM"}
+        done = subprocess.run([sys.executable, "-m", "ai_translator.cli", "unite", str(source), "-o", str(target)], env=environment, capture_output=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
         self.assertEqual(pdf_lines(target), ["книга", "Снег", "Глава 1", "Он вошёл.", "Глава 2", "Она ушла."])
 
     def test_without_qt_it_is_said_before_anything_is_paid(self):

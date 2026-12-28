@@ -105,7 +105,7 @@ class UniteTests(TestCase):
         (self.folder / "empty").mkdir()
         self.assertIn("книг не нашлось", self.run_cli(self.folder / "empty", "-o", self.folder / "a.epub", code=1))
         self.assertIn("не найден", self.run_cli(one, self.folder / "2.epub", "-o", self.folder / "a.epub", code=2))
-        self.assertIn("в одном из форматов", self.run_cli(one, one, "-o", self.folder / "a.pdf", code=2))
+        self.assertIn("в одном из форматов", self.run_cli(one, one, "-o", self.folder / "a.rtf", code=2))
         (self.folder / "a.mp3").write_bytes(b"")
         self.assertIn("а не a.mp3", self.run_cli(one, self.folder / "a.mp3", "-o", self.folder / "a.epub", code=1))
         two = self.save(volume("Том 2"), "2.epub")
