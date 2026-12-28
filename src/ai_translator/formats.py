@@ -33,6 +33,7 @@ from .ebook import writer as ebook_writer
 from .errors import decode_error, json_error, text_codec, xml_error
 from .fonts import spaced_cyrillic
 from .numerals import _integer
+from .pagination import without_pages
 from .paths import book_suffix
 
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
@@ -1135,7 +1136,7 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
     lines = [part for line in TXT_LINE.findall(_from_page(content)) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
-    return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
+    return TxtDocument(without_pages(lines), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
 
 
 # Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
