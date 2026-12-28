@@ -7,9 +7,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .checking import Paragraph, opened_chapter, read_paragraphs
-from .ebook import Novel, Picture, Section
+from .ebook import Novel, Original, Picture, Section
 from .footnotes import _CLOSE, _MARK, _OPEN
 from .joining import _order
+from .markup import HAN
 from .paths import BOOK_FORMATS, book_suffix
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .webpage import PAGE_SUFFIXES
@@ -17,6 +18,7 @@ from .webpage import PAGE_SUFFIXES
 # «Снежная ночь, главы 1–50», «Снежная ночь. Том 2», «Снежная ночь (часть 1)»: the name of a part ends with its place in the whole.
 _PLACE = re.compile(r"[\s,.:;—–-]*[(\[]?\s*(?:том|часть|книга|глав[аы]|т\.|ч\.|кн\.)\s*(?:№\s*)?(?:[0-9]+|[IVXLC]+)(?:\s*[–—-]\s*[0-9]+)?\s*[)\]]?\s*$", re.IGNORECASE)
 _BARE_PLACE = re.compile(r"[\s,.:;—–-]+[(\[]?(?:[0-9]+|[IVXLC]+)(?:\s*[–—-]\s*[0-9]+)?[)\]]?\s*$")
+_CYRILLIC = re.compile("[А-Яа-яЁё]")
 _PART_OF_FILE = re.compile(r"(?:\.part|\.[0-9]+-[0-9]+)?(?:\.(?:zh-)?ru)?$", re.IGNORECASE)
 
 
@@ -39,7 +41,8 @@ def read_novel(path: Path, moment: datetime) -> Novel:
         if item.opens is not None:
             sections.append(Section(item.text, 1))
         else:
-            sections[-1].paragraphs.append(item.text)
+            # A bilingual book keeps the original under its translation, set apart from it.
+            sections[-1].paragraphs.append(Original(item.text) if HAN.search(item.text) and not _CYRILLIC.search(item.text) else item.text)
     return Novel(_named(path), "", [section for section in sections if section.title or section.paragraphs], moment)
 
 

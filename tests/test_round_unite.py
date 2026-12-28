@@ -66,6 +66,12 @@ class UniteTests(TestCase):
         self.assertIsInstance(picture, Picture)
         self.assertEqual(picture.image, LAKE)
 
+    def test_the_original_of_a_bilingual_text_stays_apart(self):
+        path = self.folder / "книга.zh-ru.txt"
+        path.write_text("Глава 1. Снег\nОн ушёл.\n他走了。\n", encoding="utf-8")
+        self.run_cli(path, "-o", self.folder / "книга.fb2")
+        self.assertIn('<p>Он ушёл.</p><p xml:lang="zh">他走了。</p>', (self.folder / "книга.fb2").read_text(encoding="utf-8"))
+
     def test_parts_of_a_novel_go_on(self):
         first, second = volume("Снежная ночь, главы 1–3", 1), volume("Снежная ночь, главы 3–5", 3)
         second.sections[0] = Section(first.sections[-1].title, 1, list(first.sections[-1].paragraphs))

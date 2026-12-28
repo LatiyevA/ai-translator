@@ -44,6 +44,13 @@ class Joined:
     def write(self, path: Path) -> None:
         path.write_text(self.text, encoding="utf-8", newline="")
 
+    def growth(self, book: Path) -> str | None:
+        """What was added since the book was joined: "" for nothing, None when it differs in the middle or was corrected by hand."""
+        before = book.read_bytes().decode("utf-8", "replace").rstrip() if book.is_file() else ""
+        if before == self.text.rstrip():
+            return ""
+        return self.text[len(before):] if before and self.text.startswith(before + "\n") else None
+
 
 def whole_books(files: Sequence[Path], encoding: str | None = None) -> bool:
     """Whether the files are books of their own rather than the chapters or the volumes of one.

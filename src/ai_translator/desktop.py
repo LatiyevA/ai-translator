@@ -2586,9 +2586,12 @@ class Window(QMainWindow):
                 raise ValueError("Собранная книга сохраняется с расширением .txt.")
             validate_job_paths(only or [], None, [target], force=True)
             force = target.exists() or target.is_symlink()
-            if force and not dialogs._confirm_replace(self, "Собрать книгу заново?", str(target)):
+            # New chapters at the end change nothing of the book, and nothing is written when there are none.
+            added = joined.growth(target) if force else None
+            if force and added is None and not dialogs._confirm_replace(self, "Собрать книгу заново?", str(target)):
                 return
-            write_outputs([(target, joined.write)], force=force)
+            if added != "":
+                write_outputs([(target, joined.write)], force=force)
         except (ValueError, OSError) as exc:
             self.status.setText(window_words(f"Не удалось собрать книгу из {source}. {describe(exc)}"))
             return
@@ -2598,6 +2601,9 @@ class Window(QMainWindow):
         copies = f", повторов пропущено {len(joined.copies)}" if joined.copies else ""
         if only and len(only) == 1:
             self.status.setText(f"Книга сохранена в TXT и выбрана: {target.name}")
+            return
+        if added is not None:
+            self.status.setText(f"{'Новые главы добавлены' if added else 'Новых глав нет'}: файлов {len(joined.files)}{copies} · {target.name}")
             return
         self.status.setText(f"Книга собрана{'' if only else f' из {source}'}: файлов {len(joined.files)}{copies} · {target.name}")
 

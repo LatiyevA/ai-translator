@@ -394,7 +394,7 @@ def _check_sign_in(provider: str) -> str:
     return f"Вход через {_PROVIDER_NAMES.get(provider, provider)} подтверждён."
 
 
-def _text_of(source: Path, report: Callable[..., None]) -> Path:
+def _text_of(source: Path, report: Callable[..., None], encoding: str | None = None) -> Path:
     """The TXT made of a PDF, a book of Kindle, a document or a folder with chapters: it is translated, corrected by hand and kept beside its cache."""
     document = source.resolve()
     book, many = joined_name(document), document.is_dir() or is_archive(document)
@@ -404,21 +404,22 @@ def _text_of(source: Path, report: Callable[..., None]) -> Path:
     if book.exists() and not many:
         report("notice", f"Взят текст, сохранённый раньше: {book.name}. Чтобы взять его из «{document.name}» заново, удалите этот файл.", error_stream=True, outputs=[])
         return book
-    joined = join_archive(document) if is_archive(document) else join_folder(document) if many else join_folder(document.parent, None, [document])
-    if many and whole_books(joined.files):
+    joined = join_archive(document, encoding) if is_archive(document) else join_folder(document, encoding) if many else join_folder(document.parent, None, [document])
+    if many and whole_books(joined.files, encoding):
         raise ValueError(f"В папке «{document.name}» лежат отдельные книги: в каждой свои главы с первой. Переводите их по одной.")
-    before = book.read_bytes().decode("utf-8", "replace").rstrip() if book.exists() else ""
-    if before == joined.text.rstrip():
+    again = book.exists()
+    added = joined.growth(book) if again else None
+    if added == "":
         return book
-    if before and not joined.text.startswith(before + "\n"):
+    if again and added is None:
         # The reader may have corrected it by hand.
         report("notice", f"Взят текст, собранный раньше: {book.name}. С тех пор файлы в «{document.name}» изменились не только в конце. "
                f"Чтобы собрать книгу заново: ai-translator join \"{source}\" --force.", error_stream=True, outputs=[])
         return book
-    write_outputs([(book, joined.write)], bool(before))
+    write_outputs([(book, joined.write)], again)
     root = document if many else document.parent
     names = [str(path.relative_to(root)) for path in joined.files]
-    said = f"Добавлены новые главы: {book.name}. Файлов теперь {len(names)}, последний «{names[-1]}»." if before else \
+    said = f"Добавлены новые главы: {book.name}. Файлов теперь {len(names)}, последний «{names[-1]}»." if again else \
         f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}». Книга сохранена рядом: {book.name}. Переводиться будет она." if many else \
         f"Текст взят из файла «{document.name}» и сохранён рядом: {book.name}. Переводиться будет он."
     report("joined", said, error_stream=True, files=names, skipped=[str(path.relative_to(root)) for path in joined.skipped],
@@ -512,7 +513,9 @@ def _run(args: argparse.Namespace) -> None:
 
     document = args.input if args.input.is_dir() and book_suffix(args.input) not in BOOK_FORMATS or is_archive(args.input) or args.input.suffix.lower() in PAGE_SUFFIXES and args.input.is_file() else None
     if document is not None:
-        args.input = _text_of(args.input, report)
+        args.input = _text_of(args.input, report, getattr(args, "encoding", None))
+        # The chapters may be in any encoding, the book made of them is in UTF-8.
+        args.encoding = None
     if args.input.suffix.lower() != ".txt":
         if getattr(args, "txt_map", None) is not None:
             raise UsageError("--txt-map применяется только к TXT.")

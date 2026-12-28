@@ -21,9 +21,9 @@ class AtOnceTests(TestCase):
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name).resolve()
 
-    def inspect(self, path, code=0):
+    def inspect(self, path, *options, code=0):
         with redirect_stdout(io.StringIO()) as printed, redirect_stderr(printed):
-            self.assertEqual(cli(["inspect", str(path)]), code, printed.getvalue())
+            self.assertEqual(cli(["inspect", *options, str(path)]), code, printed.getvalue())
         return printed.getvalue()
 
     def chapter(self, number, text="她推开门，外面下着雪。"):
@@ -47,6 +47,13 @@ class AtOnceTests(TestCase):
         self.chapter(11)
         self.assertIn("изменились не только в конце", self.inspect(self.folder / "雪夜"))
         self.assertEqual(book.read_text(encoding="utf-8"), mended)
+
+    def test_the_encoding_is_that_of_the_chapters(self):
+        self.chapter(1)
+        chapter = self.folder / "雪夜" / "第1章.txt"
+        chapter.write_bytes(chapter.read_text(encoding="utf-8").encode("gb18030"))
+        self.assertIn("她推开门", self.inspect(self.folder / "雪夜", "--encoding", "gb18030"))
+        self.assertIn("她推开门", (self.folder / "雪夜.txt").read_text(encoding="utf-8"))
 
     def test_separate_books_are_not_joined(self):
         (self.folder / "книги").mkdir()

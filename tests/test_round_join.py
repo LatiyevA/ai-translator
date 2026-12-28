@@ -99,7 +99,7 @@ class JoinTests(TestCase):
         output = io.StringIO()
         with redirect_stderr(output):
             self.assertEqual(cli(["inspect", str(self.folder)]), 1)
-        self.assertIn("ai-translator join", output.getvalue())
+        self.assertIn("第1章.txt: TXT похож на UTF-8, но повреждён", output.getvalue())
 
 
 @skipIf(base.QApplication is None, "Нужен Qt для десктопных тестов")
@@ -130,6 +130,19 @@ class JoinInTheWindowTests(TestCase):
         self.assertEqual(self.window.source.text(), str(target))
         self.assertIn("файлов 2", self.window.status.text())
         self.assertEqual(target.read_text(encoding="utf-8"), "第1章\n他走了。\n\n第2章\n天亮了。\n")
+        # A folder that gets new chapters is dropped again, and nothing is asked.
+        with patch("ai_translator.desktop.dialogs._confirm_replace", return_value=False) as asked:
+            self.drop(folder)
+            self.assertIn("Новых глав нет: файлов 2", self.window.status.text())
+            (folder / "3.txt").write_text("他回来了。", encoding="utf-8")
+            self.drop(folder)
+            self.assertIn("Новые главы добавлены: файлов 3", self.window.status.text())
+            self.assertTrue(target.read_text(encoding="utf-8").endswith("第3章\n他回来了。\n"))
+            asked.assert_not_called()
+            (folder / "1.txt").write_text("她走了。", encoding="utf-8")
+            asked.return_value = True
+            self.drop(folder)
+            asked.assert_called_once()
 
     def test_a_dropped_folder_of_books_waits_in_turn(self):
         folder = self.directory / "книги"
