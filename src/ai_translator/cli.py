@@ -491,6 +491,13 @@ def _run(args: argparse.Namespace) -> None:
                          txt_map=args.txt_map, skip_site_lines=settings.skip_site_lines)
     if revision is not None and revision != chapter_revision(args.input, args.encoding, args.txt_map):
         raise ValueError("Книга или карта TXT изменилась при чтении. Повторите выбор главы.")
+    lost = [] if list_chapters else [
+        snippet(text, match.start(), match.end(), 12) for section in book.sections for unit in section
+        if _NO_CHARACTER.search(unit.source) and (text := unit.visible_text(unit.source)) for match in _NO_CHARACTER.finditer(text)]
+    if len(lost) >= LOST_ENOUGH or any("\ufffd" in text for text in lost):
+        report("lost_characters", f"Не читается знаков в тексте: {len(lost)}. Файл повреждён, или сайт заменил часть иероглифов "
+               f"своими значками. Например: «{lost[0]}». Модель угадает их по смыслу и может ошибиться, поэтому поищите другой файл книги.",
+               error_stream=True, places=len(lost), examples=list(dict.fromkeys(lost))[:SITE_LINES_SHOWN])
     if list_chapters:
         assert revision is not None, "Список глав всегда читается с ревизией."
         catalog = [{"number": number, "reference": f"{number}@{revision[:16]}",
@@ -691,12 +698,6 @@ def _run(args: argparse.Namespace) -> None:
         if kana * 3 > sum(len(HAN.findall(piece.text)) for group in groups[:20] for piece in group):
             report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
                    "перевод с другого языка будет ненадёжным.", error_stream=True)
-        lost = [snippet(piece.unit.visible_text(piece.text), match.start(), match.end(), 12) for group in groups for piece in group
-                for match in _NO_CHARACTER.finditer(piece.unit.visible_text(piece.text))]
-        if len(lost) >= LOST_ENOUGH:
-            report("lost_characters", f"В тексте {len(lost)} знаков, которые не читаются: файл повреждён, или сайт заменил часть иероглифов "
-                   f"своими значками. Например: «{lost[0]}». Модель угадает их по смыслу и может ошибиться, поэтому поищите другой файл книги.",
-                   error_stream=True, places=len(lost), examples=list(dict.fromkeys(lost))[:SITE_LINES_SHOWN])
         amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
         report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(book_groups)}.{encoding_note}",
                units=units, characters=characters, batches=len(book_groups), operation=operation, selected_batches=initial_count,

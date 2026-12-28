@@ -1014,6 +1014,8 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
         damaged = _damaged_gb18030(data)
         if damaged is not None:
             position, count = damaged
+            if count <= len(content := data.decode("gb18030", errors="replace")) // SOUND_FOR_EACH_LOST:
+                return "gb18030", content
             raise ValueError(
                 f"TXT похож на GB18030, но повреждён: недопустимые байты на позиции {position} "
                 f"(повреждённых мест: {count}). Скачайте книгу заново или исправьте эти места."
@@ -1030,6 +1032,62 @@ def _decode_legacy_chinese(data: bytes, utf8_error: UnicodeDecodeError) -> tuple
             f"(не меньше {share:.0%}). Укажите кодировку параметром --encoding, например --encoding=big5hkscs."
         )
     return encoding, content
+
+
+# A book with a lost character here and there is read, and the reader is told; with more of them something is wrong.
+SOUND_FOR_EACH_LOST = 1000
+
+
+def _han_share(text: str) -> float:
+    letters = sum(1 for character in text if not character.isspace())
+    return len(HAN.findall(text)) / letters if letters else 0.0
+
+
+def _utf16_without_mark(data: bytes) -> tuple[str, str] | None:
+    """A UTF-16 text without its mark: its line ends show the order of the bytes. Other encodings have no zero bytes."""
+    if b"\0" not in data[:4096]:
+        return None
+    for encoding, ending in (("utf-16-le", b"\n\0"), ("utf-16-be", b"\0\n")):
+        if ending in data:
+            with contextlib.suppress(UnicodeDecodeError):
+                content = data[:len(data) - len(data) % 2].decode(encoding)
+                if _han_share(content[:20_000]) > 0.5:
+                    return encoding, content
+    return None
+
+
+def _misread(content: str) -> str:
+    """The text of a file that was once read in a Western encoding and saved so: «ä»–èµ°» for 他走."""
+    sample = content[:20_000]
+    if HAN.search(sample) or sum(1 for character in sample if "\x80" <= character <= "\u2122") * 3 < len("".join(sample.split())):
+        return content
+    try:
+        data = b"".join(bytes((ord(character),)) if ord(character) < 256 else character.encode("cp1252") for character in content)
+    except UnicodeEncodeError:
+        return content
+    for encoding in ("utf-8", "gb18030"):
+        with contextlib.suppress(UnicodeDecodeError):
+            restored = data.decode(encoding)
+            if _han_share(restored[:20_000]) > 0.5 and _private_use_share(restored[:20_000]) <= MAX_PRIVATE_USE_SHARE:
+                return restored
+    return content
+
+
+def _mixed_lines(data: bytes) -> str | None:
+    """The text of a file put together from parts in UTF-8 and in GB18030, or None when it is no such file."""
+    lines, sure = [], [0, 0]
+    for line in data.split(b"\n"):
+        for place, encoding in enumerate(("utf-8", "gb18030")):
+            try:
+                text = line.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+            sure[place] += len(HAN.findall(text)) >= 4 and _han_share(text) > 0.5
+            lines.append(text)
+            break
+        else:
+            return None
+    return "\n".join(lines) if min(sure) >= 3 else None
 
 
 def _damaged_gb18030(data: bytes) -> tuple[int, int] | None:
@@ -1113,8 +1171,13 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
         else:
             # Both decode the same; the name tells inspect and the TXT map whether the file has a mark.
             encoding = "utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8"
+        wide = _utf16_without_mark(data) if encoding == "utf-8" else None
         try:
-            content = data.decode(encoding)
+            content = data.decode(encoding) if wide is None else wide[1]
+            if wide is not None:
+                encoding = wide[0]
+            elif encoding.startswith("utf-8"):
+                content = _misread(content)
         except UnicodeDecodeError as utf8_error:
             if _cut_short(utf8_error, data):
                 # A download cut short ends in half a character; that character is lost either way.
@@ -1124,13 +1187,18 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                     f"TXT начинается с метки {encoding.upper()}, но дальше повреждён: недопустимые байты на позиции "
                     f"{utf8_error.start}. Исправьте или заново скачайте файл."
                 ) from None
+            elif (mixed := _mixed_lines(data)) is not None:
+                content = mixed
             elif not _mostly_not_utf8(data):
-                damaged = data.decode(encoding, errors="replace").count("\ufffd")
-                raise ValueError(
-                    f"TXT похож на UTF-8, но повреждён: недопустимые байты на позиции {utf8_error.start} "
-                    f"(повреждённых мест: {damaged}). Исправьте или заново скачайте файл, а если он не в UTF-8, "
-                    "укажите кодировку параметром --encoding."
-                ) from None
+                # The rest of a broken character counts with it.
+                content = re.sub("\ufffd+", "\ufffd", data.decode(encoding, errors="replace"))
+                damaged = content.count("\ufffd")
+                if damaged > len(content) // SOUND_FOR_EACH_LOST:
+                    raise ValueError(
+                        f"TXT похож на UTF-8, но повреждён: недопустимые байты на позиции {utf8_error.start} "
+                        f"(повреждённых мест: {damaged}). Исправьте или заново скачайте файл, а если он не в UTF-8, "
+                        "укажите кодировку параметром --encoding."
+                    ) from None
             else:
                 encoding, content = _decode_legacy_chinese(data, utf8_error)
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it

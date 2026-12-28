@@ -25,7 +25,7 @@ class DamagedGbTests(TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "book.txt"
             data = ("第一章 风起\n" + "他走了很远，她来了。\n" * 200).encode("gb18030")
-            path.write_bytes(data[:1000] + b"\x80" + data[1000:])
+            path.write_bytes(data[:300] + b"\x80" + data[300:1500])
             with self.assertRaisesRegex(ValueError, "TXT похож на GB18030, но повреждён: недопустимые байты на позиции "
                                                     r"[0-9]+ \(повреждённых мест: 1\)"):
                 read_book(path)
