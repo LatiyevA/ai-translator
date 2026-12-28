@@ -1398,7 +1398,9 @@ def _named_titles(lines: list[str]) -> dict[int, str]:
         core = line.strip()
         if "第" in core[:32] and (match := _NAMED_HEADING.match(core)) is not None and _short_heading(core):
             found.setdefault(match[1].strip(), {})[index] = core
-    best = max(found.values(), key=len, default={})
+    if not found:
+        return {}
+    best = max(found.values(), key=len)
     return best if len(best) >= 3 and len(best) * 5 >= 4 * sum(map(len, found.values())) else {}
 
 

@@ -86,8 +86,9 @@ def story_lines(path: Path) -> list[str]:
                 else:
                     parent.text = (parent.text or "") + node.tail
             parent.remove(node)
-    best = max(root.xpath("//*[not(ancestor-or-self::a)]"), key=_own_text, default=None)
-    if best is None or _own_text(best) <= 0:
+    elements = root.xpath("//*[not(ancestor-or-self::a)]")
+    best = max(elements, key=_own_text) if elements else root
+    if _own_text(best) <= 0:
         return []
     lines = [line for line in _from_page("\n".join(_lines(best))).split("\n") if line and not site_line(line)]
     if any(txt_auto_title(line) is not None for line in lines[:5]):
