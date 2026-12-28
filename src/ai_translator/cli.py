@@ -727,6 +727,10 @@ def _run(args: argparse.Namespace) -> None:
     lost = [] if list_chapters else [
         snippet(text, match.start(), match.end(), 12) for section in book.sections for unit in section
         if _NO_CHARACTER.search(unit.source) and (text := unit.visible_text(unit.source)) for match in _NO_CHARACTER.finditer(text)]
+    if book.absent and not list_chapters:
+        shown = ", ".join(book.absent[:SITE_LINES_SHOWN]) + (f" и ещё {len(book.absent) - SITE_LINES_SHOWN}" if len(book.absent) > SITE_LINES_SHOWN else "")
+        report("absent", f"В книге нет файлов, которые названы в её порядке чтения: {shown}. Переведётся остальное; если это главы, скачайте книгу заново.",
+               error_stream=True, files=list(book.absent))
     if len(lost) >= LOST_ENOUGH or any("\ufffd" in text for text in lost):
         report("lost_characters", f"Не читается знаков в тексте: {len(lost)}. Файл повреждён, или сайт заменил часть иероглифов "
                f"своими значками. Например: «{lost[0]}». Модель угадает их по смыслу и может ошибиться, поэтому поищите другой файл книги.",

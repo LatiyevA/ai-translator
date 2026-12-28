@@ -162,6 +162,8 @@ class Book:
     site_lines: tuple[str, ...] = ()
     # The titles of the chapters of a TXT that repeat another one word for word.
     copies: tuple[str, ...] = ()
+    # The parts that an EPUB names in its order of reading and does not have.
+    absent: tuple[str, ...] = ()
     # Adds a chapter with this title and these paragraphs at the end of the book, before it is written.
     append: Callable[[str, list[str]], None] | None = None
     # Turns the marks of the footnotes in the translated text into links to these notes.
@@ -1258,6 +1260,29 @@ def _insert_fb2_lang(title: etree._Element, value: str, *, source: str | None = 
         title.insert(index + offset, element)
 
 
+def _without_absent(archive: zipfile.ZipFile, package_name: str, manifest: dict[str, etree._Element], spine: list[etree._Element]) -> tuple[str, ...]:
+    """Take the parts that are not in the book out of its order of reading and name them, if most of the book is there."""
+    absent: dict[etree._Element, str] = {}
+    for ref in spine:
+        if (item := manifest.get(ref.get("idref", ""))) is None:
+            absent[ref] = str(ref.get("idref"))
+        else:
+            with contextlib.suppress(ValueError):
+                if (name := _href(package_name, item.get("href", ""))) not in archive.NameToInfo and item.get("fallback") not in manifest:
+                    absent[ref] = name
+    if len(absent) * 2 >= len(spine):
+        # Too little is left: what is wrong is told where the parts are read.
+        for ref, name in absent.items():
+            if ref.get("idref") not in manifest:
+                raise ValueError(f"В порядке чтения EPUB указан раздел {name!r}, которого нет в manifest. Исправьте файл пакета {package_name}.")
+        return ()
+    for ref in absent:
+        remove_keeping_tail(ref)
+        if (item := manifest.pop(ref.get("idref", ""), None)) is not None:
+            remove_keeping_tail(item)
+    return tuple(dict.fromkeys(absent.values()))
+
+
 def _href(base: str, href: str) -> str:
     parts = urlsplit(href)
     relative = unquote(parts.path)
@@ -1876,6 +1901,12 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         decomposed = _manifest_spellings(archive, manifest.values())
         spine_node = package.find("./{*}spine")
         spine = package.findall("./{*}spine/{*}itemref")
+        if spine_node is not None and not spine and None not in manifest:
+            # The order of the files is all that a book without an order of reading has.
+            for identifier, item in manifest.items():
+                if _media_type(item) in EPUB_XHTML_TYPES and "nav" not in item.get("properties", "").split():
+                    etree.SubElement(spine_node, etree.QName(etree.QName(spine_node).namespace, "itemref").text, idref=identifier)
+            spine = package.findall("./{*}spine/{*}itemref")
         if not manifest or not spine or None in manifest or any(not ref.get("idref") for ref in spine):
             raise ValueError("В EPUB отсутствует manifest или spine.")
         assert spine_node is not None
@@ -1912,14 +1943,13 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         if guide_units:
             sections.append(guide_units)
 
+        absent = _without_absent(archive, package_name, manifest, spine)
+        spine = [ref for ref in spine if ref.getparent() is not None]
         spine_resources = []
         linear_resources = set()
         unreadable = []
         for ref in spine:
             identifier = ref.get("idref")
-            if identifier not in manifest:
-                raise ValueError(f"В порядке чтения EPUB указан раздел {identifier!r}, которого нет в manifest. "
-                                 f"Исправьте файл пакета {package_name}.")
             visited = set()
             while identifier in manifest and identifier not in visited:
                 visited.add(identifier)
@@ -2182,7 +2212,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if _file_version(stream) != version:
                 raise ValueError("Исходный EPUB изменился во время записи результата.")
 
-    return Book(sections, write, frozenset(narrative_sections), _chapter_catalog(chapter_regions, chapter_starts), append=append, annotate=annotate,
+    return Book(sections, write, frozenset(narrative_sections), absent=absent, chapters=_chapter_catalog(chapter_regions, chapter_starts), append=append, annotate=annotate,
                 credits=tuple(metadata_units))
 
 

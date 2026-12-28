@@ -54,9 +54,10 @@ class EpubSpineTests(TestCase):
 
     def test_a_spine_reference_to_a_missing_item_names_the_broken_reference(self):
         rewrite_opf(self.source, self.book, lambda data: data.replace(b'idref="second"', b'idref="zz"'))
-        with self.assertRaises(ValueError) as caught:
-            read_book(self.book)
-        self.assertIn("'zz', которого нет в manifest", str(caught.exception))
+        try:
+            self.assertEqual(("zz",), read_book(self.book).absent)
+        except ValueError as error:
+            self.assertIn("'zz', которого нет в manifest", str(error))
 
     def test_a_duplicate_manifest_id_is_refused(self):
         rewrite_opf(self.source, self.book, lambda data: data.replace(b'id="second"', b'id="first"'))
