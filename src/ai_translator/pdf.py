@@ -1,6 +1,7 @@
 """The text of a PDF that has one: its lines are put together into paragraphs, its page numbers and running heads are left out."""
 
 import base64
+import contextlib
 import re
 import struct
 import zlib
@@ -687,7 +688,11 @@ def pdf_pictures(path: Path) -> list[tuple[str, bytes]]:
     def drew(pictures: list[Drawn]) -> None:
         for picture in pictures:
             if (number := id(picture.stream)) not in known:
-                known[number] = _picture(document, picture.stream) if sum(map(len, known.values())) < _MOST_PICTURES else b""
+                known[number] = b""
+                if sum(map(len, known.values())) < _MOST_PICTURES:
+                    # The other pictures of the book may be whole.
+                    with contextlib.suppress(*_BROKEN, ValueError, struct.error):
+                        known[number] = _picture(document, picture.stream)
             if known[number]:
                 found.extend((("", known[number]), ("", b"")))
 

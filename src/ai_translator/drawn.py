@@ -11,6 +11,7 @@ import zlib
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
+from functools import lru_cache
 from pathlib import Path
 from struct import error as OutOfData
 from urllib.parse import unquote
@@ -41,7 +42,7 @@ _NOT_PRINTED = frozenset(("Fallback", "del", "moveFrom", "rt", "instrText", "del
 _BLOCKS = frozenset(("p", "h", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "blockquote", "section", "table", "hr"))
 # A page that loads its pictures as it is read keeps their addresses in attributes of its own.
 _ADDRESSES = ("src", "data-src", "data-original", "data-lazy-src", "file", "zoomfile", "href")
-_BROKEN = (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError, OutOfData, IndexError, ValueError)
+_BROKEN = (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError, OutOfData, IndexError, ValueError, TypeError, AttributeError, OverflowError, RecursionError)
 
 
 def letters_in(line: str) -> str:
@@ -198,17 +199,30 @@ def _page(path: Path) -> list[Drawn]:
     return [drawn for part in story_parts(path) for drawn in _walk(part, lambda node: True, named, beside.read)]
 
 
+@lru_cache(maxsize=1)
+def _drawn(path: Path, _changed: int, _size: int) -> tuple[Drawn, ...]:
+    """The pictures of the book; the cover and the rest are asked for one after another, and a PDF takes a while to read."""
+    suffix = path.suffix.lower()
+    if suffix in OLD_WORD | NEW_WORD:
+        with path.open("rb") as stream:
+            start = stream.read(512).lstrip()
+        suffix = ".rtf" if start.startswith(b"{\\rtf") else ".docx" if start.startswith(b"PK") else suffix
+    if suffix in KINDLE:
+        return tuple(_kindle(path))
+    if suffix == ".docx" or suffix in ODT:
+        return tuple(_packed(path, "content.xml" if suffix in ODT else None))
+    if suffix in PAGES:
+        return tuple(_page(path))
+    if suffix in MARKDOWN:
+        return tuple(_markdown(path))
+    return tuple(_told(rtf_pictures(path) if suffix == ".rtf" else pdf_pictures(path) if suffix == ".pdf" else ()))
+
+
 def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
     """The pictures of the book in their order, without its cover."""
-    suffix = path.suffix.lower()
     try:
-        if suffix in OLD_WORD | NEW_WORD:
-            with path.open("rb") as stream:
-                start = stream.read(512).lstrip()
-            suffix = ".rtf" if start.startswith(b"{\\rtf") else ".docx" if start.startswith(b"PK") else suffix
-        found = _kindle(path) if suffix in KINDLE else _packed(path, None) if suffix == ".docx" \
-            else _packed(path, "content.xml") if suffix in ODT else _page(path) if suffix in PAGES else _markdown(path) if suffix in MARKDOWN \
-            else _told(rtf_pictures(path)) if suffix == ".rtf" else _told(pdf_pictures(path)) if suffix == ".pdf" else []
+        state = path.stat()
+        found = _drawn(path, state.st_mtime_ns, state.st_size)
     except _BROKEN:
         # The text was read, and a book without its pictures is still a book.
         return []
