@@ -521,7 +521,7 @@ class Translator:
                       overwrite: bool = False) -> dict[str, Any]:
         """One TXT from a folder where every chapter is a file."""
         source = _absolute(folder, "папка")
-        if not source.is_dir() and not (source.suffix.lower() == ".zip" and source.is_file()):
+        if not source.is_dir() and not (source.suffix.lower() in (".zip", ".docx") and source.is_file()):
             raise ServerError(f"Папка с главами не найдена: {source}")
         arguments = ["join", "--json-events"]
         _optional_path(arguments, "-o", output, "выходной файл")
@@ -1175,10 +1175,10 @@ def build_server(translator: Translator | None = None):
                                                   proofreading, until_chapter, footnotes, from_chapter))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке или архиву ZIP, где каждая глава — свой файл TXT или сохранённая страница HTML.")],
+    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке или архиву ZIP, где каждая глава — свой файл TXT, страница HTML или документ Word, либо к одному документу DOCX.")],
                       output: OptionalFile = None, encoding: str | None = None,
                       overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
-        """Собрать папку с главами TXT или страницами HTML в одну книгу TXT по порядку номеров. Без output книга ложится рядом с папкой."""
+        """Собрать папку с главами TXT, страницами HTML или документами Word в одну книгу TXT по порядку номеров. Без output книга ложится рядом с папкой."""
         return guarded(lambda: tools.join_chapters(folder, output, encoding, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
@@ -1205,7 +1205,7 @@ def build_server(translator: Translator | None = None):
                       description="Максимум новых запросов за запуск. Для openai-api и anthropic-api обязателен он или max_cost.")] = None,
                   output: Annotated[str | None, Field(description="Абсолютный путь результата. По умолчанию рядом с "
                                                                   "книгой: книга.ru.epub, книга.sample.ru.txt. "
-                                                                  "Перевод TXT можно сохранить в .epub, .fb2, .fb2.zip или .zip, где каждая глава — свой TXT.")] = None,
+                                                                  "Перевод TXT можно сохранить в .epub, .fb2, .fb2.zip, .docx, .html (одна страница для браузера) или .zip, где каждая глава — свой TXT.")] = None,
                   edit: bool = False, review: Review = "off", parallel: int | None = None, chapters: Chapters = None,
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: OptionalFile = None, save_glossary: OptionalFile = None, config: OptionalFile = None,
@@ -1235,7 +1235,7 @@ def build_server(translator: Translator | None = None):
                       "«фраза := свой текст». Или таблица save_pairs, где изменён перевод."))] = None,
                   bilingual: Bilingual = False, name_list: NameList = False,
                   cover: Annotated[str | None, Field(description=(
-                      "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB или FB2 из TXT."))] = None,
+                      "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB, FB2, DOCX или HTML из TXT."))] = None,
                   spread: Spread = False,
                   rename: Annotated[dict[str, str] | None, Field(description=(
                       "Заменить имена во всей готовой книге, во всех падежах и без запросов к модели: {\"Чен Вей\": \"Чэнь Вэй\"}. "
@@ -1250,8 +1250,8 @@ def build_server(translator: Translator | None = None):
                   mend_of: Annotated[list[str] | None, Field(description=(
                       "Кроме явных ошибок перевести заново и сомнительные места этих видов: meaning_changed, number_changed, speech_lost, unverified. "
                       "Новый текст принимается, если сомнение исчезло. По запросу на абзац, не больше 50 за запуск."))] = None,
-                  title: Annotated[str | None, Field(description="Название книги по-русски. Только для EPUB или FB2 из TXT.")] = None,
-                  author: Annotated[str | None, Field(description="Автор книги. Только для EPUB или FB2 из TXT.")] = None,
+                  title: Annotated[str | None, Field(description="Название книги по-русски. Только для EPUB, FB2, DOCX или HTML из TXT.")] = None,
+                  author: Annotated[str | None, Field(description="Автор книги. Только для EPUB, FB2, DOCX или HTML из TXT.")] = None,
                   beside: Annotated[list[str] | None, Field(description=(
                       "Другие пробы этой книги, TXT или таблицы save_pairs, абсолютные пути: их перевод встанет под каждым "
                       "абзацем пробы, чтобы сравнить модели или настройки. Только для action=sample."))] = None,

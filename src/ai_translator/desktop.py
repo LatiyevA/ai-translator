@@ -130,6 +130,7 @@ WINDOW_WORDS = (
     ("первых глав, --until-chapter ", "первых глав, поле «По главу»: "),
     (": таблица [prices] в docs/providers.md", " и загрузите его, или уберите предел цены"),
     ("положите в папку: в одну книгу их соберёт команда ai-translator join", "перетащите в окно: из них соберётся одна книга"),
+    ("Документ Word превратит в книгу TXT команда ai-translator join", "Документ Word перетащите в окно: из него получится книга TXT"),
     ("Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join", "Архив с главами TXT или HTML перетащите в окно: из него соберётся одна книга"),
     ("соберёт в одну книгу команда ai-translator join", "соберутся в одну книгу, если перетащить папку в окно"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
@@ -163,7 +164,7 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.docx)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
 
 
@@ -468,9 +469,9 @@ class Window(QMainWindow):
         form.addRow(self.save_fixes)
         self.book_format = QComboBox()
         self.book_format.setAccessibleName("Формат перевода")
-        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением или архив, где каждая глава — свой файл TXT.")
+        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера или архив, где каждая глава — свой файл TXT.")
         for extension in output_suffixes(Path("book.txt")):
-            self.book_format.addItem("Главы отдельными файлами, ZIP" if extension == ".zip" else extension[1:].upper(), extension)
+            self.book_format.addItem({".zip": "Главы отдельными файлами, ZIP", ".docx": "Документ Word, DOCX", ".html": "Страница для браузера, HTML"}.get(extension, extension[1:].upper()), extension)
         form.addRow("Формат", self.book_format)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.cover = self._path_field(form, "Обложка", "Картинки (*.jpg *.jpeg *.png)")
@@ -2410,7 +2411,7 @@ class Window(QMainWindow):
         """Make one TXT of the dropped files. They may lie among other downloads, so the user names the book."""
         folder = chapters[0].parent
         filename, _ = QFileDialog.getSaveFileName(
-            self, f"Собрать одну книгу из файлов: {len(chapters)}", str(joined_name(folder)), "Текст (*.txt)",
+            self, f"Собрать одну книгу из файлов: {len(chapters)}", str(joined_name(chapters[0] if len(chapters) == 1 else folder)), "Текст (*.txt)",
             options=QFileDialog.Option.DontConfirmOverwrite)
         if not filename:
             self.status.setText("Файлы не собраны. Чтобы перевести одну книгу, перетащите только её файл.")

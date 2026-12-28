@@ -69,7 +69,7 @@ def whole_books(files: Sequence[Path], encoding: str | None = None) -> bool:
 
 def joined_name(folder: Path) -> Path:
     """Beside the folder: inside it the next run would take the book for a chapter."""
-    return folder.with_suffix(".txt") if is_archive(folder) else folder.with_name(folder.name + ".txt")
+    return folder.with_suffix(".txt") if is_archive(folder) or folder.suffix.lower() in PAGE_SUFFIXES and folder.is_file() else folder.with_name(folder.name + ".txt")
 
 
 def _order(name: str) -> tuple:
@@ -154,7 +154,7 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
 
     found = list(only) if only is not None else inside({".txt"}) or inside(PAGE_SUFFIXES)
     if not found:
-        raise ValueError(f"В папке нет файлов TXT или страниц HTML: {folder}")
+        raise ValueError(f"В папке нет файлов TXT, страниц HTML или документов Word: {folder}")
 
     def place(path: Path) -> list[tuple]:
         # A preface beside the folders of the volumes comes before them, and an afterword after them.
@@ -186,7 +186,8 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
             continue
         known.add(text)
         opening = [line for line in lines if line.strip()][:_HEAD_LINES]
-        if not any(txt_auto_title(line) is not None for line in opening) and (heading := _heading(path.stem)):
+        # The name of a single file is that of the book.
+        if (only is None or len(found) > 1) and not any(txt_auto_title(line) is not None for line in opening) and (heading := _heading(path.stem)):
             lines.insert(0, heading)
         if path.parent != volume:
             volume = path.parent

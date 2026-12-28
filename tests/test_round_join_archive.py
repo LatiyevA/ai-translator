@@ -51,7 +51,7 @@ class JoinArchiveTests(TestCase):
         with self.assertRaisesRegex(ValueError, "В архиве лежит книга book.epub"):
             join_archive(self.path)
         self.pack(("a.png", "x"))
-        with self.assertRaisesRegex(ValueError, "В архиве нет файлов TXT или страниц HTML"):
+        with self.assertRaisesRegex(ValueError, "В архиве нет файлов TXT, страниц HTML или документов Word"):
             join_archive(self.path)
         self.pack(("1.txt", "他走了。"))
         whole = self.path.read_bytes()

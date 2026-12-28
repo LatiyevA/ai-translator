@@ -79,16 +79,15 @@ def _split(root: etree._Element, notes: Notes, link: Callable[[etree._Element, i
             if holder is None or any(_name(element) in _NO_LINKS for element in (holder, *holder.iterancestors())):
                 setattr(node, field, without_marks(text))
                 continue
-            parts = _MARK.split(text)
+            parts = _MARK.split(_MARK.sub(lambda mark: mark[0] if int(mark[1]) in notes else "", text))
             setattr(node, field, parts[0])
             place = 0 if field == "text" else holder.index(node) + 1
             for number, after in zip(map(int, parts[1::2]), parts[2::2], strict=True):
-                if number in notes:
-                    reference = link(holder, number)
-                    reference.tail = after
-                    holder.insert(place, reference)
-                    place += 1
-                    placed.append(number)
+                reference = link(holder, number)
+                reference.tail = after
+                holder.insert(place, reference)
+                place += 1
+                placed.append(number)
     return sorted(placed)
 
 

@@ -44,6 +44,15 @@ class WebPageTests(TestCase):
                 path.write_bytes(text.encode(encoding))
                 self.assertEqual(story_lines(path), [*([heading] if heading else []), *STORY])
 
+    def test_the_blocks_that_a_site_names_as_its_own_go(self):
+        path = self.folder / "page.html"
+        page = f"<body><div class='book-ad'><h1>第一章 雪</h1><p>{PARAGRAPHS}</p>{{}}</div></body>"
+        for block in ("<div class='ad-top'><p>下载客户端看全文</p></div>", "<ul id='comments'><li>写得真好</li></ul>", "<ins class='adsbygoogle'>广告内容</ins>"):
+            path.write_text(page.format(block), encoding="utf-8")
+            self.assertEqual(story_lines(path), ["第一章 雪", *STORY], block)
+        path.write_text(page.format("<p class='shadow'>他回头看了一眼。</p>"), encoding="utf-8")
+        self.assertEqual(story_lines(path), ["第一章 雪", *STORY, "他回头看了一眼。"])
+
     def test_a_page_without_a_story(self):
         for text in ("", " ", "<p>Hello</p>", "<!-- 他走了 -->", "<body><a>首页</a><a>玄幻小说</a></body>", "\x00\x01"):
             path = self.folder / "page.html"
