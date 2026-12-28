@@ -2247,7 +2247,7 @@ _PAGES = {".html", ".htm", ".xhtml", ".shtml", ".mhtml", ".mht"}
 _EBOOKS = {".djvu", ".lit", ".chm", ".umd", ".snb", ".pdb", ".xps", ".lrf"}
 _PLAIN_TEXT = {".text", ".log", ".srt", "", ".asc", ".nfo", ".bak"}
 _IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".cbz", ".cbr"}
-_OFFICE = {".pages", ".xlsx", ".xls", ".pptx", ".ppt", ".odp", ".wpd"}
+_OFFICE = {".pages", ".xls", ".pptx", ".ppt", ".odp", ".wpd"}
 
 
 def unsupported_format(path: Path) -> str:
@@ -2276,6 +2276,8 @@ def unsupported_format(path: Path) -> str:
         return f"{message} Распакуйте архив и выберите книгу из него."
     if suffix in _IMAGES:
         return f"{message} В картинках текста нет: распознайте его программой распознавания и сохраните в TXT или Word."
+    if suffix in (".xlsx", ".csv", ".tmx"):
+        return f"{message} Таблицу с готовым переводом проверит команда ai-translator check, а книгу из неё сделает unite."
     if suffix in _OFFICE:
         return f"{message} Откройте файл в его программе и сохраните как DOCX."
     if suffix == ".kfx":

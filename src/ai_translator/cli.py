@@ -40,7 +40,7 @@ from .cli_messages import russian_argparse
 from .console import configure_output
 from .footnotes import Footnotes
 from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, missing_book, read_book, read_chapters, repeated_passages
-from .languages import other_original, why_no_chinese
+from .languages import other_original, translated_beside, why_no_chinese
 from .markup import HAN
 from .names import name_doubts
 from .mending import MENDABLE, mend
@@ -54,7 +54,7 @@ from .places_page import Doubt, write_page
 from .posix_job import SUPERVISOR_FLAG
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars, expected_cost, price_note, price_of
 from .pipeline import (
-    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_batches, glossary_notes, load_glossary, open_state,
+    CYRILLIC, INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_batches, glossary_notes, load_glossary, open_state,
     opening_chapters,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
@@ -70,7 +70,7 @@ from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, named_by, pictures_of, shelf, whole_books
 from .drawn import book_cover, own_pictures
 from .ebook import cover_beside, read_cover
-from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, untidy, volumes, without_site_lines
+from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, untidy, volumes, without_original, without_site_lines
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
 from .proofreading import Proofreading
@@ -267,6 +267,7 @@ def _parser() -> argparse.ArgumentParser:
     unite.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
                        help="Заменить имя во всей книге, во всех падежах: \"Чен Вей=Чэнь Вэй\". Так тома разных переводчиков называют героя одинаково. Параметр можно повторять.")
     unite.add_argument("--tidy", action="store_true", help="Привести в порядок чужой перевод: тире в репликах, кавычки «ёлочки», пробелы, многоточия, опечатки и абзацы, разорванные посреди фразы. Строки сайта вроде «Спасибо за главу!» убираются.")
+    unite.add_argument("--without-original", action="store_true", help="Убрать из двуязычной книги абзацы на китайском.")
     unite.add_argument("--force", action="store_true", help="Разрешить замену существующего файла.")
     unite.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
@@ -739,6 +740,9 @@ def _run(args: argparse.Namespace) -> None:
     if language is not None:
         report("language", f"Похоже, книга на {language} языке. Переводчик рассчитан на китайский: перевод с другого языка будет ненадёжным.",
                error_stream=True, language=language)
+    if not list_chapters and getattr(args, "ready", None) is None and translated_beside(args.input):
+        report("bilingual_book", "В книге рядом с китайским текстом уже стоит русский. Проверить этот перевод без модели: "
+               f'check "{args.input}", сохранить его без китайского: unite "{args.input}" -o "{args.input.stem}.ru.epub" --without-original.', error_stream=True)
     if list_chapters:
         assert revision is not None, "Список глав всегда читается с ревизией."
         catalog = [{"number": number, "reference": f"{number}@{revision[:16]}",
@@ -2032,6 +2036,11 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
         raise ValueError(f"В книге нет имени: {', '.join(f'«{old}»' for old in missing)}. Укажите его так, как оно написано в переводе, в именительном падеже.")
     if args.cover is not None:
         book.cover = read_cover(args.cover)
+    chinese = 0
+    if args.without_original:
+        book, chinese = without_original(book)
+        if chinese and not any(CYRILLIC.search(line) for section in book.sections for line in (section.title, *section.paragraphs)):
+            raise ValueError("Кроме китайского, в книге ничего нет: --without-original оставляет перевод из двуязычной книги.")
     if args.tidy:
         book, gone = without_site_lines(book)
         book, changed = tidied(book)
@@ -2042,6 +2051,8 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     chapters = sum(bool(section.title) for section in book.sections)
     report("united", f"{f'Собрано книг: {len(books)}' if len(books) > 1 else 'Книга собрана из глав папки' if books[0].is_dir() else 'Книга сохранена в другом формате'}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
            chapters=chapters, title=book.title)
+    if args.without_original:
+        report("original_left_out", f"Убрано абзацев на китайском: {chinese}." if chinese else "Абзацев на китайском в книге нет.", error_stream=True, paragraphs=chinese)
     _report_renames(report, renames)
     if apart:
         shown = ", ".join(f"«{old}» и «{new}»" for old, new in list(apart.items())[:NAME_DOUBTS_SHOWN])

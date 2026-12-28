@@ -44,7 +44,7 @@ class OrderTests(TestCase):
 
     def test_the_ready_translation_is_taken_whole(self):
         self.translation.write_text(self.book((1, 2, 5, 3, 4, 6), 1), encoding="utf-8")
-        ready = read_ready(self.translation, self.source, read_book(self.source).units, None, {})
+        ready = read_ready(self.translation, self.source, [unit for section in read_book(self.source).sections for unit in section], None, {})
         self.assertEqual(set(ready.texts.values()) & {russian for _, russian in STORY}, {russian for _, russian in STORY})
         others = other_translation(self.translation, self.source.read_text(encoding="utf-8").splitlines())
         self.assertEqual({(source, text) for _, source, text in others} & set(STORY), set(STORY))

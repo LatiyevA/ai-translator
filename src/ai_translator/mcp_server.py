@@ -141,7 +141,7 @@ def parse_events(text: str) -> list[dict[str, Any]]:
 
 # The command line names its flags in messages; an MCP client has parameters of its own.
 _PARAMETERS = {
-    "--chapters": "from_chapter и until_chapter", "--batches": "batches", "--spread": "spread=true", "--until-chapter": "until_chapter", "--from-chapter": "from_chapter", "--ready": "ready", "--edit-ready": "edit_ready=true", "--chapter": "chapters", "--config": "config", "--edit": "edit=true",
+    "--chapters": "from_chapter и until_chapter", "--batches": "batches", "--spread": "spread=true", "--without-original": "without_original=true", "--until-chapter": "until_chapter", "--from-chapter": "from_chapter", "--ready": "ready", "--edit-ready": "edit_ready=true", "--chapter": "chapters", "--config": "config", "--edit": "edit=true",
     "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
     "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-cost": "max_cost", "--max-total-calls": "max_total_calls",
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
@@ -552,7 +552,7 @@ class Translator:
         return result
 
     def unite_books(self, books: list[str], output: str, title: str | None = None, author: str | None = None, overwrite: bool = False,
-                    chapters_per_file: int | None = None, tidy: bool = False, rename: dict[str, str] | None = None, cover: str | None = None) -> dict[str, Any]:
+                    chapters_per_file: int | None = None, tidy: bool = False, rename: dict[str, str] | None = None, cover: str | None = None, without_original: bool = False) -> dict[str, Any]:
         """One book of several finished ones, in the given order."""
         arguments = ["unite", "--json-events"]
         _optional_path(arguments, "-o", output, "выходной файл")
@@ -563,6 +563,8 @@ class Translator:
             arguments.append(f"--chapters-per-file={chapters_per_file}")
         if tidy:
             arguments.append("--tidy")
+        if without_original:
+            arguments.append("--without-original")
         if cover:
             arguments += ["--cover", str(existing_file(cover, "обложка"))]
         arguments += [f"--rename={old}={new}" for old, new in (rename or {}).items()]
@@ -1305,11 +1307,12 @@ def build_server(translator: Translator | None = None):
                     tidy: Annotated[bool, Field(description="Привести в порядок чужой перевод: тире, кавычки, пробелы, опечатки и абзацы, разорванные посреди фразы; строки сайта убрать.")] = False,
                     rename: Annotated[dict[str, str] | None, Field(description="Имена, которые заменить во всей книге во всех падежах: {\"Чен Вей\": \"Чэнь Вэй\"}.")] = None,
                     cover: Annotated[str | None, Field(description="Абсолютный путь к обложке JPEG или PNG вместо той, что в книгах.")] = None,
+                    without_original: Annotated[bool, Field(description="Убрать из двуязычной книги абзацы на китайском.")] = False,
                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди.
 
         Одна книга сохраняется в другом формате. Если тома пишут одно имя по-разному, two_spellings называет замены для rename."""
-        return guarded(lambda: tools.unite_books(books, output, title, author, overwrite, chapters_per_file, tidy, rename, cover))
+        return guarded(lambda: tools.unite_books(books, output, title, author, overwrite, chapters_per_file, tidy, rename, cover, without_original))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     def save_fixes(book: Book, output: Annotated[str, Field(description="Абсолютный путь к новому файлу .txt.")],

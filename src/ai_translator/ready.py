@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from .checking import _CYRILLIC, Paragraph, _in_one_order, _numbered, _size, _steps, read_paragraphs, read_translation, with_genders
+from .checking import _CYRILLIC, Paragraph, _in_one_order, _numbered, _size, _steps, read_original, read_translation, with_genders
 from .formats import ANCHOR, Unit
 from .markup import HAN
 from .learning import learned_glossary
@@ -79,7 +79,7 @@ def read_ready(path: Path, original: Path, units: Iterable[Unit], encoding: str 
     if path.suffix.lower() in TABLES:
         rows = [(source, translation) for _, source, translation in read_pairs(path)]
     else:
-        source = read_paragraphs(original, encoding)
+        source = read_original(original, encoding)
         rows = list(_of_book(path, source if any(HAN.search(item.text) for item in source) else
                              _numbered([" ".join(unit.visible_text(unit.source).split()) for unit in units])))
     rows = [(source, " ".join(translation.split())) for source, translation in rows if _CYRILLIC.search(translation) and not INVALID_TEXT.search(translation)]
