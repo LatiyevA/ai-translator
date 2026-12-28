@@ -48,7 +48,8 @@ class Footnotes:
 
     def place(self) -> Notes:
         """Mark the first mention of every term. The notes by number."""
-        mentions, notes = Mentions(), Notes()
+        mentions = Mentions()
+        notes: Notes = {}
         for unit, write, last in self.texts:
             if not last or last[0] == unit.source:
                 continue
