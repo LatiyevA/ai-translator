@@ -94,6 +94,72 @@ def transcription(word: str) -> str | None:
     return None
 
 
+# How the letters of an English spelling are read by those who do not know the system: Zhang is «Жанг», Long is «Лонг».
+_INITIALS = {"b": "б", "p": "п", "m": "м", "f": "ф", "d": "д", "t": "т", "n": "н", "l": "л", "g": "г", "k": "к", "h": "х", "j": "дж", "q": "ч", "x": "кс",
+             "zh": "ж дж чж", "ch": "ч", "sh": "ш", "r": "р ж", "z": "з", "c": "ц", "s": "с", "w": "в у", "y": "й", "": ""}
+_FINALS = {"a": "а", "ai": "ай", "an": "ан", "ang": "анг", "ao": "ао", "e": "е э", "ei": "ей эй", "en": "ен эн", "eng": "енг энг", "i": "и", "ia": "иа я", "ian": "иан ян", "iang": "ианг янг",
+           "iao": "иао яо", "ie": "ие е", "in": "ин", "ing": "инг", "iong": "ионг", "iu": "иу ю", "ong": "онг", "ou": "оу", "u": "у", "ua": "уа", "uai": "уай", "uan": "уан", "uang": "уанг",
+           "ui": "уи уй", "un": "ун", "uo": "уо", "ue": "уэ", "o": "о"}
+_ENGLISH_TABLE = """
+ba ба bai бай ban бань bang бан bao бао bei бэй ben бэнь bi би bian бянь biao бяо bin бинь bing бин bo бо bu бу pan пань pang пан pei пэй peng пэн ping пин
+ma ма mei мэй man мань mao мао meng мэн mi ми min минь ming мин mo мо mu му fa фа fan фань fang фан fei фэй fen фэнь feng фэн fu фу
+da да dai дай dan дань dao дао ding дин dong дун du ду duan дуань tai тай tan тань tang тан tao тао tian тянь tie те ting тин tong тун tu ту
+na на nan нань ning нин niu ню lan лань lang лан lei лэй li ли lian лянь liang лян lin линь ling лин liu лю long лун lu лу luo ло
+gan гань gang ган gao гао ge гэ gong гун gu гу guan гуань guang гуан gui гуй guo го kai кай kang кан kong кун kun кунь
+hai хай han хань hang хан hao хао he хэ hong хун hou хоу hu ху hua хуа huan хуань huang хуан hui хуэй huo хо
+ji цзи jia цзя jian цзянь jiang цзян jiao цзяо jie цзе jin цзинь jing цзин jiu цзю ju цзюй juan цзюань jun цзюнь
+qi ци qian цянь qiang цян qiao цяо qin цинь qing цин qiu цю qiong цюн quan цюань
+xi си xia ся xian сянь xiang сян xiao сяо xie се xin синь xing син xiong сюн xiu сю xu сюй xuan сюань xue сюэ xun сюнь
+zhan чжань zhang чжан zhao чжао zhe чжэ zhen чжэнь zheng чжэн zhi чжи zhong чжун zhou чжоу zhu чжу zhuang чжуан zhuo чжо
+chan чань chang чан chao чао che чэ chen чэнь cheng чэн chi чи chong чун chou чоу chu чу chuan чуань chuang чуан chun чунь
+shan шань shang шан shao шао she шэ shen шэнь sheng шэн shi ши shou шоу shu шу shuang шуан shun шунь ran жань ren жэнь rong жун rou жоу ru жу ruo жо rui жуй
+zeng цзэн zi цзы zong цзун cai цай cang цан cao цао cui цуй sang сан song сун su су sun сунь
+wan вань wang ван wei вэй wen вэнь wu у ya я yan янь yang ян yao яо ye е yi и yin инь ying ин yong юн you ю yu юй yuan юань yue юэ yun юнь
+"""
+_YOD = {"а": "я", "о": "ё", "у": "ю", "е": "е", "э": "е", "и": "и"}
+
+
+def _english_syllables() -> dict[str, str]:
+    """«жанг» → «чжан», «лонг» → «лун», «лин» → «линь»; a spelling that fits two syllables is left out."""
+    found: dict[str, set[str]] = {}
+    for syllable, usual in re.findall(r"([a-z]+) ([а-я]+)", _ENGLISH_TABLE):
+        initial = next(first for first in sorted(_INITIALS, key=len, reverse=True) if syllable.startswith(first))
+        for first in _INITIALS[initial].split() or [""]:
+            for final in _FINALS[syllable[len(initial):]].split():
+                word = first + final
+                if first == "й":
+                    word = _YOD[final[0]] + final[1:]
+                found.setdefault(word, set()).add(usual)
+    return {word: next(iter(usual)) for word, usual in found.items() if len(usual) == 1}
+
+
+_ENGLISH = _english_syllables()
+# No syllable of the system ends in «нг» or begins with «дж» or «кс».
+_SURELY_ENGLISH = re.compile(r"нг(?![аоеэуюяиы])|дж|^кс")
+
+
+def from_english(word: str) -> str | None:
+    """«лонг» → «лун», «вейлонг» → «вэйлун»: a name that was read by the letters of its English spelling, or None if it is no such word."""
+    if _SURELY_ENGLISH.search(word) is None:
+        return None
+    ways: list[set[str]] = [{""}, *(set() for _ in word)]
+    for stop in range(1, len(word) + 1):
+        for start in range(max(0, stop - 6), stop):
+            if ways[start] and (usual := _ENGLISH.get(word[start:stop])) is not None:
+                ways[stop].update(before + ("ъ" if before.endswith("н") and usual[0] in "аеиоуэюя" else "") + usual for before in ways[start])
+    return next(iter(ways[-1])) if len(ways[-1]) == 1 else None
+
+
+def respelled(name: str) -> str | None:
+    """«Чен Лонг» → «Чэнь Лун»: a whole name with an English spelling in one of its words at least."""
+    words = name.casefold().split()
+    if not any(from_english(word) for word in words):
+        return None
+    # «Ксяо Янь» has one word of each kind.
+    usual = [from_english(word) or _ENGLISH.get(word) or (word if "ь" in word and _VALID.fullmatch(word) else None) for word in words]
+    return " ".join(word.capitalize() for word in usual if word) if all(usual) else None
+
+
 def surname_spelling(surname: str) -> str | None:
     """How Russian writes a surname: 王 is «Ван»."""
     return _SURNAMES[surname].capitalize() if surname in _SURNAMES else None
@@ -112,7 +178,7 @@ def usual_spelling(surname: str, name: str) -> str | None:
         if lowered.startswith(expected) and _VALID.fullmatch(lowered[len(expected):]) or transcription(lowered) is None \
                 or SequenceMatcher(None, lowered, expected, autojunk=False).ratio() < _ALIKE:
             return None
-    parts = [transcription(part) for part in given.casefold().split("-")]
+    parts = [from_english(part) or transcription(part) for part in given.casefold().split("-")]
     if None in parts:
         # The given name is a word, «Чен Молодой», or a transcription of another kind.
         written = given
@@ -140,10 +206,12 @@ def full_spelling(person: str, name: str) -> str | None:
         given += ("ъ" if given[-1] == "н" and syllable[0] in "аеиоуэюя" else "") + syllable
     usual = f"{_SURNAMES[surname].capitalize()} {given.capitalize()}"
     words = name.replace("ё", "е").split()
-    if name == usual or len(words) != 2 or any(transcription(part) is None for word in words for part in word.casefold().split("-")):
+    if name == usual or len(words) != 2:
+        return None
+    if any(transcription(part) is None and from_english(part) is None for word in words for part in word.casefold().split("-")):
         return None
     if "-" in name and "".join(name.split("-")).casefold() == usual.casefold():
         return None
-    alike = all(SequenceMatcher(None, word.casefold(), other.casefold(), autojunk=False).ratio() >= _ALIKE
+    alike = all(from_english(word.casefold()) == other.casefold() or SequenceMatcher(None, word.casefold(), other.casefold(), autojunk=False).ratio() >= _ALIKE
                 for word, other in zip(words, usual.split()))
     return usual if alike else None

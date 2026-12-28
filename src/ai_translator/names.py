@@ -9,7 +9,7 @@ from typing import Generic, TypeVar
 
 from .markup import HAN
 from .numerals import TRADITIONAL, _simplified
-from .palladius import DOUBLE_SURNAMES, full_spelling, surname_spelling, syllable_counts, transcription, usual_spelling
+from .palladius import DOUBLE_SURNAMES, from_english, full_spelling, surname_spelling, syllable_counts, transcription, usual_spelling
 
 Place = TypeVar("Place")
 
@@ -248,7 +248,8 @@ class LearnedNames(Generic[Place]):
         here: set[tuple[str, str]] = set()
         for match in CAPITALISED.finditer(text):
             run = WORDS.split(match[0].replace("ё", "е"))
-            here.update(pair for pair in zip(run, run[1:]) if all(map(SYLLABLES.fullmatch, pair)) and pair[0] not in OPENING)
+            here.update(pair for pair in zip(run, run[1:]) if pair[0] not in OPENING
+                        and all(SYLLABLES.fullmatch(word) or from_english(word.casefold()) is not None for word in pair))
         for pair in here:
             self.written[pair].append((source, place))
 
@@ -265,7 +266,8 @@ class LearnedNames(Generic[Place]):
         best = [term for term, amount in found.items() if amount >= len(sources) * _SAME_CHARACTERS
                 and amount * 2 >= sum(term in source for source in self.sources)]
         # 徐峰 is in every place that has 徐峰说, and 徐子峰 says more than 徐子. «Е Фань» is two characters, not 叶凡走.
-        lengths = {first + second for first in syllable_counts(pair[0].casefold()) for second in syllable_counts(pair[1].casefold())}
+        surname, given = (syllable_counts(from_english(word) or word) for word in map(str.casefold, pair))
+        lengths = {first + second for first in surname for second in given}
         return max(best, key=lambda term: (found[term], len(term) in lengths, len(term))) if best else None
 
     def slips(self) -> Iterator[NameSlip[Place]]:

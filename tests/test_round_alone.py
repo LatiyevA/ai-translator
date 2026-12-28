@@ -9,6 +9,7 @@ from pathlib import Path
 from ai_translator.alone import OwnCheck
 from ai_translator.cli import main as cli
 from ai_translator.mcp_server import ServerError, Translator
+from ai_translator.renaming import Renames
 
 
 def book(extra: dict[int, list[str]] | None = None, numbers: tuple[int, ...] = (1, 2, 3)) -> str:
@@ -37,6 +38,13 @@ class AloneTests(unittest.TestCase):
 
     def test_a_clean_book(self) -> None:
         self.assertEqual([], self.found(book()))
+
+    def test_names_of_an_english_translation(self) -> None:
+        lines = ["Чен Лонг улыбнулся.", "Он не нашёл Чена Лонга.", "— Чен Лонг! — позвал Джон Ли.", "Чен Лонг ушёл.", "Кинг Конг спал.", "Джон Ли молчал.", "Джон Ли сел.", "Жанг Вей молчал."]
+        self.assertEqual([("name_misspelled", "Имя «Чен Лонг» записано с английского, в русских книгах пишут «Чэнь Лун». Таких мест 3.")], self.found(book({1: lines})))
+        self.assertEqual({"Чен Лонг": "Чэнь Лун"}, OwnCheck(self.path).renames)
+        text = Renames({"Чен Лонг": "Чэнь Лун"}).apply("Чен Лонг не нашёл Чена Лонга, но говорил с Ченом Лонгом.")
+        self.assertEqual("Чэнь Лун не нашёл Чэня Луна, но говорил с Чэнем Луном.", text)
 
     def test_slips(self) -> None:
         for lines, kind, reason in (

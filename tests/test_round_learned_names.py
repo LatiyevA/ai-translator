@@ -59,7 +59,7 @@ class LearnedNamesTests(TestCase):
         self.assertEqual((list(names.slips()), names.unusual), ([], [("陈伟", "Чен Вей", "Чэнь Вэй")]))
         # «Е Фан» is a row of syllables as good as any, and still not how 葉凡 is read. A declined form is no other name.
         for term, forms, usual in (("葉凡", ["Е Фан"] * 6, ["Е Фань"]), ("司马懿", ["Сыма Ий"] * 6, []), ("司马徽", ["Сыма Хуй"] * 6, ["Сыма Хуэй"]),
-                                   ("孙阳", ["Сунь Яна"] * 6, []), ("叶凡", ["Е Фань"] * 6, []), ("叶乐", ["Е Лэ"] * 6, [])):
+                                   ("孙阳", ["Сунь Яна"] * 6, []), ("叶凡", ["Е Фань"] * 6, []), ("叶乐", ["Е Лэ"] * 6, []), ("王龙", ["Ванг Лонг"] * 6, ["Ван Лун"])):
             with self.subTest(term):
                 names = LearnedNames({})
                 for place, form in enumerate(forms):
