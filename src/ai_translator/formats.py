@@ -49,7 +49,7 @@ from .txt_reading import (
     _utf8_breaks, read_txt_document,
 )
 from .txt_structure import (
-    CHAPTER_KINDS, REPEATED_CHARACTERS, SECTION_KINDS, TXT_HEADING, _copied_chapters, _counted_anchors,
+    CHAPTER_KINDS, REPEATED_CHARACTERS, SECTION_KINDS, SIGNED_HEADING, TXT_HEADING, _copied_chapters, _counted_anchors,
     _heading_numbers, _numbered_heading, _txt_headings, _txt_join, _txt_segments, _txt_titles, paged_headings, site_line,
     txt_auto_title, without_site_words,
 )
@@ -989,11 +989,16 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         indent = first[:len(first) - len(first.lstrip())]
         ending = last[len(last.rstrip()):]
 
-        def replace(text: str, start=start, stop=stop, indent=indent, ending=ending) -> None:
+        sign = SIGNED_HEADING.fullmatch(first.strip()) if start + 1 in counted else None
+
+        def replace(text: str, start=start, stop=stop, indent=indent, ending=ending, sign=sign) -> None:
             # A paragraph is one line of the file: a line break in the answer would split it, without the
             # indent and with another line ending than the rest of the book.
             # Only CR and LF end a line, as on reading: a form feed kept inside the paragraph stays in place.
             text = " ".join(part.strip() for part in re.split(r"\r\n|[\r\n]", text) if part.strip())
+            if sign is not None and not text.startswith("#"):
+                # A model that knows the sign for no part of the title leaves it out, and the file needs it.
+                text = f"{sign[1]} {text}"
             lines[start:stop] = [indent + text + ending, *[""] * (stop - start - 1)]
 
         source = _txt_join([line.strip() for line in lines[start:stop]])

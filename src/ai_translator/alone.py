@@ -207,8 +207,8 @@ class OwnCheck(Check):
         self.entries, self.terms = {}, {}
         self.pairs, chapter = [], ""
         for place, item in enumerate(paragraphs, 1):
-            chapter = item.text if item.opens is not None else chapter
-            self.pairs.append(Pair("", item.text, chapter, place, item.opens is not None))
+            chapter = item.text if item.begins else chapter
+            self.pairs.append(Pair("", item.text, chapter, place, item.begins))
         self.paragraphs = self.translated = len(paragraphs)
         self.matched = 1.0
         # The wrong spelling of a name → the usual one.

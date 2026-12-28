@@ -45,8 +45,8 @@ def read_novel(path: Path, moment: datetime) -> Novel:
     sections = [Section()]
     paragraphs: list[Paragraph] = read_paragraphs(path)
     for item in paragraphs:
-        if item.opens is not None:
-            sections.append(Section(item.text, 1))
+        if item.begins:
+            sections.append(Section(item.text, max(1, item.heading)))
         else:
             # A bilingual book keeps the original under its translation, set apart from it.
             sections[-1].paragraphs.append(Original(item.text) if HAN.search(item.text) and not _CYRILLIC.search(item.text) else item.text)
@@ -67,7 +67,7 @@ def holds_chapters(folder: Path) -> bool:
     files = chapter_files(folder)
     if len(files) < 2 or any(book_suffix(path) in (".epub", ".fb2", ".fb2.zip") for path in folder.iterdir() if path.is_file()):
         return False
-    return all(sum(item.opens is not None for item in read_paragraphs(path)) <= 1 for path in files)
+    return all(sum(item.begins for item in read_paragraphs(path)) <= 1 for path in files)
 
 
 def in_order(paths: list[Path]) -> list[Path]:

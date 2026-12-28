@@ -5,17 +5,21 @@ import io
 import json
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from ai_translator import pipeline
+from ai_translator.alone import OwnCheck
+from ai_translator.checking import Check
 from ai_translator.cli import main as cli
 from ai_translator.formats import read_book
 from ai_translator.joining import join_folder
 from ai_translator.provider import Usage
 from ai_translator.txt_structure import txt_auto_titles
+from ai_translator.uniting import read_novel
 from ai_translator.webpage import every_line, story_lines
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -98,6 +102,40 @@ class NamedChaptersTests(TestCase):
         self.assertEqual(list(txt_auto_titles(lines).values()), list(TITLES))
         self.assertEqual(txt_auto_titles(["# 初雪", TEXT]), {})
         self.assertEqual(txt_auto_titles(["#初雪", "#归人", "# # #", "# Chapter", "# x", TEXT]), {})
+
+    def test_the_check_pairs_them_by_their_order(self):
+        zh, ru = self.folder / "a.txt", self.folder / "a.ru.txt"
+        zh.write_text(MARKDOWN, encoding="utf-8")
+        lines = [f"{line.rpartition(' ')[0]} {TITLES[title]}".strip() if (title := line.rpartition(" ")[2]) in TITLES else "Он прошёл долгий путь и остановился отдохнуть, лишь когда стемнело." if line == TEXT
+                 else "Снег перестал." if line else "" for line in MARKDOWN.split("\n")]
+        # The second chapter has lost most of its text, which must not move the third one.
+        lines[lines.index("## Вернувшийся") + 2] = "Он пришёл."
+        ru.write_text("\n".join(lines), encoding="utf-8")
+        check = Check(zh, ru)
+        self.assertEqual([(pair.source, pair.translation) for pair in check.pairs if pair.opens], list(TITLES.items()))
+        self.assertEqual({pair.chapter for pair in check.pairs}, set(TITLES.values()))
+        markdown = self.folder / "b.md"
+        markdown.write_text("\n".join(lines), encoding="utf-8")
+        self.assertEqual(len([pair for pair in Check(zh, markdown).pairs if pair.opens]), 4)
+        # And the translation alone becomes a book with its chapters.
+        for path in (ru, markdown):
+            book = read_novel(path, datetime(2026, 1, 1, tzinfo=timezone.utc))
+            self.assertEqual([(section.level, section.title) for section in book.sections], [(1, "Снежные истории"), (2, "Первый снег"), (2, "Вернувшийся"), (2, "Весна")])
+        self.assertEqual([pair.chapter for pair in OwnCheck(ru).pairs if pair.opens], list(TITLES.values()))
+        # With another number of headings the paragraphs alone tell.
+        ru.write_text("\n".join(lines) + "\n## От переводчика\n\nСпасибо всем, кто читал эту повесть.\n", encoding="utf-8")
+        self.assertEqual(Check(zh, ru).pairs[1].translation, "Первый снег")
+
+    def test_a_model_that_leaves_the_sign_out(self):
+        book = self.folder / "雪.txt"
+        book.write_text(MARKDOWN, encoding="utf-8")
+        found = read_book(book, None, with_chapters=True)
+        for unit in found.sections[0]:
+            unit.replace(TITLES.get(unit.source.rpartition(" ")[2], "Снег."))
+        found.write(self.folder / "a.ru.txt")
+        text = (self.folder / "a.ru.txt").read_text(encoding="utf-8")
+        self.assertIn("# Снежные истории\n", text)
+        self.assertIn("\n## Весна\n", text)
 
     def test_the_book_has_its_contents(self):
         book = self.folder / "雪.txt"

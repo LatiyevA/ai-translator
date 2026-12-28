@@ -30,6 +30,7 @@ PAGE_SUFFIXES = DOCUMENTS | _WHOLE_PAGES | {".html", ".htm", ".xhtml", ".shtml"}
 _TITLE_PAGE = 12
 _MAX_PAGE = 32 * 1024 * 1024
 _RUSSIAN = re.compile("[А-Яа-яЁё]")
+_LETTER = re.compile("[А-Яа-яЁё\u3400-\u9fff]")
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
 _NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head rt rp rtc".split())
 # «ad», «ad-top», «comments»: blocks that a site names for what they are.
@@ -243,13 +244,18 @@ def every_line(path: Path) -> list[str]:
     return [_unmarked(line) for line in _marked_lines(path)]
 
 
-def _signed(lines: list[str], least: int = 2) -> list[str]:
+def signed_lines(path: Path) -> list[str]:
+    """``every_line`` with the signs of headings, in either language."""
+    return _signed(_marked_lines(path), letters=_LETTER)
+
+
+def _signed(lines: list[str], least: int = 2, letters: re.Pattern[str] = HAN) -> list[str]:
     """The marked lines without their marks. Chapters that have a name and no number get the sign of a heading: «# 雪夜» is one for a TXT too."""
-    headings = [_unmarked(line) for line in lines if line.startswith(HEADING) and HAN.search(line)]
+    headings = [_unmarked(line) for line in lines if line.startswith(HEADING) and letters.search(line)]
     named = [line for line in headings if txt_auto_title(line) is None and len(line) <= _LONGEST_NAME]
     if len(named) < least or len(named) * 2 <= len(headings):
         return [_unmarked(line) for line in lines]
-    return [f"{'#' * min(3, len(line) - len(line.lstrip(HEADING)))} {text}" if line.startswith(HEADING) and HAN.search(text := _unmarked(line)) else _unmarked(line)
+    return [f"{'#' * min(3, len(line) - len(line.lstrip(HEADING)))} {text}" if line.startswith(HEADING) and letters.search(text := _unmarked(line)) else _unmarked(line)
             for line in lines]
 
 
