@@ -9,6 +9,7 @@ from pathlib import Path
 
 from lxml import etree
 
+from .contents import disguised
 from .kindle import KINDLE, kindle_page
 from .markdown import MARKDOWN, markdown_lines
 from .markup import HAN, LEGACY_XML_ENCODINGS, _name, raised_note, read_drawn_characters
@@ -160,6 +161,8 @@ def word_lines(path: Path) -> list[str]:
 
 def every_line(path: Path) -> list[str]:
     """The lines of a page in any language, of a document, a PDF or a Kindle book: a translation has no Chinese to tell the story by."""
+    if (advice := disguised(path)) is not None:
+        raise ValueError(advice)
     if path.suffix.lower() in OLD_WORD | {".docx"}:
         # The name often says one kind of Word and the file is of another.
         with path.open("rb") as stream:

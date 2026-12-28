@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .contents import disguised
 from .formats import MAX_EPUB_EXPANDED, _checked_zip, _legacy_name
 from .markup import HAN
 from .txt_reading import read_txt_document
@@ -109,7 +110,7 @@ def _heading(stem: str) -> str:
 
 def is_archive(path: Path) -> bool:
     """A ZIP that may hold the chapters of a book; book.fb2.zip is a book itself."""
-    return path.suffix.lower() == ".zip" and not path.name.lower().endswith(".fb2.zip") and path.is_file()
+    return path.suffix.lower() == ".zip" and not path.name.lower().endswith(".fb2.zip") and path.is_file() and disguised(path) is None
 
 
 def join_archive(archive: Path, encoding: str | None = None) -> Joined:
@@ -130,7 +131,10 @@ def _unpack(archive: Path, folder: Path) -> None:
         wanted = [entry for entry in entries if not entry.is_dir() and Path(entry.filename).suffix.lower() in {".txt", *PAGE_SUFFIXES - EBOOKS}]
         if sum(entry.file_size for entry in wanted) > MAX_EPUB_EXPANDED:
             raise ValueError("Файлы архива занимают больше 512 МиБ.")
-        if not wanted and (book := next((entry.filename for entry in entries if entry.filename.lower().endswith((".epub", ".fb2", *EBOOKS))), None)):
+        # A note of the site beside the book is no book.
+        largest = max((entry for entry in entries if entry.filename.lower().endswith((".epub", ".fb2", *EBOOKS))), key=lambda entry: entry.file_size, default=None)
+        if largest is not None and largest.file_size > sum(entry.file_size for entry in wanted):
+            book = largest.filename if largest.flag_bits & 0x800 else _legacy_name(largest.filename)
             raise ValueError(f"В архиве лежит книга {book}. Распакуйте архив и выберите её.")
         for entry in wanted:
             name = entry.filename if entry.flag_bits & 0x800 else _legacy_name(entry.filename)

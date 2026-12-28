@@ -211,6 +211,6 @@ class PdfTests(TestCase):
         self.assertIn("какие это иероглифы", self.run_cli("join", broken, code=1))
         broken.write_bytes(broken.read_bytes().replace(b"/Type /Page ", b"/Type /Page /Resources << /Font << /F1 3 0 R >> >> "))
         self.assertEqual(pdf_lines(broken), BOOK)
-        (self.folder / "a.pdf").write_bytes(b"<html>")
+        (self.folder / "a.pdf").write_bytes(b"<book>")
         self.assertIn("не похож на PDF", self.run_cli("join", self.folder / "a.pdf", code=1))
         self.assertIn("ai-translator join", unsupported_format(Path("book.pdf")))

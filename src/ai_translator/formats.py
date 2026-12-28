@@ -40,6 +40,7 @@ from .kindle import KINDLE
 from .markup import (
     EPUB_TYPE, HAN, LEGACY_XML_ENCODINGS, XHTML, XLINK_HREF, XML_ID, _chinese_language, _name, join_same_letters, laid_out, read_drawn_characters, remove_keeping_tail,
 )
+from .contents import disguised
 from .pagination import page_lines
 from .paths import book_suffix
 from .styles import MAX_FONT_SIZE, _chinese_faces, _horizontal_markup, _horizontal_stylesheet
@@ -2271,11 +2272,15 @@ def repeated_passages(book: Book) -> list[tuple[str, int]]:
 
 # What to do with a book in another format; the names are those of the files readers actually have.
 _PAGES = {".html", ".htm", ".xhtml", ".shtml", ".mhtml", ".mht"}
-_EBOOKS = {".djvu", ".lit", ".chm", ".umd"}
-_PLAIN_TEXT = {".text", ".log", ".srt", ""}
+_EBOOKS = {".djvu", ".lit", ".chm", ".umd", ".snb", ".pdb", ".xps", ".lrf"}
+_PLAIN_TEXT = {".text", ".log", ".srt", "", ".asc", ".nfo", ".bak"}
+_IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".cbz", ".cbr"}
+_OFFICE = {".docm", ".dotx", ".pages", ".xlsx", ".xls", ".pptx", ".ppt", ".odp", ".wpd"}
 
 
 def unsupported_format(path: Path) -> str:
+    if (advice := disguised(path)) is not None:
+        return advice
     message = "Поддерживаются файлы TXT, EPUB, FB2 и FB2.ZIP."
     if path.is_dir():
         return f"{path} — папка. Главы из файлов TXT или сохранённых страниц HTML соберёт в одну книгу команда ai-translator join."
@@ -2297,7 +2302,13 @@ def unsupported_format(path: Path) -> str:
         return f"{message} Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join, а готовую книгу из архива сначала распакуйте."
     if suffix in (".rar", ".7z"):
         return f"{message} Распакуйте архив и выберите книгу из него."
-    return message
+    if suffix in _IMAGES:
+        return f"{message} В картинках текста нет: распознайте его программой распознавания и сохраните в TXT или Word."
+    if suffix in _OFFICE:
+        return f"{message} Откройте файл в его программе и сохраните как DOCX."
+    if suffix == ".kfx":
+        return f"{message} Скачайте книгу Kindle в формате AZW3 или MOBI либо преобразуйте её в EPUB."
+    return f"{message} Подойдут и DOCX, DOC, RTF, ODT, MD, HTML, PDF, MOBI, AZW3: из них сначала получится TXT."
 
 
 def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = False,
@@ -2306,6 +2317,8 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
     if suffix in (".txt", ".fb2", ".epub", ".fb2.zip") and not path.is_file():
         raise ValueError(f"Нужен обычный файл книги: {path}" if path.exists() or path.is_symlink()
                          else f"Файл книги не найден: {path}")
+    if (advice := disguised(path)) is not None:
+        raise ValueError(advice)
     if suffix == ".txt":
         return _txt(path, encoding, with_chapters=with_chapters, txt_map=txt_map, skip_site_lines=skip_site_lines)
     if txt_map is not None:
