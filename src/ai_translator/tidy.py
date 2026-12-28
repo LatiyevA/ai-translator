@@ -211,8 +211,8 @@ def russian_spacing(text: str, source: str) -> str:
             text = text.replace(character, "")
     # First, so that «Он... !» loses the space as «Он… !» does.
     text = _SPACE_BEFORE_DOTS.sub("…", _TWO_DOTS.sub("…", _DOTS.sub("…", text)))
-    text = _TWO_MARKS.sub(lambda match: "," if match[0][-1] == "," and len(match[0]) > 1 else "", text)
     text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
+    text = _TWO_MARKS.sub(lambda match: "," if match[0][-1] == "," and len(match[0]) > 1 else "", text)
     text = _DOTS_BEFORE_CAPITAL.sub("… ", _SPACE_AFTER.sub(lambda match: match[0] + " ", text))
     text = _BRACKET.sub(" (", text)
     text = _FLEETING.sub(_with_vowel, text)
