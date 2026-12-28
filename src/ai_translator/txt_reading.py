@@ -389,7 +389,8 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
     lines = [part for line in TXT_LINE.findall(_from_page(content)) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
-    return TxtDocument(_headings_apart(without_pages(lines)), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
+    lines = [line.lstrip("\f") for line in without_pages(lines)]
+    return TxtDocument(_headings_apart(lines), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
 
 
 # Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
@@ -398,22 +399,71 @@ TXT_LINE = re.compile(r"[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+\Z")
 # Characters that take no place. A site strews them over its text, so that 林\u200b凡 is no longer found as 林凡.
 _NO_WIDTH = re.compile("[\u200b\u2060\ufeff\u00ad]|(?<=[\u3000-\u9fff])[\u200c\u200d]+|[\u200c\u200d]+(?=[\u3000-\u9fff])")
 # What is left of a web page in a text saved from it.
-_PAGE_TAG = re.compile(r"</?(?:br|p|div|h[1-6]|li|ul|span|font|strong|em|b|i|u|a|center)(?:\s[^<>\n]{0,300})?/?>", re.IGNORECASE)
+_PAGE_TAG = re.compile(r"</?(?:html|body|main|article|section|blockquote|pre|br|p|div|h[1-6]|li|ul|span|font|strong|em|b|i|u|a|center)(?:\s[^<>\n]{0,300})?/?>", re.IGNORECASE)
 _LINE_ENDS = re.compile(r"[ \t]{0,40}<(?:br\s*/?|/(?:p|div|h[1-6]|li|ul))\s*>[ \t]*(?:\r\n|[\r\n])?", re.IGNORECASE)
 _LINE_OPENS = re.compile(r"(^|[\r\n])?([ \t]{0,40})<(?:p|div|h[1-6]|li|ul)(?:\s[^<>\n]{0,300})?>", re.IGNORECASE)
 _PAGE_SIGN = re.compile(r"&(?:nbsp|[lr][ds]quo|hellip|mdash|ndash|middot|quot|amp|[lg]t|emsp|ensp|#[0-9]{2,6}|#x[0-9a-fA-F]{2,5});")
 # Not the folder C:\\new.
 _WRITTEN_BREAK = re.compile(r"(?:\\r)?\\n(?![A-Za-z])")
 _LEFT = 3
+# What a whole page saved under the name of a TXT has beside its text.
+_WHOLE_PAGE = re.compile(r"\s*(?:<!doctype\s+html|<html[\s>])", re.IGNORECASE)
+_NOT_TEXT = re.compile(r"<!--|<!doctype|<(?P<name>head|script|style|noscript)(?=[\s>])", re.IGNORECASE)
+# 他走了 between [b] and [/b], as a forum has it. A picture and its address say nothing to a reader.
+_FORUM_PICTURE = re.compile(r"\[(img|flash|media|audio|attach)(?:=[^\[\]\n]{0,100})?\][^\[\]\n]{0,300}\[/\1\]", re.IGNORECASE)
+_FORUM_NAMES = "b|i|u|s|p|size|color|colour|font|url|email|align|center|left|right|indent|quote|backcolor|float|hide|free|list|td|tr|table|sup|sub|hr|align|postbg|em"
+_FORUM_CLOSES = re.compile(rf"\[/(?:{_FORUM_NAMES})\]", re.IGNORECASE)
+_FORUM_TAG = re.compile(rf"\[/?(?:{_FORUM_NAMES})(?:=[^\[\]\n]{{1,200}})?\]", re.IGNORECASE)
+# \\u4ed6\\u8d70\\u4e86, as a program writes 他走了 down.
+_CODED = re.compile(r"(?:\\u[0-9a-fA-F]{4})+")
+_CODED_LEFT = 20
+# Signs that steer an old printer or end a file of DOS; no reader sees them.
+_UNSEEN_SIGNS = re.compile("[\x00-\x08\x0e-\x1f\x7f\x80-\x84\x86-\x9f]")
+# A new page or line in the words of other programs. It ends a paragraph only where the next one shows its beginning.
+_OTHER_LINE = "[\x0b\x0c\x85\u2028\u2029]"
+_OTHER_END = re.compile(rf"(?:(?<=[^\r\n\x0b\x0c\x85\u2028\u2029]){_OTHER_LINE}++(?=[ \t]{{0,40}}(?:\u3000|[ \u00a0]{{4}}|{_HEADING_START}|[\r\n]|\Z))|^[\x0b\x85\u2028\u2029]++)", re.MULTILINE)
 # 他 走 了 很 久 ，天 黑 了: the letters of a PDF, one by one.
 _SPACED = re.compile(r"(?<=[\u4e00-\u9fff，。、；：！？“”])[ \u00a0](?=[\u4e00-\u9fff，。、；：！？“”])")
 _ALONE = re.compile(r"(?<=[ \u00a0])[\u4e00-\u9fff](?=[ \u00a0])")
 
 
+def _without_scripts(page: str) -> str:
+    """A page without its head, scripts and remarks; one that is never closed stays."""
+    small, kept, place, endless = page.lower(), [], 0, set()
+    for found in _NOT_TEXT.finditer(small):
+        closer = f"</{found['name']}" if found["name"] else "-->" if found[0] == "<!--" else ">"
+        if found.start() < place or closer in endless:
+            continue
+        if (end := small.find(closer, found.end())) < 0 or (last := small.find(">", end)) < 0:
+            endless.add(closer)
+            continue
+        kept.append(page[place:found.start()])
+        place = last + 1
+    return "".join([*kept, page[place:]])
+
+
+def _decoded(coded: str) -> str:
+    """The characters of \\u4ed6\\u8d70; two such codes may make one rare character."""
+    data = b"".join(int(code, 16).to_bytes(2, "big") for code in coded.split("\\u")[1:])
+    try:
+        return data.decode("utf-16-be")
+    except UnicodeDecodeError:
+        return coded
+
+
 def _from_page(content: str) -> str:
     """The text without the invisible characters, tags, &nbsp; and spaces that it keeps from a page or a program."""
-    content = _NO_WIDTH.sub("", content)
+    content = _UNSEEN_SIGNS.sub("", _NO_WIDTH.sub("", content))
     ending = "\r\n" if "\r\n" in content else "\n"
+    if re.search(_OTHER_LINE, content):
+        # A page number is known by the sign of a new page at the start of its line.
+        content = _OTHER_END.sub(lambda match: ending + ("\f" if "\f" in match[0] else ""), content)
+    if "\\u" in content and sum(map(len, _CODED.findall(content))) // 6 > max(_CODED_LEFT, len(HAN.findall(content))):
+        content = _CODED.sub(lambda match: _decoded(match[0]), content).replace('\\"', '"').replace("\\/", "/")
+    if _WHOLE_PAGE.match(content):
+        content = _without_scripts(content)
+    if "[/" in content and sum(1 for _ in zip(range(_LEFT), _FORUM_CLOSES.finditer(content))) == _LEFT:
+        content = _FORUM_TAG.sub("", _FORUM_PICTURE.sub("", content))
     if (alone := len(_ALONE.findall(content))) > 20 and alone * 2 > len(HAN.findall(content)):
         content = _SPACED.sub("", content)
     if "\\n" in content and (breaks := len(_WRITTEN_BREAK.findall(content))) >= _LEFT and breaks > content.count("\n") + content.count("\r"):
