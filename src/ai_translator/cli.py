@@ -816,10 +816,17 @@ def _run(args: argparse.Namespace) -> None:
         sample: list[SamplePair] | None = [] if preview else None
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else lacking(work_groups)
+            respelled: dict[str, tuple[str, str]] = {}
             terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading,
                             workers=settings.parallel, together=not places, translating=operation != "glossary", book_groups=None if ready_texts else work_groups, first=offset if preview else 0,
                             skipped=None if requests.inspect_cache else lambda message: report(
-                                "glossary_skipped", message, error_stream=True))
+                                "glossary_skipped", message, error_stream=True),
+                            respelled=lambda term, was, now: respelled.setdefault(term, (was, now)))
+            if respelled:
+                listed = "; ".join(f"{term} «{was}» → «{now}»" for term, (was, now) in list(respelled.items())[:NAME_DOUBTS_SHOWN])
+                more = f"; и ещё {len(respelled) - NAME_DOUBTS_SHOWN}" if len(respelled) > NAME_DOUBTS_SHOWN else ""
+                report("names_respelled", f"Имена записаны так, как принято в русских книгах: {listed}{more}. Своё написание можно задать в --glossary.",
+                       error_stream=True, names=[[term, was, now] for term, (was, now) in respelled.items()])
             if not requests.inspect_cache and (doubts := name_doubts(
                     {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in terms.items()}, spellings)):
                 shown = "; ".join(map(str, doubts[:NAME_DOUBTS_SHOWN]))

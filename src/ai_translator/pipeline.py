@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Container, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 import dataclasses
 from dataclasses import dataclass, field
 from functools import partial
@@ -30,7 +30,7 @@ from .formats import ANCHOR, Book, Chapter, Unit
 from .markup import HAN
 from .grammar import disagreement
 from .headings import parse_heading, uniform_headings
-from .names import wrong_surname
+from .names import name_doubts, wrong_surname
 from .numerals import _simplified, looks_numeric, numeric_contradiction, numeric_source, numeric_verdict, plain_words
 from .palladius import transcription
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
@@ -863,7 +863,8 @@ class Requests:
 
     def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable[[Any], Any],
             *, keep_rejection: bool = False, announce: Callable[[], None] | None = None, cached_only: bool = False,
-            renew: bool = False, repair: Callable[[Any], Any] | None = None, keep_refusal: bool = False) -> Any:
+            renew: bool = False, repair: Callable[[Any], Any] | None = None, keep_refusal: bool = False,
+            improve: Callable[[Any], Any] | None = None) -> Any:
         """Return the validated answer. With ``keep_rejection`` a final rejection is stored and raised again later.
         With ``keep_refusal`` a refusal by the provider is one of them.
 
@@ -873,6 +874,8 @@ class Requests:
         With ``cached_only`` a request that the cache cannot answer raises CacheMiss instead of being sent.
         With ``renew`` a stored answer is dropped and asked for again.
         ``repair`` may put right what the correction has not: its answer is checked and stored in place of the model's.
+
+        ``improve`` changes a good answer that has just come, before it is stored: an answer of the cache stays as it was.
 
         ``announce`` reports the stage as started: once the answer comes from the cache, or once a request has
         passed the limits, so a stage that a limit stopped never shows as started.
@@ -995,6 +998,10 @@ class Requests:
                         raise
                     response = repair(response)
                     value = validate(response)
+                if improve is not None:
+                    with suppress(InvalidAnswer):
+                        better = improve(response)
+                        value, response = validate(better), better
             except TransientProviderError as exc:
                 with self.lock:
                     budget_left = self._budget_left()
@@ -1911,11 +1918,14 @@ def glossary_batches(groups: list[Group], batch_chars: int) -> list[list[Group]]
 def extract(requests: Requests, groups: list[Group], glossary: Glossary, progress: Progress,
             *, proofreading: "Proofreading | None" = None, translating: bool = False,
             book_groups: list[Group] | None = None, first: int = 0,
-            skipped: Callable[[str], None] | None = None, workers: int = 1, together: bool = False) -> Glossary:
+            skipped: Callable[[str], None] | None = None, respelled: Callable[[str, str, str], object] | None = None, workers: int = 1, together: bool = False) -> Glossary:
     """``translating`` is set when the terms are gathered before a translation, which can also run without them.
 
     When ``groups`` is a slice of the book's batches, ``book_groups`` and ``first`` place it, so a rejection names
     the batch by the same number as the translation does.
+
+    A name that the model writes otherwise than Russian books do is put right before the answer is stored, and
+    ``respelled`` is told of it. The names of the user are left as they are, and so are those of an earlier answer.
 
     A batch whose terms are rejected twice adds none, and ``skipped`` is told why: the terms only help the
     translation, so they do not stop it. The outcome is stored, so later runs replay it. Several such batches in
@@ -1928,6 +1938,7 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
     """
     glossary = glossary.copy()
     known = expand_glossary(glossary)
+    own = frozenset(known)
     described = requests.settings.character_notes
     prompt, schema = ((GLOSSARY_PROMPT + CHARACTER_PROMPT, CHARACTER_SCHEMA) if described
                       else (GLOSSARY_PROMPT, GLOSSARY_SCHEMA))
@@ -1969,11 +1980,24 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
                 keep_refusal: bool = False, announce: Callable[[], None] | None = None) -> _Terms:
         source = [piece.unit.visible_text(piece.text) for piece in group]
         relevant = _relevant(terms, source)
+
+        def usual_names(response: dict) -> dict:
+            """陈伟 «Чен Вей» as «Чэнь Вэй», unless the names of a known book may be written in a way of their own."""
+            named = {entry["zh"].strip(): entry["ru"].strip() for entry in response["entries"]}
+            mended = {doubt.first: doubt.second[1] for doubt in name_doubts({**{term: ru for term, ru in terms.items() if isinstance(ru, str)}, **named}, own) if doubt.misspelled}
+            changed = [entry for entry in response["entries"] if (entry["zh"].strip(), entry["ru"].strip()) in mended]
+            if not changed or requests.settings.fandom:
+                return response
+            if respelled is not None:
+                for entry in changed:
+                    respelled(entry["zh"].strip(), entry["ru"].strip(), mended[entry["zh"].strip(), entry["ru"].strip()])
+            return {**response, "entries": [entry | {"ru": mended[entry["zh"].strip(), entry["ru"].strip()]} if entry in changed else entry for entry in response["entries"]]}
+
         try:
             entries = requests.run("glossary", prompt, {
                 "fandom": requests.settings.fandom, "blocks": _blocks(group), "glossary": relevant,
             }, schema, lambda response: _entries(response, source, relevant), keep_rejection=keep_rejection,
-                keep_refusal=keep_refusal, announce=announce, cached_only=cached_only)
+                keep_refusal=keep_refusal, announce=announce, cached_only=cached_only, improve=usual_names)
         except (RejectedAnswer, AnswerTooLong) as exc:
             return _Terms({}, place, group, failure=exc)
         except ProviderRefusal as exc:

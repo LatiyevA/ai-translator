@@ -42,6 +42,8 @@ class Backend:
 
 class SeriesTests(TestCase):
     def setUp(self):
+        # The odd spelling of the model is how the names of the series are told from others here.
+        self.enterContext(patch.object(pipeline, "name_doubts", lambda *_: []))
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)

@@ -85,7 +85,9 @@ class CommandLineTests(TestCase):
             book.write_text("王五和王六走了。", encoding="utf-8")
             output = io.StringIO()
             with patch.object(pipeline, "provider_backend", lambda *_: Backend()), redirect_stdout(output), redirect_stderr(output):
-                self.assertEqual(cli(["translate", str(book)]) or 0, 0, output.getvalue())
+                # An answer of an earlier version, which put no name right.
+                with patch.object(pipeline, "name_doubts", lambda *_: []):
+                    self.assertEqual(cli(["translate", str(book)]) or 0, 0, output.getvalue())
                 self.assertEqual(cli(["inspect", str(book)]) or 0, 0)
         self.assertEqual(output.getvalue().count("Проверьте имена, которые собрала модель: 王六 «Вань Лю», обычно пишут «Ван Лю»."), 1)
         self.assertIn('меняет --rename "Вань Лю=Ван Лю".', output.getvalue())
