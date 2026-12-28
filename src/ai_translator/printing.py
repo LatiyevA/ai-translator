@@ -156,17 +156,22 @@ def write_pdf(book: Novel, output: Path) -> None:
 
     def print_pages(page: "QTextDocument") -> None:
         nonlocal printed
-        for number in range(page.pageCount()):
+        # Every line is drawn once and on its own page: a page drawn as a whole has the edges of its neighbours too, and a search finds them.
+        sheets: list[list[tuple[Any, float, float]]] = [[] for _ in range(page.pageCount())]
+        paragraph = page.begin()
+        while paragraph.isValid():
+            shape = paragraph.layout()
+            for place in range(shape.lineCount()):
+                line, start = shape.lineAt(place), shape.position()
+                number = min(len(sheets) - 1, int((start.y() + line.y() + line.height() / 2) // height))
+                sheets[number].append((line, start.x(), start.y() - number * height))
+            paragraph = paragraph.next()
+        for sheet in sheets:
             if printed:
                 paper.newPage()
             printed += 1
-            painter.save()
-            painter.translate(0, -number * height)
-            # A picture that opens the next page would show its edge at the end of this one.
-            shown = QRectF(0, number * height, width, height - 6)
-            painter.setClipRect(shown)
-            page.drawContents(painter, shown)
-            painter.restore()
+            for line, x, y in sheet:
+                line.draw(painter, QPointF(x, y))
             painter.setFont(font(_SMALL))
             painter.drawText(QRectF(0, height + _NUMBER_BELOW * millimetre, width, 6 * millimetre), centre, str(printed))
 
