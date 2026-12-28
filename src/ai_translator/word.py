@@ -9,6 +9,7 @@ from xml.sax.saxutils import quoteattr
 from lxml import etree
 
 from .ebook import Cover, Novel, Original, Picture, picture_size, typeset
+from .emphasis import runs
 from .footnotes import _MARK, without_marks
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -52,9 +53,14 @@ def _node(parent: etree._Element, tag: str, text: str | None = None, **attribute
     return node
 
 
-def _run(paragraph: etree._Element, text: str) -> None:
+def _run(paragraph: etree._Element, text: str, italic: bool = False, bold: bool = False) -> None:
     if text:
-        _node(_node(paragraph, "r"), "t", text).set(_SPACE, "preserve")
+        run = _node(paragraph, "r")
+        if italic or bold:
+            look = _node(run, "rPr")
+            for name in ["b"] * bold + ["i"] * italic:
+                _node(look, name)
+        _node(run, "t", text).set(_SPACE, "preserve")
 
 
 def _paragraph(parent: etree._Element, style: str, *, new_page: bool = False, apart: bool = False) -> etree._Element:
@@ -118,20 +124,21 @@ def _document(book: Novel) -> tuple[bytes, bytes]:
             original = isinstance(text, Original)
             paragraph = _paragraph(body, "Original" if original else "BodyText", new_page=first,
                                    apart=separated and not original)
-            parts = _MARK.split(text if original else typeset(text))
-            _run(paragraph, parts[0])
-            for number, after in zip(map(int, parts[1::2]), parts[2::2], strict=True):
-                if number in book.notes:
-                    placed += 1
-                    run = _node(paragraph, "r")
-                    _node(_node(run, "rPr"), "rStyle", val="FootnoteReference")
-                    _node(run, "footnoteReference", id=str(placed))
-                    line = _paragraph(_node(notes, "footnote", id=str(placed)), "FootnoteText")
-                    run = _node(line, "r")
-                    _node(_node(run, "rPr"), "rStyle", val="FootnoteReference")
-                    _node(run, "footnoteRef")
-                    _run(line, f" {book.notes[number]}")
-                _run(paragraph, after)
+            for part, italic, bold in runs(text if original else typeset(text)):
+                parts = _MARK.split(part)
+                _run(paragraph, parts[0], italic, bold)
+                for number, after in zip(map(int, parts[1::2]), parts[2::2], strict=True):
+                    if number in book.notes:
+                        placed += 1
+                        run = _node(paragraph, "r")
+                        _node(_node(run, "rPr"), "rStyle", val="FootnoteReference")
+                        _node(run, "footnoteReference", id=str(placed))
+                        line = _paragraph(_node(notes, "footnote", id=str(placed)), "FootnoteText")
+                        run = _node(line, "r")
+                        _node(_node(run, "rPr"), "rStyle", val="FootnoteReference")
+                        _node(run, "footnoteRef")
+                        _run(line, f" {book.notes[number]}")
+                    _run(paragraph, after, italic, bold)
             separated = first = False
         after_text = bool(section.paragraphs) or not section.title and after_text
     page = _node(body, "sectPr")

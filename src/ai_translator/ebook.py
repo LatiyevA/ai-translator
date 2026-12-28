@@ -12,6 +12,7 @@ from pathlib import Path
 
 from lxml import etree
 
+from .emphasis import dress
 from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
 
 # A paragraph of the original beside its translation. None stands for an empty line, a pair of empty strings
@@ -290,7 +291,7 @@ def _label(section: Section) -> str:
 
 
 _DASH_INSIDE = re.compile(r"(?<=\S) (?=— )")
-_DASH_OPENING = re.compile(r"^((?:⟦[^⟦⟧]*⟧)*—) ", re.MULTILINE)
+_DASH_OPENING = re.compile(r"^((?:⟦[^⟦⟧]*⟧|[\uf8f2-\uf8f5])*—) ", re.MULTILINE)
 
 # «10 лет», «№ 5», «А. С. Пушкин», «г. Пекин» and «и т. д.» are never parted by the end of a line in a printed book.
 _TIED = re.compile(r"(?<=[0-9]) (?=[а-яё]{2}|[мгтчл]\b|[%°])|(?<=№) (?=[0-9])|(?<=\b[А-ЯЁ]\.) (?=[А-ЯЁ])|(?<=\bт\.) (?=[депнк]\.)|(?<=\bг\.) (?=[А-ЯЁ])|(?<=\bул\.) (?=[А-ЯЁ])")
@@ -336,7 +337,7 @@ def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
                 elif isinstance(text, Original):
                     _add(body, "p", text, lang="zh", **{"class": "original"})
                 elif text:
-                    _add(body, "p", typeset(text), **({"class": "break"} if separated else {}))
+                    dress(_add(body, "p", typeset(text), **({"class": "break"} if separated else {})), f"{{{XHTML_NS}}}em", f"{{{XHTML_NS}}}strong")
                 separated = not text
             if len(body) == 0:
                 continue
@@ -457,6 +458,7 @@ def _fb2(book: Novel) -> bytes:
                 continue
             plain = isinstance(text, Original)
             line = _add(node, "p" if text else "empty-line", (text if plain else typeset(text)) or None)
+            dress(line, f"{{{FB2_NS}}}emphasis", f"{{{FB2_NS}}}strong")
             if isinstance(text, Original):
                 line.set("{http://www.w3.org/XML/1998/namespace}lang", "zh")
         return node
@@ -627,7 +629,7 @@ def _html(book: Novel) -> bytes:
             elif isinstance(text, Original):
                 add(part, "p", text, lang="zh", **{"class": "original"})
             elif text:
-                add(part, "p", typeset(text), **({"class": "break"} if separated else {}))
+                dress(add(part, "p", typeset(text), **({"class": "break"} if separated else {})), "em", "strong")
             separated = not text
         if len(part) == 0:
             continue

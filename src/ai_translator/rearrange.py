@@ -6,7 +6,7 @@ import posixpath
 import re
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cache
@@ -16,6 +16,7 @@ from urllib.parse import unquote
 from lxml import etree
 
 from .ebook import LARGEST_COVER, Cover, Novel, Original, Picture, Section, picture_size
+from .emphasis import Kinds, classes_of, kinds_of, plain, sparing, whole
 from .footnotes import _CLOSE, _MARK, _OPEN
 from .markup import EPUB_TYPE, HAN, XLINK_HREF, _chinese_language, _name
 
@@ -34,6 +35,7 @@ _LONGEST_NOTE, _LONGEST_HEADING = 3000, 200
 _ORNAMENT, _SMALL = 4, 80
 # The cover is shown again on the first pages of a book.
 _COVER_PAGES = 3
+_LARGEST_SHEET = 1024 * 1024
 
 
 def _words(text: str) -> str:
@@ -61,6 +63,8 @@ class _Reader:
     texts: dict[int, str] = field(default_factory=dict)
     # Reads an illustration by the page and the link that it stands under.
     image: Callable[[str, str], Cover | None] = lambda page, link: None
+    # What the style sheets make of a class: italics or bold type.
+    classes: Mapping[str, Kinds] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.blocks = set(self.notes.values())
@@ -94,11 +98,15 @@ class _Reader:
         waiting: list[str] = []
         found: list[_Piece] = []
         drawn: list[_Piece] = []
+        # The italics and the bold type that the place is in.
+        inside: list[tuple[str, str]] = []
 
         def flush(kind: str = "text", level: int = 0) -> None:
-            text = _words("".join(waiting))
-            waiting.clear()
-            if text:
+            text = _words(whole("".join([*waiting, *(end for _, end in reversed(inside))])))
+            waiting[:] = [start for start, _ in inside]
+            if kind != "text":
+                text = plain(text)
+            if plain(text):
                 found.append(_Piece(text, kind, level))
             # A picture inside a paragraph goes under it.
             found.extend(drawn)
@@ -110,8 +118,8 @@ class _Reader:
             if entries := self.entries.get((page, identifier)) if identifier else None:
                 # A mark inside a paragraph belongs to the paragraph.
                 place = len(found)
-                if not _words("".join(waiting)):
-                    waiting.clear()
+                if not plain(_words("".join(waiting))):
+                    waiting[:] = [start for start, _ in inside]
                 found[place:place] = [_Piece(label, "entry", depth) for depth, label in entries]
             if name in _NOT_PRINTED or node in self.blocks:
                 return
@@ -138,7 +146,7 @@ class _Reader:
             elif name in ("hr", "empty-line"):
                 flush(kind, level)
                 found.append(_Piece(""))
-            elif name in ("td", "th") and _words("".join(waiting)):
+            elif name in ("td", "th") and plain(_words("".join(waiting))):
                 waiting.append(" | ")
             elif name == "a" and (target := self.target(node, page)) in self.notes and target is not None:
                 number = len(self.texts) + 1
@@ -148,11 +156,17 @@ class _Reader:
                         waiting.append("".join(node.itertext()))
                     waiting.append(f"{_OPEN}{number}{_CLOSE}")
                 return
+            kinds = [mark for mark in kinds_of(node, self.classes) if mark not in inside]
+            for mark in kinds:
+                inside.append(mark)
+                waiting.append(mark[0])
             waiting.append(node.text or "")
             for child in node:
                 if isinstance(child.tag, str):
                     visit(child, kind, level)
                 waiting.append(child.tail or "")
+            for _ in kinds:
+                waiting.append(inside.pop()[1])
             if block:
                 flush(kind, level)
 
@@ -200,7 +214,7 @@ def _sections(pieces: list[_Piece]) -> list[Section]:
     held: list[str] = []
 
     def open_section(title: str, level: int) -> None:
-        sections.append(Section(title, min(3, max(1, level)), held.copy()))
+        sections.append(Section(plain(title), min(3, max(1, level)), held.copy()))
         held.clear()
 
     for piece in pieces:
@@ -235,6 +249,10 @@ def _sections(pieces: list[_Piece]) -> list[Section]:
     for section in sections:
         while section.paragraphs and not section.paragraphs[-1]:
             section.paragraphs.pop()
+    if everywhere := sparing([line for section in sections for line in section.paragraphs if type(line) is str]):
+        needless = re.compile(f"[{''.join(mark for kind in everywhere for mark in kind)}]")
+        for section in sections:
+            section.paragraphs = [needless.sub("", line) if type(line) is str else line for line in section.paragraphs]
     return [section for section in sections if section.title or section.paragraphs]
 
 
@@ -317,7 +335,7 @@ def novel_from_fb2(data: bytes, name: str, moment: datetime) -> Novel:
                 walk(child, depth + 1)
             elif _name(child) == "title":
                 title = list(reader.pieces(child))
-                pieces.append(_Piece(" ".join(piece.text for piece in title if piece.text and piece.image is None), "heading", depth))
+                pieces.append(_Piece(plain(" ".join(piece.text for piece in title if piece.text and piece.image is None)), "heading", depth))
                 pieces.extend(piece for piece in title if piece.image is not None)
             else:
                 pieces.extend(reader.pieces(child))
@@ -404,7 +422,10 @@ def novel_from_epub(path: Path, name: str, moment: datetime) -> Novel:
             entry = posixpath.normpath(posixpath.join(posixpath.dirname(page), unquote(link.partition("#")[0])))
             return _cover(archive.read(files[entry])) if ":" not in link and entry in files and files[entry].file_size <= LARGEST_COVER else None
 
-        reader = _Reader(_collect_notes([(page, body) for page, body, _ in pages]), entries, image=image)
+        sheets = [archive.read(files[sheet]).decode("utf-8", "replace") for item in manifest.values()
+                  if item.get("media-type") == "text/css" and (sheet := place(item.get("href", ""))) in files and files[sheet].file_size <= _LARGEST_SHEET]
+        sheets += {"".join(style.itertext()): None for _, body, _ in pages for style in body.getroottree().iter("{*}style")}
+        reader = _Reader(_collect_notes([(page, body) for page, body, _ in pages]), entries, image=image, classes=classes_of(sheets))
         pieces = _illustrations([piece for page, body, linear in pages if linear for piece in reader.pieces(body, page)])
         metadata = package.find("./{*}metadata")
 

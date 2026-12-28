@@ -229,6 +229,7 @@ def _parser() -> argparse.ArgumentParser:
     unite.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", required=True, help=f"Итоговая книга: {', '.join(BOOK_FORMATS)}.")
     unite.add_argument("--title", metavar="НАЗВАНИЕ", help="Название общей книги.")
     unite.add_argument("--author", metavar="АВТОР", help="Автор общей книги.")
+    unite.add_argument("--cover", type=Path, metavar="ФАЙЛ", help="Обложка JPEG или PNG вместо той, что в книгах.")
     unite.add_argument("--chapters-per-file", type=_positive, metavar="ЧИСЛО", help="Разделить книгу на файлы по столько глав: книга.1-200.epub, книга.201-400.epub.")
     unite.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
                        help="Заменить имя во всей книге, во всех падежах: \"Чен Вей=Чэнь Вэй\". Так тома разных переводчиков называют героя одинаково. Параметр можно повторять.")
@@ -1944,6 +1945,11 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
         raise UsageError(NEEDS_QT)
     if book_suffix(output) not in BOOK_FORMATS or output.is_dir():
         raise UsageError(f"Общая книга сохраняется в одном из форматов: {', '.join(BOOK_FORMATS)}.")
+    if args.cover is not None:
+        if book_suffix(output) in (".txt", ".zip"):
+            raise UsageError(f"--cover: файл {book_suffix(output)} не хранит обложку. Укажите в --output книгу EPUB, FB2, DOCX, HTML или PDF.")
+        if not args.cover.is_file():
+            raise UsageError(f"Файл обложки не найден: {args.cover}")
     title, author = (" ".join(INVALID_TEXT.sub(" ", text or "").split()) for text in (args.title, args.author))
     try:
         wanted = [parse_rename(text) for text in args.rename]
@@ -1957,12 +1963,14 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     book = renamed(unite(parts, title, author), renames)
     if missing := renames.missing(wanted):
         raise ValueError(f"В книге нет имени: {', '.join(f'«{old}»' for old in missing)}. Укажите его так, как оно написано в переводе, в именительном падеже.")
+    if args.cover is not None:
+        book.cover = read_cover(args.cover)
     if args.tidy:
         book, gone = without_site_lines(book)
         book, changed = tidied(book)
     files = files_of(book, output, args.chapters_per_file)
     paths = [path for path, _ in files]
-    validate_job_paths(books, None, paths, args.force)
+    validate_job_paths([*books, *([args.cover] if args.cover is not None else [])], None, paths, args.force)
     write_outputs(files, args.force)
     chapters = sum(bool(section.title) for section in book.sections)
     report("united", f"{f'Собрано книг: {len(books)}' if len(books) > 1 else 'Книга собрана из глав папки' if books[0].is_dir() else 'Книга сохранена в другом формате'}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
