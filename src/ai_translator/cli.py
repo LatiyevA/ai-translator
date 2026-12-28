@@ -1109,6 +1109,8 @@ def _run(args: argparse.Namespace) -> None:
         book.cover = book_cover(document)
     if document is not None and document.is_file() and book.illustrate is not None and book_suffix(output) not in (".txt", ".zip"):
         book.illustrate(own_pictures(document, book.cover))
+    elif document is not None and document.is_file() and args.command == "translate" and not partial and not fixing and (drawn := len(own_pictures(document))):
+        report("notice", f"Картинок в «{document.name}»: {drawn}. В TXT им нет места, а в книгу другого формата они войдут, например с -o {document.stem}.epub.", error_stream=True, outputs=[])
     book.named, book.written_by = (" ".join(INVALID_TEXT.sub(" ", getattr(args, option, None) or "").split()) for option in ("title", "author"))
     beside_paths: list[Path] = getattr(args, "beside", [])
     beside = [Earlier(path, lambda: [unit.visible_text(unit.source).strip() for _, _, unit, _ in book_paragraphs(book)]) for path in beside_paths]

@@ -125,6 +125,12 @@ class IllustratedTests(TestCase):
         self.assertEqual(placed([("没有这一行", LAKE)], lines), {-1: [LAKE]})
         self.assertEqual(placed([], lines), {})
 
+    def test_a_txt_says_what_it_lacks(self):
+        output = io.StringIO()
+        with patch.object(pipeline, "provider_backend", lambda *_: Backend()), redirect_stdout(output), redirect_stderr(output):
+            self.assertEqual(cli(["translate", str(self.word("cover", "第一章 湖", "他来到湖边。", "lake")), "--force"]) or 0, 0, output.getvalue())
+        self.assertIn("Картинок в «湖.docx»: 2.", output.getvalue())
+
     def test_a_damaged_document_has_none(self):
         path = self.folder / "a.docx"
         path.write_bytes(b"PK\x03\x04 no archive")
