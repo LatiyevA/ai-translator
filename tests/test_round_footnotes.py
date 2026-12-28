@@ -15,6 +15,7 @@ from lxml import etree
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.provider import Usage
+from ai_translator.realia import explained
 
 ANSWERS = {"他等了一个时辰。": "Он ждал целый шичэнь.", "两个时辰后，一个秀才走了十里路。": "Через два шичэня один сюцай прошёл десять ли.",
            "第1章 衙门": "Глава 1. Ямэнь", "他来到衙门。": "Он пришёл в ямэнь.", "衙门": "Ямэнь", "雪": "Снег"}
@@ -119,3 +120,14 @@ class FootnoteTests(TestCase):
         self.translate(source, "out.txt")
         self.translate(source, "out.txt", "--fix", "целый шичэнь", "--fix-text", "Прошёл шичэнь.")
         self.assertIn("Прошёл шичэнь.\n* " + WATCH, (self.folder / "out.txt").read_text(encoding="utf-8"))
+
+
+class TermTests(TestCase):
+    def test_terms_are_told_from_names_and_other_words(self):
+        for source, translation, term in (
+            ("一刻钟后", "Прошло две кэ", "кэ"), ("三石米", "Три даня риса", "дань"), ("良田百顷", "Сто цинов земли", "цин"), ("他弹琴。", "Он играл на цине.", "цинь"),
+            ("师兄！", "— Шисюн!", "шисюн"), ("轻功", "Он владел цингуном", "цингун"), ("他姓秦。", "Это Цинь Мин.", None), ("一担水", "Два ведра воды", None),
+            ("一顷刻", "Через минуту", None), ("他弹琴。", "У Циня была цитра", None), ("走了十里", "Десять ли пути", "ли"), ("他在哪里", "Знаешь ли ты, где он?", None),
+        ):
+            with self.subTest(source, translation=translation):
+                self.assertEqual(list(explained([(source, translation)])), [term] if term else [])
