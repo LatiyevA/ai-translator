@@ -8,7 +8,7 @@ translation states another one.
 import re
 from functools import lru_cache
 
-from .numerals import DIGITS, MONTH_NAME, MONTH_STEMS, NUMBER, UNITS, _estimate, _integer, _simplified
+from .numerals import DIGITS, MONTH_NAME, MONTH_STEMS, NUMBER, UNITS, _estimate, _integer, _simplified, plain_words
 
 _ENDING = r"(?:[а-яё]*)"
 _ORDINAL_ENDING = r"(?:ый|ая|ое|ого|ой|ую|ым|ом|ому|ые|ых|ыми?)"
@@ -393,12 +393,16 @@ def number_doubt(source: str, translation: str) -> str | None:
     if changed := changed_number(source, translation):
         return (f"Число «{changed[0]}» из оригинала не найдено в переводе, зато есть {changed[1]}. "
                 "Сверьте с оригиналом.")
-    source = _THOUSANDS.sub("", _simplified(source))
+    printed = _THOUSANDS.sub("", _simplified(source))
+    # One character stands for one, so a place found in the plain text is the same place in the book.
+    source = plain_words(printed)
     if len(source) > 4000 or len(translation) > 12000:
         return None
     if changed := _changed_day_part(source, translation) or _changed_month(source, translation) \
             or _changed_count(source, translation) or _changed_order(source, translation):
-        return f"В оригинале «{changed[0]}», а в переводе «{changed[1]}». Сверьте с оригиналом."
+        start = source.find(changed[0])
+        original = printed[start:start + len(changed[0])] if start >= 0 else changed[0]
+        return f"В оригинале «{original}», а в переводе «{changed[1]}». Сверьте с оригиналом."
     if (cold := _BELOW_ZERO.search(source)) and not _COLD.search(translation):
         return f"В оригинале температура ниже нуля («{cold[0]}»), а в переводе этого не видно. Сверьте с оригиналом."
     return None

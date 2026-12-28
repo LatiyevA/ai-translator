@@ -1,12 +1,13 @@
 """«Не» that the translation has lost: 我不同意 as «Я согласен»."""
 
 import re
+from functools import cache
 
 from .numerals import _simplified, plain_words
 
 # A denial and the words that say the very same without «не». 我不会忘记 as «Я буду помнить» is a good translation,
 # so only the denied verb itself is looked for.
-_VERBS = [(re.compile(denied), re.compile(rf"(?<![а-яё])(?:{stated})(?![а-яё])", re.IGNORECASE)) for denied, stated in (
+_ROWS = (
     ("不同意|不答应|没答应|没有答应|没同意|没有同意", r"соглас\w*"),
     ("不(?:认识|知道|晓得)", r"(?:у?зна(?:ю|ешь|ет|ем|ете|ют|л|ла|ли)|знаком\w*)"),
     ("没(?:有)?死(?!心|透|绝|人)", r"(?:умер|умерла|умерли|погиб\w*|м[её]ртв\w*)"),
@@ -76,7 +77,14 @@ _VERBS = [(re.compile(denied), re.compile(rf"(?<![а-яё])(?:{stated})(?![а-я
     ("没(?:有)?醒", r"проснул\w*|очнул\w*"),
     ("没(?:有)?(?:改变|变(?!成|得|作))", r"(?:из|по)менял(?:ся|ась|ось|ись)|изменил(?:ся|ась|ось|ись)"),
     ("不(?:需要|必(?!然|定|要|须))|用不着", r"нужн[оаы]|нужен|надо|необходимо"),
-)]
+)
+
+
+@cache
+def _verbs() -> list[tuple[re.Pattern[str], re.Pattern[str]]]:
+    return [(re.compile(denied), re.compile(rf"(?<![а-яё])(?:{stated})(?![а-яё])", re.IGNORECASE)) for denied, stated in _ROWS]
+
+
 # 去不去 asks, 不得不去 and 没有不想 say yes, 不是…就是 chooses.
 _SAID_YES = re.compile("(.)[不没]\\1|不得不|非[^，。]*不|[不没无未莫][^，。！？]{0,6}不|不(?:但|仅|只|光|管|论|如|料|禁|由|妨)|除非|只有|否则|要不|才|难道|何|岂|哪|怎|谁|什么|[吗呢]|差不|是不")
 _DENIES = re.compile(r"(?<![а-яё])(?!(?:него|нему|н[её]м|ней|не[её]|нею|ним|ними|них)(?![а-яё]))(?:н[еи]\w*|без\w*|бес\w*|отказ\w*|отриц\w*|против\w*|едва|вряд|разве|впервые|хватит|переста\w*|раздумал\w*|передумал\w*|сомнева\w*|мало|меньше|плохо|трудно|кто|как)(?![а-яё])", re.IGNORECASE)
@@ -90,7 +98,7 @@ def lost_negation(source: str, translation: str) -> str | None:
     if len(source) > 60 or len(translation) > 400 or "?" in translation or "？" in source or "?" in source \
             or _SAID_YES.search(source) or _DENIES.search(translation):
         return None
-    for denied, stated in _VERBS:
+    for denied, stated in _verbs():
         # 他死了，我没死: what is stated may belong to the other person.
         if (found := denied.search(source)) and found[0][-1] not in source[:found.start()] + source[found.end():] \
                 and (written := stated.search(translation)):

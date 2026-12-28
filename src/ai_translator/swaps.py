@@ -1,6 +1,7 @@
 """One thing in place of another of its kind: 一只猫 as «собака», 喝茶 as «кофе», 太阳 as «луна»."""
 
 import re
+from functools import cache
 
 # How a thing stands in the original so that it is really there, the characters that may speak of it at all,
 # its Russian names in the widest sense and the names that can mean nothing else.
@@ -138,18 +139,24 @@ def _name(words: str) -> re.Pattern[str]:
     return re.compile(rf"(?<!\w)(?:{words})(?!\w)", re.IGNORECASE)
 
 
-_GROUPS = [[(re.compile(here), re.compile(trace), _own(own), _name(name)) for here, trace, own, name in group] for group in _KINDS]
 # «Зол, как тигр» for 像头狮子: a comparison may take another beast.
 _LIKENED = re.compile("[像如似般]|一样")
 # Every thing at once, so that a paragraph without any of them costs one look.
-_ANY = re.compile("|".join(here for group in _KINDS for here, *_ in group))
+@cache
+def _anything() -> re.Pattern[str]:
+    return re.compile("|".join(here for group in _KINDS for here, *_ in group))
+
+
+@cache
+def _groups() -> list[list[tuple[re.Pattern[str], ...]]]:
+    return [[(re.compile(here), re.compile(trace), _own(own), _name(name)) for here, trace, own, name in group] for group in _KINDS]
 
 
 def swapped_thing(source: str, translation: str) -> tuple[int, int, str] | None:
     """Where in the simplified ``source`` stands a thing that the translation calls another thing of the same kind."""
-    if _ANY.search(source) is None:
+    if _anything().search(source) is None:
         return None
-    for group in _GROUPS:
+    for group in _groups():
         for here, _, own, _ in group:
             if (found := here.search(source)) is None or own.search(translation) \
                     or _LIKENED.search(source, max(0, found.start() - 6), found.end() + 3):

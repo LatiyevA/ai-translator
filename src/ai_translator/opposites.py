@@ -1,7 +1,9 @@
 """A word that became its opposite: 左 as «справа», 哥哥 as «младший брат», 昨天 as «завтра»."""
 
 import re
+from functools import cache
 
+from .antonyms import antonym, happened_after_all
 from .numerals import DIGITS, UNITS, _simplified, plain_words
 from .swaps import swapped_thing
 
@@ -34,7 +36,7 @@ def _words(pattern: str) -> re.Pattern[str]:
 
 
 # The original has only the first, the translation only the opposite.
-_PAIRS = [(re.compile(here), re.compile(there), _words(right), _words(wrong)) for here, there, right, wrong in (
+_ROWS = (
     *((f"左{part}", "右", _ANY_LEFT, rf"{_RIGHT_WORD}\s+{noun}") for part, noun in _PARTS),
     *((f"右{part}", "左", _ANY_RIGHT, rf"{_LEFT_WORD}\s+{noun}") for part, noun in _PARTS),
     (f"左(?:{_SIDE})", "右", _ANY_LEFT, rf"{_TO_RIGHT}|{_RIGHT_WORD}\s+сторон\w*"),
@@ -149,7 +151,13 @@ _PAIRS = [(re.compile(here), re.compile(there), _words(right), _words(wrong)) fo
     ("老人(?!家)", "年[轻輕]|小|孩", r"\w*(?:стар|пожил|дед|баб|ветеран|немолод|преклон|отец)\w*", r"молод\w+\s+(?:человек\w*|люд\w*)|юнош\w*|парень|парн\w*"),
     ("女婿", "媳", r"зят\w*|муж\w*|жених\w*", r"невестк\w*|снох\w*"),
     ("女人", "男", r"женщин\w*|девуш\w*|жен\w*|баб\w*|дам\w*|люб\w*|особ\w*", r"мужчин\w*"),
-)]
+)
+
+
+@cache
+def _pairs() -> list[tuple[re.Pattern[str], ...]]:
+    """Compiled when the first translation is checked, so that the program starts without a delay."""
+    return [(re.compile(here), re.compile(there), _words(right), _words(wrong)) for here, there, right, wrong in _ROWS]
 
 
 _WEEKDAY = re.compile("(?:星期|礼拜|禮拜|[周週](?=[一二三四五六日末]))([一二三四五六日天])(?![个個年次回遍])")
@@ -236,13 +244,15 @@ def opposite_doubt(source: str, translation: str) -> str | None:
     source = plain_words(printed)
     if len(source) > 4000 or len(translation) > 12000:
         return None
-    for here, there, right, wrong in _PAIRS:
+    for here, there, right, wrong in _pairs():
         if (found := here.search(source)) and not there.search(source) and not right.search(translation) \
                 and (written := wrong.search(translation)):
             return f"В оригинале {printed[found.start():found.end()]}, а в переводе «{written[0].lower()}»."
     if (compared := _changed_comparison(source, translation)) is not None:
         return compared
-    if (swapped := swapped_thing(source, translation)) is not None:
+    if (nearly := happened_after_all(source, translation)) is not None:
+        return f"В оригинале {nearly}: это чуть не случилось, а в переводе так не сказано."
+    if (swapped := antonym(source, translation) or swapped_thing(source, translation)) is not None:
         start, end, written_name = swapped
         return f"В оригинале {printed[start:end]}, а в переводе «{written_name}»."
     return None
