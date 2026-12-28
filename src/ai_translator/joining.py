@@ -17,6 +17,7 @@ _CLOSING = tuple(map(re.compile, ("尾声|尾聲|终章|終章|大结局|大結�
 _COUNTER = re.compile(r"\s*[\[【(（]?([0-9]+)[\]】)）]?[\s_.、．:：-]*")
 # A heading may follow the title of the book or an address.
 _HEAD_LINES = 5
+_COPIED_LEAST = 100
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,8 @@ class Joined:
     files: list[Path]
     # The files with no Chinese in them, such as a translation or a note of the downloader.
     skipped: list[Path]
+    # The files with the text of another one, such as 第5章(1).txt.
+    copies: list[Path]
 
     def write(self, path: Path) -> None:
         path.write_text(self.text, encoding="utf-8", newline="")
@@ -84,7 +87,8 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
         return [*((1, *_order(part), part) for part in folders), (2 if rank > 1 else 0, rank, key, path.name)]
 
     found.sort(key=place)
-    chapters, files, skipped = [], [], []
+    chapters, files, skipped, copies = [], [], [], []
+    known: set[str] = set()
     volume = folder
     for path in found:
         try:
@@ -99,6 +103,12 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
         if not any(HAN.search(line) for line in lines):
             skipped.append(path)
             continue
+        # Two short chapters may say the same, a whole one does not.
+        text = "".join("".join(lines).split())
+        if text in known and len(text) >= _COPIED_LEAST:
+            copies.append(path)
+            continue
+        known.add(text)
         opening = [line for line in lines if line.strip()][:_HEAD_LINES]
         if not any(txt_auto_title(line) is not None for line in opening) and (heading := _heading(path.stem)):
             lines.insert(0, heading)
@@ -110,4 +120,4 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
         files.append(path)
     if not files:
         raise ValueError(f"В файлах нет китайского текста: {folder}")
-    return Joined("\n\n".join(chapters) + "\n", files, skipped)
+    return Joined("\n\n".join(chapters) + "\n", files, skipped, copies)

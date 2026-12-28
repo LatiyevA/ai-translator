@@ -2408,8 +2408,8 @@ class Window(QMainWindow):
         self.options.setCurrentIndex(0)
         self.source.setText(str(target))
         self.source.setFocus()
-        self.status.setText(f"Книга собрана из папки: файлов {len(joined.files)} · {target.name}" if only is None
-                            else f"Книга собрана: файлов {len(joined.files)} · {target.name}")
+        copies = f", повторов пропущено {len(joined.copies)}" if joined.copies else ""
+        self.status.setText(f"Книга собрана{' из папки' if only is None else ''}: файлов {len(joined.files)}{copies} · {target.name}")
 
     def _arguments(self, action, config, source, output, replacements):
         command = "inspect" if action == "boundaries" else "translate" if action in (*CACHED_ACTIONS, "read") else action

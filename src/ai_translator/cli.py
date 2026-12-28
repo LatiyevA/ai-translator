@@ -362,8 +362,10 @@ def _run(args: argparse.Namespace) -> None:
         write_outputs([(output, joined.write)], args.force)
         names = [str(path.relative_to(folder)) for path in joined.files]
         skipped = f" Без китайского текста, пропущено: {len(joined.skipped)}." if joined.skipped else ""
+        skipped += f" Повторяют другой файл, пропущено: {len(joined.copies)}." if joined.copies else ""
         report("joined", f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}».{skipped}", error_stream=True,
-               files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped])
+               files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped],
+               copies=[str(path.relative_to(folder)) for path in joined.copies])
         report_gaps(read_book(output))
         report("output", str(output), path=str(output.resolve()), role="book")
         return

@@ -72,6 +72,15 @@ class JoinTests(TestCase):
         self.assertIn("11-20章\n", text)
         self.assertNotIn("第1章", text)
 
+    def test_a_second_copy_of_a_chapter_is_left_out(self):
+        self.write("第1章.txt", "他走了很久，天黑了。\n" * 12)
+        self.write("第1章(1).txt", "他走了很久，天黑了。\n\n" * 12)
+        self.write("第2章.txt", "她来了。")
+        self.write("第3章.txt", "她来了。")
+        code, output = self.run_cli(self.folder)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Собрано файлов: 3, от «第1章.txt» до «第3章.txt». Повторяют другой файл, пропущено: 1.", output)
+
     def test_what_cannot_be_joined_is_named(self):
         self.write("b.txt", "hello")
         for arguments, code, message in (
