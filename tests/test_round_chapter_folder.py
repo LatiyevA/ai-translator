@@ -4,12 +4,14 @@ import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import io
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.checking import read_paragraphs, read_translation
 from ai_translator.cli import main
+from ai_translator.mcp_server import ServerError, Translator
 from ai_translator.txt_reading import russian_text
 import test_round_ready as ready
 
@@ -50,6 +52,13 @@ class ChapterFolderTests(TestCase):
         for number, chapter in enumerate(CHAPTERS, 1):
             (chapters / f"{number}.txt").write_text("\n".join(source for source, _ in chapter), encoding="utf-8")
         self.assertIn("Абзацев в оригинале 10, в переводе 7. Стоит проверить мест: 3 (абзацы без перевода 3).", self.check(chapters, self.team))
+
+    def test_an_agent_may_name_the_folder(self):
+        places = self.directory / "места.html"
+        result = Translator().check_translation(str(self.book.resolve()), str(self.team.resolve()), save_places=str(places.resolve()))
+        self.assertEqual((result["items_total"], Path(result["check"]).name), (3, "места.html"))
+        with self.assertRaisesRegex(ServerError, "join_chapters"):
+            Translator().estimate(str(self.team.resolve()))
 
     def test_the_book_goes_on_from_the_folder(self):
         status, text = self.run_cli("--ready", self.team)
