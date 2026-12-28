@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .formats import MAX_EPUB_EXPANDED, _checked_zip, _legacy_name
+from .kindle import KINDLE
 from .markup import HAN
 from .txt_reading import read_txt_document
 from .txt_structure import TXT_NUMBER, _heading_numbers, paged_headings, txt_auto_title, txt_auto_titles
@@ -126,10 +127,10 @@ def _unpack(archive: Path, folder: Path) -> None:
         entries = source.infolist()
         if any(entry.flag_bits & 1 for entry in entries):
             raise RuntimeError("password")
-        wanted = [entry for entry in entries if not entry.is_dir() and Path(entry.filename).suffix.lower() in {".txt", *PAGE_SUFFIXES}]
+        wanted = [entry for entry in entries if not entry.is_dir() and Path(entry.filename).suffix.lower() in {".txt", *PAGE_SUFFIXES - KINDLE}]
         if sum(entry.file_size for entry in wanted) > MAX_EPUB_EXPANDED:
             raise ValueError("Файлы архива занимают больше 512 МиБ.")
-        if not wanted and (book := next((entry.filename for entry in entries if entry.filename.lower().endswith((".epub", ".fb2"))), None)):
+        if not wanted and (book := next((entry.filename for entry in entries if entry.filename.lower().endswith((".epub", ".fb2", *KINDLE))), None)):
             raise ValueError(f"В архиве лежит книга {book}. Распакуйте архив и выберите её.")
         for entry in wanted:
             name = entry.filename if entry.flag_bits & 0x800 else _legacy_name(entry.filename)
@@ -152,7 +153,7 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
                 and not any(part.startswith(".") for part in path.relative_to(folder).parts)
                 and not any(part.endswith(("_files", ".files")) for part in path.relative_to(folder).parts[:-1])]
 
-    found = list(only) if only is not None else inside({".txt"}) or inside(PAGE_SUFFIXES)
+    found = list(only) if only is not None else inside({".txt"}) or inside(PAGE_SUFFIXES - KINDLE)
     if not found:
         raise ValueError(f"В папке нет файлов TXT, страниц HTML или документов Word: {folder}")
 

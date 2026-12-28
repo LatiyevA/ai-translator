@@ -166,7 +166,7 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.docx)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.docx);;Книги Kindle (*.mobi *.azw3 *.azw *.prc)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
 
 
@@ -1711,7 +1711,7 @@ class Window(QMainWindow):
         """Show another translation, a book or a table of pairs, beside the one in the tab «Чтение»."""
         source = self.source.text().strip()
         filename, _ = QFileDialog.getOpenFileName(self, "Другой перевод этой книги", str(Path(source).parent),
-                                                  "Книга или таблица (*.txt *.epub *.fb2 *.fb2.zip *.docx *.html *.htm *.xlsx *.csv *.tmx)")
+                                                  "Книга или таблица (*.txt *.epub *.fb2 *.fb2.zip *.docx *.html *.htm *.mobi *.azw3 *.xlsx *.csv *.tmx)")
         if not filename:
             return
         try:
