@@ -58,6 +58,7 @@ from .renaming import Renames, parse_rename
 from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
 from .term_table import GLOSSARY_FILES, write_glossary
+from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -193,8 +194,8 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--provider", choices=(*DEFAULT_MODELS, "all"), default="codex",
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
-    join = commands.add_parser("join", help="Собрать папку с главами TXT или страницами HTML в одну книгу TXT.")
-    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT или HTML.")
+    join = commands.add_parser("join", help="Собрать главы TXT, страницы HTML или документы Word в одну книгу TXT.")
+    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT, HTML или DOCX, либо один такой документ.")
     join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
     join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
     join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
@@ -408,16 +409,20 @@ def _run(args: argparse.Namespace) -> None:
 
     if args.command == "join":
         archive = is_archive(args.folder)
-        if not archive and not args.folder.is_dir():
-            raise UsageError(f"Команда join ждёт папку с файлами TXT или архив ZIP: {args.folder}")
+        single = args.folder.suffix.lower() in PAGE_SUFFIXES and args.folder.is_file()
+        if not archive and not single and not args.folder.is_dir():
+            raise UsageError(f"Команда join ждёт папку с файлами TXT, архив ZIP или документ Word: {args.folder}")
         folder = args.folder.resolve()
         output = args.output or joined_name(folder)
         if output.suffix.lower() != ".txt" or output.is_dir():
             raise UsageError("Итоговый файл должен иметь расширение .txt.")
-        if not archive and output.resolve().is_relative_to(folder):
+        if not archive and not single and output.resolve().is_relative_to(folder):
             raise UsageError("Итоговый файл положите вне папки с главами, иначе следующая сборка примет его за главу.")
         validate_job_paths([], None, [output], args.force)
-        joined = join_archive(folder, args.encoding) if archive else join_folder(folder, args.encoding)
+        joined = join_archive(folder, args.encoding) if archive else join_folder(folder.parent, args.encoding, [folder]) if single \
+            else join_folder(folder, args.encoding)
+        if single:
+            folder = folder.parent
         write_outputs([(output, joined.write)], args.force)
         names = [str(path.relative_to(folder)) for path in joined.files]
         skipped = f" Без китайского текста, пропущено: {len(joined.skipped)}." if joined.skipped else ""
@@ -425,7 +430,7 @@ def _run(args: argparse.Namespace) -> None:
         separate = whole_books(joined.files, args.encoding) if not archive else False
         if separate:
             skipped += " Файлы похожи на отдельные книги: в каждом свои главы с первой. Тогда переводите их по одной."
-        report("joined", f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}».{skipped}", error_stream=True,
+        report("joined", (f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}»." if len(names) > 1 else f"Текст взят из файла «{names[0]}».") + skipped, error_stream=True,
                files=names, skipped=[str(path.relative_to(folder)) for path in joined.skipped],
                copies=[str(path.relative_to(folder)) for path in joined.copies], separate_books=separate)
         report_gaps(read_book(output))

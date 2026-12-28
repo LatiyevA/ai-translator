@@ -2255,7 +2255,7 @@ def repeated_passages(book: Book) -> list[tuple[str, int]]:
 
 # What to do with a book in another format; the names are those of the files readers actually have.
 _PAGES = {".html", ".htm", ".xhtml", ".shtml"}
-_EBOOKS = {".mobi", ".azw", ".azw3", ".pdf", ".doc", ".docx", ".rtf", ".odt", ".djvu", ".lit", ".chm", ".umd"}
+_EBOOKS = {".mobi", ".azw", ".azw3", ".pdf", ".doc", ".rtf", ".odt", ".djvu", ".lit", ".chm", ".umd"}
 _PLAIN_TEXT = {".md", ".text", ".log", ".srt", ""}
 
 
@@ -2266,6 +2266,8 @@ def unsupported_format(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix in _EBOOKS:
         return f"{message} Преобразуйте {suffix[1:].upper()} в EPUB, например программой Calibre."
+    if suffix == ".docx":
+        return f"{message} Документ Word превратит в книгу TXT команда ai-translator join."
     if suffix in _PAGES:
         return f"{message} Сохранённые страницы сайта положите в папку: в одну книгу их соберёт команда ai-translator join."
     if suffix in _PLAIN_TEXT:

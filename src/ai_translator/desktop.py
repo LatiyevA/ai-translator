@@ -130,6 +130,7 @@ WINDOW_WORDS = (
     ("первых глав, --until-chapter ", "первых глав, поле «По главу»: "),
     (": таблица [prices] в docs/providers.md", " и загрузите его, или уберите предел цены"),
     ("положите в папку: в одну книгу их соберёт команда ai-translator join", "перетащите в окно: из них соберётся одна книга"),
+    ("Документ Word превратит в книгу TXT команда ai-translator join", "Документ Word перетащите в окно: из него получится книга TXT"),
     ("Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join", "Архив с главами TXT или HTML перетащите в окно: из него соберётся одна книга"),
     ("соберёт в одну книгу команда ai-translator join", "соберутся в одну книгу, если перетащить папку в окно"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
@@ -163,7 +164,7 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.docx)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
 
 
@@ -2410,7 +2411,7 @@ class Window(QMainWindow):
         """Make one TXT of the dropped files. They may lie among other downloads, so the user names the book."""
         folder = chapters[0].parent
         filename, _ = QFileDialog.getSaveFileName(
-            self, f"Собрать одну книгу из файлов: {len(chapters)}", str(joined_name(folder)), "Текст (*.txt)",
+            self, f"Собрать одну книгу из файлов: {len(chapters)}", str(joined_name(chapters[0] if len(chapters) == 1 else folder)), "Текст (*.txt)",
             options=QFileDialog.Option.DontConfirmOverwrite)
         if not filename:
             self.status.setText("Файлы не собраны. Чтобы перевести одну книгу, перетащите только её файл.")

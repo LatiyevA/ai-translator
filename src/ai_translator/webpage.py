@@ -1,6 +1,8 @@
 """The story of a saved web page: its heading and its paragraphs, without the menu and the notes of the site."""
 
 import re
+import zipfile
+import zlib
 from pathlib import Path
 
 from lxml import etree
@@ -9,7 +11,8 @@ from .markup import HAN, LEGACY_XML_ENCODINGS, _name
 from .txt_reading import _from_page
 from .txt_structure import site_line, txt_auto_title
 
-PAGE_SUFFIXES = frozenset((".html", ".htm", ".xhtml", ".shtml"))
+# A document of Word may hold a chapter or a whole book as well.
+PAGE_SUFFIXES = frozenset((".html", ".htm", ".xhtml", ".shtml", ".docx"))
 _MAX_PAGE = 32 * 1024 * 1024
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
 _NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head".split())
@@ -70,8 +73,49 @@ def _lines(node: etree._Element) -> list[str]:
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).split("\n")]
 
 
+_WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# What was struck out, the code of a field, and the older copy of a text box.
+_NOT_PRINTED = frozenset(f"{_WORD}{name}" for name in ("del", "moveFrom", "instrText", "delText", "pPr", "sectPr", "footnoteReference")) | {
+    "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"}
+
+
+def word_lines(path: Path) -> list[str]:
+    """The paragraphs of a DOCX as they are printed; an empty one stays, since it may part two scenes."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entry = next((info for info in archive.infolist() if info.filename.lower() == "word/document.xml"), None)
+            if entry is None:
+                raise ValueError(f"{path.name} не похож на документ Word.")
+            if entry.file_size > _MAX_PAGE * 8:
+                raise ValueError("Документ Word больше 256 МиБ.")
+            root = etree.fromstring(archive.read(entry), etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True))
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError) as exc:
+        raise ValueError(f"Документ {path.name} повреждён или закрыт паролем.") from exc
+    parts: list[str] = []
+
+    def visit(element: etree._Element) -> None:
+        for node in element:
+            if not isinstance(node.tag, str) or node.tag in _NOT_PRINTED:
+                continue
+            if node.tag == f"{_WORD}t":
+                parts.append(node.text or "")
+            elif node.tag in (f"{_WORD}br", f"{_WORD}cr", f"{_WORD}tab"):
+                parts.append(" " if node.tag.endswith("tab") else "\n")
+            elif node.tag == f"{_WORD}r" and (hidden := node.find(f"{_WORD}rPr/{_WORD}vanish")) is not None and hidden.get(f"{_WORD}val") not in ("0", "false"):
+                continue
+            else:
+                visit(node)
+                if node.tag == f"{_WORD}p":
+                    parts.append("\n")
+
+    visit(root)
+    return [line.strip(" \u00a0\u3000") for line in "".join(parts).rstrip("\n").split("\n")]
+
+
 def story_lines(path: Path) -> list[str]:
     """The heading of the chapter, if the page has one, and its paragraphs."""
+    if path.suffix.lower() == ".docx":
+        return [line for line in word_lines(path) if not site_line(line)]
     if path.stat().st_size > _MAX_PAGE:
         raise ValueError("Страница больше 32 МиБ.")
     text = _decoded(path.read_bytes())
