@@ -128,7 +128,7 @@ class EbookTests(TestCase):
         self.assertIn("Глава 2. Дождь\n", (self.folder / "книга.ru.txt").read_text(encoding="utf-8"))
         code, errors = self.run_cli("-o", str(self.folder / "книга.mobi"))
         self.assertEqual(code, 2)
-        self.assertIn(".txt, .epub, .fb2, .fb2.zip, .zip", errors)
+        self.assertIn(".txt, .epub, .fb2, .fb2.zip, .docx, .html, .zip", errors)
         self.book = self.folder / "книга.fb2"
         self.book.write_text("<FictionBook/>", encoding="utf-8")
         code, errors = self.run_cli("-o", str(self.folder / "книга.epub"))

@@ -66,7 +66,7 @@ class CoverTests(TestCase):
 
     def test_what_is_wrong_is_said_before_any_request(self):
         epub = self.folder / "a.epub"
-        self.assertIn("EPUB или FB2", self.run_cli("--cover", self.cover, code=2))
+        self.assertIn("EPUB, FB2, DOCX или HTML", self.run_cli("--cover", self.cover, code=2))
         self.assertIn("JPEG или PNG", self.run_cli("--cover", self.book, "-o", epub, code=1))
         self.assertIn("нет.jpg", self.run_cli("--cover", self.folder / "нет.jpg", "-o", epub, code=1))
         self.assertFalse(epub.exists())

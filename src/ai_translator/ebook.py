@@ -581,7 +581,7 @@ def write_chapters(book: Novel, output: Path) -> None:
 def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], None]:
     """What writes the book for ``target``. The file itself is first prepared under a temporary name."""
     lowered = target.name.lower()
-    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".html", ".zip") if lowered.endswith(ending))
+    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".html", ".docx", ".zip") if lowered.endswith(ending))
     stem = target.name[:-len(suffix)]
     name = re.sub(r"(?<=.)\.(?:zh-)?ru$", "", stem, flags=re.IGNORECASE)
     if suffix == ".epub":
@@ -590,6 +590,9 @@ def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], No
         return lambda output: write_fb2(arrange(name), output)
     if suffix == ".html":
         return lambda output: write_html(arrange(name), output)
+    if suffix == ".docx":
+        from .word import write_docx
+        return lambda output: write_docx(arrange(name), output)
     if suffix == ".zip":
         return lambda output: write_chapters(arrange(name), output)
     return lambda output: write_fb2_zip(arrange(name), output, stem + ".fb2")

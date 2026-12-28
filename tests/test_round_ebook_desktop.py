@@ -68,7 +68,7 @@ class BookFormatTests(TestCase):
                    return_value=(str(self.directory / "снег"), "EPUB (*.epub)")) as dialog:
             next(button for button in window.findChildren(type(window.source_browse))
                  if button.accessibleName() == "Обзор: Сохранить в").click()
-        self.assertEqual(dialog.call_args.args[3], "TXT (*.txt);;EPUB (*.epub);;FB2 (*.fb2);;FB2.ZIP (*.fb2.zip);;ZIP (*.zip)")
+        self.assertEqual(dialog.call_args.args[3], "TXT (*.txt);;EPUB (*.epub);;FB2 (*.fb2);;FB2.ZIP (*.fb2.zip);;DOCX (*.docx);;HTML (*.html);;ZIP (*.zip)")
         self.assertEqual(window.output.text(), str(self.directory / "снег.epub"))
 
     def test_a_bilingual_book_has_a_name_of_its_own(self):

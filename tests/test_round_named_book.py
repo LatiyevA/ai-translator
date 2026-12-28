@@ -33,7 +33,7 @@ class NamedBookTests(TestCase):
 
     def test_other_books_refuse_them(self):
         for option in ("--title", "--author"):
-            self.assertIn("EPUB или FB2", self.run_cli(option, "Имя", code=2))
+            self.assertIn("EPUB, FB2, DOCX или HTML", self.run_cli(option, "Имя", code=2))
         epub = self.folder / "a.epub"
         self.run_cli("-o", epub)
         self.assertIn("название уже своё", self.run_cli("--title", "Имя", book=epub, code=2))

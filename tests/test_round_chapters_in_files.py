@@ -62,7 +62,7 @@ class ChaptersInFilesTests(TestCase):
 
     def test_the_name_and_what_does_not_fit(self):
         self.assertEqual(default_output(self.book, "translate", book_format=".zip").name, "book.ru.zip")
-        self.assertIn("нужен книге EPUB, FB2 или HTML", self.run_cli("--title", "Имя", "-o", self.folder / "c.zip", code=2))
+        self.assertIn("нужен книге EPUB, FB2, DOCX или HTML", self.run_cli("--title", "Имя", "-o", self.folder / "c.zip", code=2))
         other = self.folder / "book.epub"
         self.run_cli("-o", other)
         self.book = other
