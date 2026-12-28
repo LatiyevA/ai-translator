@@ -5,6 +5,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from .pairs import TABLES, read_pairs
+from .pipeline import paragraph_doubts
 from .txt_reading import _read_limited
 
 _LABEL = re.compile(r"\[[^\[\]\n]{1,80}\] ")
@@ -49,6 +50,23 @@ class Earlier:
         self.found += 1
         # A sample that was itself put beside others already names its lines.
         return [text] if _LABEL.match(text) else [f"[{self.name}] {text}"]
+
+
+def tally(pairs: Sequence[tuple[str, str]], name: str, others: Sequence[list[str]]) -> list[tuple[str, int, int]]:
+    """How many paragraphs of every sample deserve a look, and how many it has: the checks of the proofreading, without requests."""
+    counts: dict[str, list[int]] = {}
+
+    def count(sample: str, original: str, translation: str) -> None:
+        found = counts.setdefault(sample, [0, 0])
+        found[0] += bool(paragraph_doubts(original, translation))
+        found[1] += 1
+    for (original, translation), lines in zip(pairs, others):
+        count(name, original, translation)
+        for named in "\n".join(lines).split("\n["):
+            label, _, text = named.removeprefix("[").partition("] ")
+            if text:
+                count(label, original, text)
+    return [(sample, doubtful, all_of_them) for sample, (doubtful, all_of_them) in counts.items()]
 
 
 def side_by_side(pairs: Iterable[tuple[str, str]], name: str, others: Sequence[list[str]]) -> str:

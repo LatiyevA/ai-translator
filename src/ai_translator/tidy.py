@@ -85,6 +85,8 @@ def without_formatting(text: str, source: str) -> str:
     return text
 
 
+# ‘Да’ in single quotes; an apostrophe has a letter on both sides.
+_SINGLE = re.compile("(?<![\\w’])‘([^‘’\n]{1,1000})’(?!\\w)")
 _QUOTES = re.compile('[«»„“”"]')
 _CLOSING_MARKS = {"«": "»", "„": "“”", "“": "”", '"': '"'}
 
@@ -94,6 +96,9 @@ def russian_quotes(text: str) -> str:
 
     A block whose quotation marks do not pair up stays as it is, as does a quotation with no Russian letters.
     """
+    for _ in range(text.count("‘") and 3):
+        # The inner ones first.
+        text = _SINGLE.sub(lambda match: f"“{match[1]}”" if _CYRILLIC.search(match[1]) else match[0], text)
     marks = list(_QUOTES.finditer(text))
     if not any(match[0] in '“”"' for match in marks) and not re.search("«[^»]*«", text):
         return text
@@ -106,6 +111,9 @@ def russian_quotes(text: str) -> str:
         if mark == '"':
             found = _BEFORE.search(text, max(0, place - 200), place)
             opens = found is None or found[1].isspace() or found[1] in "(«„“\"—–-["
+            if waiting and found is not None and found[1] == '"' and re.match(r"[\s.,!?…:;)»]|\Z", text[place + 1:place + 2]):
+                # The second of the two that end «Он сказал: "Это "Дракон""».
+                opens = False
         if opens:
             waiting.append(place)
         elif waiting and mark in _CLOSING_MARKS[text[waiting[-1]]]:
@@ -183,6 +191,10 @@ def _with_vowel(match: re.Match[str]) -> str:
     return match[0] + (vowel.upper() if match[0].isupper() and len(match[0]) > 1 else vowel)
 
 
+# «ушёл(домой)», but not «герой(и)» with an ending.
+_BRACKET = re.compile(r"(?<=[а-яё])\((?=[А-Яа-яё][^()\n]{3,200}\))")
+
+
 def russian_spacing(text: str, source: str) -> str:
     """«— Идём , —сказал он !?» with the spaces and marks of a printed book: «— Идём, — сказал он?!»."""
     if not _CYRILLIC.search(text):
@@ -194,6 +206,7 @@ def russian_spacing(text: str, source: str) -> str:
     text = _TWO_DOTS.sub("…", _DOTS.sub("…", text))
     text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
     text = _SPACE_AFTER.sub(lambda match: match[0] + " ", text)
+    text = _BRACKET.sub(" (", text)
     text = _FLEETING.sub(_with_vowel, text)
     text = _TWICE.sub(lambda match: match[1] if match[2].islower() else match[0], text)
     if not any(mark in source for mark in "-–"):

@@ -4,7 +4,8 @@ import re
 from functools import cache
 
 from .antonyms import antonym, happened_after_all
-from .numerals import DIGITS, UNITS, _simplified, plain_words
+from .numerals import DIGITS, UNITS, _simplified, characters, plain_words
+from .roles import changed_roles
 from .swaps import swapped_thing
 
 # Each part of the body with its Russian names: «правую створку» near 左手 is another thing.
@@ -155,9 +156,9 @@ _ROWS = (
 
 
 @cache
-def _pairs() -> list[tuple[re.Pattern[str], ...]]:
+def _pairs() -> list[tuple[frozenset[str], re.Pattern[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]]:
     """Compiled when the first translation is checked, so that the program starts without a delay."""
-    return [(re.compile(here), re.compile(there), _words(right), _words(wrong)) for here, there, right, wrong in _ROWS]
+    return [(characters(here), re.compile(here), re.compile(there), _words(right), _words(wrong)) for here, there, right, wrong in _ROWS]
 
 
 _WEEKDAY = re.compile("(?:星期|礼拜|禮拜|[周週](?=[一二三四五六日末]))([一二三四五六日天])(?![个個年次回遍])")
@@ -244,14 +245,18 @@ def opposite_doubt(source: str, translation: str) -> str | None:
     source = plain_words(printed)
     if len(source) > 4000 or len(translation) > 12000:
         return None
-    for here, there, right, wrong in _pairs():
-        if (found := here.search(source)) and not there.search(source) and not right.search(translation) \
+    signs = frozenset(source)
+    for needed, here, there, right, wrong in _pairs():
+        if not needed.isdisjoint(signs) and (found := here.search(source)) and not there.search(source) and not right.search(translation) \
                 and (written := wrong.search(translation)):
             return f"В оригинале {printed[found.start():found.end()]}, а в переводе «{written[0].lower()}»."
     if (compared := _changed_comparison(source, translation)) is not None:
         return compared
     if (nearly := happened_after_all(source, translation)) is not None:
         return f"В оригинале {nearly}: это чуть не случилось, а в переводе так не сказано."
+    if (turned_round := changed_roles(source, translation)) is not None:
+        start, end, actor = turned_round
+        return f"В оригинале {printed[start:end]}, а в переводе всё наоборот: действует «{actor}»."
     if (swapped := antonym(source, translation) or swapped_thing(source, translation)) is not None:
         start, end, written_name = swapped
         return f"В оригинале {printed[start:end]}, а в переводе «{written_name}»."

@@ -74,6 +74,15 @@ class ComparisonTests(TestCase):
         self.run_cli("Он ушёл.", "--beside", path, "-o", path, "--force", code=1)
         self.assertEqual(path.read_text(encoding="utf-8"), "他走了。\nОн ушёл.\n")
 
+    def test_the_doubtful_paragraphs_of_every_sample_are_counted(self):
+        self.book.write_text("他救了我。\n\n桌上放着五本书。\n", encoding="utf-8")
+        other = self.folder / "другая.txt"
+        other.write_text("他救了我。\nЯ его спас.\n\n桌上放着五本书。\n[а] На столе лежали пять книг.\n[б] На столе лежали четыре книги.\n", encoding="utf-8")
+        output = self.run_cli("Он помог.", "--provider", "claude-code", "--beside", other, "-o", self.folder / "a.txt", "--json-events", "--sample-pairs")
+        event = next(json.loads(line) for line in output.splitlines() if '"comparison"' in line)
+        self.assertEqual([(entry["name"], entry["doubtful"], entry["paragraphs"]) for entry in event["samples"]],
+                         [("sonnet", 0, 2), ("другая", 1, 1), ("а", 0, 1), ("б", 1, 1)])
+
     def test_the_name_of_a_sample(self):
         path = self.folder / "кни[га].sample.ru.txt"
         path.write_text("他走了。\nОн ушёл.\n", encoding="utf-8")

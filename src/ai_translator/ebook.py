@@ -4,14 +4,14 @@ import base64
 import hashlib
 import re
 import zipfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 from lxml import etree
 
-from .footnotes import Notes, link_fb2, link_page
+from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
 
 # A paragraph of the original beside its translation. None stands for an empty line, a pair of empty strings
 # for a line that belongs to the paragraph above.
@@ -115,6 +115,18 @@ def _clean(text: str) -> str:
 
 def _shortened(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def credit_lines(sources: Sequence[str]) -> list[int]:
+    """Which of the Chinese lines before the first chapter name the book and its author, as ``_credits`` reads them."""
+    found: list[int] = []
+    for place, source in enumerate(map(str.strip, sources)):
+        author = _AUTHOR.fullmatch(source) is not None
+        if author and place and place - 1 not in found and len(above := sources[place - 1].strip()) <= _TITLE_LINE and not _SENTENCE.search(above):
+            found.append(place - 1)
+        if author or _LABELLED.fullmatch(source) or (named := _NAMED.match(source)) is not None and named.end() == len(source):
+            found.append(place)
+    return found
 
 
 def _credits(lines: Iterable[Line]) -> tuple[str, str, set[int]]:
@@ -428,14 +440,47 @@ def write_fb2_zip(book: Novel, output: Path, name: str) -> None:
         archive.writestr(zipfile.ZipInfo(name), _fb2(book), zipfile.ZIP_DEFLATED)
 
 
+_NOT_IN_A_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+# Enough to tell the chapters apart, and short enough for any system with a long path before it.
+_LONGEST_NAME = 80
+
+
+def write_chapters(book: Novel, output: Path) -> None:
+    """A TXT for every chapter in one archive, numbered in the order of the book: what the sites for translations take."""
+    chapters: list[tuple[str, list[str]]] = []
+    above: list[str] = []
+    for section in book.sections:
+        if not section.paragraphs:
+            # The name of a volume goes to the first chapter of it.
+            above.append(section.title)
+            continue
+        lines = [*above, section.title] if section.title else above
+        text = [*(line for title in lines for line in (title, ""))]
+        for paragraph in section.paragraphs:
+            plain, under = with_notes(paragraph, book.notes)
+            text += [plain, *under]
+        chapters.append((section.title or "Начало книги", text))
+        above = []
+    if above:
+        chapters.append((above[-1], above))
+    width = max(3, len(str(len(chapters))))
+    moment = max(book.moment, datetime(1980, 1, 1, tzinfo=timezone.utc)).timetuple()[:6]
+    with zipfile.ZipFile(output, "w") as archive:
+        for number, (title, text) in enumerate(chapters, 1):
+            name = " ".join(_NOT_IN_A_NAME.sub(" ", without_marks(title)).split())[:_LONGEST_NAME].rstrip(" .")
+            archive.writestr(zipfile.ZipInfo(f"{number:0{width}} {name}.txt", moment), "\n".join(text) + "\n", zipfile.ZIP_DEFLATED)
+
+
 def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], None]:
     """What writes the book for ``target``. The file itself is first prepared under a temporary name."""
     lowered = target.name.lower()
-    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub") if lowered.endswith(ending))
+    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".zip") if lowered.endswith(ending))
     stem = target.name[:-len(suffix)]
     name = re.sub(r"(?<=.)\.(?:zh-)?ru$", "", stem, flags=re.IGNORECASE)
     if suffix == ".epub":
         return lambda output: write_epub(arrange(name), output)
     if suffix == ".fb2":
         return lambda output: write_fb2(arrange(name), output)
+    if suffix == ".zip":
+        return lambda output: write_chapters(arrange(name), output)
     return lambda output: write_fb2_zip(arrange(name), output, stem + ".fb2")

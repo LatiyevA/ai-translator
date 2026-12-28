@@ -15,7 +15,7 @@ import zipfile
 import zlib
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from difflib import get_close_matches
@@ -31,7 +31,7 @@ from dataclasses import replace
 
 from . import __version__
 from .awake import awake
-from .comparison import Earlier, side_by_side
+from .comparison import Earlier, side_by_side, tally
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -40,6 +40,7 @@ from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_
 from .markup import HAN
 from .names import name_doubts
 from .mending import MENDABLE, mend
+from .numerals import NUMBER, _integer
 from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
 from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
@@ -87,6 +88,8 @@ LONG_BOOK, FIRST_BATCHES = 200, 40
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
+# The chapters with the most doubts that the report names.
+WORST_CHAPTERS = 3
 # Places of the book in a sample with --spread.
 SPREAD_BATCHES = 3
 NAME_DOUBTS_SHOWN = 5
@@ -248,6 +251,9 @@ def _parser() -> argparse.ArgumentParser:
             place.add_argument("--until-chapter", type=_positive, metavar="N",
                                help="Взять только первые N глав из списка inspect --list-chapters. Остальное можно перевести потом: "
                                     "готовые главы возьмутся из кеша.")
+            place.add_argument("--from-chapter", type=_positive, metavar="N",
+                               help="Начать с главы N, а не с первой: для книги, которую вы уже дочитали до этого места. Вместе с --until-chapter "
+                                    "берутся главы с N по M.")
         if command in ("sample", "inspect"):
             chapters = place.add_mutually_exclusive_group()
             chapters.add_argument("--chapter", type=_chapter_reference, action="append", metavar="N[@РЕВИЗИЯ]",
@@ -528,7 +534,13 @@ def _run(args: argparse.Namespace) -> None:
     until = getattr(args, "until_chapter", None)
     if until is not None and (preview or list_chapters):
         raise UsageError("--until-chapter нельзя сочетать с пробой и --list-chapters.")
-    with_chapters = list_chapters or bool(numbers) or until is not None
+    from_chapter = getattr(args, "from_chapter", None) or 1
+    if from_chapter > 1 and (preview or list_chapters):
+        raise UsageError("--from-chapter нельзя сочетать с пробой и --list-chapters.")
+    if until is not None and from_chapter > until:
+        raise UsageError(f"--from-chapter {from_chapter} больше, чем --until-chapter {until}.")
+    part = until is not None or from_chapter > 1
+    with_chapters = list_chapters or bool(numbers) or part
     needs_revision = list_chapters or bool(numbers) or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
     if (expected_revision is not None and expected_revision != revision
@@ -573,21 +585,27 @@ def _run(args: argparse.Namespace) -> None:
         if numbers[0] < 1 or numbers[-1] > len(book.chapters):
             raise ValueError(f"{chapter_flag} вне диапазона. Глав с китайским текстом: {len(book.chapters)}.")
         chapter = chapter_selection(book.chapters[number - 1] for number in numbers)
-    if until is not None:
-        if until > len(book.chapters):
-            raise ValueError(f"--until-chapter вне диапазона. Глав с китайским текстом: {len(book.chapters)}." if book.chapters else
-                             "--until-chapter: границы глав в книге не найдены. Для TXT их задаёт карта глав, --txt-map.")
-        report("chapters_taken", f"Берутся первые главы, {until} из {len(book.chapters)}. Последняя: {' '.join(book.chapters[until - 1].title.split())[:80]}.",
-               error_stream=True, chapters=until, total=len(book.chapters), last=book.chapters[until - 1].title)
-        beyond = book.beyond(until)
+    to_chapter = until or 0
+    if part:
+        flag, to_chapter = ("--until-chapter", until) if until is not None else ("--from-chapter", len(book.chapters))
+        if max(from_chapter, to_chapter) > len(book.chapters) or not book.chapters:
+            raise ValueError(f"{flag} вне диапазона. Глав с китайским текстом: {len(book.chapters)}." if book.chapters else
+                             f"{flag}: границы глав в книге не найдены. Для TXT их задаёт карта глав, --txt-map.")
+        names = [" ".join(book.chapters[number - 1].title.split())[:80] for number in (from_chapter, to_chapter)]
+        report("chapters_taken", f"Берутся первые главы, {to_chapter} из {len(book.chapters)}. Последняя: {names[1]}." if from_chapter == 1 else
+               f"Берутся главы с {from_chapter} по {to_chapter} из {len(book.chapters)}. Первая: {names[0]}. Последняя: {names[1]}.",
+               error_stream=True, chapters=to_chapter, total=len(book.chapters), last=book.chapters[to_chapter - 1].title, **({"first": from_chapter} if from_chapter > 1 else {}))
+        beyond = book.beyond(to_chapter, from_chapter)
+        if beyond:
+            book.part = _part_name(names, from_chapter, to_chapter)
         if book.cut is not None:
-            book.cut(sum(id(unit) not in beyond for unit in book.sections[0]))
+            book.cut({place for place, unit in enumerate(book.sections[0]) if id(unit) in beyond})
     else:
         beyond = set()
 
     def taken(groups: list[Group]) -> tuple[list[Group], tuple[list[Group], list[int]] | None]:
         """The batches of the chapters that this run translates, with the book around them unless it takes the whole book."""
-        return opening_chapters(book, groups, until) if until is not None and beyond else (groups, None)
+        return opening_chapters(book, groups, to_chapter, from_chapter) if part and beyond else (groups, None)
 
     glossary = load_glossary(args.glossary)
     series_names = None
@@ -863,7 +881,7 @@ def _run(args: argparse.Namespace) -> None:
                    if foreign_count else "")
         report("cache", f"Ответов в базе кеша: {cached_count}.{foreign}", cached_answers=cached_count,
                untrusted_answers=foreign_count)
-        if operation == "translate" and until is None and not cached_count and len(groups) >= LONG_BOOK:
+        if operation == "translate" and not part and not cached_count and len(groups) >= LONG_BOOK:
             amount = len(book.chapters) or len(read_chapters(args.input, args.encoding, args.txt_map))
             suggested = amount * FIRST_BATCHES // len(groups) // 10 * 10
             if 10 <= suggested <= amount // 2:
@@ -923,7 +941,7 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix' if wishes or fix_table is not None else '--rename'} берёт готовый перевод из "
                          f"кеша: уберите {'' if partial else '--proofreading, '}--mend, --save-doubts, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
-                             bilingual=getattr(args, "bilingual", False), until=until)
+                             bilingual=getattr(args, "bilingual", False), until=until, first=from_chapter)
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
         # A folder is not a file name, so the format check below would only confuse.
         if given is not None and given.is_dir():
@@ -939,7 +957,7 @@ def _run(args: argparse.Namespace) -> None:
                          else f"Перевод TXT сохраняется в одном из форматов: {', '.join(formats)}.")
     cover = getattr(args, "cover", None)
     for option in ("cover", "title", "author"):
-        if getattr(args, option, None) is not None and (len(formats) == 1 or book_suffix(output) == ".txt"):
+        if getattr(args, option, None) is not None and (len(formats) == 1 or book_suffix(output) in (".txt", ".zip")):
             own = {"cover": "обложка уже своя", "title": "название уже своё", "author": "автор уже свой"}[option]
             raise UsageError(f"--{option} нужен книге EPUB или FB2, собранной из TXT: задайте её в --output, например -o книга.epub." if len(formats) > 1
                              else f"--{option} нужен только книге из TXT: у EPUB и FB2 {own}.")
@@ -1155,6 +1173,7 @@ def _run(args: argparse.Namespace) -> None:
                    error_stream=True, phrases=[{"text": phrase, "count": count} for phrase, count in worn])
         starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
                         for section, start, end in entry.spans)
+        doubtful: Counter[int] = Counter()
         for row in filterfalse(proofreading.outdated, _book_order(spool)):
             address = f"{row['section']}/{row['block']}/{row['part']}"
             # The block numbers count only Chinese text, so the chapter is the quickest way to the place.
@@ -1165,6 +1184,7 @@ def _run(args: argparse.Namespace) -> None:
                 row.update(chapter=number, chapter_title=title)
                 if (russian := translated_title(title, proofreading.titles)) != title:
                     row["chapter_translation"] = title = russian
+                doubtful[number] += row["status"] in Proofreading.ATTENTION
                 address += f" · {title[:60]}"
             reason = " ".join(row["reason"].split())
             quoted = f"{row['translation_excerpt']} · " if "translation_excerpt" in row else ""
@@ -1177,6 +1197,13 @@ def _run(args: argparse.Namespace) -> None:
                 lines = (f"\n{address} · {stage}", reason, quoted.removesuffix(" · "), original)
                 message = "\n    ".join(filter(None, lines))
             report("proofreading_item", message, revision=revision, **row)
+        average = sum(doubtful.values()) / max(1, len(book.chapters))
+        worst = [(number, count) for number, count in doubtful.most_common(WORST_CHAPTERS) if count >= max(3, 2 * average)]
+        if len(book.chapters) >= 5 and worst:
+            named = [(number, translated_title(" ".join(book.chapters[number - 1].title.split()), proofreading.titles)[:60], count) for number, count in worst]
+            report("worst_chapters", "Больше всего мест для проверки: " + "; ".join(f"«{title}» — {count}" for _, title, count in named)
+                   + ". Начните с этих глав.", error_stream=True,
+                   chapters=[{"number": number, "title": title, "doubts": count} for number, title, count in named])
 
     if partial or fixing:
         # The cache is read as inspect reads it, so the finished part can be saved while the translation goes on.
@@ -1371,8 +1398,14 @@ def _run(args: argparse.Namespace) -> None:
         elif sample is not None:
             others = [[line for other in beside for line in other.of(pair.original)] for pair in sample]
             label = settings.models["translate"].name + (" с редактурой" if args.edit else "")
-            comparison = (side_by_side(((pair.original, _sample_line(pair)) for pair in sample), label, others) if beside else
+            lines = [(pair.original, _sample_line(pair)) for pair in sample]
+            comparison = (side_by_side(lines, label, others) if beside else
                           "\n\n".join(f"{pair.original}\n{_sample_line(pair)}" for pair in sample))
+            if beside:
+                counts = tally(lines, label, others)
+                report("comparison", "Абзацев, которые стоит проверить: "
+                       + "; ".join(f"{name} — {doubtful} из {amount}" for name, doubtful, amount in counts) + ".", error_stream=True,
+                       samples=[{"name": name, "doubtful": doubtful, "paragraphs": amount} for name, doubtful, amount in counts])
             for other in beside:
                 if other.found < len(sample):
                     report("notice", f"В «{other.name}» нет {len(sample) - other.found} из {len(sample)} абзацев этой пробы. "
@@ -1430,9 +1463,13 @@ def _run(args: argparse.Namespace) -> None:
             role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "pairs" if path == save_pairs else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
         if until is not None and args.command == "translate" and (left := len(book.chapters) - until) > 0:
+            step = until - from_chapter + 1
+            following = until + step if left > step else None
+            start = f"--from-chapter {until + 1}" if from_chapter > 1 else ""
+            until_there = f"--until-chapter {following}" if following is not None else ""
             report("chapters_left", f"Осталось глав: {left}. Чтобы читать дальше, повторите команду "
-                   + (f"с --until-chapter {2 * until}." if left > until else "без --until-chapter."),
-                   error_stream=True, left=left, next=2 * until if left > until else None)
+                   + (f"с {' '.join(filter(None, (start, until_there)))}." if start or until_there else "без --until-chapter."),
+                   error_stream=True, left=left, next=following)
         if proofreading is not None and spool is not None and groups:
             report_proofreading(proofreading, spool)
 
@@ -1711,6 +1748,18 @@ def _cache_error(exc: sqlite3.Error, path: Path | None) -> str:
         # The cache beside the book is a hidden file the user never chose, so its name says what to fix.
         return f"{text}: {path}"
     return f"{text}: {path}. Если удалить этот файл, ответы, полученные раньше, придётся запросить заново."
+
+
+_CHAPTER_NUMBER = re.compile(f"第({NUMBER})[章回节節话話]")
+
+
+def _part_name(titles: Sequence[str], first: int, last: int) -> str:
+    """«главы 51–100» by the numbers in the headings, which a preface puts apart from the places in the list."""
+    numbers = [_integer(found[-1]) if (found := _CHAPTER_NUMBER.findall(title)) else None for title in titles]
+    if numbers[0] is None and first == 1:
+        numbers[0] = 1
+    start, end = numbers if None not in numbers else (first, last)
+    return f"глава {start}" if start == end else f"главы {start}–{end}"
 
 
 def _text_writer(text: str) -> Callable[[Path], None]:

@@ -16,7 +16,7 @@ import zipfile
 import zlib
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
@@ -29,7 +29,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from lxml import etree
 
-from .ebook import Cover, Line, Novel, Section, novel, typeset
+from .ebook import Cover, Line, Novel, Section, credit_lines, novel, typeset
 from .ebook import writer as ebook_writer
 from .errors import os_error, xml_error
 from .fonts import spaced_cyrillic
@@ -159,18 +159,23 @@ class Book:
     cover: Cover | None = None
     named: str = ""
     written_by: str = ""
-    # Leaves so many paragraphs of a TXT in the file and drops the rest.
-    cut: Callable[[int], None] | None = None
+    # Which chapters of the book these are, so that a library tells its parts apart: «главы 51–100».
+    part: str = ""
+    # Leaves out of the file of a TXT the paragraphs with these numbers.
+    cut: Callable[[Collection[int]], None] | None = None
+    # The paragraphs that name the book and its author: a part of the book is called so too.
+    credits: tuple[Unit, ...] = ()
 
-    def beyond(self, amount: int) -> set[int]:
-        """The ids of the units that only the chapters after the first ``amount`` need, their entries in the contents included."""
+    def beyond(self, last: int, first: int = 1) -> set[int]:
+        """The ids of the units that only the chapters outside of ``first`` to ``last`` need, their entries in the contents included."""
         def units(chapters: Iterable[Chapter]) -> dict[int, str]:
             return {id(unit): unit.source for chapter in chapters for section, start, end in chapter.spans for unit in self.sections[section][start:end]}
 
-        near = units(self.chapters[:amount])
-        far = {unit: text for unit, text in units(self.chapters[amount:]).items() if unit not in near}
+        near = units(self.chapters[first - 1:last])
+        far = {unit: text for unit, text in units((*self.chapters[:first - 1], *self.chapters[last:])).items() if unit not in near}
         elsewhere = set(far.values()) - set(near.values())
         beyond = set(far)
+        named = {id(unit) for unit in self.credits}
         for section in self.sections:
             # The name of a page stands before its chapter and belongs to it.
             coming = False
@@ -179,7 +184,7 @@ class Book:
                     coming = id(unit) in far
                 elif coming or unit.source in elsewhere:
                     beyond.add(id(unit))
-        return beyond
+        return beyond - named
 
     def writer(self, output: Path, source: Path) -> Callable[[Path], None]:
         """What writes the translation into a file with the extension of ``output``."""
@@ -188,9 +193,10 @@ class Book:
         arrange = self.arrange
 
         def described(name: str) -> Novel:
-            arranged = arrange(name)
+            # A file called новелла.51-100 says the same.
+            arranged = arrange(re.sub(r"(?<=.)\.\d+(?:-(?:\d+|end))?$", "", name) if self.part else name)
             arranged.cover = self.cover
-            arranged.title, arranged.author = self.named or arranged.title, self.written_by or arranged.author
+            arranged.title, arranged.author = self.named or f"{arranged.title}{self.part and ', '}{self.part}", self.written_by or arranged.author
             return arranged
         return ebook_writer(output, described)
 
@@ -975,16 +981,23 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     extra: list[tuple[str, list[str]]] = []
     noted: Notes = {}
     end = len(lines)
+    # The lines of the chapters before the first one that is taken.
+    before: set[int] = set()
 
-    def cut(amount: int) -> None:
+    def cut(numbers: Collection[int]) -> None:
         nonlocal end
-        end = [*segments, len(lines)][amount]
+        borders = [*segments, len(lines)]
+        kept = max((number for number in range(len(segments)) if number not in numbers), default=-1)
+        end = borders[kept + 1]
+        before.update(line for number in numbers if number < kept for line in range(borders[number], borders[number + 1]))
 
     def write(output: Path) -> None:
-        written = lines[:end]
+        written = [line for index, line in enumerate(lines[:end]) if index not in before] if before else lines[:end]
         if beside:
             written = []
             for index, line in enumerate(lines[:end]):
+                if index in before:
+                    continue
                 text = line.rstrip("\r\n")
                 written.append(line)
                 if index in beside:
@@ -1011,6 +1024,8 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
             pairs[start:stop] = [(_txt_join([line.strip() for line in originals[start:stop]]), 
                                   "".join(lines[start:stop]) + (f"\n{beside[start]}" if start in beside else "")),
                                  *[("", "")] * (stop - start - 1)]
+        for index in before:
+            pairs[index] = "", ""
         arranged = novel(pairs[:end], _txt_headings(originals, segments, anchors), name, moment)
         arranged.sections += [Section(title, 1, paragraphs) for title, paragraphs in extra]
         arranged.notes = noted
@@ -1020,10 +1035,13 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         return arranged
 
     chapters: tuple[Chapter, ...] = ()
+    credits: tuple[Unit, ...] = ()
     if with_chapters:
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
         chapters = _txt_catalog(len(units), starts, txt_map is not None)
-    return Book([units], write, chapters=chapters, encoding=document.encoding, copies=tuple(title for *_, title in copies), arrange=arrange, cut=cut,
+        opening = min((position for _, position in starts), default=0)
+        credits = tuple(units[place] for place in credit_lines([unit.source for unit in units[:min(opening, 40)]]))
+    return Book([units], write, chapters=chapters, encoding=document.encoding, copies=tuple(title for *_, title in copies), arrange=arrange, cut=cut, credits=credits,
                 site_lines=(*(originals[index].strip() for index in site_lines), *(words for _, inside in site_words.values() for words in inside)),
                 append=lambda title, paragraphs: extra.append((title, paragraphs)), annotate=noted.update)
 

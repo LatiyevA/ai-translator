@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from functools import lru_cache
 
 DIGITS = {
     **{character: str(index) for index, character in enumerate("零一二三四五六七八九")},
@@ -78,6 +79,7 @@ TRADITIONAL = str.maketrans({
 })
 
 
+@lru_cache(maxsize=256)
 def _simplified(text: str) -> str:
     return unicodedata.normalize("NFKC", text).translate(TRADITIONAL)
 
@@ -86,13 +88,26 @@ def _simplified(text: str) -> str:
 _WORDS = str.maketrans("東話講後養氣婦爺陽開關閉鎖閤車門來見聽說愛認識曉得懂應殺傷離會還沒別頭樓兒親媽發馬騎從費卻誰麼嗎幾過這當樣願畏懼難論絕雖無給沖衝歡僅則豈長遠"
                        "隻雞貓鷹劍槍彎張師飛機鐵蘋國邊銀錢記護羣獅豬熱窮貧進結軍壞惡傘陰醫藥銅寶櫻廣滬韓鮮羅電腦報臺聖儲宮歲學嬸單廂壺買賣驢鴨鵝葉橋樹雲裏訴請讓戰敗勝輸贏漲價燈滅著動黃紅藍綠舊亞閨僕"
                        "寬淺輕醜麗懶勞奮個鋒鈍淨髒聰雜靜貴賤軟緩強虛異膽嗇經漸舉雙聲壓頰蒼慘興樂憤惱對務須謊實騙櫃艦飯湯燙滾問們週優險駙變闊狹剛裝擠擺滿準確殼煙僱緒嚇勵顏辦盡賽減遲龍亂極"
-                       "側傳區噸塊壽夠夢嬰寧屜層帥帳彈復換揮搖數於歐歷涼淚為爛現盧睜禮稱簡籠紀約級終綿緊線練脫腳臉臘臟蕩藝虧覺許調購輩輪農運鄉鋪鑰間陣靈頓顆飲飽餓餘駕驚體鬧複喪銳賺窩",
+                       "側傳區噸塊壽夠夢嬰寧屜層帥帳彈復換揮搖數於歐歷涼淚為爛現盧睜禮稱簡籠紀約級終綿緊線練脫腳臉臘臟蕩藝虧覺許調購輩輪農運鄉鋪鑰間陣靈頓顆飲飽餓餘駕驚體鬧複喪銳賺窩內寫暈爾獨畫總趕響冊壇將書碼種詩輛頂魚鳥",
                        "东话讲后养气妇爷阳开关闭锁合车门来见听说爱认识晓得懂应杀伤离会还没别头楼儿亲妈发马骑从费却谁么吗几过这当样愿畏惧难论绝虽无给冲冲欢仅则岂长远"
                        "只鸡猫鹰剑枪弯张师飞机铁苹国边银钱记护群狮猪热穷贫进结军坏恶伞阴医药铜宝樱广沪韩鲜罗电脑报台圣储宫岁学婶单厢壶买卖驴鸭鹅叶桥树云里诉请让战败胜输赢涨价灯灭着动黄红蓝绿旧亚闺仆"
                        "宽浅轻丑丽懒劳奋个锋钝净脏聪杂静贵贱软缓强虚异胆啬经渐举双声压颊苍惨兴乐愤恼对务须谎实骗柜舰饭汤烫滚问们周优险驸变阔狭刚装挤摆满准确壳烟雇绪吓励颜办尽赛减迟龙乱极"
-                       "侧传区吨块寿够梦婴宁屉层帅帐弹复换挥摇数于欧历凉泪为烂现卢睁礼称简笼纪约级终绵紧线练脱脚脸腊脏荡艺亏觉许调购辈轮农运乡铺钥间阵灵顿颗饮饱饿余驾惊体闹复丧锐赚窝")
+                       "侧传区吨块寿够梦婴宁屉层帅帐弹复换挥摇数于欧历凉泪为烂现卢睁礼称简笼纪约级终绵紧线练脱脚脸腊脏荡艺亏觉许调购辈轮农运乡铺钥间阵灵顿颗饮饱饿余驾惊体闹复丧锐赚窝内写晕尔独画总赶响册坛将书码种诗辆顶鱼鸟")
 
 
+_OPTIONAL = re.compile(r"\(\?<?[=!][^()]*\)|(?:\((?:\?:)?[^()]*\)|\[[^\[\]]*\]|[^\[\]()\\])(?:[?*]|\{0,\d+\})\??")
+
+
+def characters(pattern: str) -> frozenset[str]:
+    """The Chinese characters of a regular expression: a text without any of them cannot match it, which is seen far sooner than searched."""
+    previous = ""
+    while pattern != previous:
+        # What may be absent, or only stands beside the match, does not count: 了 in 坐了?下(?!的).
+        previous, pattern = pattern, _OPTIONAL.sub("", pattern)
+    return frozenset(re.findall("[\u3400-\u9fff]", pattern))
+
+
+@lru_cache(maxsize=256)
 def plain_words(text: str) -> str:
     return text.translate(_WORDS)
 
