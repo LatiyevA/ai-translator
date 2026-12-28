@@ -53,7 +53,7 @@ from .omitted import added_sentence, another_text, omitted_sentence
 from .opposites import opposite_doubt
 from .sayings import literal_saying
 from .sentences import paired_sentences
-from .swapped import swapped_thing
+from .kinds import other_of_its_kind
 from .sentence_numbers import number_doubt
 from . import seal as seal_key
 from .seal import seal, sealed
@@ -1672,7 +1672,7 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         if (changed_sense := _by_sentences(check, source, translation)) is not None:
             told = True
             yield Doubt(changed_sense, "meaning_changed")
-    if not told and (swap := swapped_thing(source, translation)) is not None:
+    if not told and (swap := other_of_its_kind(source, translation)) is not None:
         yield Doubt(f"В оригинале {swap[0]}, а в переводе «{swap[1]}».", "meaning_changed")
     if (another := pronoun_doubt(source, translation)) is not None:
         yield Doubt(another, "meaning_changed")

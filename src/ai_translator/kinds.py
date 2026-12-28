@@ -55,7 +55,7 @@ def _names() -> re.Pattern[str]:
     return re.compile("|".join(f"(?:{thing.name.pattern})" for kind in _kinds() for thing in kind))
 
 
-def swapped_thing(source: str, translation: str) -> tuple[str, str] | None:
+def other_of_its_kind(source: str, translation: str) -> tuple[str, str] | None:
     """The thing of the original and the other one that stands for it in the translation."""
     plain = without_idioms(_simplified(source))
     # «Труслив как заяц» is 胆小如鼠: every language has beasts of its own for that.

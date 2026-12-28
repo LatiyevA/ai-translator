@@ -1,6 +1,7 @@
 """A sentence of a paragraph that the translation leaves out, told by the plain words of which it has no trace."""
 
 import re
+from collections.abc import Sequence
 from math import log
 
 from .lexicon import WEAK, anything, told_of
@@ -49,11 +50,11 @@ def omitted_sentence(source: str, translation: str) -> str | None:
     return _cut(lost)
 
 
-def _weight(words: list[tuple[str, re.Pattern[str]]]) -> float:
+def _weight(words: Sequence[tuple[str, re.Pattern[str]]]) -> float:
     return sum(0.4 if word in WEAK else 1 for word, _ in words)
 
 
-def _spoken_of(words: list[tuple[str, re.Pattern[str]]], translation: str) -> bool:
+def _spoken_of(words: Sequence[tuple[str, re.Pattern[str]]], translation: str) -> bool:
     return sum(0.4 if word in WEAK else 1 for word, trace in words if trace.search(translation)) >= max(1, 0.5 * _weight(words))
 
 

@@ -30,7 +30,8 @@ def _words() -> dict[str, re.Pattern[str] | None]:
     return found
 
 
-def told_of(source: str) -> list[tuple[str, re.Pattern[str]]]:
+@lru_cache(maxsize=1024)
+def told_of(source: str) -> tuple[tuple[str, re.Pattern[str]], ...]:
     """The words of the simplified ``source`` that the table knows, and any word for each."""
     words, found, place = _words(), {}, 0
     while place < len(source):
@@ -42,7 +43,7 @@ def told_of(source: str) -> list[tuple[str, re.Pattern[str]]]:
                 break
         else:
             place += 1
-    return list(found.items())
+    return tuple(found.items())
 
 
 @lru_cache(maxsize=1)
