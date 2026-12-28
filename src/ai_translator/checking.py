@@ -11,6 +11,7 @@ from itertools import count
 from math import sqrt
 from pathlib import Path
 
+from .contents import disguised
 from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
 from .formats import Unit, read_book
@@ -112,6 +113,8 @@ class Pair:
 
 def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     """Every paragraph of a book in either language; a line that opens a chapter knows its number."""
+    if path.is_file() and (advice := disguised(path)) is not None:
+        raise ValueError(advice)
     if path.is_dir() or is_archive(path):
         return _of_chapters(path, encoding)
     suffix = book_suffix(path)

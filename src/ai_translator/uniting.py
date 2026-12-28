@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
+from .contents import disguised
 from .own_words import two_spellings
 from .checking import Paragraph, opened_chapter, read_paragraphs
 from .commas import russian_commas
@@ -38,6 +39,8 @@ def _named(path: Path) -> str:
 
 def read_novel(path: Path, moment: datetime) -> Novel:
     """A book of any format that the program reads, with its chapters, pictures and notes where the format has them."""
+    if path.is_file() and (advice := disguised(path)) is not None:
+        raise ValueError(advice)
     suffix = book_suffix(path)
     if suffix == ".epub":
         return novel_from_epub(path, _named(path), moment)

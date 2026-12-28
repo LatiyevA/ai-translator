@@ -59,7 +59,7 @@ class RichTextTests(TestCase):
     def test_what_cannot_be_read_is_said(self):
         for name, data in (("a.rtf", b"text"), ("a.odt", b"PK"), ("b.odt", b"")):
             (self.folder / name).write_bytes(data)
-            self.assertRegex(self.run_cli("join", self.folder / name, code=1), "не похож на документ|повреждён")
+            self.assertRegex(self.run_cli("join", self.folder / name, code=1), "не похож на документ|повреждён|пуст")
         self.assertIn("Документ RTF превратит", unsupported_format(Path("a.rtf")))
 
     def test_damaged_files_do_not_break_the_reader(self):

@@ -45,9 +45,12 @@ class ContentsTests(TestCase):
         self.assertIn("«a.pdf»", disguised(self.file("a.txt", b"%PDF-1.7")) or "")
         self.assertIn("«a.rtf»", disguised(self.file("a.txt", b"{\\rtf1 }")) or "")
         self.assertIn("страница сайта", disguised(self.file("a.epub", "<!DOCTYPE html><html>404</html>")) or "")
-        for name, data in (("a.fb2", FB2), ("a.txt", "他来了。"), ("a.doc", b"{\\rtf1 }"), ("a.html", "<html>"), ("a.txt", "<html>他</html>"), ("a.txt", b""), ("a.zip", b"PK\x03\x04")):
+        for name, data in (("a.fb2", FB2), ("a.txt", "他来了。"), ("a.doc", b"{\\rtf1 }"), ("a.html", "<html>"), ("a.txt", "<html>他</html>"), ("a.zip", b"PK\x03\x04")):
             with self.subTest(name):
                 self.assertIsNone(disguised(self.file(name, data)))
+
+    def test_an_empty_file(self):
+        self.assertIn("«a.txt» пуст", disguised(self.file("a.txt", b"")) or "")
 
     def test_an_archive_with_a_book_in_it(self):
         path = self.folder / "архив.zip"

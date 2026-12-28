@@ -175,9 +175,8 @@ class RussianMessageTests(TestCase):
         self.assertEqual(document.encoding, "gbk")
 
     def test_malformed_fb2_reports_line_and_column(self):
-        for content, expected in ((b"", "файл пуст"),
-                                  (b"<FictionBook><body><p>\xe9\x9b\xa8</section></FictionBook>",
-                                   "открывающий и закрывающий теги не совпадают")):
+        for content, expected in ((b"<FictionBook><body><p>\xe9\x9b\xa8</section></FictionBook>",
+                                   "открывающий и закрывающий теги не совпадают"),):
             book = self.directory / "book.fb2"
             book.write_bytes(content)
             with self.subTest(content=content[:20]):

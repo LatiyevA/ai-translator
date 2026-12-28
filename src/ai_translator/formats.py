@@ -2328,6 +2328,8 @@ _READ = frozenset((".txt", ".epub", ".fb2", ".zip", ".docx", ".doc", ".odt", ".r
 
 def missing_book(path: Path) -> str:
     """That there is no such file, with the name beside it that was probably meant."""
+    if path.is_symlink():
+        return f"Ссылка {path} ведёт к файлу, которого нет."
     try:
         beside = [item.name for item in path.parent.iterdir() if not item.name.startswith(".")] if path.name else []
     except OSError:
@@ -2341,7 +2343,7 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
               txt_map: Path | None = None, skip_site_lines: bool = False) -> Book:
     suffix = ".fb2.zip" if path.name.lower().endswith(".fb2.zip") else path.suffix.lower()
     if suffix in (".txt", ".fb2", ".epub", ".fb2.zip") and not path.is_file():
-        raise ValueError(f"Нужен обычный файл книги: {path}" if path.exists() or path.is_symlink()
+        raise ValueError(f"Нужен обычный файл книги: {path}" if path.exists()
                          else missing_book(path))
     if (advice := disguised(path)) is not None:
         raise ValueError(advice)
