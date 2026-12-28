@@ -13,6 +13,7 @@ from .formats import HAN, Unit
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .known_names import is_known, known_names
 from .names import LearnedNames, Strangers, misspelled
+from .phrases import Phrases
 from .titles import Titles
 from .pipeline import (
     BROKEN_OFF, CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders,
@@ -100,6 +101,7 @@ class Proofreading:
         self.latin: dict[str, list[tuple[str, Piece, str]]] = {}
         # The paragraphs with remarks for the model, by the unit.
         self.wishes: dict[int, _Wishes] = {}
+        self.phrases = Phrases()
         # Whether the characters of a paragraph with a slip of gender are women.
         self.women: dict[int, dict[str, bool]] = {}
         # The addresses of the paragraphs that were mended: their earlier rows are out of date.
@@ -132,6 +134,8 @@ class Proofreading:
         self.bracketed(group, record.source, texts)
         self.known_names(group, record.source, texts, glossary)
         self.misplaced(group, record.source, texts)
+        for piece, text in zip(group, texts):
+            self.phrases.read(piece.unit.visible_text(text))
         for key, stage, reason in record.notes:
             piece = group[key - 1]
             place = _place(piece.unit.visible_text(texts[key - 1]))

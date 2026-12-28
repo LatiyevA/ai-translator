@@ -39,6 +39,7 @@ from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
 from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
+from .phrases import SHOWN as WORN_SHOWN
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
@@ -1019,6 +1020,10 @@ def _run(args: argparse.Namespace) -> None:
             options = " ".join(f'--rename "{written}={usual}"' for written, usual in pairs)
             report("rename_advice", f"Во всей готовой книге принятое написание без новых запросов ставит {options}.", error_stream=True,
                    pairs=[[["", written], ["", usual]] for written, usual in pairs])
+        if worn := proofreading.phrases.worn()[:WORN_SHOWN]:
+            report("worn_phrases", f"Обороты, которые книга повторяет слишком часто: {', '.join(f'«{phrase}» ({count})' for phrase, count in worn)}. "
+                   "Если они мешают, замените часть из них или попросите в стиле их избегать, пока книга не начата.",
+                   error_stream=True, phrases=[{"text": phrase, "count": count} for phrase, count in worn])
         starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
                         for section, start, end in entry.spans)
         for row in filterfalse(proofreading.outdated, _book_order(spool)):
