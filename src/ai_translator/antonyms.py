@@ -3,6 +3,8 @@
 import re
 from functools import cache
 
+from .numerals import characters
+
 # A quality is meant only where the original speaks of it by itself: 很重。 and not 很重要 or 很长时间.
 _VERY = "(?<![不没])(?:很|真|太|好|挺|非常|十分|特别|极其|极|格外|相当)"
 _HERE = "(?=了?(?:[，。！？、；…：”」]|$)|的(?!时候))"
@@ -191,15 +193,10 @@ _ROWS = (
 
 
 @cache
-def _table() -> list[tuple[re.Pattern[str], ...]]:
+def _table() -> list[tuple[frozenset[str], re.Pattern[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]]:
     """Compiled when the first translation is checked, so that the program starts without a delay."""
-    return [(re.compile(here), re.compile(unclear), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE), re.compile(rf"(?<!не )(?<!ни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?!\s+не(?!\w)))", re.IGNORECASE))
+    return [(characters(here), re.compile(here), re.compile(unclear), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE), re.compile(rf"(?<!не )(?<!ни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?!\s+не(?!\w)))", re.IGNORECASE))
             for here, unclear, trace, wrong in _ROWS]
-
-
-@cache
-def _anything() -> re.Pattern[str]:
-    return re.compile("|".join(f"(?:{here})" for here, *_ in _ROWS))
 
 
 # 差点摔倒 as «он упал»: what nearly happened did not.
@@ -209,10 +206,9 @@ _NEARLY_SAID = re.compile(r"(?<!\w)(?:чуть|едва|почти|еле|бы|�
 
 def antonym(source: str, translation: str) -> tuple[int, int, str] | None:
     """The place of the word in the original and its opposite in the translation, None when there is none."""
-    if _anything().search(source) is None:
-        return None
-    for here, unclear, trace, wrong in _table():
-        if (found := here.search(source)) and not unclear.search(source[:found.start()] + source[found.end():]) and not trace.search(translation) \
+    printed = frozenset(source)
+    for signs, here, unclear, trace, wrong in _table():
+        if not signs.isdisjoint(printed) and (found := here.search(source)) and not unclear.search(source[:found.start()] + source[found.end():]) and not trace.search(translation) \
                 and (written := wrong.search(translation)):
             return found.start(), found.end(), written[0].lower()
     return None

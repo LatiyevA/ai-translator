@@ -9,7 +9,7 @@ import re
 from functools import lru_cache
 
 from .clock import clock_or_price, without_clock
-from .numerals import DIGITS, MONTH_NAME, MONTH_STEMS, NUMBER, UNITS, _estimate, _integer, _simplified, plain_words
+from .numerals import DIGITS, MONTH_NAME, MONTH_STEMS, NUMBER, UNITS, _estimate, _integer, _simplified, characters, plain_words
 
 _ENDING = r"(?:[а-яё]*)"
 _ORDINAL_ENDING = r"(?:ый|ая|ое|ого|ой|ую|ым|ом|ому|ые|ых|ыми?)"
@@ -302,7 +302,7 @@ _COUNTS = (
 )
 _TWICE = {"дважды": "два раза", "трижды": "три раза", "четырежды": "четыре раза"}
 _ADVERBS = re.compile(r"(?<!\w)(?:дважды|трижды|четырежды)(?!\w)", re.IGNORECASE)
-_COUNTED_SOURCE = [(re.compile(rf"(?<![第{''.join(DIGITS)}{''.join(UNITS)}0-9.])({NUMBER})({unit})"),
+_COUNTED_SOURCE = [(characters(unit), re.compile(rf"(?<![第{''.join(DIGITS)}{''.join(UNITS)}0-9.])({NUMBER})({unit})"),
                     re.compile(rf"(?<![а-яё])(?:{noun})(?![а-яё])", re.IGNORECASE)) for unit, noun in _COUNTS]
 # «три его сына», «двух маленьких детей»; not «три часа дня».
 _BETWEEN = re.compile(r"(?:^|\s)(?:его|её|ее|их|мои|твои|наши|ваши|свои|[а-яё]+(?:ых|их|ые|ие))\s*$", re.IGNORECASE)
@@ -332,7 +332,10 @@ def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
     if _LOOSE.search(source) or _NO_COUNT.search(source):
         return None
     translation = _ADVERBS.sub(lambda match: _TWICE[match[0].lower()], without_clock(translation)[0])
-    for counted, noun in _COUNTED_SOURCE:
+    signs = frozenset(source)
+    for needed, counted, noun in _COUNTED_SOURCE:
+        if needed.isdisjoint(signs):
+            continue
         # With several counts of one kind it is not known which is which.
         if len(originals := list(counted.finditer(source))) != 1:
             continue

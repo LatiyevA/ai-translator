@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from functools import lru_cache
 
 DIGITS = {
     **{character: str(index) for index, character in enumerate("零一二三四五六七八九")},
@@ -78,6 +79,7 @@ TRADITIONAL = str.maketrans({
 })
 
 
+@lru_cache(maxsize=256)
 def _simplified(text: str) -> str:
     return unicodedata.normalize("NFKC", text).translate(TRADITIONAL)
 
@@ -93,6 +95,19 @@ _WORDS = str.maketrans("東話講後養氣婦爺陽開關閉鎖閤車門來見�
                        "侧传区吨块寿够梦婴宁屉层帅帐弹复换挥摇数于欧历凉泪为烂现卢睁礼称简笼纪约级终绵紧线练脱脚脸腊脏荡艺亏觉许调购辈轮农运乡铺钥间阵灵顿颗饮饱饿余驾惊体闹复丧锐赚窝内写晕尔独画总赶响册坛将书码种诗辆顶鱼鸟")
 
 
+_OPTIONAL = re.compile(r"\(\?<?[=!][^()]*\)|(?:\((?:\?:)?[^()]*\)|\[[^\[\]]*\]|[^\[\]()\\])(?:[?*]|\{0,\d+\})\??")
+
+
+def characters(pattern: str) -> frozenset[str]:
+    """The Chinese characters of a regular expression: a text without any of them cannot match it, which is seen far sooner than searched."""
+    previous = ""
+    while pattern != previous:
+        # What may be absent, or only stands beside the match, does not count: 了 in 坐了?下(?!的).
+        previous, pattern = pattern, _OPTIONAL.sub("", pattern)
+    return frozenset(re.findall("[\u3400-\u9fff]", pattern))
+
+
+@lru_cache(maxsize=256)
 def plain_words(text: str) -> str:
     return text.translate(_WORDS)
 
