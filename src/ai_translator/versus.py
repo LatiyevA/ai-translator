@@ -122,15 +122,15 @@ def _alone(source: str, translation: str) -> str | None:
     if (does := _stated(_DOES, deed)) is None or re.search("[？?]|吗", source):
         return None
     name, of_name, _ = _WHO[who]
-    denied, does = _HAS_NOT.search(translation) is not None, _one(does)
+    does = _one(does)
     single = rf"(?:(?<!\w)(?:только|лишь|единственн\w+|один|одна|одни)[^.!?;]{{0,12}}{_one(name)}|{_one(name)}\s+(?:один|одна|одни|единственн\w+))"
     everybody = rf"(?<!\w)(?:все|каждый|остальные)(?!\w)[^.!?;]*(?<!\w)кроме\s+{_one(of_name)}|(?<!\w)кроме\s+{_one(of_name)}[^.!?;]*(?<!\w)все(?!\w)"
-    said = re.search(does, translation, re.IGNORECASE) is not None
-    alone, others = (re.search(pattern, translation, re.IGNORECASE) is not None for pattern in (single, everybody))
-    if not said or alone == others:
-        return None
-    # «Он один не знал» is «все, кроме него, знали».
-    return f"В оригинале {only[0]}, а в переводе всё наоборот." if (alone != denied) == but else None
+    for sentence in re.split(r"[.!?…\n]", translation):
+        alone, others = (re.search(pattern, sentence, re.IGNORECASE) is not None for pattern in (single, everybody))
+        if alone != others and re.search(does, sentence, re.IGNORECASE) is not None:
+            # «Он один не знал» is «все, кроме него, знали».
+            return f"В оригинале {only[0]}, а в переводе всё наоборот." if (alone != (_HAS_NOT.search(sentence) is not None)) == but else None
+    return None
 
 
 def _thinker(source: str, translation: str) -> str | None:

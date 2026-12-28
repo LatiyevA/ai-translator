@@ -185,4 +185,6 @@ def changed_borrower(source: str, translation: str) -> tuple[int, int, str] | No
     if (found := _BORROWS.search(source)) is None or source.count("借") != 1 or (lent := _LENT.search(translation)) is None or lent[1].lower() not in _AT[found[1]].split() \
             or re.search(r"(?<!\w)(?:заня|одолжи|взя|позаимств|попроси)\w*", translation, re.IGNORECASE) is None or found[1] in found[2]:
         return None
-    return found.start(), found.end(), lent[0].lower()
+    # «У него жил кот» in another sentence is no loan.
+    sentence = next(part for part in re.split(r"[.!?…\n]", translation) if _LENT.search(part))
+    return (found.start(), found.end(), lent[0].lower()) if re.search(r"(?<!\w)(?:заня|одолжи|взя|позаимств|попроси)", sentence, re.IGNORECASE) else None

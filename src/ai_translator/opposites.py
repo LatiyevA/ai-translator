@@ -260,8 +260,11 @@ def _changed_comparison(source: str, translation: str) -> str | None:
     if (found := _THAN.search(source)) is None or source.count("比") != 1:
         return None
     right, wrong = _COMPARED[found[2]]
-    who = re.search(r"(?<!\w)(?:я|ты|он|она|мы|вы|они|никто)(?!\w)", translation, re.IGNORECASE)
-    if who is None or who[0].lower() != _WHO[found[1]] or right.search(translation) or (written := wrong.search(translation, who.end())) is None \
+    if (written := wrong.search(translation)) is None or right.search(translation):
+        return None
+    before = re.split(r"[.!?…\n]", translation[:written.start()])[-1]
+    who = re.search(r"(?<!\w)(?:я|ты|он|она|мы|вы|они|никто)(?!\w)", before, re.IGNORECASE)
+    if who is None or who[0].lower() != _WHO[found[1]] \
             or re.search(r"(?<!\w)не(?!\w)", translation, re.IGNORECASE):
         return None
     return f"В оригинале {found[0].strip('，。！？“「')}, а в переводе «{written[0].lower()}»."
