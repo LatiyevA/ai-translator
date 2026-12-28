@@ -4,10 +4,12 @@ import re
 from functools import cache
 
 from .antonyms import antonym, happened_after_all
+from .crossed import crossed
 from .numerals import DIGITS, UNITS, Rows, _simplified, plain_words
 from .order import added_negation, changed_order
 from .roles import changed_borrower, changed_owner, changed_roles
 from .swaps import swapped_thing
+from .versus import changed_sides
 
 # Each part of the body with its Russian names: «правую створку» near 左手 is another thing.
 _PARTS = (("[手掌臂拳](?![边邊])", r"(?:рук|ладон|кула[кч]|запяст)\w*"), ("[脚腳腿]", r"(?:ног|нож|ступн|колен)\w*"), ("眼", r"глаз\w*"), ("肩", r"плеч\w*"),
@@ -151,7 +153,7 @@ _ROWS = (
     ("(?<![生快鲜鮮灵靈])活着(?!干|就是受)", "死|不如|没|沒", r"\w*жив\w*|жизн\w*|дыш\w*|уцеле\w*|выж\w*|существ\w*|цел\w*", r"м[её]ртв(?:а|ы)?|умер(?:ла|ли)?|погиб(?:ла|ли)?"),
     ("(?:很|真|好|太|太过|非常|十分|特别)冷(?![静靜淡漠笑酷清])", "[热熱暖]", r"\w*(?:холод|мороз|мёрз|мерз|студ|стуж|стын|озяб|прохла|ледян|лют|зяб|зноб)\w*", r"(?:жарко|жара|тепло|душно|знойно)"),
     ("(?:很|真|好|太|非常|十分|特别)[热熱](?![情闹鬧心烈爱愛])", "[冷凉涼寒]", r"\w*(?:жар|зной|пекл|душ|тепл|горяч|пари|знойн|печ|раскал)\w*", r"(?:холодно|холод|прохладно|морозно|зябко)"),
-    ("(?:很|真|太|非常|十分)[穷窮]|[穷窮]人", "[富有][人钱錢]|[钱錢]", r"\w*(?:бедн|нищ|нужд|неиму|голь|голодра|безденеж|скуд)\w*", r"богат(?:ый|ая|ые|ого|ых|ым|а|ы)?|богач\w*"),
+    ("(?:很|真|太|非常|十分)[穷窮]|[穷窮]人", "富|[钱錢]", r"\w*(?:бедн|беден|нищ|нужд|неиму|голь|голодра|безденеж|скуд)\w*", r"богат(?:ый|ая|ые|ого|ых|ым|а|ы)?|богач\w*"),
     ("有[钱錢]人|(?:很|真|太|非常|十分)有[钱錢]|富人|富翁", "[穷窮貧贫]|[没沒]", r"\w*(?:богат|состоят|зажит|обеспеч|миллион|деньг|денег|денеж|при\s+деньгах|толстосум|олигарх|буржу)\w*", r"бед(?:ен|на|ны|ный|ная|ные|ного|няк\w*)|нищ(?:ий|ая|ие|его)?"),
     ("进攻了|進攻了|(?:发起|發起)了?[进進]攻", "[退撤守防]", r"\w*(?:атак|наступ|напа|штурм|удар|пош)\w*", r"отступил\w*|отош(?:ел|ёл|ла|ли)"),
     ("撤退了|退兵了|撤[军軍兵]了", "[进進]攻|[攻打冲衝]", r"\w*(?:отступ|отош|отход|ушл|уш[её]л|отвед|отвел|отвё?л|снял|покин|убрал|ретир|вывел|отозв)\w*", r"(?:атаковал|наступал|напал)\w*|пош(?:ел|ёл|ли)\s+в\s+атаку"),
@@ -293,6 +295,8 @@ def opposite_doubt(source: str, translation: str) -> str | None:
     if (owned := changed_owner(source, translation) or changed_borrower(source, translation)) is not None:
         start, end, whose = owned
         return f"В оригинале {printed[start:end]}, а в переводе «{whose}»."
+    if (moved := crossed(source, translation) or changed_sides(source, translation)) is not None:
+        return moved
     if (reordered := changed_order(source, translation)) is not None:
         start, end, deed = reordered
         return f"В оригинале {printed[start:end]}, а в переводе порядок другой: сначала «{deed}»."
