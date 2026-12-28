@@ -9,6 +9,7 @@ from statistics import median
 
 from .addresses import Addresses
 from .excerpts import snippet
+from .familiarity import Familiarity
 from .formats import HAN, Unit
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .known_names import is_known, known_names
@@ -63,7 +64,7 @@ class Proofreading:
     ATTENTION: dict[str, str] = {
         "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
         "gender_changes": "род героя", "name_misspelled": "написание имени", "name_unexpected": "чужое имя", "latin_left": "латиница",
-        "title_varies": "разные названия",
+        "title_varies": "разные названия", "address_varies": "«ты» и «вы»",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
 
     def __init__(self, emit: Callable[[dict], object]):
@@ -102,6 +103,7 @@ class Proofreading:
         # The paragraphs with remarks for the model, by the unit.
         self.wishes: dict[int, _Wishes] = {}
         self.phrases = Phrases()
+        self.familiarity: Familiarity[tuple[Piece, str]] | None = None
         # Whether the characters of a paragraph with a slip of gender are women.
         self.women: dict[int, dict[str, bool]] = {}
         # The addresses of the paragraphs that were mended: their earlier rows are out of date.
@@ -167,6 +169,20 @@ class Proofreading:
         self.left_latin()
         self.uneven_names()
         self.other_titles(glossary)
+        self.other_ways()
+
+    def other_ways(self) -> None:
+        """Report where two people who say «ты» to each other in the rest of the book are on «вы», or the other way."""
+        shown: Counter[tuple[str, str]] = Counter()
+        for way in self.familiarity.others() if self.familiarity is not None else ():
+            shown[way.speaker, way.listener] += 1
+            if shown[way.speaker, way.listener] > PLACES_SHOWN:
+                continue
+            piece, translation = way.place
+            here, usual = ("ты", "вы") if way.familiar else ("вы", "ты")
+            self.decision(piece, "translate", "address_varies",
+                          f"В реплике к персонажу «{way.listener}» {way.speaker} говорит «{here}», а в остальной книге «{usual}»: {way.usual} из {way.total}.",
+                          f"{way.speaker} обращается к собеседнику на «{usual}», как в остальной книге.", _place(translation, way.written))
 
     def known_names(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
         """Report the places and people that Russian calls in its own way: 北京 as «Бэйцзин»."""
@@ -336,8 +352,12 @@ class Proofreading:
                     noted.setdefault(entry if isinstance(entry, str) else entry["ru"], set()).add(noted_gender(note))
             self.genders = GenderUse((entry if isinstance(entry, str) else entry["ru"] for entry in glossary.values()),
                                      {name: woman for name, (woman, *more) in noted.items() if woman is not None and not more})
+            self.familiarity = Familiarity(entry if isinstance(entry, str) else entry["ru"] for entry in glossary.values())
         for piece, text in zip(group, result):
             self.genders.read(piece.unit.visible_text(text), piece)
+            if self.familiarity is not None:
+                translation = piece.unit.visible_text(text)
+                self.familiarity.read(piece.unit.visible_text(piece.text), translation, (piece, translation))
 
     def changed_genders(self) -> None:
         """Report the places where a character who is a woman in the rest of the book «сказал», or the other way."""
