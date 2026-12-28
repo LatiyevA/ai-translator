@@ -533,6 +533,10 @@ class Window(QMainWindow):
         self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария, а также китайские меры, титулы и предметы, которые перевод\n"
                                   "оставил русскими буквами: «шичэнь», «лян», «сюцай». Новых запросов нет.")
         form.addRow(self.name_list)
+        self.footnotes = QCheckBox("Сноски к китайским словам")
+        self.footnotes.setToolTip("Меры, титулы и предметы, которые перевод оставил русскими буквами, поясняются сноской у первого упоминания:\n"
+                                  "«шичэнь», «ли», «сюцай». Новых запросов нет.")
+        form.addRow(self.footnotes)
         self.skip_site_lines = QCheckBox("Убрать вставки сайта")
         self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
                                         "в книгу. Отмечайте до начала перевода.")
@@ -1202,7 +1206,7 @@ class Window(QMainWindow):
             "auto_glossary": self.auto_glossary, "edit": self.edit, "review_edits": self.review_edits,
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
-            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "mend": self.mend,
+            "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "footnotes": self.footnotes, "mend": self.mend,
             "cover": self.cover, "spread": self.spread, "until": self.until, "max_cost": self.max_cost,
         }
 
@@ -1400,7 +1404,7 @@ class Window(QMainWindow):
             settings = parse_config(profile)
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
-                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": "",
+                        "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "footnotes": False, "mend": False, "cover": "",
                         "spread": False, "series": "", "until": 0, "max_cost": 0}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
@@ -2156,7 +2160,7 @@ class Window(QMainWindow):
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
         self.form.setRowVisible(self.cover_row, self._cover_wanted())
-        for control in (self.book_heading, self.bilingual, self.name_list):
+        for control in (self.book_heading, self.bilingual, self.name_list, self.footnotes):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         self.form.setRowVisible(self.until, operation != "sample")
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
@@ -2501,6 +2505,8 @@ class Window(QMainWindow):
             args.append("--bilingual")
         if action in BOOK_ACTIONS and self.name_list.isChecked():
             args.append("--name-list")
+        if action in BOOK_ACTIONS and self.footnotes.isChecked():
+            args.append("--footnotes")
         if action in (*BOOK_ACTIONS, "read"):
             args.append(f"--save-pairs={config.with_name(PAIRS_NAME)}")
         if self._cover_wanted() and action in BOOK_ACTIONS and (cover := self.cover.text().strip()):
@@ -2884,7 +2890,7 @@ class Window(QMainWindow):
                                    if entries else message)
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "expected_cost", "request_budget",
-                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "kept_drafts",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "footnotes", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
@@ -3142,8 +3148,9 @@ class Window(QMainWindow):
             if "proofreading" in events and success:
                 settled = self.pending_review.settled if self.pending_review is not None else 0
                 rows.append(events["proofreading"]["message"] + (f" Из них вы уже отметили как верные: {settled}." if settled else ""))
-            if "worn_phrases" in events:
-                rows.append(events["worn_phrases"]["message"])
+            for kind in ("worn_phrases", "footnotes"):
+                if kind in events:
+                    rows.append(events[kind]["message"])
             if "rename_advice" in events:
                 rows.append(window_words(events["rename_advice"]["message"]))
                 self._offer_rename(events["rename_advice"].get("pairs"))

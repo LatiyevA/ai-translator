@@ -54,7 +54,7 @@ _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelle
 # Events whose latest copy is enough to tell the client where a job stands.
 _LATEST_EVENTS = ("progress", "usage", "projection", "request_budget", "request_budget_update", "requests", "parallel", "settings",
                   "plan", "inspection", "cache_replay", "new_requests", "expected_cost", "kept_drafts", "fix", "fixes", "renames", "left_untranslated", "mending", "proofreading", "sample_range",
-                  "limit_wait", "chapters_taken", "worn_phrases")
+                  "limit_wait", "chapters_taken", "worn_phrases", "footnotes")
 
 
 _GLOSSARY_LOCKS: dict[str, threading.Lock] = {}
@@ -472,7 +472,7 @@ class Translator:
                      leave_failed: bool = False, character_notes: bool = False,
                      fresh_context: bool = False, skip_site_lines: bool = False, bilingual: bool = False,
                      name_list: bool = False, series: str | None = None, save_pairs: str | None = None,
-                     proofreading: bool = False, until_chapter: int | None = None) -> dict[str, Any]:
+                     proofreading: bool = False, until_chapter: int | None = None, footnotes: bool = False) -> dict[str, Any]:
         """The finished part of a book, written from the cache; a running job on the book does not get in the way."""
         _check_parallel(parallel)
         arguments = ["translate", "--json-events", "--partial"]
@@ -488,6 +488,8 @@ class Translator:
             arguments.append("--bilingual")
         if name_list:
             arguments.append("--name-list")
+        if footnotes:
+            arguments.append("--footnotes")
         if proofreading:
             arguments.append("--proofreading")
         if parallel is not None:
@@ -564,7 +566,7 @@ class Translator:
                   fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False,
                   cover: str | None = None, spread: bool = False, rename: dict[str, str] | None = None,
                   series: str | None = None, save_pairs: str | None = None, until_chapter: int | None = None,
-                  max_cost: float | None = None) -> dict[str, Any]:
+                  max_cost: float | None = None, footnotes: bool = False) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
@@ -620,6 +622,10 @@ class Translator:
             if action != "translate":
                 raise ServerError("Глава с именами добавляется в книгу: задайте action=translate.")
             arguments.append("--name-list")
+        if footnotes:
+            if action != "translate":
+                raise ServerError("Сноски ставятся в книгу: задайте action=translate.")
+            arguments.append("--footnotes")
         if cover is not None and action != "translate":
             raise ServerError("Обложка нужна книге: задайте action=translate.")
         _optional_path(arguments, "--cover", cover, "обложка")
@@ -816,7 +822,7 @@ class Translator:
                 status["error"] = job.error
             if job.notices:
                 status["notices"] = job.notices[-10:]
-            for kind in ("projection", "fix", "fixes", "renames", "kept_drafts", "left_untranslated", "mending", "proofreading", "plan", "limit_wait", "chapters_taken", "worn_phrases"):
+            for kind in ("projection", "fix", "fixes", "renames", "kept_drafts", "left_untranslated", "mending", "proofreading", "plan", "limit_wait", "chapters_taken", "worn_phrases", "footnotes"):
                 if kind in job.latest and (kind != "limit_wait" or job.state == "running"):
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":
@@ -1094,6 +1100,8 @@ def build_server(translator: Translator | None = None):
         "Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша без новых запросов."))]
     NameList = Annotated[bool, Field(description=(
         "Добавить в конец книги главу «Имена и термины»: русские имена, их иероглифы и пояснения из глоссария, а также меры, титулы и предметы вроде «шичэнь». Новых запросов нет."))]
+    WithFootnotes = Annotated[bool, Field(description=(
+        "Пояснить сноской меры, титулы и предметы, которые перевод называет по-китайски: «шичэнь», «ли», «сюцай». Новых запросов нет."))]
     SavePairs = Annotated[str | None, Field(description=(
         "Сохранить вместе с книгой таблицу XLSX, CSV или TMX «глава, оригинал, перевод» по этому абсолютному пути. Её читает read_pairs."))]
     FreshContext = Annotated[bool, Field(description=(
@@ -1142,7 +1150,7 @@ def build_server(translator: Translator | None = None):
                      save_pairs: SavePairs = None,
                      proofreading: Annotated[bool, Field(description=(
                          "Проверить готовую часть: места, которые стоит посмотреть, приходят в proofreading_items, первые 50."))] = False,
-                     until_chapter: UntilChapter = None,
+                     until_chapter: UntilChapter = None, footnotes: WithFootnotes = False,
                      ) -> dict[str, Any]:
         """Сохранить уже переведённую часть книги из кеша, не обращаясь к модели; остальное останется на китайском.
 
@@ -1150,7 +1158,7 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.save_partial(book, provider, output, edit, review, parallel, auto_glossary, glossary,
                                                   config, state, encoding, txt_map, overwrite, leave_failed, character_notes,
                                                   fresh_context, skip_site_lines, bilingual, name_list, series, save_pairs,
-                                                  proofreading, until_chapter))
+                                                  proofreading, until_chapter, footnotes))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке или архиву ZIP, где каждая глава — свой файл TXT или сохранённая страница HTML.")],
@@ -1224,6 +1232,7 @@ def build_server(translator: Translator | None = None):
                       "Из строки proofreading_items подходят original_excerpt как phrase и её remark. Каждый абзац с remark — "
                       "один запрос."))] = None,
                   series: Series = None, save_pairs: SavePairs = None, until_chapter: UntilChapter = None, max_cost: MaxCost = None,
+                  footnotes: WithFootnotes = False,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -1234,7 +1243,7 @@ def build_server(translator: Translator | None = None):
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
                                                character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread, rename, series, save_pairs,
-                                               until_chapter, max_cost))
+                                               until_chapter, max_cost, footnotes))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,
