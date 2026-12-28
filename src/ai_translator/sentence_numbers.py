@@ -392,7 +392,7 @@ def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
     plain = _ORDER_PHRASES.sub(" ", translation)
     if re.search("[天日年月]之?后", source):
         # 三天后 is also «на четвёртый день».
-        plain = re.sub(r"(?<!\w)на\s+\w+\s+(?:день|сутки|год|месяц)(?!\w)", " ", plain)
+        plain = re.sub(r"(?<!\w)на\s+\w+\s+(?:день|сутки|год|месяц)(?!\w)", " ", plain, flags=re.IGNORECASE)
     ordered, ordinals = list(_ORDERED.finditer(source)), list(_ORDINAL.finditer(plain))
     if len(ordered) == len(ordinals) == 1:
         value = _integer(ordered[0][1] or ordered[0][2])
