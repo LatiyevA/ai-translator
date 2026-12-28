@@ -333,19 +333,25 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
     """The paragraphs of both books side by side."""
     pairs = []
     chapter = ""
+    # A line that a site has added would take the place of a paragraph.
+    places = [place for place, item in enumerate(translation) if not russian_site_line(item.text)]
+    whole, translation = translation, [translation[place] for place in places]
+    added = [place for place, item in enumerate(whole) if russian_site_line(item.text)]
     for first, take, second, give in _steps(source, translation):
+        while give and added and added[0] < places[second]:
+            pairs.append(Pair("", whole[added[0]].text, chapter, added.pop(0) + 1))
         if take and source[first].opens is not None or give and translation[second].opens is not None:
             chapter = (translation[second] if give else source[first]).text[:80]
         pairs.append(Pair(" ".join(item.text for item in source[first:first + take]), " ".join(item.text for item in translation[second:second + give]),
-                          chapter, second + 1, bool(take) and source[first].opens is not None))
-    return pairs
+                          chapter, (places[second] if second < len(places) else len(whole)) + 1, bool(take) and source[first].opens is not None))
+    return pairs + [Pair("", whole[place].text, chapter, place + 1) for place in added]
 
 
 def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, str, str]]:
     """Another translation of these paragraphs, from a table of pairs or from a book in Russian of any format."""
     if path.suffix.lower() in TABLES:
         return read_pairs(path)
-    source, translation = _numbered([" ".join(text.split()) for text in originals]), read_translation(path)
+    source, translation = _numbered([" ".join(text.split()) for text in originals]), [item for item in read_translation(path) if not russian_site_line(item.text)]
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
     found = []

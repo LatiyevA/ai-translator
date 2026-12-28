@@ -101,6 +101,17 @@ class SiteWordsTests(TestCase):
                           (4, "site_lines", "Строка сайта или переводчика, не часть книги."), (6, "site_lines", "Строка сайта или переводчика, не часть книги.")], rows)
         self.assertIn("не по-русски: 5. Их исправит команда: ai-translator unite", self.run_cli("check", self.book))
 
+    def test_they_take_no_place_of_a_paragraph(self):
+        original = self.book.with_name("книга.txt")
+        original.write_text("第一章 雪\n“你好，”他说。\n他不知道。\n雪停了。\n", encoding="utf-8")
+        self.book.write_text("Глава 1. Снег\n- Привет, - сказал он...\nОн не знает.\nСпасибо за главу!\nСнег прекратился.\nСледующая глава\n", encoding="utf-8")
+        text = self.run_cli("check", original, self.book)
+        self.assertIn("Стоит проверить мест: 2 (строки сайта 2).", text)
+        self.assertIn("абзац 4\n    Строка сайта или переводчика, не часть книги.\n    Спасибо за главу!", text)
+        self.assertIn("абзац 6\n", text)
+        self.run_cli("translate", original, "--ready", self.book, "--no-auto-glossary")
+        self.assertEqual("Глава 1. Снег\n— Привет, — сказал он…\nОн не знает.\nСнег прекратился.", original.with_name("книга.ru.txt").read_text(encoding="utf-8").strip())
+
     def test_a_tidy_book_has_none(self):
         output = self.book.with_name("новый.txt")
         text = self.run_cli("unite", self.book, "-o", output, "--tidy")
