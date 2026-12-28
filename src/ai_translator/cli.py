@@ -43,9 +43,9 @@ from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
 from .phrases import SHOWN as WORN_SHOWN
 from .posix_job import SUPERVISOR_FLAG
-from .prices import PAID_PROVIDERS, cost, dollars, price_note, price_of
+from .prices import PAID_PROVIDERS, Tokens, cost, dollars, expected_cost, price_note, price_of
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     opening_chapters,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
@@ -748,6 +748,7 @@ def _run(args: argparse.Namespace) -> None:
             resolved_groups = amount
 
         request_budget = None
+        billed: dict[str, Tokens] = {}
         survey: Counter[str] | None = None
         first_missing = ("glossary" if glossary_calls else "translate") if groups else None
         per_chapter = False
@@ -760,6 +761,7 @@ def _run(args: argparse.Namespace) -> None:
                 source.close()
                 cached_count, foreign_count = cached_answers(db)
                 request_budget = read_request_budget(db)
+                billed = billed_tokens(db)
                 if cached_count:
                     probe = Requests(db, settings, inspect_cache=True,
                                      retry_kept_drafts=getattr(args, "retry_kept_drafts", False),
@@ -826,6 +828,7 @@ def _run(args: argparse.Namespace) -> None:
             report("cache_replay", f"До первого нового запроса{scope} будет использовано ответов из кеша: "
                    f"{cached_hits}. Следующий этап · {STAGE_NAMES[first_missing]}.",
                    reusable_answers=cached_hits, complete=False, first_missing_stage=first_missing)
+            fresh = {"glossary": glossary_calls, "translate": translated, "edit": edit_calls, "review": review_calls}
             if survey is not None:
                 # A batch translated anew is edited and reviewed anew.
                 fresh = {"glossary": survey["glossary"], "translate": survey["translate"]}
@@ -834,6 +837,12 @@ def _run(args: argparse.Namespace) -> None:
                 parts = ", ".join(f"{STAGE_NAMES[stage]}: {amount}" for stage, amount in fresh.items() if amount)
                 report("new_requests", f"Новых запросов понадобится примерно {sum(fresh.values())} ({parts}). Остальное есть "
                        "в кеше.", requests=sum(fresh.values()), stages=fresh)
+            asked: Counter[str] = Counter()
+            for stage, amount in fresh.items():
+                asked[settings.models[stage].name] += amount
+            if settings.provider in PAID_PROVIDERS and (expected := expected_cost(asked, billed, settings.prices)):
+                report("expected_cost", f"Новые запросы обойдутся примерно в {dollars(expected)}: столько же в среднем стоили прежние запросы для этой книги.",
+                       cost_usd=round(expected, 4))
         if request_budget is not None:
             attempts, ceiling = request_budget
             report("request_budget", f"Всего учтённых запросов: {attempts}. Общий лимит: "

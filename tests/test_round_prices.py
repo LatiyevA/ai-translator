@@ -37,7 +37,7 @@ class PriceTests(TestCase):
         usage.add({"input_tokens": 1, "output_tokens": True}, "a")
         usage.add(_usage(SimpleNamespace(input_tokens=5, cache_read_input_tokens=7, cache_creation_input_tokens=3, output_tokens=1, iterations=None)), "b")
         usage.add("broken", "c")
-        self.assertEqual(usage.by_model, {"a": Tokens(11, 4, 0, 2), "b": Tokens(15, 7, 3, 1)})
+        self.assertEqual(usage.by_model, {"a": Tokens(11, 4, 0, 2, 2), "b": Tokens(15, 7, 3, 1, 1)})
         self.assertEqual((usage.input, usage.cached_input, usage.output), (26, 11, 3))
 
     def test_a_profile_gives_prices(self):
@@ -113,6 +113,20 @@ class CostOfARunTests(TestCase):
         code, text = self.run_cli("translate", *arguments, "--force", "--edit", "--fix", "Он ушёл далеко. #2", "--max-cost", "1")
         self.assertEqual(code, 0, text)
         self.assertRegex(text, r"Запросов к модели: 1\. Ответов из кеша: 0\. Примерно \$2,00\.")
+
+    def test_the_plan_tells_the_price_after_a_trial(self):
+        self.book.write_text("\n".join(f"第{number}章 雪\n" + "他走了很远很远的路。" * 30 + "\n" for number in range(1, 7)), encoding="utf-8")
+        profile = self.folder / "p.toml"
+        profile.write_text('provider = "openai-api"\nbatch_chars = 400\n', encoding="utf-8")
+        arguments = ("--config", str(profile))
+        self.assertNotIn("обойдутся", self.run_cli("inspect", *arguments)[1])
+        self.run_cli("sample", *arguments, "--batches", "1")
+        text = self.run_cli("inspect", *arguments)[1]
+        self.assertRegex(text, r"Новые запросы обойдутся примерно в \$[1-9][0-9]*,00")
+        # Nothing is known yet about the price of editing by another model.
+        self.assertNotIn("обойдутся", self.run_cli("inspect", *arguments, "--edit")[1])
+        self.run_cli("translate", *arguments)
+        self.assertNotIn("обойдутся", self.run_cli("inspect", *arguments)[1])
 
     def test_a_list_of_fixes_shares_one_limit(self):
         self.run_cli("translate", "--provider", "openai-api")

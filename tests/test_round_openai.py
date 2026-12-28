@@ -52,7 +52,7 @@ class OpenAICacheTests(TestCase):
                 self.assertEqual(backend.complete(Model(name, "low"), "instructions", "{}", SCHEMA), {"result": "да"})
                 body = json.loads(opened.call_args[0][0].data)
                 self.assertEqual(body.get("prompt_cache_options"), {"mode": "explicit"} if sent else None)
-                self.assertEqual(backend.usage.by_model, {name: Tokens(9, 2, 4, 3)})
+                self.assertEqual(backend.usage.by_model, {name: Tokens(9, 2, 4, 3, 1)})
 
 
 class EnvironmentTests(TestCase):

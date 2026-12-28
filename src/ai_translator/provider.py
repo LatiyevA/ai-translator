@@ -497,7 +497,7 @@ class Usage:
         cached = details.get("cached_tokens") if isinstance(details, dict) else None
         written = details.get("cache_write_tokens") if isinstance(details, dict) else None
         used = Tokens(*(_token_count(value) for value in (
-            data.get("input_tokens"), data.get("cached_input_tokens", cached), data.get("cache_write_input_tokens", written), data.get("output_tokens"))))
+            data.get("input_tokens"), data.get("cached_input_tokens", cached), data.get("cache_write_input_tokens", written), data.get("output_tokens"), 1)))
         with self._lock:
             self.input += used.input
             self.output += used.output

@@ -410,6 +410,14 @@ def read_request_budget(connection: sqlite3.Connection) -> tuple[int, int | None
     return connection.execute("SELECT attempts, ceiling FROM request_budget WHERE id = 1").fetchone()
 
 
+def billed_tokens(connection: sqlite3.Connection) -> dict[str, Tokens]:
+    """What the requests of a provider with an API key have used with this cache, by model."""
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='billed_tokens'").fetchone() is None:
+        return {}
+    return {model: Tokens(*amounts) for model, *amounts in connection.execute(
+        "SELECT model, input, cached, written, output, requests FROM billed_tokens")}
+
+
 def _legacy_state_path(source: Path) -> Path:
     return source.with_name(f".{source.name}.ai-translator.sqlite3")
 
@@ -494,7 +502,7 @@ _CACHE_COLUMNS = {
     "response_seals": ("key", "mac"), "correction_seals": ("key", "mac"), "kept_drafts": ("key", "reason", "mac"),
     "request_budget": ("id", "attempts", "ceiling"), "response_contexts": ("key", "answer"),
     "fixes": ("key", "body", "mac"), "renames": ("old", "new", "mac"),
-    "series_names": ("id", "body", "mac"),
+    "series_names": ("id", "body", "mac"), "billed_tokens": ("model", "input", "cached", "written", "output", "requests"),
 }
 
 
@@ -636,12 +644,13 @@ class Requests:
         used = {} if self.backend is None else dict(self.backend.usage.by_model)
         with self.lock, self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS billed_tokens (model TEXT PRIMARY KEY, input INTEGER NOT NULL, "
-                            "cached INTEGER NOT NULL, written INTEGER NOT NULL, output INTEGER NOT NULL)")
+                            "cached INTEGER NOT NULL, written INTEGER NOT NULL, output INTEGER NOT NULL, requests INTEGER NOT NULL)")
             for model, tokens in used.items():
-                self.db.execute("INSERT INTO billed_tokens VALUES (?, ?, ?, ?, ?) ON CONFLICT (model) DO UPDATE SET input = input + excluded.input, "
-                                "cached = cached + excluded.cached, written = written + excluded.written, output = output + excluded.output",
-                                (model, tokens.input, tokens.cached_input, tokens.written, tokens.output))
-            return {model: Tokens(*amounts) for model, *amounts in self.db.execute("SELECT model, input, cached, written, output FROM billed_tokens")}
+                self.db.execute("INSERT INTO billed_tokens VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (model) DO UPDATE SET input = input + excluded.input, "
+                                "cached = cached + excluded.cached, written = written + excluded.written, output = output + excluded.output, "
+                                "requests = requests + excluded.requests",
+                                (model, tokens.input, tokens.cached_input, tokens.written, tokens.output, tokens.requests))
+            return billed_tokens(self.db)
 
     def _too_dear(self) -> bool:
         return self.max_cost is not None and self.spent_before + (self.spent() or 0) >= self.max_cost

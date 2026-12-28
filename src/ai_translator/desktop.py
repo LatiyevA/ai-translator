@@ -2883,7 +2883,7 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "language", "repeated", "chapter_gaps", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
+        if kind in {"inspection", "language", "repeated", "chapter_gaps", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "expected_cost", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
@@ -3048,7 +3048,7 @@ class Window(QMainWindow):
         rows = [
             title, "",
             plan["message"], events["cache_replay"]["message"],
-            *([events["new_requests"]["message"]] if "new_requests" in events else []), "",
+            *(events[kind]["message"] for kind in ("new_requests", "expected_cost") if kind in events), "",
             f"В базе · {ceiling_text}.",
             f"Лимит новых запросов на запуск · {run_text}.",
         ]

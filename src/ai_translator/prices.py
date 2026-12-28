@@ -54,9 +54,10 @@ class Tokens:
     cached_input: int = 0
     written: int = 0
     output: int = 0
+    requests: int = 0
 
     def __add__(self, other: "Tokens") -> "Tokens":
-        return Tokens(self.input + other.input, self.cached_input + other.cached_input, self.written + other.written, self.output + other.output)
+        return Tokens(self.input + other.input, self.cached_input + other.cached_input, self.written + other.written, self.output + other.output, self.requests + other.requests)
 
 
 def price_of(model: str, own: Mapping[str, Price]) -> Price | None:
@@ -72,6 +73,19 @@ def cost(tokens: Mapping[str, Tokens], own: Mapping[str, Price]) -> float | None
         plain = max(0, used.input - used.cached_input - used.written)
         total += (plain * price.input + used.cached_input * price.cached_input + used.written * price.input * _WRITE
                   + used.output * price.output) / 1e6
+    return total
+
+
+def expected_cost(requests: Mapping[str, int], past: Mapping[str, Tokens], own: Mapping[str, Price]) -> float | None:
+    """Dollars for so many new requests by model, by what a request to each has cost so far, or None when one was never asked."""
+    total = 0.0
+    for model, amount in requests.items():
+        if not amount:
+            continue
+        used = past.get(model)
+        if used is None or not used.requests or (paid := cost({model: used}, own)) is None:
+            return None
+        total += paid / used.requests * amount
     return total
 
 
