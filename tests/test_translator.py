@@ -1356,12 +1356,12 @@ raise SystemExit(main(sys.argv[1:]))
 
         cold = estimate()
         self.assertTrue(cold["provisional"])
-        self.assertEqual((cold["glossary"], cold["translate"]), (2, 2))
+        self.assertEqual((cold["glossary"], cold["translate"]), (1, 2))
         with patch.object(FakeCodex, "complete", return_value={"entries": [{"zh": "张三", "ru": "Чжан Сань"}]}):
-            self.invoke("translate", *options, "--max-calls", "2", expected=3)
+            self.invoke("translate", *options, "--max-calls", "1", expected=3)
         warm = estimate()
         self.assertFalse(warm["provisional"])
-        self.assertEqual((warm["glossary"], warm["translate"], warm["edit"], warm["review"]), (2, 3, 3, 3))
+        self.assertEqual((warm["glossary"], warm["translate"], warm["edit"], warm["review"]), (1, 3, 3, 3))
 
     def test_budget_one_resumes_the_correction(self):
         self.source.write_text("哈利来了。\n", encoding="utf-8")
@@ -2444,8 +2444,8 @@ write_outputs([(book, lambda path: path.write_text("new")), (glossary, write_par
                 self.assertIn("--for sample", event["message"])
         self.assertFalse(default_state_path(self.source).exists())
         for mode, flags, expected in (
-            ("translate", ["--edit"], (3, 3, 3)),
-            ("glossary", ["--edit"], (3, 0, 0)),
+            ("translate", ["--edit"], (1, 3, 3)),
+            ("glossary", ["--edit"], (1, 0, 0)),
             ("sample", ["--start-batch", "2", "--edit", "--no-auto-glossary"], (0, 1, 1)),
         ):
             output, _ = self.invoke("inspect", self.source, "--json-events", "--for", mode, *flags)

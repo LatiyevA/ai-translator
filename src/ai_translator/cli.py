@@ -53,7 +53,7 @@ from .places_page import Doubt, write_page
 from .posix_job import SUPERVISOR_FLAG
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars, expected_cost, price_note, price_of
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_batches, glossary_notes, load_glossary, open_state,
     opening_chapters,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
@@ -816,7 +816,7 @@ def _run(args: argparse.Namespace) -> None:
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else lacking(work_groups)
             terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading,
-                            workers=settings.parallel, translating=operation != "glossary", book_groups=None if ready_texts else work_groups, first=offset if preview else 0,
+                            workers=settings.parallel, together=not places, translating=operation != "glossary", book_groups=None if ready_texts else work_groups, first=offset if preview else 0,
                             skipped=None if requests.inspect_cache else lambda message: report(
                                 "glossary_skipped", message, error_stream=True))
             if not requests.inspect_cache and (doubts := name_doubts(
@@ -872,7 +872,8 @@ def _run(args: argparse.Namespace) -> None:
     if args.command == "inspect":
         units = chapter.unit_count if chapter is not None else sum(map(len, book.sections)) - len(beyond)
         initial_count = len(groups[offset:offset + limit]) if preview else len(lacking(groups))
-        glossary_calls = initial_count if operation == "glossary" or not args.no_auto_glossary else 0
+        chosen = groups[offset:offset + limit] if preview else lacking(groups)
+        glossary_calls = 0 if operation != "glossary" and args.no_auto_glossary else len(chosen if places else glossary_batches(chosen, settings.batch_chars))
         group_label = "Пакетов до автоглоссария" if operation == "translate" and glossary_calls else "Пакетов"
         encoding_note = ""
         if book.encoding:

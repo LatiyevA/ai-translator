@@ -54,6 +54,7 @@ class GlossaryRoundTests(TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name).resolve()
+        self.enterContext(patch.object(pipeline, "GLOSSARY_BATCHES", 1))
         self.book = self.folder / "book.txt"
         self.book.write_text("\n\n".join(f"{name}君住在林家。" + "。" * 390 for name in NAMES) + "\n", encoding="utf-8")
         (self.folder / "settings.toml").write_text("batch_chars = 400\n", encoding="utf-8")
