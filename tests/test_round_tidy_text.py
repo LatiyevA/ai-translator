@@ -137,7 +137,7 @@ class QuotationTests(TestCase):
 
     def test_unpaired_marks_and_foreign_quotations_stay(self):
         for text in ("“Hello, how are you?”", "“Да, — начал он", '5" экран', '«Да" и "нет»', "«Он читал „Сон“ вслух»",
-                     "он „сон“", "«да»"):
+                     "«да»"):
             with self.subTest(text=text):
                 self.assertEqual(russian_quotes(text), text)
 

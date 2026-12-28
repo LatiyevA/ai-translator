@@ -305,7 +305,7 @@ class FormatFixTests(TestCase):
     # F-12, FI-10, FI-11
     def test_epub_errors_are_in_russian_and_name_the_inner_file(self):
         missing = self.directory / "missing.epub"
-        write_epub(missing, [("c0.xhtml", xhtml("<p>雨。</p>"))], names=["c0.xhtml", "gone.xhtml"])
+        write_epub(missing, [("c0.xhtml", xhtml("<p>雨。</p>"))], names=["c0.xhtml", "gone.xhtml", "lost.xhtml"])
         with self.assertRaisesRegex(ValueError, "нет файла OEBPS/gone.xhtml, на который ссылается OEBPS/content.opf"):
             read_book(missing)
         protected = self.directory / "drm.epub"

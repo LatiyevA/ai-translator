@@ -111,6 +111,22 @@ def read_as_html(data: bytes) -> etree._ElementTree | None:
     return root.getroottree()
 
 
+def read_as_fb2(data: bytes) -> etree._ElementTree | None:
+    """An FB2 whose tags cross, with every one closed where it must be; None for a book cut short or one that would lose a character."""
+    end = data.rfind(b"</FictionBook>")
+    if end < 0:
+        return None
+    data = data[:end + len(b"</FictionBook>")]
+    try:
+        story = html.unescape(_TAG.sub("", re.sub(r"<binary\b[^<>]*>[^<]*</binary\s*>|<!--[^<>]*-->", "", data.decode("utf-8"))))
+        root = etree.fromstring(data, etree.XMLParser(recover=True, resolve_entities=False, no_network=True, huge_tree=True, strip_cdata=False))
+    except (UnicodeDecodeError, etree.XMLSyntaxError, ValueError):
+        return None
+    if root is None or etree.QName(root).localname != "FictionBook" or HAN.findall("".join(root.itertext(etree.Element))) != HAN.findall(story):
+        return None
+    return root.getroottree()
+
+
 def _copied(source: etree._Element, target: etree._Element) -> None:
     pairs = [(source, target)]
     while pairs:

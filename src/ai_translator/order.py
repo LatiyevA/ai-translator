@@ -17,6 +17,10 @@ _DEEDS = (
     ("坐下", "сад|сяд|сел|присе|прися|усе"), ("动手", "нап[ао]|удар|рук|драк"), ("说话|开口", "говор|сказ|заговор|рот"), ("道歉", "извин|прощ"), ("结婚|成亲", "жен|замуж|свадьб|брак|пожен"),
     ("买菜|买东西", "куп|покуп|магаз|рын|прод"), ("做饭", "готов|стря|свар|вар"), ("打扫", "убер|убир|уборк|подмет|приб"), ("练剑|练功|修炼", "трен|упраж|практ|меч|культив|соверш"), ("治伤|疗伤|治病", "леч|рану|раны|исцел|вылеч"),
     ("报仇", "мст|мщ|отом|мест"), ("救他|救她", "спас"), ("哭", "плак|плач|рыда|слез|слёз"), ("笑", "смея|улыб|хохо|смех|рассме"), ("打雷", "гром|грем|гроз"), ("下雨", "дожд"), ("下雪", "снег"), ("刮风", "вет"),
+    ("敲门", "сту[кч]|посту[кч]"), ("进去|进门|进屋|进来", "вош|вхо|войд|войт|зайд|зайт|заш[её]?л|захо"), ("出门|出去|离开", "выш|вых|выйд|выйт|уйд|уйт|уш[её]?л|ухо"), ("穿鞋", "обу|обув"), ("脱鞋", "разу|разув"), ("挖坑", "яму|ям|коп|рыт|выры"),
+    ("埋人|埋了", "хоро|зары|закоп"), ("签字|签合同|签约", "подпи"), ("验货|检查|看货", "провер|осмотр|посмотр"), ("报名", "запис|заяв"), ("考试", "экзам|сда"), ("订婚|定亲", "помол|обруч"), ("提亲", "сват"), ("审问|审讯", "допр"),
+    ("打电话", "звон|позвон|телефон"), ("报警", "полиц"), ("烧水", "вскип|кипя|вод"), ("泡茶|沏茶", "завар|чай|чаю"), ("磨刀", "точ|нат|нож"), ("砍柴", "дров|руб|наруб"), ("喂马|喂狗", "корм|накорм|покорм"), ("收拾行李|收拾东西", "собир|собер|собра|вещ|чемод"),
+    ("排队", "очеред"), ("买票", "билет"), ("上车", "сад|сяд|сел|машин"), ("交代|嘱咐", "нака|распоряд|велел"), ("自首", "повин|сда[лт]"), ("离婚", "разв"), ("搬家", "переез|перее"), ("上香|拜佛|磕头", "благовон|помол|поклон|свеч"),
 )
 _FIRST = re.compile(r"(?<!\w)(?:сначала|сперва|вначале|поначалу|прежде)(?!\w)", re.IGNORECASE)
 _THEN = re.compile(r"(?<!\w)(?:потом|затем|после|дальше|следом)(?!\w)", re.IGNORECASE)
@@ -37,9 +41,11 @@ def changed_order(source: str, translation: str) -> tuple[int, int, str] | None:
     if source.count("先") != 1 or (found := _order().search(source)) is None:
         return None
     one, two = (re.compile(rf"(?<!\w)(?:{_stems(found[name])})\w*", re.IGNORECASE) for name in ("one", "two"))
-    if (first := _FIRST.search(translation)) is None or (then := _THEN.search(translation, first.end())) is None or _FIRST.search(translation, then.end()):
+    # «Он вошёл и потом постучал» names no first deed, and still puts them so.
+    begins = first.end() if (first := _FIRST.search(translation)) is not None else 0
+    if (then := _THEN.search(translation, begins)) is None or _FIRST.search(translation, then.end()) or first is None and then[0].lower() == "после":
         return None
-    before = translation[first.end():then.start()]
+    before = re.split(r"[.!?…\n]", translation[begins:then.start()])[-1] if first is None else translation[begins:then.start()]
     after = re.split(r"[.!?…\n]", translation[then.end():])[0]
     if (written := two.search(before)) is None or one.search(before) or one.search(after) is None or two.search(after):
         return None

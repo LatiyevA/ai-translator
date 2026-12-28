@@ -1,6 +1,7 @@
 """One TXT from a folder where every chapter is a file of its own, as many downloaders save a web novel."""
 
 import errno
+import glob
 import lzma
 import re
 import shutil
@@ -129,6 +130,18 @@ def _heading(stem: str) -> str:
         # 1-10.txt holds ten chapters, and they have headings of their own.
         return stem.strip()
     return rest if txt_auto_title(rest) is not None else f"第{int(counter[1])}章 {rest}".rstrip()
+
+
+def named_by(patterns: Sequence[Path]) -> list[Path]:
+    """The files that Том*.epub stands for. The shell of Windows hands such a name over as it is, and others put 10 before 2."""
+    found: list[Path] = []
+    for path in patterns:
+        if "*" not in str(path) and "?" not in str(path) or path.exists():
+            found.append(path)
+            continue
+        named = [Path(name) for name in glob.glob(str(path))]
+        found += sorted(named, key=lambda name: (_order(name.stem), name.name)) or [path]
+    return found
 
 
 def is_archive(path: Path) -> bool:

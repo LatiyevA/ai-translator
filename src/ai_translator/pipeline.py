@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 from .amounts import amount_doubt
 from .config import Settings
 from .compared import compared
+from .ends import turned_ends
 from .errors import describe, json_error
 from .formats import ANCHOR, Book, Chapter, Unit
 from .markup import HAN
@@ -1679,7 +1680,7 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         if (changed_sense := _by_sentences(check, source, translation)) is not None:
             told = True
             yield Doubt(changed_sense, "meaning_changed")
-    if not told and (turned := _by_sentences(compared, plain, translation)) is not None:
+    if not told and (turned := _by_sentences(compared, plain, translation) or _by_sentences(turned_ends, plain, translation)) is not None:
         told = True
         yield Doubt(turned, "meaning_changed")
     if not told and (swap := other_of_its_kind(source, translation)) is not None:

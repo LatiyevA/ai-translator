@@ -23,6 +23,8 @@ _LINE_TAG = re.compile(r"<br ?/?>", re.IGNORECASE)
 _TAG = re.compile(r"</?(?:p|b|i|u|em|strong|span|div|h[1-6])>", re.IGNORECASE)
 _STRONG = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", re.DOTALL)
 _EMPHASIS = re.compile(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])")
+# <<Привет!>> from a keyboard without «».
+_ANGLES = re.compile(r"<<(?=\S)([^<>\n]{1,1000}?)(?<=\S)>>")
 _HEADING = re.compile(r"#{1,6} +(?=\S)")
 
 
@@ -74,6 +76,8 @@ def without_formatting(text: str, source: str) -> str:
     """
     if "\\n" in text and "\\" not in source:
         text = text.replace("\\n", "\n")
+    if "<<" in text and "<" not in source:
+        text = _ANGLES.sub(r"«\1»", text)
     if "<" in text and "<" not in source:
         text = _TAG.sub("", _LINE_TAG.sub("\n", text))
     if "&" in text and "&" not in source:
@@ -123,7 +127,9 @@ def russian_quotes(text: str) -> str:
             return text
     if waiting:
         return text
-    converted = [(start, stop) for start, stop, _ in pairs if text[start] in '“"' and _CYRILLIC.search(text, start, stop)]
+    # „Да“ alone is a quotation of the first order as well.
+    outer = '“"' if "«" in text else '“"„'
+    converted = [(start, stop) for start, stop, _ in pairs if text[start] in outer and _CYRILLIC.search(text, start, stop)]
     changed: dict[int, str] = {}
     for start, stop, depth in pairs:
         inside = any(first < start and stop < last for first, last in converted)
@@ -154,6 +160,14 @@ _TWICE = re.compile(r"(?<![\w-])(в|во|на|с|со|к|ко|из|от|по|з�
 # «Ко мне», «со мной», «во вторник»: before these words the preposition always has its vowel.
 _FLEETING = re.compile(r"(?<![\w-])(к|с|в|о|над|под|перед)(?= (?:(мне|мной|мною)|(всем|всеми|всём|всему|всей|всех|вторник|время|времени|времена|втором|вторую|двор(?:е|а)?|"
                        r"сне|рту|льду|льдом|многом|многих|стороны|стола|ста|льва|лба))(?![\w-]))", re.IGNORECASE)
+_SPACED_DOTS = re.compile(r"(?<=[\w»!?])[ \u00a0]?\.(?:[ \u00a0]\.){2,}(?!\w)")
+# «Хорошо.» Она ушла: the stop of a quotation stands after it.
+_STOP_INSIDE = re.compile(r"(?:(?<=[а-яё]{3})|(?<=[« ][Дд]а)|(?<=[« ][Нн]у))\.»(?=\Z|\n|[ \u00a0]+[А-ЯЁ«])")
+_STOP_INSIDE_AUTHOR = re.compile(r"(?<=[а-яё]{2})\.»[ \u00a0]?,?[ \u00a0]?[—–-](?=[ \u00a0][а-яё])")
+# «А--» breaks off, «он--она» has lost the spaces of its dash.
+_TWO_HYPHENS_END = re.compile(r"(?<=[А-Яа-яЁё])--+(?=\s|\Z|[»!?])")
+_TWO_HYPHENS = re.compile(r"(?<=[а-яё])--+(?=[а-яё])")
+_AFTER_BRACKET = re.compile(r"(?<!\w)(\([А-Яа-яЁё][^()\n]{3,200}\))(?=[а-яё]{2})")
 _DOTS = re.compile(r"(?:(?<![.!?])\.{3,}|…)[.…]*")
 # «Он ушёл..» is neither a stop nor an ellipsis; «и т. д..» is left to the reader.
 _TWO_DOTS = re.compile(r"(?:(?<=[а-яё]{3})|(?<=\b(?:[Дд]а|[Нн]у|[Нн]о|[Нн]е|[Оо]н|[Тт]ы|[Мм]ы|[Вв]ы|[Ии]х|[Её]ё)))\.\.(?![.a-zа-яё0-9])")
@@ -181,6 +195,8 @@ _SAID = (r"(?:(?:сказал|ответил|спросил|спрашивал|�
          r"произн(?:[её]с|есл[аи])|(?:усмехнул|рассмеял|отозвал|откликнул|поинтересовал|удивил|согласил|улыбнул)(?:ся|ась|ись))(?!\w)")
 # «Идём. — сказал он» and «Идём, — Сказал он»: the words of the author go on with the sentence.
 _STOP_BEFORE_AUTHOR = re.compile(rf"((?<!\w)[А-Яа-яЁё]*[а-яё]|»)\. — (?={_SAID})")
+# «Пошли!- сказал он».
+_HYPHEN_AUTHOR = re.compile(rf"(?<=[а-яё»])([.!?…,])-[ \u00a0]?(?={_SAID})")
 _ABBREVIATIONS = frozenset("а б в г д е к м н п р с т ч др пр гг вв см им ул тыс млн млрд руб коп стр гл проф акад".split())
 _CAPITAL_AUTHOR = re.compile(rf"(?<=, — )(?=[А-Я][а-яё])((?i:{_SAID}))")
 
@@ -218,15 +234,19 @@ def russian_spacing(text: str, source: str) -> str:
     for character in _INVISIBLE:
         if character in text and character not in source:
             text = text.replace(character, "")
+    text = _SPACED_DOTS.sub("…", text)
     # First, so that «Он... !» loses the space as «Он… !» does.
     text = _SPACE_BEFORE_DOTS.sub("…", _TWO_DOTS.sub("…", _DOTS.sub("…", text)))
     text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
     text = _TWO_MARKS.sub(lambda match: "," if match[0][-1] == "," and len(match[0]) > 1 else "", text)
     text = _DOTS_BEFORE_CAPITAL.sub("… ", _SPACE_AFTER.sub(lambda match: match[0] + " ", text))
-    text = _DOTS_INSIDE.sub(_apart, _BRACKET.sub(" (", text))
+    text = _DOTS_INSIDE.sub(_apart, _AFTER_BRACKET.sub(r"\1 ", _BRACKET.sub(" (", text)))
     text = _FLEETING.sub(_with_vowel, text)
     text = _TWICE.sub(lambda match: match[1] if match[2].islower() else match[0], text)
+    if "“" in source or "「" in source or "『" in source:
+        text = _STOP_INSIDE.sub("».", _STOP_INSIDE_AUTHOR.sub("», —", text))
     if not any(mark in source for mark in "-–"):
+        text = _HYPHEN_AUTHOR.sub(lambda match: f"{',' if match[1] == '.' else match[1]} — ", _TWO_HYPHENS.sub(" — ", _TWO_HYPHENS_END.sub("—", text)))
         text = _OPENING_DASH.sub(r"\1— ", text)
         text = _HALF_CLOSE_DASH.sub(" — ", _CLOSE_DASH.sub(" — ", _AUTHOR_DASH.sub(" — ", text)))
         text = _STOP_BEFORE_AUTHOR.sub(lambda match: match[0] if match[1] in _ABBREVIATIONS else f"{match[1]}, — ", text)
@@ -249,6 +269,9 @@ _RANGE = re.compile(r"(?<![\w.,–-])([0-9]{1,4})-([0-9]{1,4})(?=[ \u00a0](?:л�
                     r"юан|рубл|процент|градус|страниц|тысяч|(?:км|кг|см|м|л|г)(?!\w)))")
 _ENDING = re.compile(r"(?<![\w-])([0-9]+)-(?:ти|и|х|ми)[ -](?=(?:летн(?![а-яё]+ (?:месяц|дн|ноч|вечер|утр|каникул))|годов|метров|этажн|дневн|часов|минутн|"
                      r"килограммов|километров|тысячн|процентн|звёздн|ступенчат)(?:[ыи]й|ая|яя|[ое]е|[ыи]е|[ое]го|[ое]му|[ое]й|ую|юю|[ое]м|[ыи]м|[ыи]х|[ыи]ми)(?!\w))")
+# «20-ый век» is «20-й век», and «ему за 30-ть» has an ending that nothing needs.
+_ORDINAL = re.compile(r"(?<![\w-])([0-9]+)-(?:(ый|ой|ий)|(ого|его)|(ому|ему)|(ая|яя)|(ое|ее|ые|ие)|(ых|их)|(ым|им)|(ую|юю)|(ть))(?![\w-])")
+_ORDINAL_ENDINGS = ("-й", "-го", "-му", "-я", "-е", "-х", "-м", "-ю", "")
 # «1999г.» and «5кг».
 _UNIT = re.compile(r"(?<=[0-9])(?=(?:(?:гг?|р|руб|коп|тыс|млн|млрд|мин|сек|шт|стр)\.|(?:км|кг|см|мм)(?!\w)))")
 _MINUS = re.compile(r"(?<=[А-Яа-яЁё] )-(?=[0-9]{1,3}(?:[.,][0-9]+)?(?: ?°| градус))")
@@ -281,7 +304,7 @@ def printed_numbers(text: str) -> str:
     if not re.search("[0-9]", text):
         return text
     text = _RANGE.sub(lambda match: f"{match[1]}–{match[2]}" if int(match[1]) + 1 < int(match[2]) else match[0], _ENDING.sub(r"\1-", text))
-    text = _UNIT.sub("\u00a0", text)
+    text = _UNIT.sub("\u00a0", _ORDINAL.sub(lambda match: match[1] + _ORDINAL_ENDINGS[(match.lastindex or 2) - 2], text))
     text = _POINT.sub(r"\1,\2", _MINUS.sub("−", _YEARS.sub(r"\1–\2", text)))
     return _THOUSANDS.sub(lambda match: f"{int(match[1]):,}".replace(",", "\u00a0"), text)
 

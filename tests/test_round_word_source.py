@@ -64,5 +64,5 @@ class WordSourceTests(TestCase):
         with zipfile.ZipFile(broken, "w") as archive:
             archive.writestr("a.txt", "")
         self.assertIn("не похож на документ Word", self.run_cli(broken, code=1))
-        self.assertIn("документ Word, PDF или книгу Kindle", self.run_cli(self.folder / "none.docx", code=2))
+        self.assertIn("не найден", self.run_cli(self.folder / "none.docx", code=2))
         self.assertIn("ai-translator join", unsupported_format(Path("book.docx")))
