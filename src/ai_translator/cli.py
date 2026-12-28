@@ -55,6 +55,7 @@ from .realia import term_of_user
 from .renaming import Renames, parse_rename
 from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
+from .term_table import GLOSSARY_FILES, write_glossary
 from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -189,7 +190,7 @@ def _parser() -> argparse.ArgumentParser:
     for command, help_text in (
         ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
         ("sample", "Перевести начало книги и сохранить двуязычный TXT для оценки."),
-        ("glossary", "Подготовить редактируемый JSON-глоссарий."),
+        ("glossary", "Подготовить редактируемый глоссарий: JSON, XLSX или CSV."),
         ("inspect", "Показать число блоков и пакетов без обращения к модели."),
     ):
         # The usage line would name forty options; the list below it has them by subject, as the window does.
@@ -311,7 +312,7 @@ def _parser() -> argparse.ArgumentParser:
         override.add_argument("--replace-existing", type=Path, action="append", default=[], metavar="ФАЙЛ",
                               help="Разрешить замену только указанного выходного файла. Можно повторить.")
         if command in ("translate", "sample"):
-            names.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий в JSON.")
+            names.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить итоговый глоссарий: JSON, XLSX или CSV.")
         if command == "sample":
             output.add_argument("--sample-pairs", action="store_true",
                              help="Добавить пары оригинала и перевода в поток событий JSON (вместе с --json-events).")
@@ -917,8 +918,8 @@ def _run(args: argparse.Namespace) -> None:
             raise UsageError("--cover добавляет обложку в книгу EPUB или FB2, собранную из TXT: задайте её в --output, например "
                              "-o книга.epub." if len(formats) > 1 else "--cover нужен только книге из TXT: у EPUB и FB2 обложка уже своя.")
         book.cover = read_cover(cover)
-    if glossary_output is not None and glossary_output.suffix.lower() != ".json":
-        raise UsageError("Выходной глоссарий должен иметь расширение .json.")
+    if glossary_output is not None and glossary_output.suffix.lower() not in GLOSSARY_FILES:
+        raise UsageError("Выходной глоссарий должен иметь расширение .json, .xlsx или .csv.")
 
     reads = [path for path in (args.input, args.config, args.glossary, args.series, args.txt_map, chapter_file, fix_file, cover) if path is not None]
     outputs = [output]
@@ -1348,9 +1349,8 @@ def _run(args: argparse.Namespace) -> None:
                 writers.append((save_pairs, table_writer(fixes)))
         if glossary_output is not None:
             # A term collected from a TXT line with a control character inside would make the file unreadable.
-            glossary_json = json.dumps({term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)},
-                                       ensure_ascii=False, indent=2) + "\n"
-            writers.append((glossary_output, _text_writer(glossary_json)))
+            readable, kind = {term: entry for term, entry in glossary.items() if not INVALID_TEXT.search(term)}, glossary_output.suffix.lower()
+            writers.append((glossary_output, lambda path: write_glossary(path, readable, kind)))
         if save_doubts is not None and proofreading is not None and groups:
             assert spool is not None
             rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}"

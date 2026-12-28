@@ -4,8 +4,9 @@ import csv
 import io
 import re
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
+from string import ascii_uppercase
 from xml.sax.saxutils import escape
 
 from lxml import etree
@@ -108,11 +109,11 @@ _HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 _UNWRITABLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
-def _write_workbook(path: Path, rows: Iterator[tuple[str, str, str]]) -> None:
+def write_workbook(path: Path, rows: Iterable[tuple[str, ...]], columns: tuple[str, ...] = COLUMNS, widths: tuple[int, ...] = (24, 70, 70)) -> None:
     def line(number: int, cells: tuple[str, ...], style: int) -> str:
         texts = (escape(_UNWRITABLE.sub("", cell)[:SHEET_CELL]) for cell in cells)
         return f'<row r="{number}">' + "".join(f'<c r="{column}{number}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>'
-                                               for column, text in zip("ABC", texts)) + "</row>"
+                                               for column, text in zip(ascii_uppercase, texts)) + "</row>"
 
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, text in _SHEET.items():
@@ -120,8 +121,8 @@ def _write_workbook(path: Path, rows: Iterator[tuple[str, str, str]]) -> None:
         with archive.open("xl/worksheets/sheet1.xml", "w") as target:
             target.write((_HEAD + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0">'
                           '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
-                          '<cols><col min="1" max="1" width="24" customWidth="1"/><col min="2" max="3" width="70" customWidth="1"/></cols><sheetData>'
-                          + line(1, COLUMNS, 2)).encode())
+                          '<cols>' + "".join(f'<col min="{number}" max="{number}" width="{width}" customWidth="1"/>' for number, width in enumerate(widths, 1))
+                          + '</cols><sheetData>' + line(1, columns, 2)).encode())
             for number, row in enumerate(rows, 2):
                 target.write(line(number, row, 1).encode())
             target.write(b"</sheetData></worksheet>")
@@ -165,15 +166,19 @@ def _read_memory(data: bytes, name: str) -> list[tuple[str, str, str]]:
 def write_pairs(path: Path, rows: Iterator[tuple[str, str, str]], kind: str = ".csv") -> None:
     """``kind`` is one of ``TABLES``; ``path`` may be a temporary file with another name."""
     if kind == ".xlsx":
-        _write_workbook(path, rows)
+        write_workbook(path, rows)
         return
     if kind == ".tmx":
         _write_memory(path, rows)
         return
+    write_text_table(path, rows)
+
+
+def write_text_table(path: Path, rows: Iterable[tuple[str, ...]], columns: tuple[str, ...] = COLUMNS) -> None:
     # Excel needs the mark at the start to read the Chinese and the Russian text.
     with path.open("w", encoding="utf-8-sig", newline="") as target:
         writer = csv.writer(target)
-        writer.writerow(COLUMNS)
+        writer.writerow(columns)
         writer.writerows(tuple(map(_cell, row)) for row in rows)
 
 

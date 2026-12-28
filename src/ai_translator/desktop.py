@@ -31,6 +31,7 @@ from .joining import is_archive, join_archive, join_folder, joined_name, whole_b
 from .webpage import PAGE_SUFFIXES
 from .pace import Pace
 from .pairs import TABLES, read_pairs, write_pairs
+from .term_table import GLOSSARY_FILES, GLOSSARY_FILTERS
 from .renaming import Renames, parse_rename
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -486,7 +487,7 @@ class Window(QMainWindow):
         self.edit_glossary = QPushButton("Редактировать глоссарий…")
         self.edit_glossary.clicked.connect(lambda: self._edit_glossary())
         form.addRow(self.edit_glossary)
-        self.save_glossary = self._path_field(form, "Сохранить глоссарий", "JSON (*.json)", save=True)
+        self.save_glossary = self._path_field(form, "Сохранить глоссарий", ";;".join(GLOSSARY_FILTERS), save=True)
         self.series = self._path_field(form, "Имена серии", "JSON (*.json)", save=True)
         self.series.setPlaceholderText("Один файл на все тома")
         self.series.setToolTip("Общий файл имён для томов одной серии: каждый переведённый том дополняет его, а следующий "
@@ -968,13 +969,15 @@ class Window(QMainWindow):
                 extensions = [extension] if extension else []
                 if field is self.output and self._formats_offered():
                     extensions += [other for other in output_suffixes(Path("book.txt")) if other != extension]
+                elif field is self.output and extension == ".json":
+                    extensions = list(GLOSSARY_FILES)
                 offered = {f"{ending[1:].upper()} (*{ending})": ending for ending in extensions}
                 selection = ";;".join(offered) or FORMATS
             if save:
                 # Replacing an existing file is confirmed by the window itself before the run starts.
                 filename, chosen = QFileDialog.getSaveFileName(self, label, self._browse_start(field), selection,
                                                                options=QFileDialog.Option.DontConfirmOverwrite)
-                extension = offered.get(chosen, extension)
+                extension = (offered or GLOSSARY_FILTERS).get(chosen, extension)
             else:
                 filename, _ = QFileDialog.getOpenFileName(self, label, self._browse_start(field), selection)
             if filename:
@@ -1140,7 +1143,7 @@ class Window(QMainWindow):
                 protected = [path for path in protected if path.absolute() != edited]
             dialog = GlossaryDialog(self._beside_book(current) if current else None, self, protected=protected, context=context,
                                     suggestions=self._collected_terms(),
-                                    suggested_path=self._beside_book("glossary.json"), book=self._book_paragraphs)
+                                    suggested_path=self._beside_book("glossary.json"), book=self._book_paragraphs, tables=not of_series)
         except (ValueError, OSError, RecursionError) as exc:
             self.status.setText(f"Не удалось открыть глоссарий. {describe(exc)}")
             return
@@ -2651,15 +2654,15 @@ class Window(QMainWindow):
         if action in OPERATIONS:
             suggested = self._suggested_output(source, action, chapter)
             output = Path(self.output.text().strip()) if self.output.text().strip() else suggested
-            formats = output_suffixes(source) if action in BOOK_ACTIONS else (book_suffix(suggested),)
+            formats = output_suffixes(source) if action in BOOK_ACTIONS else GLOSSARY_FILES if action == "glossary" else (book_suffix(suggested),)
             if book_suffix(output) not in formats:
                 self.status.setText(f"Для этого действия укажите выходной файл {' или '.join(map(str.upper, formats))}.")
                 return
             destinations = [output]
             if action not in ("glossary", *CACHED_ACTIONS) and self.save_glossary.text().strip():
                 extra_glossary = Path(self.save_glossary.text().strip())
-                if extra_glossary.suffix.lower() != ".json":
-                    self.status.setText("Выходной глоссарий должен иметь расширение .json.")
+                if extra_glossary.suffix.lower() not in GLOSSARY_FILES:
+                    self.status.setText("Выходной глоссарий должен иметь расширение .json, .xlsx или .csv.")
                     self.options.setCurrentIndex(0)
                     self.save_glossary.setFocus()
                     return

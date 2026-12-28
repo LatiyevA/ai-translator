@@ -1291,7 +1291,7 @@ def build_server(translator: Translator | None = None):
 
     @server.tool(annotations=read_only)
     def read_glossary(path: Annotated[str, Field(description="Абсолютный путь к глоссарию: JSON, таблица CSV или XLSX.")]) -> dict[str, Any]:
-        """Прочитать и проверить JSON-глоссарий."""
+        """Прочитать и проверить глоссарий."""
         return guarded(lambda: tools.read_glossary(path))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
