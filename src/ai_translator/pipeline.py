@@ -593,6 +593,9 @@ class Requests:
         # A paragraph that cannot be translated stays in Chinese and the book goes on.
         self.leave_failed = leave_failed
         self.left: list[str] = []
+        # The paragraphs of a translation that is already there, by the id of the unit, and whether they are edited with the rest.
+        self.ready: dict[int, str] = {}
+        self.edit_ready = False
         self._failed_in_a_row = 0
         self.lock = threading.RLock()
         # Set while parallel lanes run: a lane waiting to retry stops waiting once another lane has failed.
@@ -2366,8 +2369,21 @@ def _translate_group(
     translated: list[str] = []
     left: dict[int, str] = {}
     parted: list[tuple[int, int]] = []
-    draft_text = translate_part(0, len(group), announce=lambda: report("Перевод"))
-    if len(group) > 1 and parted and not left:
+    # A paragraph longer than a batch has several pieces, and its ready translation cannot be divided among them.
+    ready = {key: requests.ready[id(piece.unit)] for key, piece in enumerate(group) if piece.first and piece.last and id(piece.unit) in requests.ready}
+    if ready:
+        report("Перевод")
+        while (first := len(translated)) < len(group):
+            if first in ready:
+                translated.append(ready[first])
+            else:
+                translate_part(first, next((key for key in range(first, len(group)) if key in ready), len(group)))
+        draft_text = list(translated)
+        stage_notes.extend(ready_notes := [(key + 1, doubt) for key, text in ready.items() if proofreading is not None
+                                           for doubt in paragraph_doubts(source[key], group[key].unit.visible_text(text))])
+    else:
+        draft_text = translate_part(0, len(group), announce=lambda: report("Перевод"))
+    if len(group) > 1 and parted and not left and not ready:
         # Each part passed on its own. What only the whole batch shows, such as one translation for two different
         # paragraphs, is left to proofreading: the model has given the same answer to separate requests.
         found = list(stage_notes)
@@ -2386,6 +2402,8 @@ def _translate_group(
     if edit and left:
         # An editor asked to polish a batch with Chinese in it would be refused for the same paragraph again.
         _remember_context(edit_tails, group, draft_text, requests.settings.preceding_chars, skipped=left)
+    elif edit and len(ready) == len(group) and not requests.edit_ready:
+        _remember_context(edit_tails, group, draft_text, requests.settings.preceding_chars)
     elif edit:
         draft = [{"id": key, "text": text} for key, text in enumerate(draft_text, 1)]
         preceding_edit = edit_tails.get(section, "")
@@ -2442,13 +2460,19 @@ def _translate_group(
             published = saved[0]
             rejections[:] = saved[1]
             result, edited_text, choices, checked = draft_text, None, {}, set()
+        elif ready and not requests.edit_ready and edited_text is not None:
+            # The editor saw the ready paragraphs only as the text around the others.
+            result, edited_text = ([ready.get(key, text) for key, text in enumerate(texts)] for texts in (result, edited_text))
+            choices, checked = {key: choice for key, choice in choices.items() if key - 1 not in ready}, {key for key in checked if key - 1 not in ready}
+            published = (published[0], [note for note in published[1] if note[0] - 1 not in ready] + ready_notes)
         _remember_context(edit_tails, group, result, requests.settings.preceding_chars)
     stage, reasons = published
     versions = {"draft": "translate", "edited": "edit"}
     unverified: list[tuple[int, str, str]] = []
     for key, reason in reasons:
         # After a review a block is the draft's or the edit's text, so the note names the stage that wrote it.
-        row = (key, versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage, reason)
+        row = (key, "translate" if key - 1 in ready and not requests.edit_ready else
+               versions.get(choices.get(key, "edited"), "review") if stage == "review" else stage, reason)
         if row not in unverified:
             unverified.append(row)
     unverified.sort(key=lambda row: row[0])

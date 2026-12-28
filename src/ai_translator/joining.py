@@ -171,7 +171,8 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
             lines = story_lines(path) if path.suffix.lower() in PAGE_SUFFIXES else [
                 line.rstrip("\r\n") for line in read_txt_document(path, encoding, fingerprint=False).lines]
         except ValueError as exc:
-            raise ValueError(f"{path.relative_to(folder)}: {exc}") from exc
+            # The message of a reader may name the file itself.
+            raise ValueError(str(exc) if path.name in str(exc) else f"{path.relative_to(folder)}: {exc}") from exc
         while lines and not lines[0].strip():
             lines.pop(0)
         while lines and not lines[-1].strip():

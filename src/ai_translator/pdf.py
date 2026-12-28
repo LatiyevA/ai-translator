@@ -30,6 +30,7 @@ _PAGE_NUMBER = re.compile(r"[\W_]*(?:第\s*)?[0-9]{1,5}(?:\s*[页頁/]\s*(?:共\
 _WIDE = re.compile(r"[\u2e80-\uffef“”‘’…—]")
 # Spaces between nearly all the characters of a line only set them apart on the paper.
 _APART = re.compile(r"(?<=[\u2e80-\uffef]) +(?=[\u2e80-\uffef])")
+_NOTE_MARK = re.compile(r"\s*[\[【〔(（]?[0-9*†①-⑳]{1,3}[\]】〕)）]?\s*")
 _BROKEN = (IndexError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, zlib.error)
 
 
@@ -418,6 +419,9 @@ def _page_lines(pieces: Iterator[tuple[float, float, float, str]]) -> list[_Line
             continue
         last = x, y, text
         if lines and abs(lines[-1].y - y) < max(size, lines[-1].size) * 0.4 and x >= lines[-1].x:
+            if size < lines[-1].size * 0.75 and _NOTE_MARK.fullmatch(text):
+                # The number of a footnote, small and raised.
+                continue
             lines[-1].text += text
             lines[-1].size = max(lines[-1].size, size)
         else:

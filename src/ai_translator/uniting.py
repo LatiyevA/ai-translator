@@ -1,0 +1,111 @@
+"""Several finished books in one: the volumes of a series, or the parts of a novel that were translated apart."""
+
+import re
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .checking import Paragraph, opened_chapter, read_paragraphs
+from .ebook import Novel, Picture, Section
+from .footnotes import _CLOSE, _MARK, _OPEN
+from .joining import _order
+from .paths import BOOK_FORMATS, book_suffix
+from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
+from .webpage import PAGE_SUFFIXES
+
+# «Снежная ночь, главы 1–50», «Снежная ночь. Том 2», «Снежная ночь (часть 1)»: the name of a part ends with its place in the whole.
+_PLACE = re.compile(r"[\s,.:;—–-]*[(\[]?\s*(?:том|часть|книга|глав[аы]|т\.|ч\.|кн\.)\s*(?:№\s*)?(?:[0-9]+|[IVXLC]+)(?:\s*[–—-]\s*[0-9]+)?\s*[)\]]?\s*$", re.IGNORECASE)
+_BARE_PLACE = re.compile(r"[\s,.:;—–-]+[(\[]?(?:[0-9]+|[IVXLC]+)(?:\s*[–—-]\s*[0-9]+)?[)\]]?\s*$")
+_PART_OF_FILE = re.compile(r"(?:\.part|\.[0-9]+-[0-9]+)?(?:\.(?:zh-)?ru)?$", re.IGNORECASE)
+
+
+def _named(path: Path) -> str:
+    return _PART_OF_FILE.sub("", path.name.removesuffix(path.suffix).removesuffix(".fb2"))
+
+
+def read_novel(path: Path, moment: datetime) -> Novel:
+    """A book of any format that the program reads, with its chapters, pictures and notes where the format has them."""
+    suffix = book_suffix(path)
+    if suffix == ".epub":
+        return novel_from_epub(path, _named(path), moment)
+    if suffix == ".fb2":
+        return novel_from_fb2(path.read_bytes(), _named(path), moment)
+    if suffix == ".fb2.zip":
+        return novel_from_fb2_zip(path, _named(path), moment)
+    sections = [Section()]
+    paragraphs: list[Paragraph] = read_paragraphs(path)
+    for item in paragraphs:
+        if item.opens is not None:
+            sections.append(Section(item.text, 1))
+        else:
+            sections[-1].paragraphs.append(item.text)
+    return Novel(_named(path), "", [section for section in sections if section.title or section.paragraphs], moment)
+
+
+def _numbers(book: Novel) -> list[int]:
+    return [number for section in book.sections if section.title and (number := opened_chapter(section.title)) is not None]
+
+
+def books_in(folder: Path) -> list[Path]:
+    """The finished books of a folder in the order of their numbers."""
+    return in_order([path for path in folder.iterdir() if path.is_file() and not path.name.startswith(".") and book_suffix(path) in BOOK_FORMATS[:-1]])
+
+
+def in_order(paths: list[Path]) -> list[Path]:
+    """Volume 2 before volume 10."""
+    return sorted(paths, key=lambda path: (*_order(_named(path)), path.name))
+
+
+def unite(books: Sequence[Novel], title: str = "", author: str = "") -> Novel:
+    """One book of several in the given order; a single one only gets the title and the author.
+
+    Every volume that counts its chapters from the beginning gets a heading of its own; the parts of one novel only go on.
+    """
+    if not books:
+        raise ValueError("Готовых книг не нашлось.")
+    if len(books) == 1:
+        # The same book in another format.
+        return replace(books[0], title=title or books[0].title, author=author or books[0].author)
+    numbers = [_numbers(book) for book in books]
+    volumes = any(not after or not before or after[0] <= before[0] for before, after in zip(numbers, numbers[1:]))
+    first = books[0]
+    shorter = _PLACE.sub("", first.title).strip()
+    if shorter == first.title and first.title != books[1].title and (bare := _BARE_PLACE.sub("", first.title)) == _BARE_PLACE.sub("", books[1].title):
+        # «Путь меча 1» and «Путь меча 2», but «Комната 9» twice is the name of the book.
+        shorter = bare
+    sections: list[Section] = []
+    notes: dict[int, str] = {}
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    for place, book in enumerate(books):
+        # The numbers of the notes go on from book to book.
+        places = {number: len(notes) + step for step, number in enumerate(sorted(book.notes), 1)}
+        notes |= {places[number]: text for number, text in book.notes.items()}
+
+        def renumbered(line: str, places: dict[int, int] = places) -> str:
+            return _MARK.sub(lambda mark: f"{_OPEN}{places[int(mark[1])]}{_CLOSE}" if int(mark[1]) in places else "", line) if _OPEN in line else line
+
+        if volumes:
+            pictures: list[str] = [Picture(f"Обложка: {book.title}", book.cover)] if place and book.cover is not None and book.cover != first.cover else []
+            sections.append(Section(book.title or f"Книга {place + 1}", 1, pictures))
+        for section in book.sections:
+            lines = [renumbered(line) for line in section.paragraphs]
+            told = section.title, tuple(section.paragraphs)
+            # The parts of a novel may both have the chapter where one ends and the other begins.
+            if not volumes and section.title and told in seen:
+                continue
+            seen.add(told)
+            if volumes and not section.title and lines and sections and not sections[-1].paragraphs:
+                sections[-1].paragraphs += lines
+                continue
+            sections.append(replace(section, title=renumbered(section.title), level=section.level + 1 if volumes and section.level else section.level, paragraphs=lines))
+    return Novel(title or shorter or first.title, author or next((book.author for book in books if book.author), ""), sections, first.moment,
+                 next((book.cover for book in books if book.cover is not None), None), notes)
+
+
+def united(paths: Sequence[Path], title: str = "", author: str = "") -> Novel:
+    moment = datetime.now(timezone.utc)
+    for path in paths:
+        if book_suffix(path) not in BOOK_FORMATS[:-1] and path.suffix.lower() not in PAGE_SUFFIXES:
+            raise ValueError(f"Соединить можно книги TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, PDF и других читаемых форматов, а не {path.name}.")
+    return unite([read_novel(path, moment) for path in paths], title, author)

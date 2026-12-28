@@ -65,7 +65,7 @@ _BETWEEN = r"(?:был[аио]?|с|со|н?им|н?ей|ними|меня|мне
 
 @cache
 def _statements() -> list[tuple[frozenset[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]]:
-    return [(characters(stated), re.compile(stated), re.compile(rf"(?<!\w)не\s+(?:{_BETWEEN}\s+){{0,3}}(?:{verb})(?!\w)", re.IGNORECASE), re.compile(rf"(?<!не )(?<!\w)(?:{verb})(?!\w)", re.IGNORECASE))
+    return [(characters(stated), re.compile(stated), re.compile(rf"(?<!\w)не\s+(?:{_BETWEEN}\s+){{0,3}}(?:{verb})(?!\w)", re.IGNORECASE), re.compile(rf"(?<!\bне )(?<!\w)(?:{verb})(?!\w)", re.IGNORECASE))
             for stated, verb in _STATED]
 
 

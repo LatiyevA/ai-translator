@@ -87,6 +87,25 @@ class CheckWindowTests(TestCase):
         dialog.kind.setCurrentIndex(2)
         self.assertEqual((dialog.table.rowCount(), dialog.table.item(0, 2).text()), (1, "Эту строку вставил сайт с пиратскими книгами."))
 
+    def test_the_doubtful_places_are_translated_again(self):
+        with patch("ai_translator.desktop.QSettings", lambda *_: QSettings(str(self.folder / "settings.ini"), QSettings.Format.IniFormat)):
+            window = Window()
+        self.addCleanup(window.close)
+        window.source.setText(str(self.original))
+        window.operation.setCurrentIndex(window.operation.findData("sample"))
+
+        def mend(dialog):
+            self.assertEqual((dialog.mend.text(), dialog.mend.isHidden(), dialog.go_on.isHidden()), ("Исправить места: 1…", False, True))
+            dialog.mend.click()
+
+        with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(self.translation), "")), patch.object(CheckDialog, "exec", mend):
+            window.reading.check.click()
+        self.assertTrue(window.status.text().startswith("Мест, которые модель переведёт заново: 1, по одному запросу на абзац."))
+        arguments = window._arguments("translate", self.folder / "c.toml", self.original, self.folder / "book.ru.txt", [])
+        self.assertIn(f"--ready={self.translation}", arguments)
+        self.assertTrue(any(argument.startswith("--mend-of=") for argument in arguments), arguments)
+        self.assertEqual(window.operation.currentData(), "translate")
+
     def test_the_translation_goes_on_from_where_it_stopped(self):
         # Two volumes with the same headings: the translation has the first of them.
         volume = [line for number in ("一", "二", "三") for line in (f"第{number}章", *ORIGINAL[1:], *ORIGINAL[2:])]
@@ -97,16 +116,32 @@ class CheckWindowTests(TestCase):
             window = Window()
         self.addCleanup(window.close)
         window.source.setText(str(self.original))
-        names = self.folder / "имена.json"
 
         def go_on(dialog):
             self.assertEqual(dialog.go_on.text(), "Перевести дальше с главы 4…")
-            for chosen in ("", str(names)):
-                self.assertEqual(dialog.go_on_from, 0)
-                with patch("ai_translator.desktop_checking.QFileDialog.getSaveFileName", return_value=(chosen, "")):
-                    dialog.go_on.click()
+            dialog.go_on.click()
 
         with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(self.translation), "")), patch.object(CheckDialog, "exec", go_on):
             window.reading.check.click()
-        self.assertEqual((window.first.value(), window.until.value(), window.glossary.text()), (4, 0, str(names)))
-        self.assertEqual(window.status.text(), "Перевод продолжится с главы 4, имена взяты из готового перевода. Проверьте параметры и запустите перевод.")
+        self.assertEqual((window.first.value(), window.until.value(), window.ready.text()), (1, 0, str(self.translation)))
+        self.assertEqual(window.status.text(), "Готовые главы войдут в книгу как есть, с главы 4 её переведёт модель. Проверьте параметры и запустите перевод.")
+        output = self.folder / "book.ru.txt"
+        ready = f"--ready={self.translation}"
+        self.assertIn(ready, window._arguments("translate", self.folder / "c.toml", self.original, output, []))
+        self.assertIn(ready, window._arguments("inspect", self.folder / "c.toml", self.original, output, []))
+        self.assertTrue(window.edit_ready.isHidden())
+        window.edit.setChecked(True)
+        self.assertNotIn("--edit-ready", window._arguments("translate", self.folder / "c.toml", self.original, output, []))
+        self.assertFalse(window.edit_ready.isHidden())
+        window.edit_ready.setChecked(True)
+        self.assertIn("--edit-ready", window._arguments("translate", self.folder / "c.toml", self.original, output, []))
+        window.operation.setCurrentIndex(window.operation.findData("sample"))
+        self.assertTrue(window.ready.isHidden())
+        self.assertNotIn(ready, window._arguments("sample", self.folder / "c.toml", self.original, output, []))
+        # The ready translation belongs to its book, as its cache does.
+        other = self.folder / "другая.txt"
+        other.write_text("第一章\n雪。\n", encoding="utf-8")
+        window.source.setText(str(other))
+        self.assertEqual(window.ready.text(), "")
+        window.source.setText(str(self.original))
+        self.assertEqual(window.ready.text(), str(self.translation))

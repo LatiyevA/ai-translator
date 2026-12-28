@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
@@ -13,7 +13,9 @@ from pathlib import Path
 from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
 from .formats import Unit, read_book
+from .gender import GenderUse
 from .markup import HAN
+from .mending import MENDABLE
 from .numerals import NUMBER, _integer, _simplified
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs, write_pairs, write_text_table, write_workbook
@@ -28,14 +30,27 @@ from .txt_reading import read_txt_document
 from .txt_structure import txt_auto_titles
 from .webpage import DOCUMENTS, PAGE_SUFFIXES, every_line, story_lines
 
-_SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回节節话話]")
-_HEADING = re.compile(r"\W*(?:глава|chapter|часть|раздел)\s+№?\s*([0-9]{1,5}|[а-яё]+(?:\s+[а-яё]+){0,3})", re.IGNORECASE)
-_LONGEST_HEADING = 160
+_SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回節节話话]")
+_VOLUME = r"(?:(?:том|книга|часть|volume|vol\.?|book)\s+№?\s*(?:[0-9]{1,3}|[ivxlc]{1,7}|[а-яё]+)\s*[.,:;—–-]?\s+)?"
+_HEADING = re.compile(rf"\W*{_VOLUME}(?:глава|гл\.|chapter|ch\.|часть|раздел|эпизод)\s*№?\s*([0-9]{{1,5}}|[ivxlc]{{1,7}}(?!\w)|(?<=\s)[а-яё]+(?:\s+[а-яё]+){{0,3}})", re.IGNORECASE)
+# «Пятая глава», «5 глава. Снег», «5-я глава».
+_TURNED = re.compile(r"\W*([0-9]{1,5}|[а-яё]+(?:\s+[а-яё]+){0,2})(?:-?[а-я]{1,2})?\s+глава\s*(?=$|[.:—–\])-])", re.IGNORECASE)
+# «5. Снег» and 5、雪, only where the book itself says that it is a heading.
+_NUMBERED = re.compile(r"\W*(?:0*([0-9]{1,5})\s*(?=[.、:：)）—–-]|$)|0+([0-9]{1,4})(?=\s))")
+_ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100}
+_LONGEST_HEADING, _SHORT_HEADING = 160, 80
 _CYRILLIC = re.compile("[А-Яа-яЁё]")
 # How far from the straight line between two chapters the pairs may go.
 _BAND = 40
 # What it costs to leave a paragraph alone, to join two, and what a sign that only one side has adds.
 _ALONE, _JOINED, _SIGN = 3.5, 3.0, 1.6
+# What it costs to say that the translation stops before the end of the original, however much is left.
+_STOPPED = 3.0
+# So many characters show how many letters this translation has for each.
+_MEASURED = 100
+_RATIOS = 2.6, 3.2, 4.0, 5.0, 6.0
+# A longer book without chapters has enough to measure by, and every try takes its time.
+_BRIEF = 1000
 # Russian letters for a Chinese character: from a terse translation to a wordy one.
 _LEAST_RATIO, _USUAL_RATIO, _MOST_RATIO = 1.5, 3.2, 6.0
 # A paragraph of so many characters whose translation has less than this share of the usual letters has lost something.
@@ -106,7 +121,14 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
 
 def _numbered(lines: list[str]) -> list[Paragraph]:
     titles = set(txt_auto_titles(lines))
-    return [Paragraph(line, _opens(line, index in titles)) for index, line in enumerate(lines, 1)]
+    found = [Paragraph(line, _opens(line, index in titles)) for index, line in enumerate(lines, 1)]
+    if any(item.opens is not None for item in found):
+        return found
+    # «5. Снег»: a list has its items one after another, and chapters stand far apart.
+    counted = {place: number for place, item in enumerate(found) if len(item.text) <= _SHORT_HEADING and (number := _opens(item.text, True)) is not None}
+    if len(counted) < 2 or len(found) < len(counted) * 4 or list(counted.values()) != list(range(1, len(counted) + 1)):
+        return found
+    return [Paragraph(item.text, counted.get(place)) for place, item in enumerate(found)]
 
 
 def _opens(line: str, heading: bool) -> int | None:
@@ -114,11 +136,32 @@ def _opens(line: str, heading: bool) -> int | None:
         return None
     if heading and (numbers := _SOURCE_HEADING.findall(_simplified(line))):
         return _integer(numbers[-1])
-    if (match := _HEADING.match(line)) is not None:
-        for amount in range(len(words := match[1].split()), 0, -1):
-            if len(numbers := russian_numbers(" ".join(words[:amount]))) == 1 and russian_numbers(words[0]):
-                return int(numbers[0][0])
+    for pattern in (_HEADING, _TURNED):
+        if (match := pattern.match(line)) is not None and (number := _number(match[1])) is not None:
+            return number
+    if heading and (match := _NUMBERED.match(_simplified(line))) is not None:
+        return int(match[1] or match[2])
     return None
+
+
+def _number(text: str) -> int | None:
+    """The number that a heading begins with: 5, V or «двадцать первая»."""
+    text = text.lower()
+    if text.isdecimal():
+        return int(text)
+    if set(text) <= _ROMAN.keys():
+        values = [_ROMAN[sign] for sign in text]
+        return sum(-value if value < max(values[place:]) else value for place, value in enumerate(values))
+    words = text.split()
+    for amount in range(len(words), 0, -1):
+        if len(numbers := russian_numbers(" ".join(words[:amount]))) == 1 and russian_numbers(words[0]):
+            return int(numbers[0][0])
+    return None
+
+
+def opened_chapter(title: str) -> int | None:
+    """The number of the chapter that a heading names."""
+    return _opens(title, True)
 
 
 def _size(text: str) -> int:
@@ -130,13 +173,14 @@ def _signs(text: str, source: bool) -> tuple[bool, bool, frozenset[str]]:
     return "？" in text or "?" in text, spoken, frozenset(re.findall(r"[0-9]+", text))
 
 
-def _aligned(source: Sequence[str], target: Sequence[str], ratio: float) -> Iterator[tuple[int, int, int, int]]:
-    """The cheapest way to pair two runs of paragraphs, one to one or two to one: places and amounts on both sides."""
+def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool = False) -> tuple[float, list[tuple[int, int, int, int]]]:
+    """The cheapest way to pair two runs of paragraphs, one to one or two to one: its price, places and amounts on both sides.
+
+    With ``unfinished`` the translation may stop before the end of the original.
+    """
     rows, columns = len(source), len(target)
     if not rows or not columns:
-        yield from ((place, 1, 0, 0) for place in range(rows))
-        yield from ((rows, 0, place, 1) for place in range(columns))
-        return
+        return 0.0, [*((place, 1, 0, 0) for place in range(rows)), *((rows, 0, place, 1) for place in range(columns))]
     ours, theirs = [_size(text) * ratio for text in source], [float(len(_CYRILLIC.findall(text)) or len(text)) for text in target]
     our_signs, their_signs = [_signs(text, True) for text in source], [_signs(text, False) for text in target]
     band = max(_BAND, abs(rows - columns) + _BAND // 2)
@@ -173,11 +217,16 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float) -> Iter
                 best[row][column] = chosen
     steps = []
     row, column = rows, columns
+    price = best[rows][columns][0]
+    if unfinished:
+        row = min((place for place in range(1, rows + 1) if columns in best[place]), key=lambda place: best[place][columns][0] + (_STOPPED if place < rows else 0.0), default=rows)
+        price = best[row][columns][0]
+        steps += [(place, 1, columns, 0) for place in range(rows - 1, row - 1, -1)]
     while row or column:
         _, take, give = best[row][column]
         row, column = row - take, column - give
         steps.append((row, take, column, give))
-    yield from reversed(steps)
+    return price, steps[::-1]
 
 
 def _ratio(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> float:
@@ -215,9 +264,16 @@ def _steps(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Ite
     """The places and amounts of the paragraphs that stand for each other. Chapters with the same number hold the two books together."""
     parts = list(_segments(source, translation))
     paired = [(left, right) for left, right in parts if right]
-    ratio = _ratio([source[place] for left, _ in paired for place in left], [translation[place] for _, right in paired for place in right])
-    for left, right in parts:
-        for place, take, other, give in _aligned([source[place].text for place in left], [translation[place].text for place in right], ratio):
+    # The translation may stop in the middle of its last chapter, and the length of what it has says nothing there.
+    ended = paired[:-1] if sum(_size(source[place].text) for left, _ in paired[:-1] for place in left) >= _MEASURED else paired
+    ratio = _ratio([source[place] for left, _ in ended for place in left], [translation[place] for _, right in ended for place in right])
+    # With nothing to measure by, the paragraphs themselves show which length fits them best.
+    ratios = (ratio,) if len(ended) < len(paired) or len(source) > _BRIEF else (ratio, *_RATIOS)
+    last = max((number for number, (_, right) in enumerate(parts) if right), default=-1)
+    for number, (left, right) in enumerate(parts):
+        ours, theirs = [source[place].text for place in left], [translation[place].text for place in right]
+        _, steps = min((_aligned(ours, theirs, size, number == last) for size in ratios), key=lambda found: found[0])
+        for place, take, other, give in steps:
             yield left.start + place, take, right.start + other, give
 
 
@@ -321,6 +377,15 @@ def place_text(pair: Pair, reason: str) -> str:
     return "\n    ".join(filter(None, (where, reason, " ".join(pair.translation.split())[:200], " ".join(pair.source.split())[:100])))
 
 
+def with_genders(names: dict[str, str], translation: Iterable[str]) -> Glossary:
+    """The names as entries of a glossary, with a note where the translation speaks of the person as a man or as a woman."""
+    use: GenderUse[int] = GenderUse(names.values())
+    for place, text in enumerate(translation):
+        use.read(text, place)
+    women = use.settled()
+    return {term: {"ru": name, "forms": [], "strict": False, "note": "женщина" if women[name] else "мужчина"} if name in women else name for term, name in names.items()}
+
+
 class Check:
     """A ready translation beside its original, with everything that can be told and saved about the two."""
 
@@ -358,14 +423,24 @@ class Check:
         if not runs or any(pair.source for pair in self.pairs[runs[-1].stop:]):
             return None
         first = next((place for place in runs[-1] if self.pairs[place].opens), None)
-        if first is None or self.original.suffix.lower() in PAGE_SUFFIXES:
+        if first is None or self.original.suffix.lower() in PAGE_SUFFIXES - DOCUMENTS:
             return None
         heading = " ".join(self.pairs[first].source.split())
+        if self.original.suffix.lower() in DOCUMENTS:
+            # The list of chapters is made for the TXT that is translated in its place.
+            return sum(pair.opens for pair in self.pairs[:first]) + 1, sum(pair.opens for pair in self.pairs), heading
         # Every volume may have a chapter with the same heading.
         before = sum(pair.opens and " ".join(pair.source.split()) == heading for pair in self.pairs[:first])
         chapters = read_book(self.original, self.encoding, with_chapters=True).chapters
         numbers = [number for number, chapter in enumerate(chapters, 1) if " ".join(chapter.title.split()) == heading]
         return (numbers[before], len(chapters), heading) if before < len(numbers) else None
+
+    @property
+    def mendable(self) -> int:
+        """How many paragraphs of a whole translation a model can put right by the remark alone."""
+        if self.matched < _POOR_MATCH or self.unfinished is not None:
+            return 0
+        return len({id(pair) for pair, kind, _ in self.found if kind in MENDABLE and pair.source and pair.translation})
 
     def crowded(self) -> list[tuple[str, int]]:
         """The chapters with the most remarks of a long list, when a few stand out."""
@@ -398,5 +473,5 @@ class Check:
         write_pairs(path, ((pair.chapter, pair.source, pair.translation) for pair in self.pairs if pair.source and pair.translation), kind)
 
     def write_names(self, path: Path, kind: str) -> None:
-        """The glossary that was given, with the names found in the translation."""
-        write_glossary(path, {**self.entries, **self.names}, kind)
+        """The glossary that was given, with the names found in the translation and whether the person is a man or a woman."""
+        write_glossary(path, {**self.entries, **with_genders(self.names, (pair.translation for pair in self.pairs))}, kind)

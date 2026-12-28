@@ -40,6 +40,19 @@ class McpOptionTests(TestCase):
             arguments = self.translator.estimate(str(self.book))
         self.assertFalse({"--leave-failed", "--character-notes", "--fresh-context"} & set(arguments))
 
+    def test_a_ready_translation_goes_with_the_book(self):
+        ready = self.book.with_name("ready.txt")
+        ready.write_text("Он ушёл.\n", encoding="utf-8")
+        with patch.object(Translator, "_plan", lambda self, action, arguments: arguments):
+            estimate = _parser().parse_args(self.translator.estimate(str(self.book), "translate", "codex", ready=str(ready), edit=True, edit_ready=True))
+        with patch.object(Translator, "_launch", lambda self, action, source, provider, arguments, **options: arguments):
+            run = _parser().parse_args(self.translator.start_job("translate", str(self.book), "codex", ready=str(ready), edit=True, edit_ready=True))
+        for parsed in (estimate, run):
+            self.assertEqual((parsed.ready, parsed.edit_ready), (ready, True))
+        for action in ("sample", "glossary"):
+            with self.assertRaisesRegex(ServerError, "action=translate"):
+                self.translator.start_job(action, str(self.book), "codex", ready=str(ready))
+
     def test_the_finished_part_takes_the_options_of_its_run(self):
         seen = []
 

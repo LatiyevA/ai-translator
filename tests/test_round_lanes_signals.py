@@ -29,6 +29,8 @@ BOOK = "第一章\n哈利推开门。\n\n第二章\n赫敏笑了。\n\n第三章
 class FailingFirstChapter:
     log: list = []
     lock = threading.Lock()
+    # On a slow computer the last lane would start after the failure, and send nothing.
+    together = threading.Barrier(3)
 
     def __init__(self, timeout):
         self.usage = Usage()
@@ -42,8 +44,9 @@ class FailingFirstChapter:
         first = payload["blocks"][0]["text"]
         with self.lock:
             self.log.append((stage, first))
+        if stage == "translate":
+            self.together.wait(30)
         if first == "第一章" and stage == "translate":
-            time.sleep(0.1)
             raise ProviderError("boom")
         time.sleep(0.4)
         return {"translations": [{"id": block["id"], "text": TEXTS[block["text"]]} for block in payload["blocks"]]}

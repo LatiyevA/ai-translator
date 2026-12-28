@@ -10,11 +10,12 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from ai_translator import ebook
-from ai_translator.checking import Paragraph, matched, other_translation, pair_up, read_paragraphs
+from ai_translator.checking import Paragraph, matched, opened_chapter, other_translation, pair_up, read_paragraphs
 from ai_translator.cli import main as cli
 from ai_translator.comparison import Earlier
 from ai_translator.learning import learned_glossary
 from ai_translator.mcp_server import ServerError, Translator
+from ai_translator.pipeline import load_glossary
 from ai_translator.pairs import read_pairs, write_pairs
 
 ORIGINAL = ["《雪夜》", "第一章 雪", "他推开了门，外面下着大雪，院子里一个人也没有。", "“谁？”他问道。", "他三十多岁，身材很高。", "第二章 夜", "她左手拿着一盏灯，慢慢走下楼来。", "屋里很冷。", "两个人谁也没有说话，只听见风在窗外呼呼地吹。"]
@@ -39,7 +40,7 @@ class _Checked(TestCase):
 class CheckTests(_Checked):
     def events(self, translation):
         events = [json.loads(line) for line in self.check(translation, "--json-events").splitlines()]
-        return [event for event in events if event["event"] == "check_item"], events[-1]
+        return [event for event in events if event["event"] == "check_item"], next(event for event in events if event["event"] == "checked")
 
     def test_a_good_translation_has_nothing_to_show(self):
         items, summary = self.events(RIGHT)
@@ -117,7 +118,7 @@ class CheckTests(_Checked):
         printed = self.check([*translation, "Продолжение следует, подписывайтесь на канал."], "--save-glossary", names, original=original)
         self.assertIn("Отсюда подряд 21 абзац без перевода.", printed)
         self.assertEqual(printed.count("без перевода"), 2)
-        self.assertIn(f'Перевод кончается перед главой «第4章 雪», это 4 из 6. Остальное переведёт translate "{self.original}" --from-chapter 4 --glossary "{names}".', printed)
+        self.assertIn(f'Перевод кончается перед главой «第4章 雪», это 4 из 6. Готовые главы возьмёт, а остальное переведёт translate "{self.original}" --ready "{self.translation}" --glossary "{names}".', printed)
         books = [str(path.resolve()) for path in (self.original, self.translation)]
         self.assertEqual(Translator().check_translation(*books)["from_chapter"], 4)
         # A chapter lost in the middle is named, and the book goes on.
@@ -182,6 +183,20 @@ class LearnedGlossaryTests(_Checked):
         found = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual({term: found[term] for term in found if term not in {name for name, *_ in PEOPLE}},
                          {"九阳真经": "Канон Девяти Солнц", "新手村": "Деревня новичков"})
+
+    def test_the_glossary_says_who_is_a_woman(self):
+        source, translation = self.book()
+        for _ in range(4):
+            source += ["徐峰笑了。", "林雪点了点头。", "赵敏走了。"]
+            translation += ["Сюй Фэн улыбнулся.", "Линь Сюэ кивнула.", "Чжао Минь ушёл."]
+        translation[-1] = "Чжао Минь ушла."
+        target = self.folder / "имена.json"
+        self.check(translation, "--save-glossary", target, original=source)
+        found = load_glossary(target)
+        self.assertEqual([found[term] if isinstance(found[term], str) else found[term]["note"] for term in ("徐峰", "林雪", "赵敏", "李青云")],
+                         ["мужчина", "женщина", "Чжао Минь", "Ли Цинъюнь"])
+        self.assertIn("в мужском роде («ушёл»), а пояснение в глоссарии требует женского",
+                      self.check(["Линь Сюэ ушёл."], "--glossary", target, original=["林雪走了。"]))
 
     def test_the_given_glossary_stays_and_checks_the_names(self):
         source, translation = self.book()
@@ -248,3 +263,22 @@ class OtherTranslationTests(_Checked):
         self.assertEqual([(row["translation"], row["other"]) for row in result["pairs"]], [(mine[7], RIGHT[7])])
         with self.assertRaisesRegex(ServerError, "не похож на перевод"):
             Translator().read_pairs(str(table), other=str(self.rival(".txt", ["Глава 1", "Да."])))
+
+
+class HeadingTests(TestCase):
+    def test_the_ways_to_number_a_chapter(self):
+        for line, number in (("Глава 5. Снег", 5), ("Глава двадцать первая: Снег", 21), ("Том 2. Глава 5", 5), ("Книга первая, глава 5", 5), ("Гл. 5 Снег", 5), ("Ch. 5 Snow", 5),
+                             ("5-я глава", 5), ("Двадцать пятая глава", 25), ("ГЛАВА IV. СНЕГ", 4), ("Глава XLIX", 49), ("Эпизод 5", 5), ("第2卷 第5章 雪", 5),
+                             ("5. Снег", 5), ("5、雪", 5), ("005 雪", 5), ("Глава семьи вошёл в дом.", None), ("Глава клана сказал: пять лет назад", None),
+                             ("Пятая глава была скучной.", None), ("5 лет назад", None), ("Том Сойер", None), ("Глава Ли", None), ("В пятой главе", None)):
+            with self.subTest(line):
+                self.assertEqual(opened_chapter(line), number)
+
+    def test_bare_numbers_in_a_txt(self):
+        story = ["Он вошёл.", "Она молчала.", "Шёл снег.", "Стемнело."]
+        with TemporaryDirectory() as folder:
+            book = Path(folder) / "book.txt"
+            book.write_text("\n".join([*("1. Снег", *story), *("2. Ночь", *story), *("3. Дорога", *story)]), encoding="utf-8")
+            self.assertEqual([item.opens for item in read_paragraphs(book) if item.opens], [1, 2, 3])
+            book.write_text("\n".join([*story, "1. Рис", "2. Чай", "3. Соль", *story]), encoding="utf-8")
+            self.assertEqual([item.opens for item in read_paragraphs(book) if item.opens], [])

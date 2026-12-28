@@ -59,16 +59,21 @@ class CheckDialog(EnterSafeDialog):
         self.save_names.clicked.connect(self._save_names)
         self.save_table.clicked.connect(lambda: self._save("Сохранить таблицу «оригинал и перевод»", ".table.xlsx",
                                                           "Excel (*.xlsx);;CSV (*.csv);;Память переводов (*.tmx)", self.check.write_table))
-        # What the reader chose to go on with: the chapter, and the names of this translation when they were saved.
+        # The chapter from which the reader chose to go on.
         self.go_on_from = 0
-        self.names_path: Path | None = None
+        # Whether the doubtful places are to be translated again.
+        self.mend_places = False
+        self.mend = QPushButton(f"Исправить места: {self.check.mendable}…")
+        self.mend.setToolTip("Модель переведёт заново абзацы, где изменился смысл или число. Остальной перевод останется как есть.")
+        self.mend.setVisible(self.check.mendable > 0)
+        self.mend.clicked.connect(self._mend)
         self.go_on = QPushButton()
         self.go_on.setVisible(self.check.unfinished is not None)
         if self.check.unfinished is not None:
             number, total, heading = self.check.unfinished
             self.go_on.setText(f"Перевести дальше с главы {number}…")
             self.go_on.setToolTip(f"Этот перевод кончается перед главой «{heading[:80]}», {number} из {total}. "
-                                  "Имена из него станут глоссарием, чтобы герои не сменили имён.")
+                                  "Готовые главы войдут в книгу как есть, а имена из них станут глоссарием, чтобы герои не сменили имён.")
         self.go_on.clicked.connect(self._go_on)
         close = QPushButton("Закрыть")
         close.clicked.connect(self.accept)
@@ -76,7 +81,7 @@ class CheckDialog(EnterSafeDialog):
         self.saved.setTextFormat(Qt.TextFormat.PlainText)
         self.saved.setWordWrap(True)
         bottom = QHBoxLayout()
-        for button in (self.save_places, self.save_names, self.save_table, self.go_on):
+        for button in (self.save_places, self.save_names, self.save_table, self.mend, self.go_on):
             bottom.addWidget(button)
         bottom.addStretch()
         bottom.addWidget(close)
@@ -102,11 +107,11 @@ class CheckDialog(EnterSafeDialog):
             return
         self._save("Сохранить имена из перевода", ".names.json", "Глоссарий (*.json);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_names)
 
+    def _mend(self) -> None:
+        self.mend_places = True
+        self.accept()
+
     def _go_on(self) -> None:
-        if self.check.names:
-            self.names_path = self._save("Сохранить имена из перевода для продолжения", ".names.json", "Глоссарий (*.json);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_names)
-            if self.names_path is None:
-                return
         assert self.check.unfinished is not None
         self.go_on_from = self.check.unfinished[0]
         self.accept()

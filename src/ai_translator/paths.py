@@ -27,10 +27,14 @@ def book_suffix(path: Path) -> str:
     return ".fb2.zip" if path.name.lower().endswith(".fb2.zip") else path.suffix.lower()
 
 
+# What a finished book can be saved as; the first four are translated as well.
+BOOK_FORMATS = (".txt", ".epub", ".fb2", ".fb2.zip", ".docx", ".html", ".zip")
+
+
 def output_suffixes(source: Path) -> tuple[str, ...]:
     """The formats a translation of the book can be saved in, the book's own first."""
     own = book_suffix(source)
-    formats = (".txt", ".epub", ".fb2", ".fb2.zip", ".docx", ".html", ".zip")
+    formats = BOOK_FORMATS
     if own not in formats[:4]:
         return (own,)
     # Whoever asks for a .zip of a zipped FB2 means the same kind of file.
