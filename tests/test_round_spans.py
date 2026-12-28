@@ -157,6 +157,10 @@ class DoubtTests(TestCase):
             with self.subTest(source):
                 self.assertTrue(paragraph_doubts(source, translation))
 
+    def test_a_number_is_told_once(self):
+        self.assertEqual([doubt for doubt in paragraph_doubts("来了数百人。", "Пришло несколько десятков человек.")],
+                         ["В оригинале «数百», а в переводе «десятков». Сверьте с оригиналом."])
+
     def test_good_translations_pass(self):
         for source, translation in RIGHT:
             with self.subTest(translation):
