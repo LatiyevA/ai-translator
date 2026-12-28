@@ -168,6 +168,8 @@ class Book:
     arrange: Callable[[str], Novel] | None = None
     # The lines of a TXT that seem to come from a download site and not from the author.
     site_lines: tuple[str, ...] = ()
+    # The titles of the chapters of a TXT that repeat another one word for word.
+    copies: tuple[str, ...] = ()
     # Adds a chapter with this title and these paragraphs at the end of the book, before it is written.
     append: Callable[[str, list[str]], None] | None = None
     # For a book made of a TXT.
@@ -1731,6 +1733,23 @@ def without_site_words(text: str) -> tuple[str, list[str]]:
     return (_SITE_INSIDE.sub("", text), found) if found else (text, found)
 
 
+def _copied_chapters(lines: list[str], segments: dict[int, int], anchors: dict[int, str] | None) -> list[tuple[int, int, str]]:
+    """The chapters that repeat an earlier one word for word: their first line, the line after the last one and the title."""
+    begins = list(segments)
+    starts = [(begins[position], title) for position, title in _txt_titles(lines, segments, anchors) if position < len(begins)]
+    known: set[str] = set()
+    found = []
+    for (start, title), (stop, _) in zip(starts, [*starts[1:], (len(lines), "")]):
+        # The heading may differ: 第5章 雨 and 第5章 雨（重复）.
+        text = "".join("".join(lines[segments[start]:stop]).split())
+        if len(HAN.findall(text)) < REPEATED_CHARACTERS:
+            continue
+        if text in known:
+            found.append((start, stop, title))
+        known.add(text)
+    return found
+
+
 def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path | None,
          skip_site_lines: bool = False) -> Book:
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
@@ -1749,6 +1768,13 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     # Headings that only this book's counting shows; the others are known by their words.
     counted = anchors if txt_map is None and anchors is not None else {}
     segments = _txt_segments(lines, anchors)
+    copies = _copied_chapters(lines, segments, anchors) if txt_map is None else []
+    if skip_site_lines and copies:
+        for start, stop, _ in copies:
+            lines[start:stop] = [""] * (stop - start)
+        anchors = _counted_anchors(lines)
+        counted = anchors or {}
+        segments = _txt_segments(lines, anchors)
     units: list[Unit] = []
     # The originals to show below their paragraphs in a bilingual book, by the first line of each.
     beside: dict[int, str] = {}
@@ -1808,7 +1834,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     if with_chapters:
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
         chapters = _txt_catalog(len(units), starts, txt_map is not None)
-    return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange, cut=cut,
+    return Book([units], write, chapters=chapters, encoding=document.encoding, copies=tuple(title for *_, title in copies), arrange=arrange, cut=cut,
                 site_lines=(*(originals[index].strip() for index in site_lines), *(words for _, inside in site_words.values() for words in inside)),
                 append=lambda title, paragraphs: extra.append((title, paragraphs)))
 

@@ -181,7 +181,7 @@ def _parser() -> argparse.ArgumentParser:
         names.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
         book.add_argument("--skip-site-lines", action="store_true",
-                         help="Убрать из книги строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
+                         help="Убрать из книги строки, добавленные сайтом: «本章完», адреса, просьбы о голосах, а из TXT и повторённые главы.")
         run.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
             names.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
@@ -683,9 +683,13 @@ def _run(args: argparse.Namespace) -> None:
             amounts = sum(amount for _, amount in passages)
             opening = passages[0][0]
             report("repeated", f"Повторяется дословно: фрагментов {len(passages)}, иероглифов {amounts}. Первый повтор "
-                   f"начинается «{opening}». Если это лишняя копия главы, удалите её, чтобы не переводить дважды.",
+                   f"начинается «{opening}». " + (f"Лишних копий глав: {len(book.copies)}. Чтобы убрать их из книги, добавьте --skip-site-lines."
+                                                 if book.copies else "Если это лишняя копия главы, удалите её, чтобы не переводить дважды."),
                    error_stream=True, passages=len(passages), characters=amounts,
                    openings=[text for text, _ in passages[:LEFT_SHOWN]])
+        if not preview and book.copies and settings.skip_site_lines:
+            report("copies", f"Убраны главы, которые повторяют другую слово в слово: {len(book.copies)}. Например: «{book.copies[0]}».",
+                   error_stream=True, titles=list(book.copies))
         if not preview:
             report_gaps(book)
         if not preview and book.site_lines and not settings.skip_site_lines:
