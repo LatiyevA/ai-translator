@@ -4,16 +4,18 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from . import desktop_dialogs as dialogs
 from .alone import OwnCheck
 from .checking import Check, seen_places
 from .desktop_panels import EnterSafeDialog
 from .ebook import writer
+from .desktop_waiting import awaited
 from .errors import describe
 from .publication import validate_job_paths, write_outputs
 from .renaming import Renames
+from .together import Stopped
 from .uniting import renamed, tidied, united, without_site_lines
 
 BOOKS = "Книги и архивы с главами (*.txt *.epub *.fb2 *.fb2.zip *.docx *.doc *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.zip);;Таблица пар (*.xlsx *.csv *.tmx)"
@@ -26,11 +28,7 @@ class CheckDialog(EnterSafeDialog):
 
     def __init__(self, original: Path | None, translation: Path, encoding: str | None, glossary: Path | None, parent=None):
         super().__init__(parent)
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            self.check = Check(original, translation, encoding, glossary) if original is not None else OwnCheck(translation)
-        finally:
-            QApplication.restoreOverrideCursor()
+        self.check = awaited(parent, "Проверка перевода…", lambda: Check(original, translation, encoding, glossary) if original is not None else OwnCheck(translation))
         self.protected = [*([original] if original else []), translation, *([glossary] if glossary else [])]
         self.translation = translation
         self.setWindowTitle(f"Проверка перевода · {translation.name}")
@@ -148,8 +146,8 @@ class CheckDialog(EnterSafeDialog):
 
         def write(target: Path, kind: str) -> None:
             nonlocal changed, gone
-            book, gone = without_site_lines(united([self.translation]))
-            book, changed = tidied(renamed(book, renames))
+            clean, gone = without_site_lines(united([self.translation]))
+            book, changed = awaited(self, "Исправление перевода…", lambda: tidied(renamed(clean, renames)))
             writer(Path(f"{book.title or 'book'}{kind}"), lambda _: book)(target)
 
         if (path := self._save("Сохранить исправленный перевод", ".new.epub", "EPUB (*.epub);;FB2 (*.fb2);;Word (*.docx);;Текст (*.txt)", write)) is not None:
@@ -183,6 +181,9 @@ class CheckDialog(EnterSafeDialog):
             if force and not dialogs._confirm_replace(self, "Заменить файл?", str(path)):
                 return None
             write_outputs([(path, lambda target: write(target, kind=path.suffix.lower()))], force=force)
+        except Stopped:
+            self.saved.setText("Остановлено, файл не сохранён.")
+            return None
         except (ValueError, OSError) as exc:
             self.saved.setText(f"Не удалось сохранить. {describe(exc)}")
             return None
