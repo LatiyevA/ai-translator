@@ -8,7 +8,7 @@ import zipfile
 import zlib
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -34,6 +34,9 @@ _SHELF, _OWN_CHAPTERS = 30, 5
 _NOT_IN_NAMES = re.compile(r'[<>:"|?*\x00-\x1f]')
 
 
+_SIGN = re.compile(r"^#{1,3} (?=\S)", re.MULTILINE)
+
+
 @dataclass(frozen=True)
 class Joined:
     text: str
@@ -45,6 +48,14 @@ class Joined:
 
     def write(self, path: Path) -> None:
         path.write_text(self.text, encoding="utf-8", newline="")
+
+    def like(self, book: Path) -> "Joined":
+        """The same without the signs of headings, if the book was joined before they were written: its translation stays as it is."""
+        plain = _SIGN.sub("", self.text)
+        if plain == self.text or not book.is_file():
+            return self
+        before = book.read_bytes().decode("utf-8", "replace").rstrip()
+        return replace(self, text=plain) if before and (plain.rstrip() == before or plain.startswith(before + "\n")) else self
 
     def growth(self, book: Path) -> str | None:
         """What was added since the book was joined: "" for nothing, None when it differs in the middle or was corrected by hand."""
@@ -197,6 +208,9 @@ def number_of(path: Path) -> int | None:
     return int(found[1]) if found else None
 
 
+# 1-10.txt holds ten chapters with headings of their own.
+_TEN = re.compile(r"\s*[0-9]")
+
 # What the program itself writes beside a book: книга.ru.epub, книга.1-20.zh-ru.fb2.
 _RESULT = re.compile(r"\.(?:zh-)?ru(?:\.fb2)?$", re.IGNORECASE)
 
@@ -251,7 +265,11 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
         opening = [line for line in lines if line.strip()][:_HEAD_LINES]
         # The name of a single file is that of the book.
         if (only is None or len(found) > 1) and not any(txt_auto_title(line) is not None for line in opening) and (heading := _heading(path.stem)):
-            lines.insert(0, heading)
+            # «初雪» is a name that only the sign makes a heading.
+            named = txt_auto_title(heading) is None and HAN.search(heading) is not None and _TEN.match(heading) is None and not txt_auto_titles(lines)
+            if named and _SIGN.sub("", lines[0].strip()) == heading:
+                lines.pop(0)
+            lines.insert(0, f"# {heading}" if named else heading)
         if path.parent != volume:
             volume = path.parent
             if volume != folder and txt_auto_title(volume.name) is not None:

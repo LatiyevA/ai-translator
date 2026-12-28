@@ -13,6 +13,7 @@ from unittest.mock import patch
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.formats import read_book
+from ai_translator.joining import join_folder
 from ai_translator.provider import Usage
 from ai_translator.txt_structure import txt_auto_titles
 from ai_translator.webpage import every_line, story_lines
@@ -72,6 +73,25 @@ class NamedChaptersTests(TestCase):
     def test_numbered_chapters_need_no_sign(self):
         (self.folder / "a.md").write_text(f"# 雪夜奇谭\n\n## 第一章 初雪\n\n{TEXT}\n\n## 第二章 归人\n\n{TEXT}\n", encoding="utf-8")
         self.assertFalse(any("#" in line for line in story_lines(self.folder / "a.md")))
+
+    def test_a_folder_of_chapters_with_names(self):
+        folder = self.folder / "雪"
+        folder.mkdir()
+        for name in list(TITLES)[1:]:
+            (folder / f"{name}.txt").write_text(f"{name}\n{TEXT}\n", encoding="utf-8")
+        joined = join_folder(folder)
+        titles = [path.stem for path in joined.files]
+        self.assertEqual(joined.text, "\n".join(f"# {title}\n{TEXT}\n" for title in titles))
+        # A book joined before the signs were written only gets its new chapters.
+        old = self.folder / "雪.txt"
+        old.write_text("\n".join(f"{title}\n{TEXT}\n" for title in titles[:2]), encoding="utf-8")
+        self.assertEqual(joined.like(old).growth(old), f"\n\n{titles[2]}\n{TEXT}\n")
+        for text in (joined.text, "Другое"):
+            old.write_text(text, encoding="utf-8")
+            self.assertEqual(joined.like(old), joined)
+        # A volume with chapters of its own keeps its name as it is.
+        (folder / f"{titles[0]}.txt").write_text(f"第一章 雪\n{TEXT}\n" * 6 + f"第二章 风\n{TEXT}\n", encoding="utf-8")
+        self.assertFalse(join_folder(folder).text.startswith("#"))
 
     def test_what_is_a_heading_of_a_txt(self):
         lines = MARKDOWN.split("\n")

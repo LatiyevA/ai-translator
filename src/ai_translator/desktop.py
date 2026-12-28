@@ -2613,6 +2613,7 @@ class Window(QMainWindow):
             validate_job_paths(only or [], None, [target], force=True)
             force = target.exists() or target.is_symlink()
             # New chapters at the end change nothing of the book, and nothing is written when there are none.
+            joined = joined.like(target)
             added = joined.growth(target) if force else None
             if force and added is None and not dialogs._confirm_replace(self, "Собрать книгу заново?", str(target)):
                 return

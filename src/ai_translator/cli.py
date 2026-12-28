@@ -428,6 +428,7 @@ def _text_of(source: Path, report: Callable[..., None], encoding: str | None = N
     if many and whole_books(joined.files, encoding):
         raise ValueError(f"В папке «{document.name}» лежат отдельные книги: в каждой свои главы с первой. Переводите их по одной.")
     again = book.exists()
+    joined = joined.like(book)
     added = joined.growth(book) if again else None
     if added == "":
         return book
