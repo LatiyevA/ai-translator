@@ -43,7 +43,7 @@ from .pipeline import (
 )
 from .prices import PAID_PROVIDERS, Price
 from .publication import validate_job_paths, write_outputs
-from .uniting import chapters_in, files_of, in_order, united
+from .uniting import chapters_in, files_of, in_order, tidied, united
 from .windows_job import taskkill_command
 
 try:
@@ -104,6 +104,8 @@ READING_PLACES = 50
 # Fewer Chinese characters than this are a name rather than a text to translate.
 PASTED_LEAST = 20
 PASTED_NAME = 40
+# A few badly set paragraphs are not worth a question.
+UNTIDY = 5
 # A book that a reader opens slowly, and the chapters in a file of it.
 MANY_CHAPTERS, CHAPTERS_APART = 500, 200
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
@@ -1800,6 +1802,11 @@ class Window(QMainWindow):
             target = Path(filename)
             if book_suffix(target) not in BOOK_FORMATS:
                 target = target.with_name(target.name + next((kind for kind in reversed(BOOK_FORMATS) if f"*{kind})" in chosen), suffix))
+            tidy, untidy = tidied(book)
+            if untidy >= UNTIDY and dialogs.confirm(
+                    self, "Привести книгу в порядок?", f"Абзацев, где тире, кавычки или пробелы набраны не по-русски либо фраза разорвана посередине: {untidy}. "
+                    "Исправить их в новом файле? Слова останутся прежними.", "Исправить", "Оставить как есть"):
+                book = tidy
             amount = chapters_in(book)
             apart = amount > MANY_CHAPTERS and book_suffix(target) in (".epub", ".fb2", ".fb2.zip") and dialogs.confirm(
                 self, "Разделить книгу?", f"В книге {amount} глав, и многие читалки открывают такую с трудом. Сохранить её файлами по {CHAPTERS_APART} глав?", "Разделить", "Одним файлом")

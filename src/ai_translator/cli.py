@@ -68,7 +68,7 @@ from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
 from .ebook import read_cover
-from .uniting import books_in, files_of, holds_chapters, united
+from .uniting import books_in, files_of, holds_chapters, tidied, united
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
 from .proofreading import Proofreading
@@ -229,6 +229,7 @@ def _parser() -> argparse.ArgumentParser:
     unite.add_argument("--title", metavar="НАЗВАНИЕ", help="Название общей книги.")
     unite.add_argument("--author", metavar="АВТОР", help="Автор общей книги.")
     unite.add_argument("--chapters-per-file", type=_positive, metavar="ЧИСЛО", help="Разделить книгу на файлы по столько глав: книга.1-200.epub, книга.201-400.epub.")
+    unite.add_argument("--tidy", action="store_true", help="Привести в порядок чужой перевод: тире в репликах, кавычки «ёлочки», пробелы, многоточия и абзацы, разорванные посреди фразы.")
     unite.add_argument("--force", action="store_true", help="Разрешить замену существующего файла.")
     unite.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
@@ -1933,6 +1934,8 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
         raise UsageError(f"Общая книга сохраняется в одном из форматов: {', '.join(BOOK_FORMATS)}.")
     title, author = (" ".join(INVALID_TEXT.sub(" ", text or "").split()) for text in (args.title, args.author))
     book = united(books, title, author)
+    if args.tidy:
+        book, changed = tidied(book)
     files = files_of(book, output, args.chapters_per_file)
     paths = [path for path, _ in files]
     validate_job_paths(books, None, paths, args.force)
@@ -1940,6 +1943,8 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     chapters = sum(bool(section.title) for section in book.sections)
     report("united", f"{f'Собрано книг: {len(books)}' if len(books) > 1 else 'Книга собрана из глав папки' if books[0].is_dir() else 'Книга сохранена в другом формате'}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
            chapters=chapters, title=book.title)
+    if args.tidy:
+        report("tidied", f"Приведено в порядок абзацев: {changed}." if changed else "Тире, кавычки и абзацы уже в порядке.", error_stream=True, paragraphs=changed)
     for path in paths:
         report("output", str(path), path=str(path.resolve()), role="book")
 

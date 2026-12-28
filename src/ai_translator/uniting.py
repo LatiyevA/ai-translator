@@ -13,6 +13,7 @@ from .footnotes import _CLOSE, _MARK, _OPEN
 from .joining import _order, chapter_files
 from .markup import HAN
 from .paths import BOOK_FORMATS, book_suffix
+from .pipeline import _tidy
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .webpage import PAGE_SUFFIXES
 
@@ -156,6 +157,44 @@ def divided(book: Novel, amount: int) -> list[tuple[int, int, Novel]]:
 
 def chapters_in(book: Novel) -> int:
     return sum(bool(section.title and section.paragraphs) for section in book.sections)
+
+
+# «--Привет» and «-Привет» open a speech, and a quotation stands apart from the colon before it.
+_SPOKEN, _QUOTED = re.compile(r"^(?:--+|[–—-])\s*(?=[«\"“„]?[А-ЯЁ])"), re.compile(r"(?<=[а-яё][:,])(?=[«\"“„][А-ЯЁа-яё])")
+# A line this long that ends with a letter has been cut by a page or a site.
+_CUT = 60
+
+
+def _tidied(text: str) -> str:
+    if not _CYRILLIC.search(text):
+        return text
+    return _tidy(_QUOTED.sub(" ", _SPOKEN.sub("— ", text)), "", [])
+
+
+def _goes_on(text: str, after: str) -> bool:
+    ending = text.rstrip("»“”\"’)） ")[-1:]
+    return len(text) >= _CUT and (ending.isalpha() and ending.islower() or ending == ",") and after.lstrip("«„“\"(")[:1].islower()
+
+
+def tidied(book: Novel) -> tuple[Novel, int]:
+    """The book with the dashes, quotation marks and spaces that Russian has, and with its torn paragraphs whole; how many of them have changed."""
+    changed, sections = 0, []
+    for section in book.sections:
+        paragraphs: list[str] = []
+        for line in section.paragraphs:
+            if type(line) is not str or not line:
+                paragraphs.append(line)
+                continue
+            if paragraphs and type(paragraphs[-1]) is str and _goes_on(paragraphs[-1], line):
+                paragraphs[-1] = _tidied(f"{paragraphs[-1].rstrip()} {line.lstrip()}")
+                changed += 1
+                continue
+            paragraphs.append(_tidied(line))
+            changed += paragraphs[-1] != line
+        title = _tidied(section.title)
+        changed += title != section.title
+        sections.append(replace(section, title=title, paragraphs=paragraphs))
+    return replace(book, sections=sections, notes={number: _tidied(note) for number, note in book.notes.items()}), changed
 
 
 def _the_same(book: Novel, name: str) -> Novel:

@@ -185,6 +185,14 @@ class UniteWindowTests(TestCase):
                 with patch("ai_translator.desktop.dialogs.confirm", return_value=apart):
                     choose(folder / f"том{apart}.epub")
         self.assertEqual({path.name for path in folder.glob("том[TF]*")}, {"томTrue.1-4.epub", "томTrue.5-6.epub", "томFalse.epub"})
+        rough = folder / "том 3.txt"
+        rough.write_text("Глава 1. Снег\n" + "- Привет, - сказал он...\n" * 6, encoding="utf-8")
+        for tidy in (True, False):
+            with patch("ai_translator.desktop.dialogs.confirm", return_value=tidy) as asked:
+                choose(folder / f"чисто{tidy}.txt", names=("том 3.txt",))
+            self.assertIn("посередине: 6.", asked.call_args.args[2])
+        self.assertIn("— Привет, — сказал он…", (folder / "чистоTrue.txt").read_text(encoding="utf-8"))
+        self.assertIn("- Привет, - сказал он...", (folder / "чистоFalse.txt").read_text(encoding="utf-8"))
         choose(folder / "a.docx", names=("том 2.epub",))
         self.assertEqual(window.status.text(), "Книга сохранена · a.docx")
         choose(folder / "том 2.epub")
