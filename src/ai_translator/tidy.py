@@ -366,7 +366,7 @@ def uniform_signs(texts: list[str], sources: list[str]) -> list[str]:
     most, least = max(square, wide), min(square, wide)
     if most < _SIGNS_ENOUGH or most < least * _SIGNS_MORE:
         return texts
-    first, last = "[]" if square > wide else "【】"
+    first, last = ("[", "]") if square > wide else ("【", "】")
     other = _SIGN_KINDS[square > wide]
     changed = list(texts)
     for index, amount in signs.items():
