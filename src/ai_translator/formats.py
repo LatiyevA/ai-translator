@@ -16,7 +16,7 @@ import zlib
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
 from html.entities import name2codepoint
@@ -1369,11 +1369,15 @@ def _txt_catalog(count: int, starts: dict[tuple[int, int], str], manual: bool) -
 # Lines that download sites and serial platforms add around a story. Each pattern has to cover the whole line, and
 # the line must be short, so a sentence of the story that mentions a site stays.
 _SITE_ADDRESS = r"(?:https?://|www[.．。])\S+|[A-Za-z0-9-]+[.．。](?:com|net|org|cc|info|xyz|la|tw|cn|me)\b"
+# (www.biquge.com) · 【笔趣阁www.biquge.com】 · （本章未完，请翻页） · w w w . b i q u . c o m
+_SITE_NOTE = (rf"[（(【\[][^（()）【】\[\]。“”]{{0,16}}(?:{_SITE_ADDRESS.replace(chr(92) + 'S+', '[A-Za-z0-9./-]+')})[^（()）【】\[\]“”]{{0,16}}[)）】\]]"
+              r"|[（(【\[]\s*本章未完[^（()）【】\[\]“”]{0,20}[)）】\]]"
+              r"|w {1,3}w {1,3}w {0,3}[.．。](?: {0,3}[a-z0-9]){2,24} {0,3}[.．。] {0,3}(?:c {0,3}o {0,3}m|n {0,3}e {0,3}t|o {0,3}r {0,3}g|c {0,3}c|l {0,3}a)(?![A-Za-z])")
 TXT_SITE_LINE = re.compile("|".join((
     r"[（(【\[]?\s*本章(?:完|完结|完結)\s*[)）】\]]?",
     r"[（(【\[]?\s*(?:本章)?未完待[续續]\S{0,10}?\s*[)）】\]]?",
     r"[（(【\[]?\s*本章未完，?(?:请|請)?点击下一[页頁]\S{0,12}?\s*[)）】\]]?",
-    rf"(?:{_SITE_ADDRESS})",
+    rf"(?:{_SITE_ADDRESS})", _SITE_NOTE,
     rf"(?=.*(?:{_SITE_ADDRESS}))(?=.*(?:小[说說]|[阅閱][读讀]|下[载載]|首[发發]|更新|最新|域名|网址|網址|书友|書友|[访訪][问問]|收藏)).*",
     r"(?:天才)?一秒[钟鐘]?[记記]住.*", r"[请請][记記]住本(?:站|书|書).*", r"手机(?:用户|用戶|版|阅读|閱讀).{0,12}(?:访问|訪問|浏览|瀏覽|阅读|閱讀).*",
     r"[（(【\[]?\s*(?:PS|ps|Ps)?[:：.。\s]*(?:求|跪求|继续求|繼續求)(?:月票|推荐票?(?!信)|推薦票?(?!信)|收藏|订阅|訂閱|打赏|打賞)[^。]{0,24}[。！!~～)）】\]]*",
@@ -1609,15 +1613,30 @@ def read_chapters(path: Path, encoding: str | None, txt_map: Path | None = None)
     return _txt_catalog(len(segments), starts, txt_map is not None)
 
 
+# The same inside a paragraph, and a sentence that names the site: …他走了。最新网址：www.biquge.com
+_SITE_INSIDE = re.compile(rf"{_SITE_NOTE}|(?:(?<=[。！？!?…”])|^)\s*(?:最新(?:网址|網址|章[节節])|(?:天才)?一秒[钟鐘]?[记記]住|手机(?:用户|用戶|版)?[请請]?(?:访问|訪問|浏览|瀏覽)|更多精彩|本[书書]首[发發])"
+                          rf"[^。！？!?“”]{{0,30}}(?:{_SITE_ADDRESS.replace(chr(92) + 'S+', '[A-Za-z0-9./-]+')})[^。！？!?“”A-Za-z]{{0,12}}(?:[。！？!?]|$)")
+
+
+def without_site_words(text: str) -> tuple[str, list[str]]:
+    """A paragraph without what a site wrote into it, and what that was."""
+    found = [match[0].strip() for match in _SITE_INSIDE.finditer(text)]
+    return (_SITE_INSIDE.sub("", text), found) if found else (text, found)
+
+
 def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path | None,
          skip_site_lines: bool = False) -> Book:
     document = read_txt_document(path, encoding, fingerprint=txt_map is not None)
     lines = document.lines
     originals = list(lines)
     site_lines = [index for index, line in enumerate(lines) if site_line(line)]
+    whole = set(site_lines)
+    site_words = {index: inside for index, line in enumerate(lines) if index not in whole and (inside := without_site_words(line))[1]}
     if skip_site_lines:
         for index in site_lines:
             lines[index] = ""
+        for index, (rest, _) in site_words.items():
+            lines[index] = rest
     moment = datetime.fromtimestamp(max(0, path.stat().st_mtime), timezone.utc)
     anchors = document.load_map(txt_map) if txt_map is not None else _counted_anchors(lines)
     # Headings that only this book's counting shows; the others are known by their words.
@@ -1683,7 +1702,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         starts = {(0, position): title for position, title in _txt_titles(lines, segments, anchors)}
         chapters = _txt_catalog(len(units), starts, txt_map is not None)
     return Book([units], write, chapters=chapters, encoding=document.encoding, arrange=arrange, cut=cut,
-                site_lines=tuple(originals[index].strip() for index in site_lines),
+                site_lines=(*(originals[index].strip() for index in site_lines), *(words for _, inside in site_words.values() for words in inside)),
                 append=lambda title, paragraphs: extra.append((title, paragraphs)))
 
 
@@ -3073,9 +3092,14 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
 def _marked_site_lines(book: Book, skip: bool) -> Book:
     """The paragraphs of an EPUB or an FB2 that a site added; ``skip`` leaves them empty in the file and out of the book."""
     # A paragraph with links, notes or pictures inside keeps its place whatever it says.
-    added = {id(unit) for section in book.sections for unit in section if unit.show_original is not None and not unit.markup_markers
-             and not unit.link_labels and not unit.positioned_labels and site_line(unit.source)}
-    book.site_lines = tuple(unit.source.strip() for section in book.sections for unit in section if id(unit) in added)
+    plain = [unit for section in book.sections for unit in section if unit.show_original is not None and not unit.markup_markers
+             and not unit.link_labels and not unit.positioned_labels]
+    added = {id(unit) for unit in plain if site_line(unit.source)}
+    inside = {id(unit): words for unit in plain if id(unit) not in added and (words := without_site_words(unit.source))[1]}
+    book.site_lines = (*(unit.source.strip() for unit in plain if id(unit) in added), *(text for _, found in inside.values() for text in found))
+    if skip and inside:
+        book.sections = [[replace(unit, source=inside[id(unit)][0].strip()) if id(unit) in inside else unit for unit in section]
+                         for section in book.sections]
     if not skip or not added:
         return book
     kept = []

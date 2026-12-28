@@ -12,7 +12,7 @@ from unittest.mock import patch
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.config import parse_config
-from ai_translator.formats import read_book, site_line
+from ai_translator.formats import read_book, site_line, without_site_words
 from ai_translator.provider import Usage
 
 ADDED = ("(本章完)", "本章完", "（未完待续）", "更多精彩小说请访问：www.example.com", "www.abc.com", "天才一秒记住本站地址：[书屋]",
@@ -99,6 +99,45 @@ class SiteLineTests(TestCase):
         ):
             with self.subTest(line):
                 self.assertFalse(site_line(line))
+
+    def test_a_note_of_the_site_in_brackets(self):
+        for line in ("(www.biquge.com)", "【笔趣阁www.biquge.com】", "（本章未完，请翻页）", "w w w . b i q u g e . c o m", "( 本章未完 点击下一页继续 )"):
+            with self.subTest(line):
+                self.assertTrue(site_line(line))
+        for line in ("（他的朋友）", "【系统提示】", "（本章）", "（他打开www.biquge.com，看了很久很久，然后关上了电脑，出门去找他的朋友）", "www", "w w w"):
+            with self.subTest(line):
+                self.assertFalse(site_line(line))
+
+    def test_what_a_site_wrote_into_a_paragraph(self):
+        for text, rest, found in (
+            ("他走了。(www.biquge.com)她来了。", "他走了。她来了。", ["(www.biquge.com)"]),
+            ("他走了【笔趣阁www.biquge.com】很久。", "他走了很久。", ["【笔趣阁www.biquge.com】"]),
+            ("他走了。最新网址：www.biquge.com", "他走了。", ["最新网址：www.biquge.com"]),
+            ("天才一秒记住本站地址：www.biquge.com。他走了。", "他走了。", ["天才一秒记住本站地址：www.biquge.com。"]),
+            ("他走了。（本章未完，请翻页）", "他走了。", ["（本章未完，请翻页）"]),
+        ):
+            with self.subTest(text):
+                self.assertEqual(without_site_words(text), (rest, found))
+        for text in ("他打开www.biquge.com，看了一会儿。", "“最新网址是www.biquge.com。”他说。", "他走了（他的朋友也走了）。", "他说一秒记住了她的脸。", "她一秒记住了他。"):
+            with self.subTest(text):
+                self.assertEqual(without_site_words(text), (text, []))
+
+    def test_the_rest_of_such_a_paragraph_stays_in_every_format(self):
+        folder = self.book.parent
+        self.book.write_text("第一章 雪\n　　他走了。(www.biquge.com)她来了。\n　　天黑了。\n", encoding="utf-8")
+        whole = read_book(self.book)
+        self.assertEqual(whole.site_lines, ("(www.biquge.com)",))
+        for suffix in (".txt", ".epub", ".fb2"):
+            source, target = folder / f"book{suffix}", folder / f"out{suffix}"
+            if suffix != ".txt":
+                whole.writer(source, self.book)(source)
+            with self.subTest(suffix):
+                self.assertEqual(read_book(source).site_lines, ("(www.biquge.com)",))
+                book = read_book(source, skip_site_lines=True)
+                self.assertIn("他走了。她来了。", [unit.source for section in book.sections for unit in section])
+                next(unit for section in book.sections for unit in section if unit.source == "他走了。她来了。").replace("Он ушёл.")
+                book.write(target)
+                self.assertNotIn("biquge", " ".join(unit.source for section in read_book(target).sections for unit in section))
 
     def test_an_epub_and_an_fb2(self):
         folder = self.book.parent
