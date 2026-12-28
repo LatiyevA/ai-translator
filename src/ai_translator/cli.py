@@ -68,7 +68,7 @@ from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
 from .ebook import read_cover
-from .uniting import books_in, files_of, holds_chapters, tidied, united
+from .uniting import books_in, files_of, holds_chapters, renamed, tidied, united
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
 from .proofreading import Proofreading
@@ -229,6 +229,8 @@ def _parser() -> argparse.ArgumentParser:
     unite.add_argument("--title", metavar="НАЗВАНИЕ", help="Название общей книги.")
     unite.add_argument("--author", metavar="АВТОР", help="Автор общей книги.")
     unite.add_argument("--chapters-per-file", type=_positive, metavar="ЧИСЛО", help="Разделить книгу на файлы по столько глав: книга.1-200.epub, книга.201-400.epub.")
+    unite.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
+                       help="Заменить имя во всей книге, во всех падежах: \"Чен Вей=Чэнь Вэй\". Так тома разных переводчиков называют героя одинаково. Параметр можно повторять.")
     unite.add_argument("--tidy", action="store_true", help="Привести в порядок чужой перевод: тире в репликах, кавычки «ёлочки», пробелы, многоточия и абзацы, разорванные посреди фразы.")
     unite.add_argument("--force", action="store_true", help="Разрешить замену существующего файла.")
     unite.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
@@ -1206,15 +1208,6 @@ def _run(args: argparse.Namespace) -> None:
         report("footnotes", f"Сносок добавлено: {len(notes)}." if notes else "Слов, которые стоит пояснить сноской, в книге не нашлось.",
                error_stream=True, notes=list(notes.values()))
 
-    def report_renames(renames: Renames, undone: tuple[str, ...] | list[str] = ()) -> None:
-        if undone:
-            report("renames", f"Прежнее написание возвращено: {', '.join(f'«{old}»' for old in undone)}.", error_stream=True, names=[])
-        if names := [(old, renames.pairs[old], renames.found[old]) for old in renames.pairs if renames.found[old]]:
-            shown = ", ".join(f"«{old}» → «{new}» ({amount})" for old, new, amount in names[:NAME_DOUBTS_SHOWN])
-            more = f" и ещё {len(names) - NAME_DOUBTS_SHOWN}" if len(names) > NAME_DOUBTS_SHOWN else ""
-            report("renames", f"Заменены имена: {shown}{more}.", error_stream=True,
-                   names=[{"old": old, "new": new, "places": amount} for old, new, amount in names])
-
     fix_requests = {"calls": 0}
     fix_cost = {"dollars": 0.0}
 
@@ -1381,7 +1374,7 @@ def _run(args: argparse.Namespace) -> None:
             else:
                 fix_paragraphs(writable, fixes, terms)
         if fixes is not None:
-            report_renames(fixes.renames, [old for old, new in renaming if not new])
+            _report_renames(report, fixes.renames, [old for old, new in renaming if not new])
         if args.name_list and terms is not None:
             add_name_list(terms, fixes)
         add_footnotes(terms, fixes)
@@ -1487,7 +1480,7 @@ def _run(args: argparse.Namespace) -> None:
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
         if not preview:
-            report_renames(fixes.renames)
+            _report_renames(report, fixes.renames)
         if fixes.applied:
             report("fixes", f"Абзацев с исправлениями: {len(fixes.applied)}.", error_stream=True,
                    paragraphs=len(fixes.applied))
@@ -1918,6 +1911,16 @@ def _part_name(titles: Sequence[str], first: int, last: int) -> str:
     return f"глава {start}" if start == end else f"главы {start}–{end}"
 
 
+def _report_renames(report: Callable[..., None], renames: Renames, undone: Sequence[str] = ()) -> None:
+    if undone:
+        report("renames", f"Прежнее написание возвращено: {', '.join(f'«{old}»' for old in undone)}.", error_stream=True, names=[])
+    if names := [(old, renames.pairs[old], renames.found[old]) for old in renames.pairs if renames.found[old]]:
+        shown = ", ".join(f"«{old}» → «{new}» ({amount})" for old, new, amount in names[:NAME_DOUBTS_SHOWN])
+        more = f" и ещё {len(names) - NAME_DOUBTS_SHOWN}" if len(names) > NAME_DOUBTS_SHOWN else ""
+        report("renames", f"Заменены имена: {shown}{more}.", error_stream=True,
+               names=[{"old": old, "new": new, "places": amount} for old, new, amount in names])
+
+
 def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     books: list[Path] = []
     for path in args.books:
@@ -1933,7 +1936,16 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     if book_suffix(output) not in BOOK_FORMATS or output.is_dir():
         raise UsageError(f"Общая книга сохраняется в одном из форматов: {', '.join(BOOK_FORMATS)}.")
     title, author = (" ".join(INVALID_TEXT.sub(" ", text or "").split()) for text in (args.title, args.author))
-    book = united(books, title, author)
+    try:
+        wanted = [parse_rename(text) for text in args.rename]
+        if empty := next((old for old, new in wanted if not new), None):
+            raise ValueError(f"не сказано, как писать «{empty}».")
+    except ValueError as exc:
+        raise UsageError(f"--rename: {exc}") from None
+    renames = Renames({old: new for old, new in wanted if new})
+    book = renamed(united(books, title, author), renames)
+    if missing := renames.missing(wanted):
+        raise ValueError(f"В книге нет имени: {', '.join(f'«{old}»' for old in missing)}. Укажите его так, как оно написано в переводе, в именительном падеже.")
     if args.tidy:
         book, changed = tidied(book)
     files = files_of(book, output, args.chapters_per_file)
@@ -1943,6 +1955,7 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     chapters = sum(bool(section.title) for section in book.sections)
     report("united", f"{f'Собрано книг: {len(books)}' if len(books) > 1 else 'Книга собрана из глав папки' if books[0].is_dir() else 'Книга сохранена в другом формате'}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
            chapters=chapters, title=book.title)
+    _report_renames(report, renames)
     if args.tidy:
         report("tidied", f"Приведено в порядок абзацев: {changed}." if changed else "Тире, кавычки и абзацы уже в порядке.", error_stream=True, paragraphs=changed)
     for path in paths:
@@ -1980,6 +1993,10 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         write_outputs([(path, partial(writer, kind=path.suffix.lower())) for path, writer, _ in outputs], args.force)
     report("checked", check.summary(), error_stream=True, paragraphs=check.paragraphs, translated=check.translated, doubts=len(check.found),
            kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3))
+    if isinstance(check, OwnCheck) and check.renames:
+        options = " ".join(f'--rename "{written}={usual}"' for written, usual in check.renames.items())
+        report("rename_advice", f"Имена во всём переводе исправит команда: ai-translator unite \"{args.original}\" -o \"{args.original.stem.removesuffix(".ru")}.new.epub\" {options}.", error_stream=True,
+               pairs=[{"old": written, "new": usual} for written, usual in check.renames.items()])
     if check.unfinished is not None:
         number, total, heading = check.unfinished
         glossary = f' --glossary "{save_glossary}"' if save_glossary is not None else ""

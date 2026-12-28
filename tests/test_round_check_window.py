@@ -79,13 +79,17 @@ class CheckWindowTests(TestCase):
         self.assertEqual(self.translation.read_text(encoding="utf-8"), "\n".join(TRANSLATION))
 
     def test_a_translation_without_its_original(self):
-        self.translation.write_text("Глава 1. Снег\nОн сказала это тихо.\n", encoding="utf-8")
+        self.translation.write_text("Глава 1. Снег\nОн сказала это тихо.\n- Привет, - сказал он...\n", encoding="utf-8")
         with patch("ai_translator.desktop.QSettings", lambda *_: QSettings(str(self.folder / "settings.ini"), QSettings.Format.IniFormat)):
             window = Window()
         self.addCleanup(window.close)
         window.source.clear()
 
         def look(dialog):
+            with patch("ai_translator.desktop_checking.QFileDialog.getSaveFileName", return_value=(str(self.folder / "новый.txt"), "")):
+                dialog.put_right.click()
+            self.assertEqual(dialog.saved.text(), "Сохранено · новый.txt. Приведено в порядок абзацев: 1.")
+            self.assertIn("— Привет, — сказал он…", (self.folder / "новый.txt").read_text(encoding="utf-8"))
             self.assertEqual((dialog.table.item(0, 1).text(), dialog.table.isColumnHidden(3), dialog.save_names.isHidden(), dialog.save_table.isHidden()),
                              ("Слова не согласуются: «Он сказала».", True, True, True))
 

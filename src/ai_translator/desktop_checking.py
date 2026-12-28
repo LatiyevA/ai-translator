@@ -10,8 +10,11 @@ from . import desktop_dialogs as dialogs
 from .alone import OwnCheck
 from .checking import Check
 from .desktop_panels import EnterSafeDialog
+from .ebook import writer
 from .errors import describe
 from .publication import validate_job_paths, write_outputs
+from .renaming import Renames
+from .uniting import renamed, tidied, united
 
 BOOKS = "Книги и архивы с главами (*.txt *.epub *.fb2 *.fb2.zip *.docx *.doc *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.zip)"
 # A longer list is read in the file.
@@ -71,6 +74,10 @@ class CheckDialog(EnterSafeDialog):
         self.mend.setToolTip("Модель переведёт заново абзацы, где изменился смысл или число. Остальной перевод останется как есть.")
         self.mend.setVisible(self.check.mendable > 0)
         self.mend.clicked.connect(self._mend)
+        self.put_right = QPushButton("Сохранить исправленным…")
+        self.put_right.setToolTip("Новый файл, где тире, кавычки и пробелы набраны по-русски, разорванные абзацы целы, а имена написаны как в остальной книге. Слова останутся прежними.")
+        self.put_right.setVisible(original is None)
+        self.put_right.clicked.connect(self._put_right)
         self.go_on = QPushButton()
         self.go_on.setVisible(self.check.unfinished is not None)
         if self.check.unfinished is not None:
@@ -85,7 +92,7 @@ class CheckDialog(EnterSafeDialog):
         self.saved.setTextFormat(Qt.TextFormat.PlainText)
         self.saved.setWordWrap(True)
         bottom = QHBoxLayout()
-        for button in (self.save_places, self.save_names, self.save_table, self.mend, self.go_on):
+        for button in (self.save_places, self.save_names, self.save_table, self.mend, self.go_on, self.put_right):
             bottom.addWidget(button)
         bottom.addStretch()
         bottom.addWidget(close)
@@ -110,6 +117,19 @@ class CheckDialog(EnterSafeDialog):
             self.saved.setText("Имён, которые повторяются в переводе и которых нет в глоссарии, не нашлось.")
             return
         self._save("Сохранить имена из перевода", ".names.json", "Глоссарий (*.json);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_names)
+
+    def _put_right(self) -> None:
+        assert isinstance(self.check, OwnCheck)
+        renames, changed = Renames(self.check.renames), 0
+
+        def write(target: Path, kind: str) -> None:
+            nonlocal changed
+            book, changed = tidied(renamed(united([self.translation]), renames))
+            writer(Path(f"{book.title or 'book'}{kind}"), lambda _: book)(target)
+
+        if (path := self._save("Сохранить исправленный перевод", ".new.epub", "EPUB (*.epub);;FB2 (*.fb2);;Word (*.docx);;Текст (*.txt)", write)) is not None:
+            names = ", ".join(f"«{old}» → «{new}»" for old, new in renames.pairs.items())
+            self.saved.setText(f"Сохранено · {path.name}. Приведено в порядок абзацев: {changed}.{f' Заменены имена: {names}.' if names else ''}")
 
     def _mend(self) -> None:
         self.mend_places = True

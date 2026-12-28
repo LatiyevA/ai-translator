@@ -44,7 +44,8 @@ def _names(texts: Sequence[str]) -> tuple[list[str], list[str]]:
     return [name for name, times in forms.items() if times >= _KNOWN], [name for name, times in forms.items() if times > _RARE]
 
 
-def _spellings(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+def _spellings(texts: Sequence[str], renames: dict[str, str]) -> Iterator[tuple[int, str, str]]:
+    """The slips; ``renames`` gets those that stand in the nominative, so that the name can be replaced in the whole book."""
     known, others = _names(texts)
     if not known:
         return
@@ -59,6 +60,8 @@ def _spellings(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
                 if len(words) > 1 and not any(len(words) == len(name) and all(map(declined, words, name)) for name in settled):
                     judged[run] = next(((name, found) for name in known if (found := misspelled(name, run, others)) is not None), None)
             if (slip := judged[run]) is not None:
+                if all(one == other or one[-1] == other[-1] and len(one) == len(other) for one, other in zip(WORDS.split(slip[1]), WORDS.split(slip[0]))):
+                    renames[slip[1]] = slip[0]
                 yield place, "name_misspelled", f"В книге обычно «{slip[0]}», а здесь «{slip[1]}»."
 
 
@@ -143,8 +146,10 @@ class OwnCheck(Check):
             self.pairs.append(Pair("", item.text, chapter, place, item.opens is not None))
         self.paragraphs = self.translated = len(paragraphs)
         self.matched = 1.0
+        # The wrong spelling of a name → the usual one.
+        self.renames: dict[str, str] = {}
         texts = [" ".join(item.text.split()) for item in paragraphs]
-        rows = [*_words(texts), *_spellings(texts), *_genders(texts), *_chapters(paragraphs), *_ends(texts), *_quotes(texts)]
+        rows = [*_words(texts), *_spellings(texts, self.renames), *_genders(texts), *_chapters(paragraphs), *_ends(texts), *_quotes(texts)]
         self.found = [(self.pairs[place], kind, reason) for place, kind, reason in sorted(dict.fromkeys(rows), key=lambda row: row[0])]
         self.kinds = Counter(kind for _, kind, _ in self.found)
 

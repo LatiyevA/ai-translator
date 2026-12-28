@@ -15,6 +15,7 @@ from .markup import HAN
 from .paths import BOOK_FORMATS, book_suffix
 from .pipeline import _tidy
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
+from .renaming import Renames
 from .webpage import PAGE_SUFFIXES
 
 # «Снежная ночь, главы 1–50», «Снежная ночь. Том 2», «Снежная ночь (часть 1)»: the name of a part ends with its place in the whole.
@@ -195,6 +196,15 @@ def tidied(book: Novel) -> tuple[Novel, int]:
         changed += title != section.title
         sections.append(replace(section, title=title, paragraphs=paragraphs))
     return replace(book, sections=sections, notes={number: _tidied(note) for number, note in book.notes.items()}), changed
+
+
+def renamed(book: Novel, renames: Renames) -> Novel:
+    """The book with the names that the reader wants, in the titles, the text and the notes."""
+    if not renames.pairs:
+        return book
+    sections = [replace(section, title=renames.apply(section.title), paragraphs=[renames.apply(line) if type(line) is str else line for line in section.paragraphs])
+                for section in book.sections]
+    return replace(book, title=renames.apply(book.title), sections=sections, notes={number: renames.apply(note) for number, note in book.notes.items()})
 
 
 def _the_same(book: Novel, name: str) -> Novel:

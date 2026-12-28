@@ -55,6 +55,25 @@ class AloneTests(unittest.TestCase):
         kinds = self.found(book({1: ["Сюй Фэн ушла домой."]}))
         self.assertEqual(["gender_changes"], [kind for kind, _ in kinds])
 
+    def test_names_are_replaced_in_the_whole_book(self) -> None:
+        self.found(book({1: ["Сюй Фен улыбнулся Линь Юэ.", "Она увидела Сюй Фена."]}))
+        self.assertEqual({"Сюй Фен": "Сюй Фэн"}, OwnCheck(self.path).renames)
+        target, said = self.path.with_name("новая.txt"), io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(said):
+            self.assertEqual(0, cli(["check", str(self.path)]))
+            self.assertEqual(0, cli(["unite", str(self.path), "-o", str(target), "--rename", "Сюй Фен=Сюй Фэн"]))
+            self.assertEqual(1, cli(["unite", str(self.path), "-o", str(target), "--force", "--rename", "Чжан Вэй=Чжан Вэнь"]))
+            self.assertEqual(2, cli(["unite", str(self.path), "-o", str(target), "--force", "--rename", "Чжан"]))
+        self.assertIn('снег.new.epub" --rename "Сюй Фен=Сюй Фэн".', said.getvalue())
+        self.assertIn("Заменены имена: «Сюй Фен» → «Сюй Фэн» (2).", said.getvalue())
+        self.assertIn("В книге нет имени: «Чжан Вэй».", said.getvalue())
+        text = target.read_text(encoding="utf-8")
+        self.assertIn("Она увидела Сюй Фэна.", text)
+        self.assertNotIn("Фен", text)
+        target.unlink()
+        Translator().unite_books([str(self.path)], str(target), rename={"Сюй Фен": "Сюй Фэн"})
+        self.assertEqual(text, target.read_text(encoding="utf-8"))
+
     def test_a_speech_of_two_paragraphs(self) -> None:
         self.assertEqual([], self.found(book({1: ["«Первое: не выходить.", "Второе: не говорить ни с кем»."]})))
 

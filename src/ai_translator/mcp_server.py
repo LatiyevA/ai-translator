@@ -552,7 +552,7 @@ class Translator:
         return result
 
     def unite_books(self, books: list[str], output: str, title: str | None = None, author: str | None = None, overwrite: bool = False,
-                    chapters_per_file: int | None = None, tidy: bool = False) -> dict[str, Any]:
+                    chapters_per_file: int | None = None, tidy: bool = False, rename: dict[str, str] | None = None) -> dict[str, Any]:
         """One book of several finished ones, in the given order."""
         arguments = ["unite", "--json-events"]
         _optional_path(arguments, "-o", output, "выходной файл")
@@ -563,6 +563,7 @@ class Translator:
             arguments.append(f"--chapters-per-file={chapters_per_file}")
         if tidy:
             arguments.append("--tidy")
+        arguments += [f"--rename={old}={new}" for old, new in (rename or {}).items()]
         if overwrite:
             arguments.append("--force")
         code, events, stderr = self._quick([*arguments, "--", *(str(existing_file(book, "перевод")) for book in books)])
@@ -1293,11 +1294,12 @@ def build_server(translator: Translator | None = None):
                     title: str | None = None, author: str | None = None,
                     chapters_per_file: Annotated[int | None, Field(description="Разделить книгу на файлы по столько глав.", ge=1)] = None,
                     tidy: Annotated[bool, Field(description="Привести в порядок чужой перевод: тире, кавычки, пробелы и абзацы, разорванные посреди фразы.")] = False,
+                    rename: Annotated[dict[str, str] | None, Field(description="Имена, которые заменить во всей книге во всех падежах: {\"Чен Вей\": \"Чэнь Вэй\"}.")] = None,
                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди.
 
         Одна книга сохраняется в другом формате."""
-        return guarded(lambda: tools.unite_books(books, output, title, author, overwrite, chapters_per_file, tidy))
+        return guarded(lambda: tools.unite_books(books, output, title, author, overwrite, chapters_per_file, tidy, rename))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     def save_fixes(book: Book, output: Annotated[str, Field(description="Абсолютный путь к новому файлу .txt.")],
