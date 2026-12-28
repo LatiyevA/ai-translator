@@ -10,6 +10,7 @@ from unittest.mock import patch
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 
 from ai_translator import console, together
+from ai_translator.joining import join_folder
 from ai_translator.together import Stopped, for_each, watched
 
 try:
@@ -38,6 +39,15 @@ class WatchedTests(TestCase):
         self.assertEqual(told, [(200, 450), (400, 450), (450, 450)])
         for_each(_joined, TEXTS)
         self.assertEqual(len(told), 3)
+
+    def test_a_folder_is_joined_file_by_file(self):
+        seen: list[tuple[int, int]] = []
+        with TemporaryDirectory() as folder:
+            for number in range(1, 4):
+                (Path(folder) / f"第{number}章.txt").write_text("他走了。", encoding="utf-8")
+            with watched(lambda done, amount: seen.append((done, amount))):
+                self.assertEqual(len(join_folder(Path(folder)).files), 3)
+        self.assertEqual(seen, [(0, 3), (1, 3), (2, 3)])
 
     def test_the_work_can_be_stopped(self):
         def stop(done: int, amount: int) -> None:

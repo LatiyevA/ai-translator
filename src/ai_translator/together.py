@@ -46,13 +46,17 @@ def watched(tell: Callable[[int, int], None]) -> Iterator[None]:
         _watcher.reset(token)
 
 
+def told(done: int, amount: int) -> None:
+    """Tell whoever watches this work how much of it is ready."""
+    if (tell := _watcher.get()) is not None:
+        tell(done, amount)
+
+
 def _gathered(found: Iterable[list[Result]], amount: int) -> list[Result]:
     results: list[Result] = []
-    tell = _watcher.get()
     for part in found:
         results += part
-        if tell is not None:
-            tell(len(results), amount)
+        told(len(results), amount)
     return results
 
 

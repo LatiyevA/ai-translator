@@ -13,6 +13,7 @@ from statistics import median
 from typing import Any, NamedTuple
 
 from .markup import HAN, shifted
+from .together import told
 from .txt_structure import txt_auto_title
 
 _MAX_FILE = 512 * 1024 * 1024
@@ -663,7 +664,9 @@ def _opened(path: Path) -> _Document:
 def _printed(document: _Document) -> Iterator[tuple[list[_Line], list[Drawn], float]]:
     """The lines and the pictures of every page and how large its paper is. In a page of columns the places are turned as its lines are."""
     columns = False
-    for entries, resources, borders in document.pages():
+    listed = list(document.pages())
+    for number, (entries, resources, borders) in enumerate(listed):
+        told(number, len(listed))
         contents = document.value(entries.get("Contents"))
         streams = map(document.value, contents) if isinstance(contents, list) else [contents]
         whole = b"\n".join(document.data(stream) for stream in streams if isinstance(stream, Stream))

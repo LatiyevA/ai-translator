@@ -2612,12 +2612,8 @@ class Window(QMainWindow):
         """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""
         source = "файлов" if only else "архива" if is_archive(folder) else "папки"
         try:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                encoding = self.encoding.text().strip() or None
-                joined = join_archive(folder, encoding) if is_archive(folder) else join_folder(folder, encoding, only)
-            finally:
-                QApplication.restoreOverrideCursor()
+            encoding = self.encoding.text().strip() or None
+            joined = awaited(self, "Книга собирается…", lambda: join_archive(folder, encoding) if is_archive(folder) else join_folder(folder, encoding, only))
             target = target or joined_name(folder)
             if target.suffix.lower() != ".txt":
                 raise ValueError("Собранная книга сохраняется с расширением .txt.")
@@ -2630,6 +2626,9 @@ class Window(QMainWindow):
                 return
             if added != "":
                 write_outputs([(target, joined.write)], force=force)
+        except Stopped:
+            self.status.setText("Остановлено, книга не собрана.")
+            return
         except (ValueError, OSError) as exc:
             self.status.setText(window_words(f"Не удалось собрать книгу из {source}. {describe(exc)}"))
             return
