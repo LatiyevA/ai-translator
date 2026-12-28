@@ -73,6 +73,31 @@ class IllustratedTests(TestCase):
                 self.assertEqual(cover, COVER)
                 self.assertEqual(chapters, self.CHAPTERS)
 
+    def test_a_folder_and_an_archive_of_documents(self):
+        # The second chapter opens with a picture, and its heading is only in the name of the file.
+        chapters = self.folder / "книга"
+        chapters.mkdir()
+        self.word("第一章 湖", "他来到|lake|湖边。", "水面很平静。").rename(chapters / "1.docx")
+        self.word("map", "他打开地图。").rename(chapters / "第二章 路.docx")
+        (chapters / "封面.jpg").write_bytes(COVER.data)
+        with zipfile.ZipFile(self.folder / "архив.zip", "w") as archive:
+            for path in chapters.iterdir():
+                archive.write(path, f"книга/{path.name}")
+        for source in (chapters, self.folder / "архив.zip"):
+            with self.subTest(source.name):
+                cover, translated = self.translated(source)
+                self.assertEqual(cover, COVER)
+                self.assertEqual(translated, self.CHAPTERS)
+
+    def test_the_cover_beside_a_txt(self):
+        path = self.folder / "湖.txt"
+        path.write_text("第一章 湖\n他来到湖边。\n", encoding="utf-8")
+        self.assertIsNone(self.translated(path)[0])
+        path.with_suffix(".jpg").write_text("not a picture", encoding="utf-8")
+        self.assertIsNone(self.translated(path)[0])
+        path.with_suffix(".png").write_bytes(COVER.data)
+        self.assertEqual(self.translated(path)[0], COVER)
+
     def test_a_document_of_ours_keeps_its_title_page(self):
         moment = datetime(2026, 1, 1, tzinfo=timezone.utc)
         for author in ("Линь Му", ""):

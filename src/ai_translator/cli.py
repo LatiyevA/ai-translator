@@ -66,9 +66,9 @@ from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames
 from .term_table import GLOSSARY_FILES, write_glossary
 from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
-from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
+from .joining import is_archive, join_archive, join_folder, joined_name, pictures_of, shelf, whole_books
 from .drawn import book_cover, own_pictures
-from .ebook import read_cover
+from .ebook import cover_beside, read_cover
 from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, untidy, volumes, without_site_lines
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
@@ -1103,13 +1103,19 @@ def _run(args: argparse.Namespace) -> None:
             own = {"cover": "обложка уже своя", "title": "название уже своё", "author": "автор уже свой"}[option]
             raise UsageError(f"--{option} нужен книге EPUB, FB2, DOCX или HTML, собранной из TXT: задайте её в --output, например -o книга.epub."
                              if formats[0] == ".txt" or not same else f"--{option} нужен только книге другого формата: у EPUB и FB2 {own}.")
+    many = document is not None and (document.is_dir() or is_archive(document))
+    beside_cover, drawn_inside = pictures_of(document) if document is not None and many else (None, [])
     if cover is not None:
         book.cover = read_cover(cover)
-    elif document is not None and document.is_file() and book_suffix(output) not in (".txt", ".zip"):
-        book.cover = book_cover(document)
-    if document is not None and document.is_file() and book.illustrate is not None and book_suffix(output) not in (".txt", ".zip"):
-        book.illustrate(own_pictures(document, book.cover))
-    elif document is not None and document.is_file() and args.command == "translate" and not partial and not fixing and (drawn := len(own_pictures(document))):
+    elif document is not None and book_suffix(output) not in (".txt", ".zip"):
+        book.cover = beside_cover if many else book_cover(document)
+    if cover is None and book.cover is None and formats[0] == ".txt" and book_suffix(output) not in (".txt", ".zip") and (picture := cover_beside(document or args.input)) is not None:
+        book.cover = picture[1]
+        report("notice", f"Обложкой станет картинка рядом с книгой: {picture[0].name}. Другую задаёт --cover.", error_stream=True, outputs=[])
+    if document is not None and book.illustrate is not None and book_suffix(output) not in (".txt", ".zip"):
+        book.illustrate(drawn_inside if many else own_pictures(document, book.cover))
+    elif document is not None and args.command == "translate" and not partial and not fixing and (
+            drawn := len(drawn_inside if many else own_pictures(document))):
         report("notice", f"Картинок в «{document.name}»: {drawn}. В TXT им нет места, а в книгу другого формата они войдут, например с -o {document.stem}.epub.", error_stream=True, outputs=[])
     book.named, book.written_by = (" ".join(INVALID_TEXT.sub(" ", getattr(args, option, None) or "").split()) for option in ("title", "author"))
     beside_paths: list[Path] = getattr(args, "beside", [])

@@ -114,6 +114,15 @@ def cover_of(data: bytes) -> Cover | None:
     return None
 
 
+def cover_beside(book: Path) -> tuple[Path, Cover] | None:
+    """The picture with the name of the book, as downloaders and libraries save its cover."""
+    for suffix in (".jpg", ".jpeg", ".png"):
+        path = book.with_suffix(suffix)
+        if path.is_file() and path.stat().st_size <= LARGEST_COVER and (picture := cover_of(path.read_bytes())) is not None:
+            return path, picture
+    return None
+
+
 def read_cover(path: Path) -> Cover:
     """The picture for the cover, told by its content: a PNG is often saved under the name of a JPEG."""
     if path.stat().st_size > LARGEST_COVER:
