@@ -14,8 +14,9 @@ from .formats import Unit
 from .markup import HAN
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
 from .known_names import is_known, known_names
-from .names import LearnedNames, Strangers, misspelled
+from .names import CAPITALISED, LearnedNames, Strangers, misspelled
 from .phrases import Phrases
+from .roles import names_changed_roles
 from .titles import Titles
 from .pipeline import (
     BROKEN_OFF, CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders,
@@ -141,6 +142,7 @@ class Proofreading:
         self.bracketed(group, record.source, texts)
         self.known_names(group, record.source, texts, glossary)
         self.misplaced(group, record.source, texts)
+        self.changed_places(group, record.source, texts, glossary)
         for piece, text in zip(group, texts):
             self.phrases.read(piece.unit.visible_text(text))
         for key, stage, reason in record.notes:
@@ -201,6 +203,17 @@ class Proofreading:
                 if self.known[found.name, found.usual] <= PLACES_SHOWN:
                     self.decision(piece, "translate", "name_misspelled", str(found), f"{found.original} — «{found.usual}».",
                                   _place(translation, found.written))
+
+    def changed_places(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Report the characters who do to each other what the original says the other way round."""
+        names = {term: ru for term, entry in glossary.items() if len(term) > 1 and CAPITALISED.fullmatch(ru := entry if isinstance(entry, str) else entry["ru"])}
+        for piece, original, text in zip(group, source, result):
+            translation = piece.unit.visible_text(text)
+            if (turned := names_changed_roles(original, translation, names)) is not None:
+                reason = f"В оригинале {turned[0]}, а в переводе всё наоборот: действует «{turned[1]}»."
+                if "meaning_changed" in self.mended_kinds:
+                    self.wish(piece, reason)
+                self.decision(piece, "translate", "meaning_changed", reason, reason, _place(translation, turned[1]))
 
     def misplaced(self, group: Group, source: list[str], result: list[str]) -> None:
         """Report a paragraph that says what the translation of a paragraph just before it in the same answer says already."""
