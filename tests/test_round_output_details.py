@@ -71,8 +71,8 @@ class ContentsStylingTests(Folder):
             for info, data in entries:
                 archive.writestr(info, nav.encode() if info.filename == "OEBPS/nav.xhtml" else data)
         output = self.directory / "out.epub"
-        self.write_translated(path, output, {"第一章 ⟦A1⟧风云⟦A2⟧": "Глава первая. ⟦A1⟧Буря⟦A2⟧",
-                                             "⟦A1⟧第一章⟦A2⟧ 风云": "⟦A1⟧Глава 1⟦A2⟧ Ветер"})
+        self.write_translated(path, output, {"第一章 ⟦A1⟧风云": "Глава первая. ⟦A1⟧Буря",
+                                             "第一章⟦A1⟧ 风云": "Глава 1⟦A1⟧ Ветер"})
         with zipfile.ZipFile(output) as archive:
             page = archive.read("OEBPS/nav.xhtml").decode()
         self.assertIn('<span class="num">Глава 1</span> Ветер', page)

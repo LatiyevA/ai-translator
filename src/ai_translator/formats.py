@@ -669,9 +669,15 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
     blocks = XHTML_BLOCKS if xhtml else FB2_BLOCKS
 
     def flush() -> None:
-        values = [getattr(node, field) or "" for node, field in slots]
-        natural_text = "".join(values)
+        texts = [getattr(node, field) or "" for node, field in slots]
+        natural_text = "".join(texts)
         if HAN.search(natural_text):
+            # A place with no text needs no mark: a paragraph that stands in a <span> of its own is sent as plain words,
+            # and what stands at its ends, like a picture or an indent, stays there by itself.
+            filled = [index for index, text in enumerate(texts) if text.strip()]
+            kept = [index for index in range(filled[0], filled[-1] + 1) if texts[index]]
+            values = [texts[index] for index in kept]
+            places = [slots[index] for index in kept]
             # Distinct boundaries keep the positions of inline tags and links stable.
             reserved = set(ANCHOR.findall(natural_text))
             anchors: list[str] = []
@@ -690,7 +696,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             only_links = True
             earlier = [None, *anchors]
             later = [*anchors, None]
-            for (node, field), value, first, last in zip(slots, values, earlier, later):
+            for (node, field), value, first, last in zip(places, values, earlier, later):
                 owner = node if field == "text" else node.getparent()
                 if value.strip() and owner is not None:
                     elements = (owner, *owner.iterancestors())
@@ -705,7 +711,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             ending = source[len(source.rstrip()):]
 
             def replace(
-                text: str, targets=tuple(slots), markers=tuple(anchors), indent=indent, ending=ending
+                text: str, targets=tuple(places), markers=tuple(anchors), indent=indent, ending=ending
             ) -> None:
                 text = indent + text + ending
                 for (node, field), marker in zip(targets, markers):
@@ -715,8 +721,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                 setattr(node, field, text)
 
             line_breaks = frozenset(
-                marker for marker, (node, field) in zip(anchors, slots[1:])
-                if xhtml and field == "tail" and _name(node) == "br"
+                marker for marker, before, after in zip(anchors, kept, kept[1:])
+                if xhtml and any(field == "tail" and _name(node) == "br" for node, field in slots[before + 1:after + 1])
             )
             holder = slots[0][0] if slots[0][1] == "text" else slots[0][0].getparent()
             show: Callable[[], None] | None = None

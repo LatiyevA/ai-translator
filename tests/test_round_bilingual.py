@@ -80,7 +80,7 @@ class BilingualTests(TestCase):
         self.run_cli(book, "--bilingual")
         section = etree.parse(self.folder / "book.zh-ru.fb2").find("{*}body/{*}section")
         self.assertEqual(["".join(line.itertext()) for line in section.iterfind("{*}p")],
-                         ["Он ушёл.!!", "他走了。", "Она пришла.!", "她来了。"])
+                         ["Он ушёл.!!", "他走了。", "Она пришла.", "她来了。"])
         self.assertEqual((len(section.findall("{*}title/{*}p")), len(section.findall(".//{*}image"))), (1, 1))
         self.assertEqual([line.get("id") for line in section.iterfind("{*}p")], ["a", None, None, None])
 
