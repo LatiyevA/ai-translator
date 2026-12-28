@@ -145,6 +145,14 @@ def _chapter_reference(value: str) -> tuple[int, str | None]:
     return chapter, revision if separator else None
 
 
+def _doubt_kinds(value: str) -> frozenset[str]:
+    kinds = frozenset(part.strip() for part in value.split(",") if part.strip())
+    if not kinds or kinds - Proofreading.ATTENTION.keys():
+        unknown = ", ".join(sorted(kinds - Proofreading.ATTENTION.keys())) or "ничего"
+        raise argparse.ArgumentTypeError(f"Такого вида замечаний нет: {unknown}. Есть: {', '.join(Proofreading.ATTENTION)}.")
+    return kinds
+
+
 def _positive(value: str) -> int:
     try:
         number = int(value)
@@ -265,6 +273,8 @@ def _parser() -> argparse.ArgumentParser:
         if command == "translate":
             quality.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
                              help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
+            quality.add_argument("--doubts-of", type=_doubt_kinds, metavar="ВИДЫ",
+                             help="Оставить в списке --save-doubts только эти виды через запятую: " + ", ".join(Proofreading.ATTENTION) + ".")
             quality.add_argument("--mend", action="store_true",
                              help="После перевода исправить явные ошибки: имя не по глоссарию, сменившийся род героя, слово латиницей, оборванную фразу. "
                                   "По одному запросу на абзац. Включает --proofreading.")
@@ -436,6 +446,8 @@ def _run(args: argparse.Namespace) -> None:
     save_doubts = getattr(args, "save_doubts", None)
     if save_doubts is not None and not proofreading_enabled:
         raise UsageError("--save-doubts применяется вместе с --proofreading.")
+    if (doubts_of := getattr(args, "doubts_of", None)) is not None and save_doubts is None:
+        raise UsageError("--doubts-of выбирает места для списка: задайте и --save-doubts.")
     if save_doubts is not None and save_doubts.suffix.lower() != ".txt":
         raise UsageError("--save-doubts ждёт путь к файлу с расширением .txt.")
     save_pairs = getattr(args, "save_pairs", None)
@@ -1355,12 +1367,12 @@ def _run(args: argparse.Namespace) -> None:
             assert spool is not None
             rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}"
                      + (f"\n{row['translation_excerpt']}" if "translation_excerpt" in row else ""), row["original_excerpt"], row["remark"])
-                    for row in _book_order(spool) if "remark" in row and not proofreading.outdated(row)]
+                    for row in _book_order(spool) if "remark" in row and not proofreading.outdated(row) and (doubts_of is None or row["status"] in doubts_of)]
             if rows:
                 writers.append((save_doubts, lambda path: write_doubts(path, rows)))
             else:
                 outputs.remove(save_doubts)
-                report("notice", "Мест, которые стоит проверить, не нашлось: список для --fix-file не создан.", error_stream=True)
+                report("notice", f"Мест, которые стоит проверить,{' среди этих видов' if doubts_of is not None else ''} не нашлось: список для --fix-file не создан.", error_stream=True)
         try:
             write_outputs(writers, overwrite)
         except OSError as exc:
