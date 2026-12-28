@@ -216,9 +216,9 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ", help="Сохранить таблицу «оригинал и перевод» по абзацам: XLSX, CSV или TMX.")
     check.add_argument("--force", action="store_true", help="Разрешить замену существующих файлов.")
     check.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
-    unite = commands.add_parser("unite", help="Соединить готовые книги, тома или части, в одну.",
+    unite = commands.add_parser("unite", help="Соединить готовые книги в одну или сохранить книгу в другом формате.",
                                 description="Соединить готовые книги в одну, в порядке, в котором они указаны. Тома, где главы считаются заново, получают свои "
-                                            "заголовки, а части одного романа просто продолжают друг друга. Модель не нужна.")
+                                            "заголовки, а части одного романа просто продолжают друг друга. Одна книга сохраняется в другом формате. Модель не нужна.")
     unite.add_argument("books", type=Path, nargs="+", metavar="КНИГА", help="Книги EPUB, FB2, FB2.ZIP, TXT, DOCX и других читаемых форматов либо папка с ними.")
     unite.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", required=True, help=f"Итоговая книга: {', '.join(BOOK_FORMATS)}.")
     unite.add_argument("--title", metavar="НАЗВАНИЕ", help="Название общей книги.")
@@ -1818,7 +1818,7 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     book = united(books, title, author)
     write_outputs([(output, book_writer(output, lambda name: book))], args.force)
     chapters = sum(bool(section.title) for section in book.sections)
-    report("united", f"Собрано книг: {len(books)}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
+    report("united", f"{f'Собрано книг: {len(books)}' if len(books) > 1 else 'Книга сохранена в другом формате'}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
            chapters=chapters, title=book.title)
     report("output", str(output), path=str(output.resolve()), role="book")
 

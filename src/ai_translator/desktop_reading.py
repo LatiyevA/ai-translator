@@ -146,7 +146,7 @@ class ReadingView(QWidget):
         self.check.setToolTip("Сверить с этой книгой её перевод из другого источника: числа, имена вещей, отрицания, потерянные абзацы. Модель не нужна.")
         layout.addWidget(self.check, alignment=Qt.AlignmentFlag.AlignLeft)
         self.unite = QPushButton("Соединить готовые книги…")
-        self.unite.setToolTip("Собрать одну книгу из переведённых томов серии или из частей, которые вы переводили по очереди. Модель не нужна.")
+        self.unite.setToolTip("Собрать одну книгу из переведённых томов серии или из частей, которые вы переводили по очереди. Одну книгу можно сохранить в другом формате. Модель не нужна.")
         layout.addWidget(self.unite, alignment=Qt.AlignmentFlag.AlignLeft)
         top, middle, bottom = QHBoxLayout(), QHBoxLayout(), QHBoxLayout()
         top.addWidget(self.previous)

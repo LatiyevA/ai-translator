@@ -58,12 +58,15 @@ def in_order(paths: list[Path]) -> list[Path]:
 
 
 def unite(books: Sequence[Novel], title: str = "", author: str = "") -> Novel:
-    """One book of several in the given order.
+    """One book of several in the given order; a single one only gets the title and the author.
 
     Every volume that counts its chapters from the beginning gets a heading of its own; the parts of one novel only go on.
     """
-    if len(books) < 2:
-        raise ValueError("Чтобы собрать одну книгу, нужны хотя бы две.")
+    if not books:
+        raise ValueError("Готовых книг не нашлось.")
+    if len(books) == 1:
+        # The same book in another format.
+        return replace(books[0], title=title or books[0].title, author=author or books[0].author)
     numbers = [_numbers(book) for book in books]
     volumes = any(not after or not before or after[0] <= before[0] for before, after in zip(numbers, numbers[1:]))
     first = books[0]

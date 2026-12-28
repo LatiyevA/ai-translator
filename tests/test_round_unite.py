@@ -94,9 +94,16 @@ class UniteTests(TestCase):
                 if ending in (".epub", ".fb2", ".fb2.zip"):
                     self.assertEqual((book.cover, list(book.pictures), list(book.notes.values())), (COVER, [MAP], ["Ли — полкилометра."]))
 
+    def test_one_book_changes_its_format(self):
+        book = self.save(volume("Комната 9", cover=COVER, note="Ли — полкилометра."), "комната.epub")
+        self.assertIn("Книга сохранена в другом формате, заголовков: 3.", self.run_cli(book, "-o", self.folder / "a.fb2", "--author", "Другой"))
+        found = read_novel(self.folder / "a.fb2", MOMENT)
+        self.assertEqual((found.title, found.author, found.cover, len(found.notes), len(found.sections)), ("Комната 9", "Другой", COVER, 1, 3))
+
     def test_what_cannot_be_united(self):
         one = self.save(volume("Том 1"), "1.epub")
-        self.assertIn("нужны хотя бы две", self.run_cli(one, "-o", self.folder / "a.epub", code=1))
+        (self.folder / "empty").mkdir()
+        self.assertIn("книг не нашлось", self.run_cli(self.folder / "empty", "-o", self.folder / "a.epub", code=1))
         self.assertIn("не найден", self.run_cli(one, self.folder / "2.epub", "-o", self.folder / "a.epub", code=2))
         self.assertIn("в одном из форматов", self.run_cli(one, one, "-o", self.folder / "a.pdf", code=2))
         (self.folder / "a.mp3").write_bytes(b"")
@@ -141,7 +148,7 @@ class UniteWindowTests(TestCase):
         self.assertEqual(shape(read_novel(folder / "серия.fb2", MOMENT))[0], (1, "Снежная ночь. Том 2"))
         choose(None)
         self.assertEqual(window.status.text(), "Книги не соединены.")
-        choose(folder / "a.epub", names=("том 2.epub",))
-        self.assertIn("нужны хотя бы две", window.status.text())
+        choose(folder / "a.docx", names=("том 2.epub",))
+        self.assertEqual(window.status.text(), "Книга сохранена · a.docx")
         choose(folder / "том 2.epub")
         self.assertIn("Не удалось соединить книги.", window.status.text())

@@ -1774,10 +1774,10 @@ class Window(QMainWindow):
             kinds = {".zip": "Главы отдельными файлами (*.zip)"}
             filters = [kinds.get(kind, f"{kind[1:].upper()} (*{kind})") for kind in (suffix, *(kind for kind in BOOK_FORMATS if kind != suffix))]
             name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", book.title).strip(" .")[:PASTED_NAME] or "Книга"
-            filename, chosen = QFileDialog.getSaveFileName(self, f"Соединить книг: {len(books)}", str(books[0].with_name(name + suffix)), ";;".join(filters),
+            filename, chosen = QFileDialog.getSaveFileName(self, f"Соединить книг: {len(books)}" if len(books) > 1 else "Сохранить книгу в другом формате", str(books[0].with_name(name + suffix)), ";;".join(filters),
                                                            options=QFileDialog.Option.DontConfirmOverwrite)
             if not filename:
-                self.status.setText("Книги не соединены.")
+                self.status.setText("Книги не соединены." if len(books) > 1 else "Книга не сохранена.")
                 return
             target = Path(filename)
             if book_suffix(target) not in BOOK_FORMATS:
@@ -1789,6 +1789,9 @@ class Window(QMainWindow):
             write_outputs([(target, book_writer(target, lambda _: book))], force=force)
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось соединить книги. {describe(exc)}")
+            return
+        if len(books) == 1:
+            self.status.setText(f"Книга сохранена · {target.name}")
             return
         self.status.setText(f"Книга «{book.title}» собрана из файлов: {', '.join(path.name for path in books)} · {target.name}")
 

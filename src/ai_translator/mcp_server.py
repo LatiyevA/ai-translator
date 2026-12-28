@@ -1257,11 +1257,13 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def unite_books(books: Annotated[list[str], Field(description="Абсолютные пути к готовым книгам по порядку.", min_length=2)],
+    def unite_books(books: Annotated[list[str], Field(description="Абсолютные пути к готовым книгам по порядку.", min_length=1)],
                     output: Annotated[str, Field(description="Абсолютный путь к общей книге: .epub, .fb2, .docx, .html или .txt.")],
                     title: str | None = None, author: str | None = None,
                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
-        """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди."""
+        """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди.
+
+        Одна книга сохраняется в другом формате."""
         return guarded(lambda: tools.unite_books(books, output, title, author, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
