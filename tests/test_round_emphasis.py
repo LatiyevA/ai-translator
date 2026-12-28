@@ -83,8 +83,8 @@ class EmphasisTests(TestCase):
         css = ".thought, span.x {font-style: italic} .big { font-weight:700 } h1.none {font-style:italic} .calm {font-style: normal; font-weight: 400}"
         self.assertEqual(classes_of([css]), {"thought": (ITALIC,), "x": (ITALIC,), "big": (BOLD,)})
         self.assertEqual(self.epub('<p>Слово <span class="thought">мысль</span> и <i>ещё</i><i/>.</p><p class="big">Крупно</p><p style="font-style: italic">Письмо</p>'
-                                   '<p><b>Имя:<br/>Ли</b> Мо</p><p><i> </i>Пусто</p><blockquote class="x"><p>Раз</p><p>Два</p></blockquote>', css),
-                         [f"Слово {slanted('мысль')} и {slanted('ещё')}.", heavy("Крупно"), slanted("Письмо"), heavy("Имя:"), f"{heavy('Ли')} Мо", "Пусто", slanted("Раз"), slanted("Два")])
+                                   '<p><b>Имя:<br/>Ли</b> Мо</p><p><i> </i>Пусто 10<sup>8</sup> м<sup>2</sup> и H<sub>2</sub>O</p><blockquote class="x"><p>Раз</p><p>Два</p></blockquote>', css),
+                         [f"Слово {slanted('мысль')} и {slanted('ещё')}.", heavy("Крупно"), slanted("Письмо"), heavy("Имя:"), f"{heavy('Ли')} Мо", "Пусто 10⁸ м² и H₂O", slanted("Раз"), slanted("Два")])
 
     def test_a_book_wholly_in_italics_has_none(self):
         book = Novel("Снег", "", [Section("Глава 1", 1, [slanted("Весь текст книги набран так."), f"И {slanted('этот тоже набран')} {heavy('весь')}."])], MOMENT)

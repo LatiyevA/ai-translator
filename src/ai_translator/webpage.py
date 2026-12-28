@@ -12,7 +12,7 @@ from lxml import etree
 from .contents import disguised
 from .kindle import KINDLE, kindle_page
 from .markdown import MARKDOWN, markdown_lines
-from .markup import HAN, LEGACY_XML_ENCODINGS, _name, note_lines, raised_note, read_drawn_characters
+from .markup import HAN, LEGACY_XML_ENCODINGS, _name, note_lines, read_drawn_characters, shifted
 from .old_word import OLD_WORD, SIGNATURE, old_word_lines
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
@@ -104,8 +104,11 @@ def _lines(node: etree._Element) -> list[str]:
         if isinstance(element, str):
             parts.append(element)
             continue
-        if _name(element) == "sup" and raised_note("".join(parts[-6:]), "".join(element.itertext())):
-            continue
+        if _name(element) in ("sup", "sub"):
+            text = "".join(element.itertext())
+            if (small := shifted("".join(parts[-6:]), text, lowered=_name(element) == "sub")) != text:
+                parts.append(small)
+                continue
         end = "\n" if _name(element) in _LINES else ""
         opening, closing = ("“", "”") if _name(element) == "q" else ("", " ") if _name(element) in ("td", "th") else (end, end)
         parts += [opening, spaced(element.text, element in plain)]
@@ -125,6 +128,14 @@ _NOT_PRINTED = frozenset(f"{_WORD}{name}" for name in ("del", "moveFrom", "instr
 
 def _word_part(archive: zipfile.ZipFile, entry: zipfile.ZipInfo) -> etree._Element:
     return etree.fromstring(archive.read(entry), etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True))
+
+
+def _shift(run: etree._Element) -> int:
+    """1 for raised text, -1 for lowered text and 0 for the line itself."""
+    if (kind := run.find(f"{_WORD}rPr/{_WORD}vertAlign")) is not None:
+        return {"superscript": 1, "subscript": -1}.get(kind.get(f"{_WORD}val", ""), 0)
+    place = re.fullmatch(r"(-?)([0-9]+)", node.get(f"{_WORD}val", "")) if (node := run.find(f"{_WORD}rPr/{_WORD}position")) is not None else None
+    return 0 if place is None or int(place[2]) == 0 else -1 if place[1] else 1
 
 
 def word_lines(path: Path) -> list[str]:
@@ -147,8 +158,18 @@ def word_lines(path: Path) -> list[str]:
         raise ValueError(f"Документ {path.name} повреждён или закрыт паролем.") from exc
     parts: list[str] = []
     waiting: list[str] = []
+    # Where the raised or lowered text begins that is still going on, and which of the two it is. Word keeps «[», «1» and «]» apart.
+    small: tuple[int, int] | None = None
+
+    def settle() -> None:
+        nonlocal small
+        if small is not None:
+            start, shift = small
+            parts[start:] = [shifted("".join(parts[max(0, start - 6):start]), "".join(parts[start:]), lowered=shift < 0)]
+            small = None
 
     def visit(element: etree._Element) -> None:
+        nonlocal small
         for node in element:
             if not isinstance(node.tag, str) or node.tag in _NOT_PRINTED:
                 continue
@@ -161,12 +182,13 @@ def word_lines(path: Path) -> list[str]:
                 parts.append(" " if node.tag.endswith("tab") else "\n")
             elif node.tag == f"{_WORD}r" and (hidden := node.find(f"{_WORD}rPr/{_WORD}vanish")) is not None and hidden.get(f"{_WORD}val") not in ("0", "false"):
                 continue
-            elif node.tag == f"{_WORD}r" and (raised := node.find(f"{_WORD}rPr/{_WORD}vertAlign")) is not None and raised.get(f"{_WORD}val") == "superscript" \
-                    and raised_note("".join(parts[-6:]), "".join(text.text or "" for text in node.iter(f"{_WORD}t"))):
-                continue
             else:
+                if node.tag == f"{_WORD}r" and (shift := _shift(node)) != (small[1] if small is not None else 0):
+                    settle()
+                    small = (len(parts), shift) if shift else None
                 visit(node)
                 if node.tag == f"{_WORD}p":
+                    settle()
                     parts.append("\n")
                     parts.append(note_lines(waiting))
                     waiting.clear()

@@ -18,7 +18,7 @@ from lxml import etree
 from .ebook import LARGEST_COVER, Cover, Novel, Original, Picture, Section, picture_size
 from .emphasis import Kinds, classes_of, kinds_of, plain, sparing, whole
 from .footnotes import _CLOSE, _MARK, _OPEN
-from .markup import EPUB_TYPE, HAN, XLINK_HREF, _chinese_language, _name
+from .markup import EPUB_TYPE, HAN, XLINK_HREF, _chinese_language, _name, shifted
 
 _XML_LANG, _XML_ID = ("{http://www.w3.org/XML/1998/namespace}" + name for name in ("lang", "id"))
 _CYRILLIC = re.compile("[А-Яа-яЁё]")
@@ -127,6 +127,12 @@ class _Reader:
                 if (image := self.image(page, node.get("src") or node.get(XLINK_HREF) or node.get("href") or "")) is not None:
                     drawn.append(_Piece(_words(node.get("alt") or ""), "picture", image=image))
                 return
+            if name in ("sup", "sub") and not any(_name(inner) == "a" for inner in node.iter("{*}*")):
+                text = "".join(node.itertext())
+                small = shifted(plain("".join(waiting[-3:]))[-6:], text, lowered=name == "sub")
+                if small and small != text:
+                    waiting.append(small)
+                    return
             block = name in _BLOCKS
             if block:
                 flush(kind, level)

@@ -44,6 +44,19 @@ def raised_note(before: str, text: str) -> bool:
     return _RAISED.fullmatch(text) is not None and _NOTED.search(before[-8:]) is not None
 
 
+_POWER, _INDEX = str.maketrans("0123456789+-−n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻ⁿ"), str.maketrans("0123456789+-−n", "₀₁₂₃₄₅₆₇₈₉₊₋₋ₙ")
+_SMALL = re.compile(r"\s*([+−-]?(?:[0-9]{1,4}|n)[+−-]?)\s*")
+
+
+def shifted(before: str, text: str, *, lowered: bool = False) -> str:
+    """Raised or lowered text on a plain line: nothing of the number of a note, and 10⁸ and H₂O instead of 108 and H2O."""
+    if not lowered and raised_note(before, text):
+        return ""
+    if re.search(r"(?:[0-9A-Za-z)）米]|\bк?м|\bсм)\Z", before) and (small := _SMALL.fullmatch(text)) is not None:
+        return small[1].translate(_INDEX if lowered else _POWER)
+    return text
+
+
 _READING = re.compile(r"\s*EQ\b.*?\\s\s*\\up\s*[0-9]+\s*\([^()]*\)\s*[,;](?P<base>[^()]*)\)\s*", re.DOTALL | re.IGNORECASE)
 
 

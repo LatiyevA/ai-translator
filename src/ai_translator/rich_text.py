@@ -7,7 +7,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from .markup import note_lines, raised_note, read_with
+from .markup import note_lines, read_with, shifted
 
 _MAX_FILE = 256 * 1024 * 1024
 _CODE = re.compile(rb"\\([a-zA-Z]{1,32})(-?[0-9]{1,10})? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|[\r\n]+|([^\\{}\r\n]+)", re.DOTALL)
@@ -42,9 +42,9 @@ def rtf_lines(path: Path) -> list[str]:
     fonts: dict[int, str] = {}
     # Whether the group is text, the font, how many characters stand for a \u in old programs, whether it is hidden, whether it is the list of fonts.
     text, font, after, hidden, listed = True, -1, 1, False, False
-    # And where the raised text began that is still going on.
-    raised: int | None = None
-    kept: list[tuple[bool, int, int, bool, bool, int | None]] = []
+    # And where the raised or lowered text began that is still going on, and whether it is lowered.
+    raised: tuple[int, bool] | None = None
+    kept: list[tuple[bool, int, int, bool, bool, tuple[int, bool] | None]] = []
     # Where the text of a note begins and how deep its group is, and the notes of the paragraph.
     note: tuple[int, int] | None = None
     # The same for the code of a field.
@@ -58,9 +58,15 @@ def rtf_lines(path: Path) -> list[str]:
             parts.append(bytes(waiting).decode(fonts.get(font) or page, "replace"))
             waiting.clear()
 
+    # The raised text that has just ended, as it was: Word keeps «[», «1» and «]» in groups of their own.
+    ended: tuple[int, bool, str] | None = None
+
     def lower() -> None:
-        if raised is not None and raised_note("".join(parts[max(0, raised - 6):raised]), "".join(parts[raised:])):
-            del parts[raised:]
+        nonlocal ended
+        if raised is not None:
+            start, lowered = raised
+            ended = start, lowered, "".join(parts[start:])
+            parts[start:] = [shifted("".join(parts[max(0, start - 6):start]), ended[2], lowered=lowered)]
 
     for match in _CODE.finditer(data):
         word, number, byte, sign, brace, plain = match.groups()
@@ -106,10 +112,13 @@ def rtf_lines(path: Path) -> list[str]:
             elif word in (b"v", b"deleted"):
                 flush()
                 hidden = value != 0
-            elif word == b"super" and value != 0:
+            elif word in (b"super", b"sub", b"up", b"dn") and value != 0:
                 flush()
-                raised = len(parts) if raised is None else raised
-            elif word in (b"plain", b"nosupersub", b"super", b"pard"):
+                if raised is None:
+                    raised = len(parts), word in (b"sub", b"dn")
+                    if ended is not None and ended[:2] == (len(parts) - 1, raised[1]):
+                        parts[-1:], raised = [ended[2]], ended[:2]
+            elif word in (b"plain", b"nosupersub", b"super", b"sub", b"up", b"dn", b"pard"):
                 flush()
                 lower()
                 raised, hidden = None, hidden and word != b"plain"
@@ -163,8 +172,11 @@ def odt_lines(path: Path) -> list[str]:
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError) as exc:
         raise ValueError(f"Документ {path.name} повреждён или закрыт паролем.") from exc
     parts: list[str] = []
-    raised = {style.get(f"{_STYLE}name") for style in root.iter(f"{_STYLE}style")
-              if any(re.match(r"super|[1-9]", kind.get(f"{_STYLE}text-position", "")) for kind in style.iter(f"{_STYLE}text-properties"))}
+    # The names of the styles of raised and of lowered text, the latter with True.
+    small = {style.get(f"{_STYLE}name"): place.startswith(("sub", "-")) for style in root.iter(f"{_STYLE}style") for kind in style.iter(f"{_STYLE}text-properties")
+             if re.match(r"super|sub|-?[1-9]", place := kind.get(f"{_STYLE}text-position", ""))}
+    hidden = {style.get(f"{_STYLE}name") for style in root.iter(f"{_STYLE}style") if any(kind.get(f"{_TEXT}display") == "none" for kind in style.iter(f"{_STYLE}text-properties"))}
+    taken: set[etree._Element] = set()
     ahead: list[etree._Element | str] = [root]
     notes: list[str] = []
     while ahead:
@@ -175,11 +187,20 @@ def odt_lines(path: Path) -> list[str]:
                 parts.append(note_lines(notes))
                 notes.clear()
             continue
+        if node in taken or node.tag == f"{_TEXT}span" and node.get(f"{_TEXT}style-name") in hidden:
+            continue
         if node.tag == f"{_TEXT}note":
             notes += [" ".join(" ".join("".join(line.itertext()) for line in body).split()) for body in node.iter(f"{_TEXT}note-body")]
             continue
-        if node.tag == f"{_TEXT}span" and node.get(f"{_TEXT}style-name") in raised and raised_note("".join(parts[-6:]), "".join(node.itertext())):
-            continue
+        if node.tag == f"{_TEXT}span" and (lowered := small.get(node.get(f"{_TEXT}style-name"))) is not None:
+            together = [node]
+            while not together[-1].tail and (following := together[-1].getnext()) is not None and small.get(following.get(f"{_TEXT}style-name")) is lowered:
+                together.append(following)
+            text = "".join("".join(one.itertext()) for one in together)
+            if (changed := shifted("".join(parts[-6:]), text, lowered=lowered)) != text:
+                parts.append(changed)
+                taken.update(together)
+                continue
         block = node.tag in (f"{_TEXT}p", f"{_TEXT}h")
         if node.tag == f"{_TEXT}line-break":
             parts.append("\n")

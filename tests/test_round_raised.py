@@ -31,7 +31,7 @@ class RaisedTests(unittest.TestCase):
         page.write_text("<html><body><h1>第一章 初雪</h1><p>她推开门<sup><a href='#n1'>[1]</a></sup>，外面下着大雪。</p>"
                         "<p><ruby>林<rp>(</rp><rt>lín</rt><rp>)</rp></ruby>雪走了，屋子有三十米<sup>2</sup>。</p></body></html>", encoding="utf-8")
         for read in (every_line, story_lines):
-            self.assertEqual(["第一章 初雪", "她推开门，外面下着大雪。", "林雪走了，屋子有三十米2。"], [line for line in read(page) if line])
+            self.assertEqual(["第一章 初雪", "她推开门，外面下着大雪。", "林雪走了，屋子有三十米²。"], [line for line in read(page) if line])
 
     def test_word(self) -> None:
         def run(text: str, raised: bool = False) -> str:
@@ -41,7 +41,7 @@ class RaisedTests(unittest.TestCase):
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr("word/document.xml", f"<w:document {_W}><w:body><w:p>{run('她推开门')}{run('1', True)}{run('，走了。')}</w:p>"
                                                   f"<w:p>{run('公式是x')}{run('2', True)}</w:p></w:body></w:document>")
-        self.assertEqual(["她推开门，走了。", "公式是x2"], every_line(path))
+        self.assertEqual(["她推开门，走了。", "公式是x²"], every_line(path))
 
     def test_odt(self) -> None:
         path = self.folder / "a.odt"
@@ -59,12 +59,12 @@ class RaisedTests(unittest.TestCase):
         path = self.folder / "a.rtf"
         path.write_bytes(b"{\\rtf1\\ansi " + hans("她推开门") + b"{\\super 1}" + hans("，走了。") + b"\\super 2\\nosupersub\\par x\\super 2\\nosupersub  y"
                          + b"\\par " + hans("他") + b"{\\super{\\b 3}}" + hans("说") + b"\\par}")
-        self.assertEqual(["她推开门，走了。", "x2 y", "他说"], every_line(path))
+        self.assertEqual(["她推开门，走了。", "x² y", "他说"], every_line(path))
 
     def test_pdf_line_out_of_order(self) -> None:
         lines = _page_lines([_Piece(72, 500, 12, "他说：", 108), _Piece(108, 500, 12, "“", 113), _Piece(149, 500, 12, "”", 154),
                              _Piece(113, 500, 12, "走吧。", 149), _Piece(154, 504, 7, "1", 157), _Piece(157, 500, 12, "x", 163), _Piece(163, 504, 7, "2", 167)])
-        self.assertEqual(["他说：“走吧。”x2"], [line.text for line in lines])
+        self.assertEqual(["他说：“走吧。”x²"], [line.text for line in lines])
 
     def test_pdf_cells_and_footnotes(self) -> None:
         lines = _page_lines([_Piece(72, 500, 12, "甲", 84), _Piece(275, 500, 12, "乙", 287), _Piece(72, 90, 7, "1", 75), _Piece(77, 86, 12, "木门。", 113)])

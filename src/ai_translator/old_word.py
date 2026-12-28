@@ -1,10 +1,11 @@
 """The paragraphs of a DOC, the document of Word before 2007: a small file system with the text in pieces."""
 
 import re
+from bisect import bisect_left
 from pathlib import Path
 from struct import Struct, error, unpack_from
 
-from .markup import note_lines, read_with
+from .markup import note_lines, read_with, shifted
 
 # WPS, the Chinese office, writes the same under a name of its own.
 OLD_WORD = frozenset({".doc", ".wps"})
@@ -92,6 +93,8 @@ def _text(files: _Files, name: str) -> str:
     pieces = (_LONG.unpack_from(table, at + 1)[0] - 4) // 12
     ends = unpack_from(f"<{pieces + 1}I", table, at + 5)
     parts = []
+    # Where each piece lies in the file, how many bytes a character has there, and the numbers of its first character and the one after the last.
+    laid: list[tuple[int, int, int, int]] = []
     for number in range(pieces):
         where = _LONG.unpack_from(table, at + 5 + 4 * (pieces + 1) + 8 * number + 2)[0]
         size = ends[number + 1] - ends[number]
@@ -99,8 +102,10 @@ def _text(files: _Files, name: str) -> str:
             continue
         if where & 0x40000000:
             start = (where & 0x3FFFFFFF) // 2
+            laid.append((start, 1, ends[number], ends[number + 1]))
             parts.append(main[start:start + size].decode("cp1252", "replace").encode("utf-16-le"))
         else:
+            laid.append((where, 2, ends[number], ends[number + 1]))
             parts.append(main[where:where + 2 * size])
     whole = b"".join(parts)
     streams = files.read("1Table" if flags & 0x0200 else "0Table")
@@ -109,12 +114,78 @@ def _text(files: _Files, name: str) -> str:
         notes = [*_notes(whole, main, streams, 0x00AA, amount), *_notes(whole, main, streams, 0x020A, amount + footnotes + headers + macros + remarks)]
     except (error, IndexError):
         notes = []
+
+    def said(start: int, end: int) -> str:
+        return whole[2 * start:2 * end].decode("utf-16-le", "replace")
+
+    # What stands in the place of the characters from one number to another.
+    changes = [(place, place + 1, f"{_NOTE[0]}{note}{_NOTE[1]}") for place, note in notes]
+    try:
+        looks = _looks(main, streams, laid)
+    except (error, IndexError):
+        looks = []
+    for start, end, look in looks:
+        if look == _HIDDEN:
+            changes.append((start, end, "".join(re.findall("[\r\x13-\x15]", said(start, end)))))
+        elif (small := shifted(said(max(0, start - 6), start), said(start, end), lowered=look == _LOWERED)) != said(start, end):
+            changes.append((start, end, small))
     text, done = [], 0
-    for place, note in sorted(notes):
-        if done <= place < amount:
-            text += [whole[2 * done:2 * place].decode("utf-16-le", "replace"), f"{_NOTE[0]}{note}{_NOTE[1]}"]
-            done = place + 1
+    for start, end, instead in sorted(changes):
+        if done <= start and end <= amount:
+            text += [said(done, start), instead]
+            done = end
     return "".join(text) + whole[2 * done:2 * amount].decode("utf-16-le", "replace")
+
+
+_HIDDEN, _RAISED, _LOWERED = 1, 2, 3
+# How many bytes follow the code of a change of the look, by its upper three bits; 6 says it in the next byte.
+_FOLLOWING = (1, 1, 2, 4, 2, 2, 0, 3)
+
+
+def _look(changes: bytes) -> int:
+    """What the changes of the look of a run come to: hidden or struck out by the editor, raised, lowered or 0."""
+    look, at = 0, 0
+    while at + 2 < len(changes):
+        code = _SHORT.unpack_from(changes, at)[0]
+        size = _FOLLOWING[code >> 13] or changes[at + 2] + 1
+        value = changes[at + 2:at + 2 + size]
+        if code in (0x083C, 0x0800) and value[0] == 1:
+            return _HIDDEN
+        if code == 0x2A48:
+            look = {1: _RAISED, 2: _LOWERED}.get(value[0], 0)
+        elif code == 0x4845 and len(value) == 2 and (place := int.from_bytes(value, "little", signed=True)):
+            look = _RAISED if place > 0 else _LOWERED
+        at += 2 + size
+    return look
+
+
+def _looks(main: bytes, streams: bytes, laid: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int]]:
+    """The hidden, the raised and the lowered characters of the text, by their numbers; neighbours of one look are together."""
+    places, size = unpack_from("<2I", main, 0x00FA)
+    amount = max(0, (size - 4) // 8)
+    runs: list[tuple[int, int, int]] = []
+    for page in unpack_from(f"<{amount}I", streams, places + 4 * (amount + 1)) if 0 < amount <= 1_000_000 else ():
+        sheet = main[(page & 0x3FFFFF) * 512:((page & 0x3FFFFF) + 1) * 512]
+        if len(sheet) < 512:
+            continue
+        count = sheet[511]
+        bounds = unpack_from(f"<{count + 1}I", sheet, 0)
+        for number in range(count):
+            if (at := 2 * sheet[4 * (count + 1) + number]) and (look := _look(sheet[at + 1:at + 1 + sheet[at]])):
+                runs.append((bounds[number], bounds[number + 1], look))
+    found: list[tuple[int, int, int]] = []
+    runs.sort()
+    for start, width, first, last in laid:
+        stop = start + width * (last - first)
+        for begin, end, look in runs[max(0, bisect_left(runs, (start, 0, 0)) - 1):bisect_left(runs, (stop, 0, 0))]:
+            one, other = first + (max(begin, start) - start) // width, first + (min(end, stop) - start) // width
+            if one >= other:
+                continue
+            if found and found[-1][1] == one and found[-1][2] == look:
+                found[-1] = found[-1][0], other, look
+            else:
+                found.append((one, other, look))
+    return found
 
 
 def _notes(whole: bytes, main: bytes, streams: bytes, listed: int, start: int) -> list[tuple[int, str]]:
