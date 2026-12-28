@@ -31,7 +31,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from lxml import etree
 
-from .amends import _xhtml_numeric_entities, open_preformatted, read_as_html, respelled, without_stray_signs
+from .amends import _xhtml_numeric_entities, open_preformatted, read_as_fb2, read_as_html, respelled, without_stray_signs
 from .drawn import Drawn, placed
 from .ebook import Cover, Line, Novel, Section, credit_lines, novel, typeset
 from .ebook import writer as ebook_writer
@@ -41,14 +41,15 @@ from .fonts import spaced_cyrillic
 from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
 from .kindle import KINDLE
 from .markup import (
-    EPUB_TYPE, HAN, LEGACY_XML_ENCODINGS, XHTML, XLINK_HREF, XML_ID, _chinese_language, _name, join_same_letters, laid_out, read_drawn_characters, remove_keeping_tail,
+    EPUB_TYPE, HAN, XHTML, XLINK_HREF, XML_ID, _chinese_language, _name, join_same_letters, laid_out, read_drawn_characters, remove_keeping_tail,
 )
 from .contents import disguised
+from .declared import XML_DECLARED_ENCODING, _decode_declared, _undeclared_gb  # noqa: F401
 from .pagination import page_lines
 from .paths import book_suffix
 from .styles import MAX_FONT_SIZE, _chinese_faces, _horizontal_markup, _horizontal_stylesheet
 from .txt_reading import (
-    _NO_WIDTH, _codec_family, _decode_legacy_chinese, _mostly_not_utf8, _private_use_share, _read_limited,
+    _NO_WIDTH, _codec_family, _mostly_not_utf8, _private_use_share, _read_limited,
     _utf8_breaks, read_txt_document,
 )
 from .txt_structure import (
@@ -382,72 +383,14 @@ class _XHTMLResolver(etree.Resolver):
         return self.resolve_string("", context)
 
 
-XML_DECLARED_ENCODING = re.compile(rb"\A\s*<\?xml[^>]*?\bencoding\s*=\s*[\"']([A-Za-z0-9._:-]+)[\"']")
-XML_DECLARATION_ENCODING = re.compile(r"(\A\s*<\?xml[^>]*?\bencoding\s*=\s*[\"'])[A-Za-z0-9._:-]+")
-HTML_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?([A-Za-z0-9._:-]+)", re.IGNORECASE)
 CDATA_STYLE = re.compile(rb"(<(?:[\w.-]+:)?style\b[^>]*>)<!\[CDATA\[(\s*)/\*\*/(.*?)/\*\*/(\s*)\]\]>(</(?:[\w.-]+:)?style>)",
                          re.DOTALL)
-
-
-def _is_utf8(data: bytes) -> bool:
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return True
-
-
-def _decode_declared(data: bytes) -> bytes:
-    """Re-encode a GB or Big5 document as UTF-8, decoding it with the superset of its declared charset."""
-    if data.startswith((codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return data
-    match = XML_DECLARED_ENCODING.match(data)
-    if match is None:
-        # Without an XML declaration the file must be UTF-8, yet HTML tools often save GB pages that declare
-        # their charset only in <meta>.
-        meta = HTML_META_CHARSET.search(data[:4096])
-        if _is_utf8(data):
-            return data
-        if meta is None:
-            return _undeclared_gb(data)
-        declared = meta[1]
-    else:
-        declared = match[1]
-    candidates = LEGACY_XML_ENCODINGS.get(declared.decode("ascii").lower().replace("_", "-"))
-    if candidates is None:
-        return data
-    decoded = []
-    for encoding in candidates:
-        with contextlib.suppress(UnicodeDecodeError):
-            decoded.append(data.decode(encoding))
-    if not decoded:
-        return data  # libxml2 reports the broken bytes with their position.
-    # Ties keep the first candidate.
-    text = min(decoded, key=_private_use_share)
-    return XML_DECLARATION_ENCODING.sub(r"\g<1>UTF-8", text, count=1).encode("utf-8")
-
-
-def _undeclared_gb(data: bytes) -> bytes:
-    # Some packers save GB or Big5 pages with no declaration at all. Only text that is mostly not UTF-8 and
-    # reads as Chinese is converted, so a UTF-8 page with one broken byte keeps its error and position.
-    if not _mostly_not_utf8(data):
-        return data
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError as error:
-        try:
-            _, text = _decode_legacy_chinese(data, error)
-        except ValueError:
-            return data
-        if HAN.search(text):
-            return text.encode("utf-8")
-    return data
 
 
 UNDEFINED_PREFIX = etree.ErrorTypes.NS_ERR_UNDEFINED_NAMESPACE
 UNDECLARED_ENTITY = etree.ErrorTypes.ERR_UNDECLARED_ENTITY
 KNOWN_PREFIXES = {b"epub": b"http://www.idpf.org/2007/ops", b"mbp": b"urn:x-ai-translator:mbp",
-                  b"xlink": b"http://www.w3.org/1999/xlink", b"opf": b"http://www.idpf.org/2007/opf"}
+                  b"xlink": b"http://www.w3.org/1999/xlink", b"l": b"http://www.w3.org/1999/xlink", b"opf": b"http://www.idpf.org/2007/opf"}
 ROOT_START_TAG = re.compile(rb"<(?![?!])[A-Za-z_][^\s/>]*")
 
 
@@ -487,7 +430,7 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
                     raise
                 kinds = {error.type for error in exc.error_log}
                 converted = data
-                if UNDEFINED_PREFIX in kinds and (xhtml or name is not None):
+                if UNDEFINED_PREFIX in kinds:
                     # Kindle and Sigil books write epub:type or mbp:pagebreak without declaring the prefix, and
                     # HTML readers open them all the same.
                     converted = _declare_prefixes(converted)
@@ -504,7 +447,7 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
                     try:
                         tree = parse(converted)
                     except etree.XMLSyntaxError:
-                        if not xhtml or (tree := read_as_html(converted)) is None:
+                        if (tree := read_as_html(converted) if xhtml else read_as_fb2(converted)) is None:
                             raise exc from None
                 data = converted
     except etree.XMLSyntaxError as exc:

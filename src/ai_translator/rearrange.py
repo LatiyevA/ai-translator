@@ -16,6 +16,7 @@ from urllib.parse import unquote
 from lxml import etree
 
 from .amends import _xhtml_numeric_entities, open_preformatted, respelled, without_stray_signs
+from .declared import _decode_declared
 from .ebook import LARGEST_COVER, Cover, Novel, Original, Picture, Section, cover_of, picture_size
 from .emphasis import Kinds, classes_of, kinds_of, plain, sparing, whole
 from .footnotes import _CLOSE, _MARK, _OPEN
@@ -301,6 +302,7 @@ def _without_title_page(novel: Novel) -> Novel:
 
 
 def _parsed(data: bytes) -> etree._Element | None:
+    data = _decode_declared(data)
     parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True, recover=True)
     root = etree.fromstring(data, parser)
     if parser.error_log and (mended := without_stray_signs(_xhtml_numeric_entities(data))) != data:
