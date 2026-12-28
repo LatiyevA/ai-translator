@@ -95,6 +95,7 @@ class Proofreading:
         self.unsure_genders: dict[str, list[bool]] = {}
         self.strangers: Strangers | None = None
         self.people = People({})
+        self.renderings: dict[str, str] = {}
         self.things: NamedThings[Piece] = NamedThings()
         self.unexpected: Counter[str] = Counter()
         self.names: LearnedNames[Piece] | None = None
@@ -331,6 +332,7 @@ class Proofreading:
         """Report a character whom the translation names although nothing in the original nearby does."""
         if self.strangers is None:
             renderings = {term: ru if isinstance(ru, str) else ru["ru"] for term, ru in glossary.items()}
+            self.renderings = renderings
             self.strangers, self.names, self.people = Strangers(renderings), LearnedNames(renderings), People(renderings)
         assert self.names is not None
         here = "\n".join(source)
@@ -339,7 +341,7 @@ class Proofreading:
             translation = piece.unit.visible_text(translation)
             self.names.read(translation, original, piece)
             self.things.read(translation, original, piece)
-            if (confused := self.people.confused(original, translation)) is not None:
+            if (confused := self.people.confused(original, translation)) is not None and names_changed_roles(original, translation, self.renderings) is None:
                 self.decision(piece, "translate", "name_unexpected", confused, confused, _place(translation))
             for name, written in self.strangers.find(translation, nearby):
                 self.unexpected[name] += 1

@@ -468,11 +468,12 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
     both = [(pair.source, pair.translation) for pair in pairs if pair.source and pair.translation]
     named = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in glossary.items()}
     people = People(learned_glossary(both, named) | named)
+    turned = {number for number, _, reason in rows if "всё наоборот" in reason}
     for number, pair in enumerate(pairs):
         if len(_CYRILLIC.findall(pair.translation)) >= _TWICE and (twin := next((other for other in pairs[max(0, number - 3):number]
                                                                               if other.translation == pair.translation and other.source and other.source != pair.source), None)):
             rows.append((number, "meaning_changed", f"Точно так же переведён абзац {twin.place}, хотя оригиналы разные."))
-        if pair.source and pair.translation and (confused := people.confused(pair.source, pair.translation)) is not None:
+        if pair.source and pair.translation and number not in turned and (confused := people.confused(pair.source, pair.translation)) is not None:
             rows.append((number, "name_unexpected", confused))
     told_of = {(number, reason) for number, _, reason in rows}
     places = [number for number, pair in enumerate(pairs) if pair.translation]
