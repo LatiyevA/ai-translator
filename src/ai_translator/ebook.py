@@ -253,10 +253,13 @@ def _label(section: Section) -> str:
 _DASH_INSIDE = re.compile(r"(?<=\S) (?=— )")
 _DASH_OPENING = re.compile(r"^((?:⟦[^⟦⟧]*⟧)*—) ", re.MULTILINE)
 
+# «10 лет», «№ 5», «А. С. Пушкин», «г. Пекин» and «и т. д.» are never parted by the end of a line in a printed book.
+_TIED = re.compile(r"(?<=[0-9]) (?=[а-яё]{2}|[мгтчл]\b|[%°])|(?<=№) (?=[0-9])|(?<=\b[А-ЯЁ]\.) (?=[А-ЯЁ])|(?<=\bт\.) (?=[депнк]\.)|(?<=\bг\.) (?=[А-ЯЁ])|(?<=\bул\.) (?=[А-ЯЁ])")
+
 
 def typeset(text: str) -> str:
     """A paragraph with no-break spaces where a line must not break: a line that starts with a dash reads as speech."""
-    return _DASH_OPENING.sub("\\1\u00a0", _DASH_INSIDE.sub("\u00a0", text))
+    return _DASH_OPENING.sub("\\1\u00a0", _DASH_INSIDE.sub("\u00a0", _TIED.sub("\u00a0", text)))
 
 
 def _page(book: Novel, title: str) -> tuple[etree._Element, etree._Element]:

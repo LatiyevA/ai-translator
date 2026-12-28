@@ -49,7 +49,9 @@ class TypesetTests(TestCase):
 
     def test_dashes(self):
         for text, wanted in (("— Да.", "—\u00a0Да."), ("⟦A1⟧— Да⟦A2⟧ — сказал", "⟦A1⟧—\u00a0Да⟦A2⟧\u00a0— сказал"), ("Он\n— Да", "Он\n—\u00a0Да"),
-                             ("5–7 и ху-ли", "5–7 и ху-ли"), ("", "")):
+                             ("5–7 и ху-ли", "5–7 и ху-ли"), ("", ""),
+                             ("Ему 10 лет, № 5 и т. д.", "Ему 10\u00a0лет, №\u00a05 и т.\u00a0д."), ("А. С. Пушкин в г. Пекине", "А.\u00a0С.\u00a0Пушкин в г.\u00a0Пекине"),
+                             ("В 1937 году. Он ушёл. Она нет", "В 1937\u00a0году. Он ушёл. Она нет")):
             with self.subTest(text):
                 self.assertEqual(typeset(text), wanted)
                 self.assertEqual(typeset(wanted), wanted)
