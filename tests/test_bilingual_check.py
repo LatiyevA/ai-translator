@@ -2,13 +2,16 @@
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import csv
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from ai_translator.alone import OwnCheck
 from ai_translator.checking import Check, bilingual, read_original, read_translation
+from ai_translator.cli import main
 from ai_translator.ebook import Original, writer
 from ai_translator.pagination import without_pages
 from ai_translator.pairs import read_pairs, write_pairs
@@ -99,6 +102,12 @@ class BilingualTests(TestCase):
         russian = self.written("ru.txt", "\n".join(RUSSIAN))
         check = Check(both, russian)
         self.assertEqual((check.paragraphs, check.translated, len(check.found)), (len(PAIRS), len(PAIRS), 1))
+
+    def test_the_names_and_pairs_of_one_file(self):
+        path = self.written("a.txt", "\n".join(f"{chinese}\n{russian}" for chinese, russian in PAIRS))
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertEqual(main(["check", str(path), "--save-pairs", str(table := self.folder / "pairs.csv")]), 0)
+        self.assertEqual([pair[1:] for pair in read_pairs(table)], PAIRS)
 
     def test_a_translation_with_a_few_words_in_chinese(self):
         path = self.written("a.txt", "\n".join([*RUSSIAN * 3, "道", "На стене висел свиток: 道."]))
