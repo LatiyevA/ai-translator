@@ -168,7 +168,7 @@ def _utf16_in_one_line(data: bytes) -> tuple[str, str] | None:
     for encoding in ("utf-16-le", "utf-16-be") if len(data) % 2 == 0 else ():
         with contextlib.suppress(UnicodeDecodeError):
             content = data.decode(encoding)
-            if _ONLY_CHINESE.fullmatch(content) and _han_share(content[:20_000]) > 0.5:
+            if _ONLY_CHINESE.fullmatch(content) and len(set(content[:1000])) > 4 and _han_share(content[:20_000]) > 0.5:
                 return encoding, content
     return None
 
