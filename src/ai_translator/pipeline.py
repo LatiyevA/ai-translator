@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from .amounts import amount_doubt
 from .config import Settings
+from .compared import compared
 from .errors import describe, json_error
 from .formats import ANCHOR, Book, Chapter, Unit
 from .markup import HAN
@@ -44,6 +45,7 @@ from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .excerpts import Doubt
 from .gender import pronoun_doubt
+from .figures import figures_doubt
 from .leftovers import is_note, not_the_book, without_talk
 from .limits import changed_limit
 from .marks import other_language
@@ -51,6 +53,7 @@ from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
 from .omitted import added_sentence, another_text, omitted_sentence
 from .opposites import opposite_doubt
+from .rates import rate_doubt
 from .sayings import literal_saying
 from .sentences import paired_sentences
 from .kinds import other_of_its_kind
@@ -1667,11 +1670,18 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(changed, "number_changed")
     elif (amount := amount_doubt(plain, translation)) is not None:
         yield Doubt(f"В оригинале {amount[0]}, а в переводе «{amount[1]}».", "number_changed")
+    elif (rate := _by_sentences(rate_doubt, plain, translation)) is not None:
+        yield Doubt(rate, "number_changed")
+    elif (figures := _by_sentences(figures_doubt, plain, translation)) is not None:
+        yield Doubt(figures, "number_changed")
     told = False
     for check in (opposite_doubt, lost_negation):
         if (changed_sense := _by_sentences(check, source, translation)) is not None:
             told = True
             yield Doubt(changed_sense, "meaning_changed")
+    if not told and (turned := _by_sentences(compared, plain, translation)) is not None:
+        told = True
+        yield Doubt(turned, "meaning_changed")
     if not told and (swap := other_of_its_kind(source, translation)) is not None:
         yield Doubt(f"В оригинале {swap[0]}, а в переводе «{swap[1]}».", "meaning_changed")
     if (another := pronoun_doubt(source, translation)) is not None:

@@ -66,3 +66,7 @@ class LeftoverTests(TestCase):
         # What the comparison with the original has told is not told again.
         both = told("Он вошёл в комнату и увидел на столе белая письмо.")
         self.assertEqual(len(both), len(set(both)))
+
+    def test_three_in_the_afternoon_is_no_slip(self):
+        self.assertEqual([], list(slips("Он проспал с восьми утра до трёх дня.")))
+        self.assertTrue(list(slips("Дорога заняла больше трёх дня.")))

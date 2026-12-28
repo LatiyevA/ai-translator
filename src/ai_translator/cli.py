@@ -34,12 +34,13 @@ from . import __version__
 from .awake import awake
 from .comparison import Earlier, side_by_side, tally
 from .alone import OwnCheck
-from .checking import PLACES, Check, place_text, seen_places
+from .checking import PLACES, Check, place_text, read_paragraphs, seen_places
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
 from .footnotes import Footnotes
 from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, missing_book, read_book, read_chapters, repeated_passages
+from .languages import other_original, why_no_chinese
 from .markup import HAN
 from .names import name_doubts
 from .mending import MENDABLE, mend
@@ -53,7 +54,7 @@ from .places_page import Doubt, write_page
 from .posix_job import SUPERVISOR_FLAG
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars, expected_cost, price_note, price_of
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_batches, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_batches, glossary_notes, load_glossary, open_state,
     opening_chapters,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
@@ -107,6 +108,14 @@ NAME_DOUBTS_SHOWN = 5
 UNSURE_GENDER = 3
 
 _PROVIDER_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity"}
+
+def no_chinese(args: argparse.Namespace) -> str:
+    """What the book has instead of Chinese text, when it can be told."""
+    try:
+        return why_no_chinese(item.text for item in read_paragraphs(args.input, args.encoding))
+    except (ValueError, LookupError, EOFError, OSError, zipfile.BadZipFile, zlib.error):
+        return ""
+
 
 def _emit(event: str, message: str, **fields) -> None:
     with _OUTPUT_LOCK:
@@ -706,6 +715,10 @@ def _run(args: argparse.Namespace) -> None:
         report("lost_characters", f"Не читается знаков в тексте: {len(lost)}. Файл повреждён, или сайт заменил часть иероглифов "
                f"своими значками. Например: «{lost[0]}». Модель угадает их по смыслу и может ошибиться, поэтому поищите другой файл книги.",
                error_stream=True, places=len(lost), examples=list(dict.fromkeys(lost))[:SITE_LINES_SHOWN])
+    language = None if list_chapters else other_original(unit.source for section in book.sections for unit in section)
+    if language is not None:
+        report("language", f"Похоже, книга на {language} языке. Переводчик рассчитан на китайский: перевод с другого языка будет ненадёжным.",
+               error_stream=True, language=language)
     if list_chapters:
         assert revision is not None, "Список глав всегда читается с ревизией."
         catalog = [{"number": number, "reference": f"{number}@{revision[:16]}",
@@ -937,10 +950,6 @@ def _run(args: argparse.Namespace) -> None:
             report("site_lines", f"Строк, похожих на вставки сайта: {len(book.site_lines)}. Например: {quoted}. Чтобы не "
                    "переводить их и убрать из книги, добавьте --skip-site-lines.", error_stream=True,
                    lines=len(book.site_lines), examples=examples)
-        kana = sum(len(KANA_HANGUL.findall(piece.text)) for group in groups[:20] for piece in group)
-        if kana * 3 > sum(len(HAN.findall(piece.text)) for group in groups[:20] for piece in group):
-            report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
-                   "перевод с другого языка будет ненадёжным.", error_stream=True)
         amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
         # A character becomes about three letters, and a printed page holds 1800 signs.
         pages = round(characters * 3.2 / 1800, -1 if characters < 560_000 else -2) if characters >= 5000 and not preview else 0
@@ -1051,7 +1060,7 @@ def _run(args: argparse.Namespace) -> None:
                 report("long_book", f"Книга длинная: глав {amount}, пакетов {len(groups)}. Можно начать с первых глав, --until-chapter {suggested}, а остальное "
                        "перевести потом: готовые главы возьмутся из кеша.", error_stream=True, chapters=amount, first=suggested)
         if not groups:
-            report("cache_replay", "Китайский текст для обработки не найден. Запросов к модели не будет.",
+            report("cache_replay", f"Китайский текст для обработки не найден. Запросов к модели не будет.{no_chinese(args)}",
                    reusable_answers=0, complete=True, first_missing_stage=None)
         elif first_missing is None:
             report("cache_replay", f"Кеш покрывает весь выбранный запуск. Будет использовано ответов: {cached_hits}.",
@@ -1443,7 +1452,7 @@ def _run(args: argparse.Namespace) -> None:
     if not groups and glossary_output is None and not update_limit:
         # Nothing would be asked or written, so no cache file is left next to the book.
         report("requests", "Запросов к модели: 0. Ответов из кеша: 0.", error_stream=True, calls=0, cache_hits=0)
-        report("notice", "Китайский текст для обработки не найден. Выходной файл не создан.", error_stream=True, outputs=[])
+        report("notice", f"Китайский текст для обработки не найден. Выходной файл не создан.{no_chinese(args)}", error_stream=True, outputs=[])
         return
     with ExitStack() as stack:
         db = stack.enter_context(open_state(state))

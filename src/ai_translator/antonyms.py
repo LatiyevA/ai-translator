@@ -7,9 +7,11 @@ from .acts import ACTS
 from .claims import CLAIMS
 from .dealings import DEALINGS
 from .deeds import DEEDS
+from .before import BEFORE
 from .degrees import DEGREES
 from .events import EVENTS
 from .fates import FATES
+from .fortunes import FORTUNES
 from .handling import HANDLING
 from .jianghu import JIANGHU
 from .logic import LOGIC
@@ -18,11 +20,13 @@ from .manners import MANNERS
 from .moments import MOMENTS
 from .outcomes import OUTCOMES
 from .numerals import Rows
+from .relations import RELATIONS
 from .scenes import SCENES
 from .spans import SPANS
 from .standing import STANDING
 from .things import MISTAKEN
 from .turns import TURNS
+from .voices import VOICES
 
 # A quality is meant only where the original speaks of it by itself: 很重。 and not 很重要 or 很长时间.
 _VERY = "(?<![不没])(?:很|真|太|好|挺|非常|十分|特别|极其|极|格外|相当)"
@@ -35,6 +39,8 @@ def _quality(signs: str) -> str:
 
 # 越来越冷 and 比昨天冷: how a thing grows, the words for it and for the contrary.
 _GROWS = "(?:越来越|愈来愈|越发|比(?:以前|从前|昨天|上次|原来|过去|往常|平时)(?:更|还|要)?)"
+# «Вчера было теплее, чем сегодня» says that today is colder.
+_THAN_NOW = r"(?!,?\s+(?:чем\s+)?(?:сегодня|здесь|сейчас|теперь|тут|ныне)\w*)"
 _GROWING = (
     ("[冷凉]", "[热暖]", "холод|мороз|стуж|зяб|прохл|лед|сты", r"тепл\w*|жарч\w*|жарк\w*"), ("[热暖]", "[冷凉]", "т[её]пл|жар|горяч|зно|душ|пек", r"холод\w*|прохлад\w*"),
     ("多", "少", "больш|мно|приб|увел|рос|раст|умн|част|чащ", r"меньше|реже"), ("少", "多", "мен|ред|реж|убав|сокр|та[ял]|мал", r"больше|чаще"),
@@ -162,7 +168,7 @@ _ROWS = (
     ("早上|早晨|清晨|清早|大早", "晚|夜|中午|昨|傍", "утр|расс|зар|свет|поут|рань|споз|ран|встав", r"вечером|вечер(?:а|у)?|ночью|в\s+полдень"),
     ("晚上|傍晚|夜里|深夜|半夜|夜晚", "早|晨|午|白天|亮", "веч|ноч|сумер|полно|зак|поздн|впот|т[её]м|темн|ужин|ужин|сном", r"утром|в\s+полдень|дн[её]м|на\s+рассвете"),
     ("中午|正午", "晚|夜|早|晨", "пол|дн|обед|день|полу", r"вечером|ночью|утром|полночь|в\s+полночь"),
-    *((f"{_GROWS}{signs}", contrary, trace, wrong) for signs, contrary, trace, wrong in _GROWING),
+    *((f"{_GROWS}{signs}", contrary, trace, rf"(?:{wrong}){_THAN_NOW}") for signs, contrary, trace, wrong in _GROWING),
     ("(?<!不)(?:常常|经常|总是|老是)|(?<![异非平正日])时常", "[不没从偶]|很少", "част|чащ|пост|всегда|вечн|то\\s+и|обыч|неред|регул|раз|кажд|вс[её]|без\\s+конца|быв|привы|сплошь|беспрест|люб", r"никогда|редко|изредка"),
     ("偶尔|很少|难得", "常|总", "ред|иног|изред|порой|врем|случ|неча|раз|поч|мал|быв|нет-|едв|никог|когда|нечаст", r"постоянно|всегда|часто|вечно"),
     ("突然|忽然|猛地|猛然|骤然", "慢慢|渐渐|逐渐|缓", "вдр|вне|неож|рез|раз|вра|тут|рыв|мгн|сра|нежд|стр|крут|пор|как|ни\\s+с", r"постепенно|потихоньку|мало-помалу|медленно"),
@@ -377,7 +383,7 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES))
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE))
 
 
 @cache
@@ -391,13 +397,26 @@ _NEARLY = re.compile("几乎(?:要|快)?(?=哭|跳|叫|笑|晕|跌|摔|喊)|(?<!
 _NEARLY_SAID = re.compile(r"(?<!\w)(?:чуть|едва|почти|еле|бы|немного|готов|вот-вот|чудом|волос|гран|шаг|мало|ещ[её]|практич|без\s+малого|мог|не|ни|недос|близ|норови|риск|грози|был[аои]?\s+не|труд\w*|сдерж|удерж|насилу|кое-как|как|словно|будто|так\s+и|аж)", re.IGNORECASE)
 
 
+_SPEECH = re.compile("“[^“”]*”|「[^「」]*」|『[^『』]*』")
+
+
+def _told_beside(source: str, start: int, end: int) -> str:
+    """The rest of the original. «Не» of a speech says nothing of how it is said, so a place outside the quotes is judged by what is outside them."""
+    if "“" in source or "「" in source:
+        speeches = [found.span() for found in _SPEECH.finditer(source)]
+        if not any(first <= start < last for first, last in speeches):
+            for first, last in reversed(speeches):
+                source = source[:first] + " " * (last - first) + source[last:]
+    return source[:start] + source[end:]
+
+
 def antonym(source: str, translation: str) -> tuple[int, int, str] | None:
     """The place of the word in the original and its opposite in the translation, None when there is none."""
     for here, unclear, trace, wrong in _table().of(source):
         if (found := here.search(source)) is None:
             continue
         doubtful, said, contrary = _signs(unclear, trace, wrong)
-        if not doubtful.search(source[:found.start()] + source[found.end():]) and not said.search(translation) and (written := contrary.search(translation)):
+        if not doubtful.search(_told_beside(source, found.start(), found.end())) and not said.search(translation) and (written := contrary.search(translation)):
             return found.start(), found.end(), written[0].lower()
     return None
 

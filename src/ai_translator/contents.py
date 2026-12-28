@@ -8,13 +8,17 @@ from .old_word import SIGNATURE
 _LIST = 1024 * 1024
 _FICTION_BOOK = re.compile(rb"<(?:\w+:)?FictionBook[\s>]")
 _WEB_PAGE = re.compile(rb"\s*(?:<!--.*?-->\s*)?<(?:!doctype html|html)[\s>]", re.IGNORECASE | re.DOTALL)
+_CONTROL = re.compile(rb"[\0-\x08\x0e-\x1f]")
+# A book of these formats never begins with plain words.
+_NEVER_TEXT = frozenset((".epub", ".fb2", ".pdf", ".docx", ".odt", ".mobi", ".azw3", ".azw", ".prc", ".zip"))
 # The other extensions that such a file may rightly have.
 _ALSO = {
     ".epub": {".epub"}, ".fb2.zip": {".zip"}, ".docx": {".docx", ".doc", ".wps"}, ".odt": {".odt"}, ".fb2": {".fb2"}, ".pdf": {".pdf"},
-    ".rtf": {".rtf", ".doc", ".docx", ".wps"}, ".doc": {".doc", ".wps", ".docx"}, ".azw3": {".azw3", ".azw", ".mobi", ".prc"}, ".html": {".html", ".htm", ".xhtml", ".shtml", ".doc", ".docx", ".txt", ".wps", ".md", ".markdown"},
+    ".rtf": {".rtf", ".doc", ".docx", ".wps"}, ".doc": {".doc", ".wps", ".docx"}, ".azw3": {".azw3", ".azw", ".mobi", ".prc"}, ".txt": {".txt"},
+    ".html": {".html", ".htm", ".xhtml", ".shtml", ".doc", ".docx", ".txt", ".wps", ".md", ".markdown"},
 }
 _NAMES = {".epub": "книга EPUB", ".fb2": "книга FB2", ".fb2.zip": "книга FB2 в архиве", ".docx": "документ Word", ".doc": "документ Word", ".odt": "документ ODT", ".rtf": "документ RTF",
-          ".pdf": "файл PDF", ".azw3": "книга Kindle", ".html": "страница HTML"}
+          ".pdf": "файл PDF", ".azw3": "книга Kindle", ".html": "страница HTML", ".txt": "обычный текст"}
 
 
 def _kind(path: Path) -> str | None:
@@ -43,12 +47,34 @@ def _kind(path: Path) -> str | None:
         return ".azw3"
     # A page of UTF-16 has a zero after every letter.
     plain = start.replace(b"\0", b"")
-    return ".fb2" if _FICTION_BOOK.search(plain) else ".html" if _WEB_PAGE.match(plain.removeprefix(b"\xef\xbb\xbf")) else None
+    if _FICTION_BOOK.search(plain):
+        return ".fb2"
+    if _WEB_PAGE.match(plain.removeprefix(b"\xef\xbb\xbf")):
+        return ".html"
+    return ".txt" if path.suffix.lower() in _NEVER_TEXT and _is_text(start) else None
+
+
+def _is_text(start: bytes) -> bool:
+    """Whether the file begins with words in one of the encodings of a TXT."""
+    if len(start) < 12 or _CONTROL.search(start):
+        return False
+    for encoding in ("utf-8", "gb18030"):
+        try:
+            # The last character may be cut in two.
+            text = start.decode(encoding)
+        except UnicodeDecodeError as error:
+            if error.start < len(start) - 4:
+                continue
+            text = start[:error.start].decode(encoding)
+        return sum(map(str.isalpha, text)) * 2 > len(text) and re.search("[\u4e00-\u9fffА-Яа-я]", text) is not None
+    return False
 
 
 def disguised(path: Path) -> str | None:
     """What to tell the owner of a file whose extension says another format than its contents, or None."""
     try:
+        if path.is_file() and not path.stat().st_size:
+            return f"Файл «{path.name}» пуст. Скачайте или сохраните его ещё раз."
         kind = _kind(path) if path.is_file() else None
     except OSError:
         return None
