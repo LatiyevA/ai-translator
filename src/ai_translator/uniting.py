@@ -189,9 +189,34 @@ _SPOKEN, _QUOTED = re.compile(r"^([\uf8f2-\uf8f5]*)(?:--+|[–—-])\s*(?=[«\"�
 _CUT = 60
 
 
+# «сло- во» of a scan and «кто- то», but not «одно- и двухэтажный».
+_BROKEN_WORD = re.compile(r"(?<![а-яёА-ЯЁ-])([а-яёА-ЯЁ]{2,})- ([а-яё]{2,})(?![а-яё-])")
+_APART, _FIRST, _LAST = frozenset("и или либо да а но".split()), frozenset("кое по во в из еле чуть давным точь".split()), frozenset("то нибудь либо ка таки за под".split())
+_COLOURED = re.compile(r".+(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ую|юю|ым|им|ых|их)")
+# Slips of typing that have one right form.
+_TYPED = [(re.compile(pattern), right) for pattern, right in (
+    (r"(?<=[а-яё]) ([.!?…])(?=[А-ЯЁ])", r"\1 "),
+    (r"(?<![а-яёА-ЯЁ.])((?:[Оо]н|[Яя]|[Дд]а|[Тт]ы|[Мм]ы|[Вв]ы|[Её]ё|[Ии]х|[Ии]м|[Ее]й|[Нн]у)[.!?…])(?=[А-ЯЁ][а-яё])", r"\1 "),
+    (r"(?<=[а-яё]{2}…)(?=[а-яё]{2})", " "), (r"(?<=[а-яё]:)\s?[-–—]\s?(?=[А-ЯЁ])", " — "),
+    (r"(?<=[0-9])(?=(?:км/ч|км|кг|см|мм|мин|сек|руб|юаней|юаня|лет|года?|раз|человек|метр(?:ов|а)?|минут|час(?:ов|а)?|дней|дня)(?![а-яё]))", " "),
+    (r"^((?:Глава|Том|Часть|Книга))(?=[0-9])", r"\1 "), (r"(?<![\w’'])'(?=[^'\n]*[а-яё])([^'\n]+)'(?![\w’'])", r"«\1»"),
+    (r"(?<=[:,] )«([^«»]+[^«»?!….])\.»$", r"«\1»."))]
+
+
+def _whole_word(match: re.Match[str]) -> str:
+    first, second = match[1].lower(), match[2].lower()
+    if second in _APART and first != second:
+        return match[0]
+    hyphened = second in _LAST or first in _FIRST or first == second or first.endswith("о") and len(first) > 3 and _COLOURED.fullmatch(second) is not None
+    return f"{match[1]}{'-' if hyphened else ''}{match[2]}"
+
+
 def _tidied(text: str, _: str = "") -> str:
     if not _CYRILLIC.search(text):
         return text
+    text = _BROKEN_WORD.sub(_whole_word, text)
+    for pattern, right in _TYPED:
+        text = pattern.sub(right, text)
     # Nobody knows whether «не смотря на него» is about the eyes, so the original is taken to have a look in it.
     return russian_commas(_tidy(_QUOTED.sub(" ", _SPOKEN.sub(r"\1— ", text)), "看", []))
 
