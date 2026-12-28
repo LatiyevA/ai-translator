@@ -29,6 +29,17 @@ _REPEATED = 30
 _LOST_CHAPTERS = 30
 _FOREIGN = re.compile(r"(?<![\w@./:-])[a-z]{3,}(?![\w@/:]|\.\w)")
 
+# What only a peasant of the book may say; whether it is meant so is for the reader to tell.
+_SAID = (
+    (r"ложи(?:л|ла|ли|ть|т|м|шь)", "«класть», «клал»"), (r"их(?:ний|няя|нее|них|нему|нюю|ние)|е(?:в|й)онн\w+", "«их», «его», «её»"), (r"(?:по|у)бежу|победю|убедю|чудю|дерзю", "сказать иначе: такой формы у глагола нет"),
+    (r"имел\w*(?:\s+\w+)?\s+роль", "«играть роль» или «иметь значение»"), (r"играл\w*(?:\s+\w+)?\s+значение", "«иметь значение» или «играть роль»"),
+    (r"скуча(?:л|ла|ли|ю|ет|ть)\s+за\s+(?:тобой|ним|ней|вами|ними|домом|мамой|матерью)", "«скучать по»"), (r"(?:поставил\w*|ставил\w*)\s+(?:свою\s+)?роспись", "«подпись»"),
+    (r"(?:одна|один|одно)\s+из\s+самый\s+\w+", "«один из самых»"), (r"в\s+двухтысячно\s+\w+", "«в две тысячи … году»"),
+    (r"пара\s+(?:дн[её]м|часом|раза)", "«пара дней», «пара часов», «пара раз»"), (r"(?:тр[её]х|четыр[её]х)\s+(?:женщины|мужчины|девушки|дня|года|часа|брата|сестры|меча|воина)", "поставить второе слово во множественное число"),
+    (r"(?:тяжел[её]е|легче|больше|меньше|выше|ниже|старше|младше)\s+(?:двенадцать|\w+надцать|двадцать|тридцать|сорок|пять|шесть|семь|восемь|девять|десять)", "поставить число в родительный падеж"),
+)
+_WORDING = re.compile(rf"(?<![\w-])(?:{'|'.join(pattern for pattern, _ in _SAID)})(?![\w-])", re.IGNORECASE)
+
 
 def _forms(texts: Iterable[str]) -> dict[str, int]:
     """Every Chinese name of two or three words in the nominative, and how often the book has it in any case."""
@@ -171,6 +182,8 @@ def _slips(text: str, _: str = "") -> list[tuple[str, str]]:
     if (mended := russian_commas(text)) != text:
         place = next(number for number, (one, other) in enumerate(zip(text, mended)) if one != other)
         found.append(("spelling", f"Нет запятой: «{mended[:place].split()[-1]}, {mended[place + 1:].split()[0]}»."))
+    if (word := _WORDING.search(text)) is not None:
+        found.append(("grammar", f"Так не говорят: «{word[0]}». Лучше {next(right for pattern, right in _SAID if re.fullmatch(pattern, word[0], re.IGNORECASE))}."))
     if (slip := disagreement(text)) is not None:
         found.append(("grammar", f"Слова не согласуются: «{slip}»."))
     if (double := double_word(text)) is not None:
