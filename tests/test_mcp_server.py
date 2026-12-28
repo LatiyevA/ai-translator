@@ -352,7 +352,7 @@ class BackgroundJobs(TestCase):
 
     def test_new_parameters_are_checked_first(self):
         book = self.book("rain.txt")
-        for wrong, words in (({"proofreading": True, "action": "sample"}, "proofreading"),
+        for wrong, words in (({"proofreading": True, "action": "glossary"}, "proofreading"),
                              ({"retry_kept_drafts": True}, "edit=true"), ({"max_total_calls": -2}, "max_total_calls")):
             with self.subTest(wrong), self.assertRaisesRegex(ServerError, words):
                 self.translator.start_job(**{"action": "translate", "book": book, "provider": "codex", **wrong})

@@ -63,6 +63,15 @@ class JoinTests(TestCase):
         events = {event["event"]: event for event in map(json.loads, output.splitlines())}
         self.assertEqual((code, events["output"]["path"], len(events["joined"]["files"])), (0, str(target), 6))
 
+    def test_a_file_of_several_chapters_keeps_its_name(self):
+        self.write("1-10.txt", "他走了。")
+        self.write("11-20章.txt", "她来了。")
+        code, output = self.run_cli(self.folder)
+        self.assertEqual(code, 0, output)
+        text = self.folder.with_suffix(".txt").read_text(encoding="utf-8")
+        self.assertIn("11-20章\n", text)
+        self.assertNotIn("第1章", text)
+
     def test_what_cannot_be_joined_is_named(self):
         self.write("b.txt", "hello")
         for arguments, code, message in (

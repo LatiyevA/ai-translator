@@ -54,7 +54,7 @@ _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelle
 # Events whose latest copy is enough to tell the client where a job stands.
 _LATEST_EVENTS = ("progress", "usage", "projection", "request_budget", "request_budget_update", "requests", "parallel", "settings",
                   "plan", "inspection", "cache_replay", "new_requests", "kept_drafts", "fix", "fixes", "renames", "left_untranslated", "mending", "proofreading", "sample_range",
-                  "limit_wait", "chapters_taken")
+                  "limit_wait", "chapters_taken", "worn_phrases")
 
 
 _GLOSSARY_LOCKS: dict[str, threading.Lock] = {}
@@ -574,8 +574,8 @@ class Translator:
         _check_parallel(parallel)
         if max_total_calls is not None and (type(max_total_calls) is not int or max_total_calls < -1):
             raise ServerError("max_total_calls должен быть целым числом не меньше 0, а -1 снимает общий лимит.")
-        if (proofreading or mend) and action != "translate":
-            raise ServerError("Сводка вычитки (proofreading, mend) есть только у перевода книги (action=translate).")
+        if proofreading and action == "glossary" or mend and action != "translate":
+            raise ServerError("Сводка вычитки (proofreading) есть у перевода и пробы, а mend исправляет только готовую книгу (action=translate).")
         if until_chapter is not None and action == "sample":
             raise ServerError("until_chapter берёт первые главы для перевода и глоссария; главы пробы задаёт chapters.")
         source = existing_file(book, "книга")
@@ -809,7 +809,7 @@ class Translator:
                 status["error"] = job.error
             if job.notices:
                 status["notices"] = job.notices[-10:]
-            for kind in ("projection", "fix", "fixes", "renames", "kept_drafts", "left_untranslated", "mending", "proofreading", "plan", "limit_wait", "chapters_taken"):
+            for kind in ("projection", "fix", "fixes", "renames", "kept_drafts", "left_untranslated", "mending", "proofreading", "plan", "limit_wait", "chapters_taken", "worn_phrases"):
                 if kind in job.latest and (kind != "limit_wait" or job.state == "running"):
                     status[kind] = job.latest[kind]
             if job.action == "text" and job.state == "done":

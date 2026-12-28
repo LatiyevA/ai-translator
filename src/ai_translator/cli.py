@@ -39,6 +39,7 @@ from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
 from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
+from .phrases import SHOWN as WORN_SHOWN
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
@@ -69,6 +70,8 @@ class _Terminated(KeyboardInterrupt):
     """SIGTERM or SIGHUP, handled like Ctrl+C so the run stops cleanly and reports its totals."""
 
 
+# From this many batches on, a plan suggests to begin with about so many of them.
+LONG_BOOK, FIRST_BATCHES = 200, 40
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
@@ -225,8 +228,10 @@ def _parser() -> argparse.ArgumentParser:
             finished.add_argument("--save-fixes", type=Path, metavar="ФАЙЛ",
                              help="Сохранить исправленные абзацы списком для --fix-file, например для другого компьютера.")
             continue
+        if command in ("translate", "sample"):
+            quality.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку: места, которые стоит проверить."
+                                 + (" С --partial — по готовой части книги." if command == "translate" else ""))
         if command == "translate":
-            quality.add_argument("--proofreading", action="store_true", help="Вывести адресную сводку после сохранения книги, с --partial — по её готовой части.")
             quality.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
                              help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
             quality.add_argument("--mend", action="store_true",
@@ -778,6 +783,12 @@ def _run(args: argparse.Namespace) -> None:
                    if foreign_count else "")
         report("cache", f"Ответов в базе кеша: {cached_count}.{foreign}", cached_answers=cached_count,
                untrusted_answers=foreign_count)
+        if operation == "translate" and until is None and not cached_count and len(groups) >= LONG_BOOK:
+            amount = len(book.chapters) or len(read_chapters(args.input, args.encoding, args.txt_map))
+            suggested = amount * FIRST_BATCHES // len(groups) // 10 * 10
+            if 10 <= suggested <= amount // 2:
+                report("long_book", f"Книга длинная: глав {amount}, пакетов {len(groups)}. Можно начать с первых глав, --until-chapter {suggested}, а остальное "
+                       "перевести потом: готовые главы возьмутся из кеша.", error_stream=True, chapters=amount, first=suggested)
         if not groups:
             report("cache_replay", "Китайский текст для обработки не найден. Запросов к модели не будет.",
                    reusable_answers=0, complete=True, first_missing_stage=None)
@@ -1019,6 +1030,10 @@ def _run(args: argparse.Namespace) -> None:
             options = " ".join(f'--rename "{written}={usual}"' for written, usual in pairs)
             report("rename_advice", f"Во всей готовой книге принятое написание без новых запросов ставит {options}.", error_stream=True,
                    pairs=[[["", written], ["", usual]] for written, usual in pairs])
+        if worn := proofreading.phrases.worn()[:WORN_SHOWN]:
+            report("worn_phrases", f"Обороты, которые книга повторяет слишком часто: {', '.join(f'«{phrase}» ({count})' for phrase, count in worn)}. "
+                   "Если они мешают, замените часть из них или попросите в стиле их избегать, пока книга не начата.",
+                   error_stream=True, phrases=[{"text": phrase, "count": count} for phrase, count in worn])
         starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
                         for section, start, end in entry.spans)
         for row in filterfalse(proofreading.outdated, _book_order(spool)):
@@ -1182,9 +1197,8 @@ def _run(args: argparse.Namespace) -> None:
                        error_stream=True, input_tokens=tokens[0], output_tokens=tokens[1], sample_characters=tried,
                        book_characters=whole)
         if requests.kept_drafts:
-            # Only translate has --proofreading, so a sample does not point to it.
             stage_note = ("Адреса этих пакетов есть в сводке вычитки. " if proofreading is not None else
-                          "Укажите --proofreading, чтобы получить их адреса. " if args.command == "translate" else "")
+                          "Укажите --proofreading, чтобы получить их адреса. ")
             stage_note += "Чтобы запросить их редактуру снова, добавьте --retry-kept-drafts."
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)

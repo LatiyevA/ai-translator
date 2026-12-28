@@ -511,9 +511,12 @@ class ProofreadingView(QWidget):
         self.only_doubts.toggled.connect(self._show_pages)
         self.kind.currentIndexChanged.connect(self._show_pages)
         self.items = None
+        self.fixable = True
         self.set_report(None, None)
 
-    def set_report(self, header, rows):
+    def set_report(self, header, rows, *, fixable: bool = True):
+        """``fixable`` is False for a sample: there is no finished book yet whose paragraphs could be fixed or read."""
+        self.fixable = fixable
         if self.items is not None:
             self.destroyed.disconnect(self.items.close)
             self.items.close()
@@ -541,8 +544,8 @@ class ProofreadingView(QWidget):
         self.only_doubts.blockSignals(blocked)
         self._list_kinds()
         self.save.setEnabled(bool(rows and rows.count))
-        self.fix.setEnabled(bool(rows and rows.count))
-        self.read.setEnabled(bool(rows and rows.count))
+        self.fix.setEnabled(self.fixable and bool(rows and rows.count))
+        self.read.setEnabled(self.fixable and bool(rows and rows.count))
         self._show_pages()
 
     def _list_kinds(self) -> None:
@@ -564,7 +567,7 @@ class ProofreadingView(QWidget):
 
     def _show_pages(self):
         self.kind.setEnabled(self.only_doubts.isChecked())
-        self.fix_all.setEnabled(self.items is not None and bool(self.items.mendable_of(self.chosen_kind())))
+        self.fix_all.setEnabled(self.fixable and self.items is not None and bool(self.items.mendable_of(self.chosen_kind())))
         pages = max(1, self.items.pages(self.only_doubts.isChecked(), self.chosen_kind())) if self.items is not None else 1
         self.page.setRange(1, pages)
         self.page.setSuffix(f" из {pages}")

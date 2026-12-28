@@ -23,7 +23,7 @@ from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelS
 from .console import configure_output
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
-from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_titles, unsupported_format
+from .formats import ANCHOR, HAN, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_titles, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
 from .pairs import TABLES, read_pairs, write_pairs
@@ -91,11 +91,14 @@ QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
 # The books whose page in the tab «Чтение» is remembered.
 READING_PLACES = 50
+# Fewer Chinese characters than this are a name rather than a text to translate.
+PASTED_LEAST = 20
+PASTED_NAME = 40
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
 FIRST_STEPS = """С чего начать
 
-1. Выберите книгу или перетащите её в окно: TXT, EPUB, FB2 или папку с главами.
+1. Выберите книгу или перетащите её в окно: TXT, EPUB, FB2 или папку с главами. Скопированный китайский текст вставьте прямо в поле «Исходная книга».
 2. Нажмите «Проверить вход», чтобы убедиться, что провайдер отвечает.
 3. Выберите действие «Перевести пробу» и посмотрите, нравится ли стиль. Ответы остаются в кеше, и перевод книги с теми же настройками берёт оттуда всё, что подходит.
 4. Нажмите «Оценить запросы», чтобы увидеть размер работы. Если запросов больше, чем в поле «Лимит запросов на запуск», увеличьте лимит.
@@ -109,7 +112,7 @@ WINDOW_WORDS = (
     ("Запустите команду снова", "Запустите снова"),
     ("Уменьшите batch_chars в профиле", "Уменьшите «Символов в пакете»"),
     ("параметром --state", "в поле «Файл кеша»"),
-    ("добавьте --skip-site-lines", "отметьте «Убрать из TXT вставки сайта»"),
+    ("добавьте --skip-site-lines", "отметьте «Убрать вставки сайта»"),
     ("Исправить их можно в файле --save-glossary и передать его через --glossary",
      "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
     ("В готовой книге имя без новых запросов меняет --rename ", "В готовой книге имя без новых запросов меняет действие «Заменить имя»: "),
@@ -117,10 +120,15 @@ WINDOW_WORDS = (
     (" --rename \"", " и \""),
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
+    ("первых глав, --until-chapter ", "первых глав, поле «Первые главы»: "),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
 BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-total-calls": "Общий лимит запросов"}
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def window_words(message: str) -> str:
@@ -324,6 +332,7 @@ class Window(QMainWindow):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
         self.source = self._path_field(form, "Исходная книга", FORMATS, choose=self._browse_books)
+        self.source.textEdited.connect(self._paste_text)
         self.source_browse = self.last_browse_button
         self.source_browse.setToolTip("Выбрать книгу · Ctrl+O. Можно выбрать или перетащить сразу несколько книг EPUB и FB2: они переведутся по очереди")
         # The books that wait for this one, with the settings that the window has now.
@@ -1935,6 +1944,10 @@ class Window(QMainWindow):
             except (OSError, ValueError, csv.Error):
                 self.reading.set_pairs([])
 
+    def _offer_worn(self) -> None:
+        event = self.job_events.get("worn_phrases", {})
+        self.reading.set_worn([(str(phrase["text"]), int(phrase["count"])) for phrase in event.get("phrases", [])])
+
     def _mark_doubts(self) -> None:
         """Show in the tab «Чтение» the places that the proofreading of this book asks to look at."""
         rows = self.review_summary.items
@@ -2129,8 +2142,8 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, operation == "sample")
         for control in (self.chapter_search, self.chapter_count):
             self.form.setRowVisible(control, operation == "sample" and bool(self.chapter_entries))
-        for control in (self.proofreading, self.mend):
-            self.form.setRowVisible(control, operation == "translate")
+        self.form.setRowVisible(self.proofreading, operation in ("translate", "sample"))
+        self.form.setRowVisible(self.mend, operation == "translate")
         self.output.setPlaceholderText(str(self._suggested_output(Path(source), operation, chapter))
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
@@ -2139,7 +2152,7 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, is_txt)
         self.txt_map.setEnabled(is_txt)
         self.txt_map_editor.setEnabled(is_txt and self.process is None)
-        self.proofreading.setEnabled(operation == "translate")
+        self.proofreading.setEnabled(operation in ("translate", "sample"))
         self.mend.setEnabled(operation == "translate" and self.proofreading.isChecked())
         self.chapter_search.setEnabled(operation == "sample" and bool(self.chapter_entries))
         self.chapter_multiple.setEnabled(operation == "sample" and bool(self.chapter_entries))
@@ -2328,6 +2341,43 @@ class Window(QMainWindow):
         target = Path(filename)
         self._join_folder(folder, chapters, target if target.suffix else target.with_suffix(".txt"))
 
+    def _paste_text(self, shown: str) -> None:
+        """Chinese text pasted into the field of the book becomes a TXT book. A path to a book stays what it is."""
+        text = QGuiApplication.clipboard().text().replace("\r\n", "\n").replace("\r", "\n").strip()
+        if len(HAN.findall(text)) < PASTED_LEAST or "\n" not in text and Path(text).suffix.lower() in (".txt", ".epub", ".fb2", ".zip") \
+                or text.split("\n", 1)[0].strip() not in shown:
+            return
+        self.source.undo()
+        if self.process is None:
+            # The dialog must not run inside the signal of the field.
+            QTimer.singleShot(0, self, lambda: self._save_pasted(text))
+
+    def _save_pasted(self, text: str) -> None:
+        name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", text.split("\n", 1)[0]).strip(" .\u3000")[:PASTED_NAME] or "Текст"
+        folder = Path(self._browse_start(self.source) or Path.home())
+        if not folder.is_dir():
+            folder = folder.parent
+        filename, _ = QFileDialog.getSaveFileName(self, "Сохранить вставленный текст как книгу", str(folder / f"{name}.txt"), "Текст (*.txt)",
+                                                  options=QFileDialog.Option.DontConfirmOverwrite)
+        if not filename:
+            return
+        target = Path(filename)
+        if target.suffix.lower() != ".txt":
+            target = target.with_name(f"{target.name}.txt")
+        try:
+            validate_job_paths([], None, [target], force=True)
+            force = target.exists() or target.is_symlink()
+            if force and not dialogs._confirm_replace(self, "Заменить файл?", str(target)):
+                return
+            write_outputs([(target, lambda path: _write_text(path, f"{text}\n"))], force=force)
+        except (ValueError, OSError) as exc:
+            self.status.setText(window_words(f"Не удалось сохранить текст. {describe(exc)}"))
+            return
+        self.preferences.setValue("lastDirectory", str(target.parent))
+        self.options.setCurrentIndex(0)
+        self.source.setText(str(target))
+        self.status.setText(f"Текст сохранён и выбран: {target.name}")
+
     def _join_folder(self, folder: Path, only: list[Path] | None = None, target: Path | None = None) -> None:
         """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""
         source = "файлов" if only else "папки"
@@ -2419,9 +2469,9 @@ class Window(QMainWindow):
             args += [f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif command != "inspect":
             args.append(f"--output={output}")
-            if action == "translate" and self.proofreading.isChecked():
+            if action in ("translate", "sample") and self.proofreading.isChecked():
                 args.append("--proofreading")
-                if self.mend.isChecked():
+                if action == "translate" and self.mend.isChecked():
                     args.append("--mend")
             if self.wait_for_limit.isChecked():
                 args.append("--wait-for-limit")
@@ -2768,8 +2818,8 @@ class Window(QMainWindow):
             self.worker_success = (f"Глав с китайским текстом: {len(entries)}. Выберите главу для пробы."
                                    if entries else message)
             return
-        if kind in {"inspection", "language", "repeated", "chapter_gaps", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
-                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "kept_drafts",
+        if kind in {"inspection", "language", "repeated", "chapter_gaps", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "request_budget",
+                    "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "kept_drafts",
                     "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
@@ -2958,7 +3008,7 @@ class Window(QMainWindow):
                 rows.append("Кеш покрывает только часть запуска. Для продолжения нужны новые запросы.")
         if "sample_range" in events:
             rows.extend(("", events["sample_range"]["message"]))
-        for kind in ("site_lines", "repeated", "chapter_gaps", "language"):
+        for kind in ("long_book", "site_lines", "repeated", "chapter_gaps", "language"):
             if kind in events:
                 rows.insert(1, window_words(events[kind]["message"]))
         self.plan_text = "\n".join(rows)
@@ -2997,6 +3047,7 @@ class Window(QMainWindow):
                 if "proofreading" in events:
                     self.review_summary.set_report(events["proofreading"], self._take_pending_review())
                     self._mark_doubts()
+                    self._offer_worn()
                 self.results.setCurrentWidget(self.reading)
         elif self.job_action in OPERATIONS:
             rows = [OPERATIONS[self.job_action]]
@@ -3026,6 +3077,8 @@ class Window(QMainWindow):
             if "proofreading" in events and success:
                 settled = self.pending_review.settled if self.pending_review is not None else 0
                 rows.append(events["proofreading"]["message"] + (f" Из них вы уже отметили как верные: {settled}." if settled else ""))
+            if "worn_phrases" in events:
+                rows.append(events["worn_phrases"]["message"])
             if "rename_advice" in events:
                 rows.append(window_words(events["rename_advice"]["message"]))
                 self._offer_rename(events["rename_advice"].get("pairs"))
@@ -3064,15 +3117,17 @@ class Window(QMainWindow):
                 # The list was made for this one run. After a spent limit it stays, and the same button goes on with it.
                 self.fix_file.clear()
                 self.operation.setCurrentIndex(self.operation.findData("translate"))
-            if self.job_action == "translate" and success:
-                self.review_summary.set_report(events.get("proofreading"), self._take_pending_review())
-                self._mark_doubts()
+            if self.job_action in ("translate", "sample") and success:
+                self.review_summary.set_report(events.get("proofreading"), self._take_pending_review(), fixable=self.job_action == "translate")
+                if self.job_action == "translate":
+                    self._mark_doubts()
+                    self._offer_worn()
             if (rows := self._take_pending_review()) is not None:
                 rows.close()
             if success and self.review_read_error and "proofreading" in events:
                 self.review_summary.summary.setText(self.review_read_error)
                 self.results.setCurrentWidget(self.review_summary)
-            elif success and "proofreading" in events and self.review_summary.items is not None and self.review_summary.items.doubts:
+            elif self.job_action != "sample" and success and "proofreading" in events and self.review_summary.items is not None and self.review_summary.items.doubts:
                 self.results.setCurrentWidget(self.review_summary)
             elif not success or self.job_action != "sample" or "notice" in events:
                 self.results.setCurrentWidget(self.run_summary)

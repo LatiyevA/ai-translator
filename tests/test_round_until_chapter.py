@@ -111,6 +111,20 @@ class UntilChapterTests(TestCase):
         self.book.write_text("雨一。\n", encoding="utf-8")
         self.assertIn("границы глав в книге не найдены", self.run_cli("--until-chapter", 1)[1])
 
+    def test_the_plan_of_a_long_book_suggests_the_first_chapters(self):
+        long = self.directory / "long.txt"
+        long.write_text("".join(f"第{number}章 雨\n\n" + "他走了很久，天色慢慢暗了下来。\n" * 75 + "\n" for number in range(1, 91)), encoding="utf-8")
+        config = self.directory / "s.toml"
+        wanted = "Книга длинная: глав 90, пакетов "
+        for suffix in ("", "parallel"):
+            config.write_text(f"batch_chars = 400\n{'parallel = 2' if suffix else ''}", encoding="utf-8")
+            text = self.run_cli("--config", config, command="inspect", book=long)[1]
+            self.assertIn(wanted, text)
+            self.assertIn("--until-chapter 10, а остальное", text)
+        for arguments in (["--until-chapter", 20], ["--for", "sample"], ["--for", "glossary"]):
+            self.assertNotIn(wanted, self.run_cli("--config", config, *arguments, command="inspect", book=long)[1])
+        self.assertNotIn("Книга длинная", self.run_cli(command="inspect")[1])
+
 
 @skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
 class FirstChaptersInTheWindowTests(TestCase):

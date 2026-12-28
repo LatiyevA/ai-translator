@@ -290,7 +290,8 @@ def _mirrored(value: str, source: Unit, target: Unit) -> str | None:
     return " ".join(visible.split())
 
 
-def _mirror_table_labels(lines: list[Unit], labels: list[Unit], *, skip: frozenset[str] = frozenset()) -> set[str]:
+def _mirror_table_labels(lines: list[Unit], labels: list[Unit], *, skip: frozenset[str] = frozenset(),
+                         spared: set[int] | None = None) -> set[str]:
     """Give a table-of-contents entry the translation of the one line in the book with the same original.
 
     The tables are translated after the book in their own requests, so the model may word a title again
@@ -298,6 +299,9 @@ def _mirror_table_labels(lines: list[Unit], labels: list[Unit], *, skip: frozens
     the two tables, NAV and NCX, that share an original with no heading in the book take the first written.
     The originals are compared as the reader sees them, so a heading split by <br/> or styled with <span> still
     finds its entry. Returns the originals it ties together.
+
+    An entry that always takes the words of its heading needs no translation of its own: with ``spared`` its id goes
+    there, and the heading writes it too.
     """
     counts = Counter(_mirror_key(unit) for unit in lines)
     label_counts = Counter(_mirror_key(unit) for unit in labels)
@@ -337,6 +341,10 @@ def _mirror_table_labels(lines: list[Unit], labels: list[Unit], *, skip: frozens
     for unit in labels:
         text = _mirror_key(unit)
         if text is None or text in skip or counts[text] > 1 or not counts[text] and label_counts[text] < 2:
+            continue
+        if spared is not None and text in tied and not unit.markup_markers:
+            written.setdefault(text, []).append((unit, unit.replace))
+            spared.add(id(unit))
             continue
         unit.replace = label(text, unit, unit.replace)
         tied.add(text)
@@ -655,6 +663,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
     units: list[Unit] = []
     slots: list[tuple[etree._Element, str]] = []
     deferred: list[etree._Element | Unit] = []
+    # The elements whose paragraphs are parted by <br/> alone.
+    parted: set[etree._Element] = set()
     skipped = XML_EMPTY | XHTML_OPAQUE | XHTML_VOID if xhtml else XML_EMPTY
     blocks = XHTML_BLOCKS if xhtml else FB2_BLOCKS
 
@@ -708,9 +718,13 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                 marker for marker, (node, field) in zip(anchors, slots[1:])
                 if xhtml and field == "tail" and _name(node) == "br"
             )
-            units.append(Unit(source.strip(), replace, tuple(link_labels), line_breaks, frozenset(anchors),
-                              tuple(positioned_labels), partial(_show_original, slots[0][0], xhtml)
-                              if slots[0][1] == "text" and _bilingual_paragraph(slots[0][0]) and not only_links else None))
+            holder = slots[0][0] if slots[0][1] == "text" else slots[0][0].getparent()
+            show: Callable[[], None] | None = None
+            if not only_links and holder in parted:
+                show = partial(_show_original_line, *slots[-1], ANCHOR.sub("", source).strip())
+            elif slots[0][1] == "text" and _bilingual_paragraph(slots[0][0]) and not only_links:
+                show = partial(_show_original, slots[0][0], xhtml)
+            units.append(Unit(source.strip(), replace, tuple(link_labels), line_breaks, frozenset(anchors), tuple(positioned_labels), show))
         slots.clear()
         for content in deferred:
             if isinstance(content, Unit):
@@ -773,9 +787,14 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
         is_block = name in blocks or node.tag == SVG + "desc"
         if is_block:
             flush()
+        breaks = _paragraph_breaks(node) if xhtml else ()
+        if breaks:
+            parted.add(node)
         slots.append((node, "text"))
         for child in node:
             visit(child)
+            if child in breaks:
+                flush()
             slots.append((child, "tail"))
         if is_block:
             flush()
@@ -786,6 +805,53 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
         visit(root)
         flush()
     return units
+
+
+_PARTED = frozenset(("p", "div", "body", "section", "article", "main", "blockquote", "td"))
+_INDENTED = re.compile(r"\s*(?:\u3000{2}|[\u00a0\u3000]{4})")
+_LINE_END = re.compile(r"[。！？!?…”」』）)]\s*$")
+
+
+def _paragraph_breaks(node: etree._Element) -> set[etree._Element]:
+    """The <br/> of the element that part paragraphs: two in a row, before an indent, or in a page that has nothing else.
+
+    A book made from web pages often keeps a whole chapter in one <div>. As one block it would be translated and checked
+    all at once. The lines of a poem or an address stay together.
+    """
+    parent = node.getparent()
+    if _name(node) in ("span", "font") and parent is not None and _name(parent) in _PARTED:
+        # The whole text of the page in one <span> of its <div>.
+        if len(parent) > 1 or (parent.text or "").strip() or (node.tail or "").strip():
+            return set()
+    elif _name(node) not in _PARTED:
+        return set()
+    children = list(node)
+    lines = [child for child in children if _name(child) == "br"]
+    if not lines:
+        return set()
+    found = set()
+    for child, following in zip(children, [*children[1:], None]):
+        if _name(child) != "br":
+            continue
+        if _INDENTED.match(child.tail or ""):
+            found.add(child)
+        if following is not None and _name(following) == "br" and not (child.tail or "").strip():
+            found.update((child, following))
+    if len(lines) >= 3:
+        texts, current = [], node.text or ""
+        for child in children:
+            if _name(child) == "br":
+                texts.append(current)
+                current = child.tail or ""
+            elif _name(child) in XHTML_BLOCKS:
+                return found
+            else:
+                current += "".join(child.itertext()) + (child.tail or "")
+        texts = [text for text in [*texts, current] if HAN.search(text)]
+        if len(texts) >= 4 and sum(_LINE_END.search(text) is not None for text in texts) * 5 >= len(texts) * 4 \
+                and sum(len(HAN.findall(text)) for text in texts) >= len(texts) * 15:
+            found.update(lines)
+    return found
 
 
 def _bilingual_paragraph(node: etree._Element) -> bool:
@@ -812,6 +878,15 @@ def _show_original(paragraph: etree._Element, xhtml: bool) -> None:
         original.set("style", f"{original.get('style', '').rstrip('; ')}; opacity: 0.65".lstrip("; "))
     # What followed the paragraph in the file now follows its original.
     paragraph.addnext(original)
+
+
+def _show_original_line(node: etree._Element, field: str, original: str) -> None:
+    """Put the Chinese after a paragraph that ends with this text and that only <br/> parts from the next one."""
+    parent, place = (node, 0) if field == "text" else (node.getparent(), node.getparent().index(node) + 1)
+    line = etree.Element(XHTML + "span", {XML_LANG: "zh", "lang": "zh", "style": "opacity: 0.65"})
+    line.text = original
+    parent.insert(place, etree.Element(XHTML + "br"))
+    parent.insert(place + 1, line)
 
 
 _PICTURES = frozenset(("img", "svg", "image", "picture", "audio", "video", "object", "br"))
@@ -1051,13 +1126,32 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                 encoding, content = _decode_legacy_chinese(data, utf8_error)
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
-    lines = [line.removeprefix("\ufeff") for line in TXT_LINE.findall(content)]
+    lines = [part for line in TXT_LINE.findall(content) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
     return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
 
 
 # Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
 # that some files carry inside a paragraph.
 TXT_LINE = re.compile(r"[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+\Z")
+
+
+# A text copied from a page may have all its paragraphs in one line, each still with the indent it had: 他走了。　　她来了。
+_INDENT_INSIDE = re.compile(r"(?<=\S)[ \t]*(?=(?:\u3000{2,}|[ \u00a0]{4,})[^\s\u3000])")
+_RUN_TOGETHER, _INDENTS = 200, 3
+_ONLY_NUMBER = re.compile(rf"\s*第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[章节節回卷部篇集]\s*")
+
+
+def _paragraphs_of(line: str) -> list[str]:
+    if len(line) < _RUN_TOGETHER or len(places := [match.end() for match in _INDENT_INSIDE.finditer(line)]) < _INDENTS:
+        return [line]
+    ending = line[len(line.rstrip("\r\n")):]
+    parts, start = [], 0
+    for place in places:
+        # 第一章　　初见 is one heading.
+        if _ONLY_NUMBER.fullmatch(line, start, place) is None:
+            parts.append(line[start:place].rstrip() + (ending or "\n"))
+            start = place
+    return [*parts, line[start:]]
 
 
 def _short_heading(core: str) -> bool:
@@ -2632,12 +2726,14 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 chapter_regions.append((index, positions[body], len(sections[index])))
                 chapter_starts.update({(index, positions[node]): label for node, label in headings.items()})
         sections.extend(navigation_sections)
-        tied = _mirror_table_labels(book_lines, table_units)
+        spared: set[int] = set()
+        tied = _mirror_table_labels(book_lines, table_units, spared=spared)
         if metadata is not None and title_labels:
             # The title of the NCX is the book's title, so it reads as dc:title does.
             titles = {" ".join("".join(title.itertext()).split()) for title in metadata.findall(DC + "title")}
             _mirror_table_labels([unit for unit in metadata_units if _mirror_key(unit) in titles], title_labels,
                                  skip=frozenset(tied))
+        sections[:] = [[unit for unit in section if id(unit) not in spared] for section in sections]
 
     added: list[str] = []
 

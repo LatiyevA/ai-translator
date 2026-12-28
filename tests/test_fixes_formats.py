@@ -117,8 +117,8 @@ class FormatFixTests(TestCase):
         self.assertEqual([chapter.title for chapter in catalogued.chapters], ["第1章 标题", "第2章 标题"])
         flat = [text for section in sources(plain) for text in section]
         self.assertIn("正文", flat)
-        # The table of contents comes last, so a sample starts with the story.
-        self.assertEqual(sources(plain)[-1], ["目录", "第1章 标题", "第2章 标题", "正文"])
+        # The table of contents comes last, so a sample starts with the story. The entries that repeat a heading take its words and are not asked for.
+        self.assertEqual(sources(plain)[-1], ["目录", "正文"])
         self.assertEqual(flat[:2], ["测试书", "目录"])
         self.assertEqual(flat[2:4], ["章", "第1章 标题"])
         with zipfile.ZipFile(self.translated_epub(source, with_chapters=True)) as archive:

@@ -71,7 +71,7 @@ class JoinTests(TestCase):
 
 
 class SampleHintTests(TestCase):
-    def test_a_sample_with_kept_drafts_does_not_suggest_proofreading(self):
+    def test_a_sample_with_kept_drafts_suggests_proofreading(self):
         folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         book = folder / "book.txt"
         book.write_text("他走了。\n", encoding="utf-8")
@@ -79,4 +79,7 @@ class SampleHintTests(TestCase):
         status, output = run("sample", "--no-auto-glossary", "--edit", "-o", str(folder / "sample.txt"), str(book))
         self.assertEqual(status, 0, output)
         self.assertIn("--retry-kept-drafts", output)
-        self.assertNotIn("--proofreading", output)
+        self.assertIn("Укажите --proofreading", output)
+        status, output = run("sample", "--no-auto-glossary", "--edit", "--proofreading", "--force", "-o", str(folder / "sample.txt"), str(book))
+        self.assertEqual(status, 0, output)
+        self.assertIn("оставлен черновик 1", output)

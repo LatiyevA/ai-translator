@@ -55,6 +55,9 @@ def _heading(stem: str) -> str:
     if counter is None:
         return stem.strip() if HAN.search(stem) else ""
     rest = stem[counter.end():].strip()
+    if rest[:1].isdigit() and re.match(r"\s*[0-9]+\s*[-–—~～至到]", stem):
+        # 1-10.txt holds ten chapters, and they have headings of their own.
+        return stem.strip()
     return rest if txt_auto_title(rest) is not None else f"第{int(counter[1])}章 {rest}".rstrip()
 
 
