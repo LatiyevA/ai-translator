@@ -18,6 +18,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
+from difflib import get_close_matches
 from datetime import datetime, timezone
 from functools import partial
 from html.entities import name2codepoint
@@ -2322,12 +2323,26 @@ def unsupported_format(path: Path) -> str:
     return f"{message} Подойдут и DOCX, DOC, RTF, ODT, MD, HTML, PDF, MOBI, AZW3: из них сначала получится TXT."
 
 
+_READ = frozenset((".txt", ".epub", ".fb2", ".zip", ".docx", ".doc", ".odt", ".rtf", ".md", ".html", ".htm", ".pdf", ".mobi", ".azw3"))
+
+
+def missing_book(path: Path) -> str:
+    """That there is no such file, with the name beside it that was probably meant."""
+    try:
+        beside = [item.name for item in path.parent.iterdir() if not item.name.startswith(".")] if path.name else []
+    except OSError:
+        beside = []
+    same = [name for name in beside if Path(name).stem.casefold() == path.stem.casefold() and Path(name).suffix.lower() in _READ]
+    close = same or get_close_matches(path.name, beside, 1, 0.75)
+    return f"Файл книги не найден: {path}." + (f" Рядом есть «{close[0]}»." if close else "")
+
+
 def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = False,
               txt_map: Path | None = None, skip_site_lines: bool = False) -> Book:
     suffix = ".fb2.zip" if path.name.lower().endswith(".fb2.zip") else path.suffix.lower()
     if suffix in (".txt", ".fb2", ".epub", ".fb2.zip") and not path.is_file():
         raise ValueError(f"Нужен обычный файл книги: {path}" if path.exists() or path.is_symlink()
-                         else f"Файл книги не найден: {path}")
+                         else missing_book(path))
     if (advice := disguised(path)) is not None:
         raise ValueError(advice)
     if suffix == ".txt":
@@ -2338,7 +2353,7 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
         raise ValueError("--encoding применяется только к TXT.")
     reader = {".fb2": _fb2, ".fb2.zip": _fb2_zip, ".epub": _epub}.get(suffix)
     if reader is None:
-        raise ValueError(unsupported_format(path) if path.exists() else f"Файл книги не найден: {path}")
+        raise ValueError(unsupported_format(path) if path.exists() else missing_book(path))
     book = _marked_site_lines(reader(path, with_chapters=with_chapters), skip_site_lines)
     for unit in (unit for section in book.sections for unit in section):
         if unit.show_original is not None:

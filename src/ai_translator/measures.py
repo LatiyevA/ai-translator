@@ -88,6 +88,7 @@ _KINDS = [[(re.compile(rf"(?<![第0-9.{_NUMERALS}])({NUMBER})多?(?:{unit})"), r
     (("公里|千米", r"километр\w*|км"), ("米(?![饭粒粥色黄白面线糠])", r"метр\w*|м"), ("厘米|公分", r"сантиметр\w*|см"), ("毫米", r"миллиметр\w*|мм")),
     (("公斤|千克", r"кило\w*|кг"), ("克(?![拉制服隆己星里莱莫])", r"грамм\w*|г|гр"), ("吨", r"тонн\w*|т")),
 )]
+_SINGLE = re.compile(r"(?<!\w)(?:на|через|за|спустя|цел(?:ую|ый)|вс[юе]|весь|около)\s+(секунду|минуту|час|часа|день|неделю|месяц|год|года)(?!\w)", re.IGNORECASE)
 # 第三章 as «Том 3».
 _DIVISION = re.compile(rf"^\s*第{NUMBER}([章卷])")
 _DIVISIONS = {"章": ("глав", r"том|книга|часть"), "卷": ("том|книг|част|свит|цзюан|раздел", r"глава")}
@@ -114,4 +115,8 @@ def unit_doubt(source: str, translation: str) -> str | None:
                     number = _number_before(translation[:place.start()])
                     if number is not None and number[0] == value:
                         return f"В оригинале {match[0]}, а в переводе «{number[1]} {place[0]}»."
+            # «Опоздал на минуту»: one of anything needs no number.
+            if match[1] == "一" and "有一" not in source and (single := _SINGLE.search(translation)) is not None and not own.search(translation) \
+                    and any(other is not unit and written.fullmatch(single[1]) and not other.search(source) for _, other, written in kind):
+                return f"В оригинале {match[0]}, а в переводе «{single[0].lower()}»."
     return None

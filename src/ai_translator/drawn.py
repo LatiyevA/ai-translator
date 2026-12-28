@@ -35,6 +35,10 @@ _BLOCKS = frozenset(("p", "h", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", 
 _BROKEN = (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError, OutOfData, IndexError, ValueError)
 
 
+def letters_in(line: str) -> str:
+    return "".join(_LETTERS.findall(line))
+
+
 def _walk(root: etree._Element, letters: Callable[[etree._Element], bool], named: Callable[[etree._Element, str], str | None], read: Callable[[str], bytes | None]) -> list[Drawn]:
     found: list[Drawn] = []
     waiting: list[Cover] = []
@@ -43,7 +47,7 @@ def _walk(root: etree._Element, letters: Callable[[etree._Element], bool], named
 
     def say(text: str) -> None:
         nonlocal opened
-        if letters_of := "".join(_LETTERS.findall(text)):
+        if letters_of := letters_in(text):
             said[len(said) - (not opened):] = [((said[-1] if said and not opened else "") + letters_of)[-_TOLD[0]:]]
             del said[:-_PARAGRAPHS]
             opened = False
@@ -144,7 +148,7 @@ def placed(drawn: Sequence[Drawn], lines: Iterable[tuple[int, str]]) -> dict[int
     said, numbers = "", []
     ends: dict[str, list[int]] = defaultdict(list)
     for number, line in lines if drawn else ():
-        if not (own := "".join(_LETTERS.findall(line))):
+        if not (own := letters_in(line)):
             continue
         said = (said + own)[-_TOLD[0]:]
         numbers.append(number)

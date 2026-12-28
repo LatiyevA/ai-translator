@@ -141,7 +141,7 @@ def parse_events(text: str) -> list[dict[str, Any]]:
 
 # The command line names its flags in messages; an MCP client has parameters of its own.
 _PARAMETERS = {
-    "--batches": "batches", "--spread": "spread=true", "--until-chapter": "until_chapter", "--from-chapter": "from_chapter", "--ready": "ready", "--edit-ready": "edit_ready=true", "--chapter": "chapters", "--config": "config", "--edit": "edit=true",
+    "--chapters": "from_chapter и until_chapter", "--batches": "batches", "--spread": "spread=true", "--until-chapter": "until_chapter", "--from-chapter": "from_chapter", "--ready": "ready", "--edit-ready": "edit_ready=true", "--chapter": "chapters", "--config": "config", "--edit": "edit=true",
     "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
     "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-cost": "max_cost", "--max-total-calls": "max_total_calls",
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",

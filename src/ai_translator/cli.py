@@ -39,7 +39,7 @@ from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
 from .footnotes import Footnotes
-from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, missing_book, read_book, read_chapters, repeated_passages
 from .markup import HAN
 from .names import name_doubts
 from .mending import MENDABLE, mend
@@ -66,9 +66,9 @@ from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames
 from .term_table import GLOSSARY_FILES, write_glossary
 from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
-from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
+from .joining import is_archive, join_archive, join_folder, joined_name, pictures_of, shelf, whole_books
 from .drawn import book_cover, own_pictures
-from .ebook import read_cover
+from .ebook import cover_beside, read_cover
 from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, untidy, volumes, without_site_lines
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
@@ -129,10 +129,20 @@ class _Parser(argparse.ArgumentParser):
     commands: Mapping[str, argparse.ArgumentParser] = {}
 
     def parse_args(self, args=None, namespace=None):
+        given = sys.argv[1:] if args is None else list(args)
+        if given and self.commands and not given[0].startswith("-") and given[0] not in self.commands:
+            self.error(self._unknown(given[0]))
         found, extra = self.parse_known_args(args, namespace)
         if extra:
             self.error(f"неизвестные аргументы: {' '.join(extra)}" + self._hint(getattr(found, "command", None), extra))
         return found
+
+    def _unknown(self, word: str) -> str:
+        """What to write in place of the first word that is no command."""
+        if Path(word).suffix or os.sep in word or Path(word).exists():
+            return f'перед книгой нужна команда. Чтобы перевести её: ai-translator translate "{word}"'
+        close = get_close_matches(word, self.commands, 1, 0.6)
+        return f"неизвестная команда {word!r}." + (f" Может быть, {close[0]}?" if close else "") + f" Команды: {', '.join(self.commands)}."
 
     def _hint(self, command: str | None, extra: list[str]) -> str:
         """Where an option that this command does not take belongs, or how it is really spelled."""
@@ -165,6 +175,18 @@ def _doubt_kinds(value: str) -> frozenset[str]:
         unknown = ", ".join(sorted(kinds - Proofreading.ATTENTION.keys())) or "ничего"
         raise argparse.ArgumentTypeError(f"Такого вида замечаний нет: {unknown}. Есть: {', '.join(Proofreading.ATTENTION)}.")
     return kinds
+
+
+class _Chapters(argparse.Action):
+    """--chapters 5-10 stands for --from-chapter 5 --until-chapter 10."""
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: object, option_string: str | None = None) -> None:
+        found = re.fullmatch(r"\s*([0-9]*)\s*([-–—:]?)\s*([0-9]*)\s*", str(values))
+        first, last = ((int(number) if number else None) for number in found.group(1, 3)) if found is not None else (None, None)
+        if found is None or first is last is None or 0 in (first, last) or first is not None and last is not None and first > last:
+            parser.error(f"параметр --chapters: {values} — не промежуток глав. Пишите 5-10, 5- или 7.")
+        namespace.from_chapter = first
+        namespace.until_chapter = last if found[2] else first
 
 
 def _positive(value: str) -> int:
@@ -292,6 +314,8 @@ def _parser() -> argparse.ArgumentParser:
             place.add_argument("--from-chapter", type=_positive, metavar="N",
                                help="Начать с главы N, а не с первой: для книги, которую вы уже дочитали до этого места. Вместе с --until-chapter "
                                     "берутся главы с N по M.")
+            place.add_argument("--chapters", action=_Chapters, metavar="N-M",
+                               help="То же одним параметром: --chapters 5-10 берёт главы с пятой по десятую, 5- с пятой до конца, 7 одну седьмую.")
         if command in ("sample", "inspect"):
             chapters = place.add_mutually_exclusive_group()
             chapters.add_argument("--chapter", type=_chapter_reference, action="append", metavar="N[@РЕВИЗИЯ]",
@@ -1103,13 +1127,19 @@ def _run(args: argparse.Namespace) -> None:
             own = {"cover": "обложка уже своя", "title": "название уже своё", "author": "автор уже свой"}[option]
             raise UsageError(f"--{option} нужен книге EPUB, FB2, DOCX или HTML, собранной из TXT: задайте её в --output, например -o книга.epub."
                              if formats[0] == ".txt" or not same else f"--{option} нужен только книге другого формата: у EPUB и FB2 {own}.")
+    many = document is not None and (document.is_dir() or is_archive(document))
+    beside_cover, drawn_inside = pictures_of(document) if document is not None and many else (None, [])
     if cover is not None:
         book.cover = read_cover(cover)
-    elif document is not None and document.is_file() and book_suffix(output) not in (".txt", ".zip"):
-        book.cover = book_cover(document)
-    if document is not None and document.is_file() and book.illustrate is not None and book_suffix(output) not in (".txt", ".zip"):
-        book.illustrate(own_pictures(document, book.cover))
-    elif document is not None and document.is_file() and args.command == "translate" and not partial and not fixing and (drawn := len(own_pictures(document))):
+    elif document is not None and book_suffix(output) not in (".txt", ".zip"):
+        book.cover = beside_cover if many else book_cover(document)
+    if cover is None and book.cover is None and formats[0] == ".txt" and book_suffix(output) not in (".txt", ".zip") and (picture := cover_beside(document or args.input)) is not None:
+        book.cover = picture[1]
+        report("notice", f"Обложкой станет картинка рядом с книгой: {picture[0].name}. Другую задаёт --cover.", error_stream=True, outputs=[])
+    if document is not None and book.illustrate is not None and book_suffix(output) not in (".txt", ".zip"):
+        book.illustrate(drawn_inside if many else own_pictures(document, book.cover))
+    elif document is not None and args.command == "translate" and not partial and not fixing and (
+            drawn := len(drawn_inside if many else own_pictures(document))):
         report("notice", f"Картинок в «{document.name}»: {drawn}. В TXT им нет места, а в книгу другого формата они войдут, например с -o {document.stem}.epub.", error_stream=True, outputs=[])
     book.named, book.written_by = (" ".join(INVALID_TEXT.sub(" ", getattr(args, option, None) or "").split()) for option in ("title", "author"))
     beside_paths: list[Path] = getattr(args, "beside", [])
@@ -1947,7 +1977,7 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
         elif path.is_file():
             books.append(path)
         else:
-            raise UsageError(f"Файл книги не найден: {path}")
+            raise UsageError(missing_book(path))
     output: Path = args.output
     if book_suffix(output) == ".pdf" and not can_print():
         raise UsageError(NEEDS_QT)
@@ -2003,7 +2033,7 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
     books = [args.original, *([args.translation] if args.translation is not None else [])]
     for book in books:
         if not book.exists():
-            raise UsageError(f"Файл книги не найден: {book}")
+            raise UsageError(missing_book(book))
     if args.seen is not None and not args.seen.is_file():
         raise UsageError(f"Прежний список мест не найден: {args.seen}")
     save_pairs, save_glossary = args.save_pairs, args.save_glossary

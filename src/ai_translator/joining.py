@@ -8,11 +8,13 @@ import zipfile
 import zlib
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .contents import disguised
+from .drawn import Drawn, letters_in, own_pictures
+from .ebook import LARGEST_COVER, Cover, cover_of
 from .formats import MAX_EPUB_EXPANDED, _checked_zip, _legacy_name
 from .markup import HAN
 from .txt_reading import read_txt_document
@@ -34,6 +36,9 @@ _SHELF, _OWN_CHAPTERS = 30, 5
 _NOT_IN_NAMES = re.compile(r'[<>:"|?*\x00-\x1f]')
 
 
+# The picture that a downloader saves beside the chapters.
+_COVER = re.compile(r"(?:^|[/\\])(?:cover|folder|封面|обложка)\.(?:jpe?g|png)$", re.IGNORECASE)
+
 _SIGN = re.compile(r"^#{1,3} (?=\S)", re.MULTILINE)
 
 
@@ -50,6 +55,8 @@ class Joined:
     skipped: list[Path]
     # The files with the text of another one, such as 第5章(1).txt.
     copies: list[Path]
+    # The text of each of the files with its heading.
+    chapters: list[str] = field(default_factory=list)
 
     def write(self, path: Path) -> None:
         path.write_text(self.text, encoding="utf-8", newline="")
@@ -136,7 +143,8 @@ def join_archive(archive: Path, encoding: str | None = None) -> Joined:
             joined = join_folder(folder, encoding)
         except ValueError as exc:
             raise ValueError(str(exc).replace(str(folder), str(archive)).replace("В папке нет", "В архиве нет")) from exc.__cause__
-        return Joined(joined.text, *([archive / path.relative_to(folder) for path in paths] for paths in (joined.files, joined.skipped, joined.copies)))
+        files, skipped, copies = ([archive / path.relative_to(folder) for path in paths] for paths in (joined.files, joined.skipped, joined.copies))
+        return Joined(joined.text, files, skipped, copies, joined.chapters)
 
 
 def _unpack(archive: Path, folder: Path) -> None:
@@ -144,7 +152,8 @@ def _unpack(archive: Path, folder: Path) -> None:
         entries = source.infolist()
         if any(entry.flag_bits & 1 for entry in entries):
             raise RuntimeError("password")
-        wanted = [entry for entry in entries if not entry.is_dir() and Path(entry.filename).suffix.lower() in {".txt", *PAGE_SUFFIXES - EBOOKS}]
+        wanted = [entry for entry in entries if not entry.is_dir() and (
+            Path(entry.filename).suffix.lower() in {".txt", *PAGE_SUFFIXES - EBOOKS} or _is_cover(entry.filename if entry.flag_bits & 0x800 else _legacy_name(entry.filename)))]
         if sum(entry.file_size for entry in wanted) > MAX_EPUB_EXPANDED:
             raise ValueError("Файлы архива занимают больше 512 МиБ.")
         # A note of the site beside the book is no book.
@@ -160,6 +169,10 @@ def _unpack(archive: Path, folder: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             with source.open(entry) as packed, target.open("wb") as unpacked:
                 shutil.copyfileobj(packed, unpacked)
+
+
+def _is_cover(name: str) -> bool:
+    return _COVER.search(name) is not None
 
 
 @contextmanager
@@ -198,13 +211,37 @@ def _in_order(folder: Path, files: list[Path]) -> list[Path]:
 
 
 @contextmanager
-def chapters_of(source: Path) -> Iterator[list[Path]]:
-    """The files with the chapters of a folder or an archive while they are read."""
+def _opened(source: Path) -> Iterator[Path]:
     if is_archive(source):
         with _unpacked(source) as folder:
-            yield chapter_files(folder)
+            yield folder
     else:
-        yield chapter_files(source)
+        yield source
+
+
+@contextmanager
+def chapters_of(source: Path) -> Iterator[list[Path]]:
+    """The files with the chapters of a folder or an archive while they are read."""
+    with _opened(source) as folder:
+        yield chapter_files(folder)
+
+
+def pictures_of(source: Path) -> tuple[Cover | None, list[Drawn]]:
+    """The cover that lies beside the chapters of a folder or an archive, and the pictures of the chapters that are documents."""
+    with _opened(source) as folder:
+        cover = next((picture for path in sorted(folder.rglob("*"), key=lambda path: (len(path.parts), path.name))
+                      if _is_cover(path.name) and path.is_file() and path.stat().st_size <= LARGEST_COVER and (picture := cover_of(path.read_bytes())) is not None), None)
+        if not any(path.suffix.lower() in (".docx", ".odt") for path in chapter_files(folder)):
+            return cover, []
+        joined = join_folder(folder)
+        found: list[Drawn] = []
+        before: list[str] = []
+        for path, text in zip(joined.files, joined.chapters, strict=True):
+            lines = [letters for line in text.split("\n") if (letters := letters_in(line))]
+            # A picture above all the text of a chapter goes under its heading.
+            found += [((*before, *(said or lines[:1])), picture) for said, picture in own_pictures(path)]
+            before = lines[-3:]
+        return cover, found
 
 
 def number_of(path: Path) -> int | None:
@@ -288,4 +325,4 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
     pages = paged_headings(book)
     kept = [pages.get(index, line) for index, line in enumerate(book)
             if pages.get(index) != "" and not (not line and pages.get(index + 1) == "")]
-    return Joined("\n".join(kept), files, skipped, copies)
+    return Joined("\n".join(kept), files, skipped, copies, chapters)

@@ -309,6 +309,11 @@ _COUNTS = (
     ("局(?!长)", r"парт(?:ия|ии|ий|ию|иями)|раунд(?:а|ов|ы)?"), ("夜(?![里晚])", r"ноч(?:ь|и|ей|ам|ами|ах)"), ("页|頁", r"страниц(?:а|ы|у|ам|ами)?"), ("集(?!团|市|合)", r"сери(?:я|и|й|ю|ям)"),
     ("圈", r"круг(?:а|ов|и)?|кр[её]г"), ("朵", r"цвет(?:ка|ков|ок|ов|ы)"), ("分(?![钟鐘之一二三四五六七八九十0-9])", r"балл(?:а|ов|ы)?|очк(?:о|а|ов)|очков"), ("级台阶|個台阶|个台阶", r"ступен(?:ь|и|ек|ей|ьки)"),
     ("[只隻](?:鸟|鳥|鸡|雞)", r"(?:птиц|птах|кур|петух)\w*"), ("[条條]鱼|[条條]魚|尾", r"(?:рыб)\w*"), ("[个個](?:男孩|少年)", r"(?:мальчи|юнош|парн)\w*"), ("[个個](?:女孩|少女|姑娘)", r"(?:девоч|девуш|девиц)\w*"),
+    # Fruit and bread, animals, people of one kind, the li of a road.
+    ("[个個]?(?:苹果|蘋果)", r"ябло[кч]\w*"), ("[个個]?梨(?!花|树)", r"груш\w*"), ("[个個]?桃子?(?!花|树|园)", r"персик\w*"), ("[个個]?[鸡雞]?蛋(?!糕)", r"яиц|яйц\w*"), ("[个個]?[馒饅][头頭]", r"(?:пампуш|маньтоу|булоч|паров)\w*"),
+    ("[个個]?包子", r"(?:пирож|баоцз|булоч)\w*"), ("[个個]?[饺餃]子", r"пельмен\w*"), ("里(?:路|地(?!区)|外|[远遠]|之外|(?=[，。]))", "ли"), ("[头頭](?:牛|老牛|黄牛)", r"(?:бык|быч|коров|вол)\w*"), ("[只隻头頭](?:羊|山羊|绵羊)", r"(?:ов|баран|коз)\w*"),
+    ("[个個名]?士兵|[名个個]兵", r"(?:солдат|бойц|воин)\w*"), ("[个個名位]?弟子", r"учени[кц]\w*"), ("[个個名位]?[学學]生", r"(?:учени[кц]|студент|школьни)\w*"), ("[个個名]?[敌敵]人", r"(?:враг|противник)\w*"), ("[个個]字(?!眼)", r"(?:иероглиф|знак|букв)\w*"),
+    ("[场場](?:比赛|比賽|球|雨|仗|战斗)", r"(?:матч|игр|дожд|сражени|битв|бо[её])\w*"), ("根", r"(?:пал[ок]|нит|волос|верёв|верев|прут|свеч|сигарет|столб|кост)\w*"), ("[块塊](?:石[头頭]|砖|磚|玉|糖|肉|骨[头頭])", r"(?:кам[ен]|кирпич|кус|нефрит|конфет|кост)\w*"),
 )
 _TWICE = {"дважды": "два раза", "трижды": "три раза", "четырежды": "четыре раза"}
 _ADVERBS = re.compile(r"(?<!\w)(?:дважды|трижды|четырежды)(?!\w)", re.IGNORECASE)
@@ -436,7 +441,9 @@ def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
     ordered, ordinals = list(_ORDERED.finditer(source)), list(_ORDINAL.finditer(plain))
     if len(ordered) == len(ordinals) == 1:
         value = _integer(ordered[0][1] or ordered[0][2])
-        if 0 < value <= 20 and ordinals[0].lastindex != value and value not in {number for number, _ in russian_numbers(plain)}:
+        # 二十岁那年 is «двадцатый год» beside 第一次, which Russian says in many ways without a number.
+        others = {_integer(numeral) for numeral in re.findall(NUMBER, source.replace(ordered[0][0], " ", 1))}
+        if 0 < value <= 20 and ordinals[0].lastindex != value and ordinals[0].lastindex not in others and value not in {number for number, _ in russian_numbers(plain)}:
             return ordered[0][0], ordinals[0][0]
     for here, own, other in _PART_WORDS:
         if (found := here.search(source)) and not own.search(translation) and (written := other.search(translation)):

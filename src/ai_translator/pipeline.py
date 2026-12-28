@@ -49,6 +49,7 @@ from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
 from .opposites import opposite_doubt
 from .sayings import literal_saying
+from .sentences import paired_sentences
 from .sentence_numbers import number_doubt
 from . import seal as seal_key
 from .seal import seal, sealed
@@ -1622,6 +1623,18 @@ def double_word(translation: str) -> str | None:
                  if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
 
 
+def _by_sentences(check: Callable[[str, str], str | None], source: str, translation: str) -> str | None:
+    """The remark on the paragraph, or on one of its sentences, which the words of another neither explain nor contradict."""
+    return check(source, translation) or next(filter(None, (check(*pair) for pair in paired_sentences(source, translation))), None)
+
+
+def _literal(source: str, translation: str) -> str | None:
+    if (literal := literal_saying(plain_words(_simplified(source)), translation)) is None:
+        return None
+    start, end, meaning, written = literal
+    return f"В оригинале выражение {unicodedata.normalize('NFKC', source)[start:end]}, оно говорит про {meaning}, а в переводе дословно «{written}»."
+
+
 def _doubts(source: str, translation: str) -> Iterator[str]:
     """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
     # The tables are written in simplified characters.
@@ -1649,16 +1662,13 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(changed, "number_changed")
     elif (amount := amount_doubt(plain, translation)) is not None:
         yield Doubt(f"В оригинале {amount[0]}, а в переводе «{amount[1]}».", "number_changed")
-    if (opposite := opposite_doubt(source, translation)) is not None:
-        yield Doubt(opposite, "meaning_changed")
-    if (lost := lost_negation(source, translation)) is not None:
-        yield Doubt(lost, "meaning_changed")
+    for check in (opposite_doubt, lost_negation):
+        if (changed_sense := _by_sentences(check, source, translation)) is not None:
+            yield Doubt(changed_sense, "meaning_changed")
     if (another := pronoun_doubt(source, translation)) is not None:
         yield Doubt(another, "meaning_changed")
-    if (literal := literal_saying(plain, translation)) is not None:
-        start, end, meaning, written = literal
-        saying = unicodedata.normalize("NFKC", source)[start:end]
-        yield Doubt(f"В оригинале выражение {saying}, оно говорит про {meaning}, а в переводе дословно «{written}».", "literal")
+    if (literal := _by_sentences(_literal, source, translation)) is not None:
+        yield Doubt(literal, "literal")
     if (person := wrong_surname(plain, translation)) is not None:
         yield Doubt(f"В оригинале {person[0]}, то есть «{person[1]}», а в переводе «{person[2]}».", "name_unexpected")
     if (slip := disagreement(translation)) is not None:
@@ -1672,7 +1682,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
 
 def paragraph_doubts(source: str, translation: str) -> list[str]:
     """Everything that a paragraph alone tells against its translation."""
-    number, others = number_doubt(source, translation), list(_doubts(source, translation))
+    number = _by_sentences(number_doubt, source, translation)
+    others = list(_doubts(source, translation))
     if number and (named := re.findall("«([^«»]+)»", number)):
         # 数百 as «десятки» is told once, though it is both a number and a word of its own.
         written = named[-1].lower()
