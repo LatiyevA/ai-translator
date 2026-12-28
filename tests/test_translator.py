@@ -907,16 +907,16 @@ class TranslatorTests(TestCase):
         ])
         pieces = [piece for group in batches(book, 2400) for piece in group if piece.unit is units[-1]]
         self.assertEqual(len(pieces), 1)
-        first, second, third, fourth = ANCHOR.findall(pieces[0].text)
+        first, second = ANCHOR.findall(pieces[0].text)
         with self.assertRaisesRegex(InvalidAnswer, "позиционированной подписи SVG"):
             _translations({"translations": [{
-                "id": 1, "text": f"Вход{first}Восточные и западные ворота{second}{third}{fourth}",
+                "id": 1, "text": f"Вход{first}Восточные и западные ворота{second}",
             }]}, pieces)
 
         self.invoke("translate", source, "--no-auto-glossary")
         blocks = [block for _, payload in FakeCodex.calls for block in payload["blocks"]]
         self.assertEqual(next(block["positioned_labels"] for block in blocks if "positioned_labels" in block),
-                         [[first, second], [third, fourth]])
+                         [[first, second], [second, None]])
         with zipfile.ZipFile(self.directory / "inline-svg.ru.epub") as archive:
             root = etree.fromstring(archive.read("OPS/chapter1.xhtml"))
             paragraph = root.find('.//{*}p[@id="before-map"]')

@@ -1,4 +1,4 @@
-"""One rendering for everything that the book itself names in brackets: 《九阳真经》, 【系统提示】."""
+"""One rendering for everything that the book itself names in brackets, 《九阳真经》 or 【系统提示】, and for the labels of a game: 等级：12."""
 
 import re
 from collections import defaultdict
@@ -13,6 +13,12 @@ Place = TypeVar("Place")
 # The innermost quotes of both texts. A title inside a speech stands in the speech, so only the title is counted.
 _SOURCE = re.compile(r"《(?P<title>[^《》〈〉]*)》|【(?P<sign>[^【】]*)】|“[^“”‘’《》【】]*”|「[^「」『』《》【】]*」|『[^「」『』《》【】]*』|‘[^‘’《》【】]*’")
 _TRANSLATION = re.compile(r"«([^«»„“]*)»|„([^«»„“]*)“|【([^【】]*)】|\[([^\[\]]*)\]|《([^《》]*)》")
+_NUMBER = re.compile(r"[0-9]+(?:[ \u00a0\u202f.,/:]?[0-9]+)*")
+_COLON = re.compile(r"\s*[：:]\s*(?=\S)")
+# 力量：18，敏捷：22
+_BETWEEN = re.compile(r"\s*[，,；;|]\s*")
+# A line of a status window without brackets. 他说：走 is speech.
+_LINE = re.compile(r"[\u4e00-\u9fff]{1,5}[^\W说說道曰问問答喊叫想]\s*[：:]\s*[^“”「」『』‘’。！？!?]{1,24}")
 # So many places settle a rendering, and another one must be this many times rarer.
 _SETTLED, _RARER = 3, 3
 _LONGEST = 30
@@ -33,19 +39,35 @@ class Titles(Generic[Place]):
         self.same = same
         self.found: dict[str, list[tuple[str, Place]]] = defaultdict(list)
 
+    def _keep(self, original: str, text: str, place: Place) -> None:
+        text = " ".join(text.split()).strip(" .,!…")
+        if len(HAN.findall(original)) > 1 and len(original) <= _LONGEST and text and not HAN.search(text):
+            self.found[original.strip()].append((text, place))
+
+    def _sign(self, original: str, text: str, place: Place) -> None:
+        """A message of the game, where the numbers change, or its labels, where what follows them does."""
+        lines, written = ([_COLON.split(part, maxsplit=1) for part in _BETWEEN.split(whole)] for whole in (original, text))
+        if len(lines) == len(written) and all(len(line) == 2 for line in [*lines, *written]):
+            for (label, _), (name, _) in zip(lines, written):
+                self._keep(label, name, place)
+        else:
+            self._keep(_NUMBER.sub("N", original), _NUMBER.sub("N", text), place)
+
     def read(self, source: str, translation: str, place: Place) -> None:
         spans = list(_SOURCE.finditer(source))
         if not any(match["title"] or match["sign"] for match in spans):
+            if _LINE.fullmatch(source.strip()) and _COLON.search(translation):
+                self._sign(source.strip(), translation, place)
             return
         written = [next(part for part in match.groups() if part is not None) for match in _TRANSLATION.finditer(translation)]
         # A speech with dashes has no quotes in Russian; the titles are paired by their order when only they have.
         named = [match for match in spans if match.lastgroup is not None]
         pairs = zip(spans, written) if len(spans) == len(written) else zip(named, written) if len(named) == len(written) else ()
         for match, text in pairs:
-            original = match["title"] or match["sign"]
-            text = " ".join(text.split()).strip(" .,!…")
-            if original and len(HAN.findall(original)) > 1 and len(original) <= _LONGEST and text and not HAN.search(text):
-                self.found[original.strip()].append((text, place))
+            if match["title"]:
+                self._keep(match["title"], text, place)
+            elif match["sign"]:
+                self._sign(match["sign"], text, place)
 
     def others(self) -> Iterator[OtherTitle[Place]]:
         for original, places in self.found.items():

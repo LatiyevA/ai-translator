@@ -47,6 +47,14 @@ class OtherFormatTests(TestCase):
                 self.assertEqual(status, 0)
                 self.assertEqual(any(event["event"] == "language" for event in events), expected)
 
+    def test_characters_that_the_site_took_away_are_noticed(self):
+        for text, places in (("他\ue3e8很久，\ue4a1黑了。\n她\ufffd了。\n", 3), ("他走了\ue3e8很久。\n", 0), ("他走了。\n", 0)):
+            with self.subTest(text=text):
+                status, events = self.inspect("book.txt", text)
+                found = [event for event in events if event["event"] == "lost_characters"]
+                self.assertEqual((status, [event["places"] for event in found]), (0, [places] if places else []))
+        self.assertIn("«他\ue3e8很久", self.inspect("book.txt", "他\ue3e8很久，\ue4a1黑了。\n她\ufffd了。\n")[1][0]["message"])
+
 
 if __name__ == "__main__":
     from unittest import main

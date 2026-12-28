@@ -215,6 +215,7 @@ class ProofreadingTests(TestCase):
         self.assertNotIn("三十五", texts[0])
         self.assertIn("Число «三十五» из оригинала не найдено в переводе, зато есть 53. Сверьте с оригиналом.", texts[1])
 
+
 class CountsTests(TestCase):
     def test_a_changed_count(self):
         for source, translation in (

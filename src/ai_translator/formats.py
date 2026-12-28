@@ -2,6 +2,7 @@ import codecs
 import contextlib
 import copy
 import hashlib
+import html
 import json
 import lzma
 import os
@@ -14,7 +15,7 @@ import zipfile
 import zlib
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -30,6 +31,7 @@ from lxml import etree
 from .ebook import Cover, Line, Novel, Section, novel, typeset
 from .ebook import writer as ebook_writer
 from .errors import decode_error, json_error, text_codec, xml_error
+from .fonts import spaced_cyrillic
 from .numerals import _integer
 from .paths import book_suffix
 
@@ -70,7 +72,7 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 9
+CHAPTER_CATALOG_VERSION = 10
 FORMAT_CATALOG_VERSIONS = {".fb2": 12, ".zip": 12, ".epub": 14}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
@@ -669,9 +671,15 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
     blocks = XHTML_BLOCKS if xhtml else FB2_BLOCKS
 
     def flush() -> None:
-        values = [getattr(node, field) or "" for node, field in slots]
-        natural_text = "".join(values)
+        texts = [_NO_WIDTH.sub("", getattr(node, field) or "") for node, field in slots]
+        natural_text = "".join(texts)
         if HAN.search(natural_text):
+            # A place with no text needs no mark: a paragraph that stands in a <span> of its own is sent as plain words,
+            # and what stands at its ends, like a picture or an indent, stays there by itself.
+            filled = [index for index, text in enumerate(texts) if text.strip()]
+            kept = [index for index in range(filled[0], filled[-1] + 1) if texts[index]]
+            values = [texts[index] for index in kept]
+            places = [slots[index] for index in kept]
             # Distinct boundaries keep the positions of inline tags and links stable.
             reserved = set(ANCHOR.findall(natural_text))
             anchors: list[str] = []
@@ -690,7 +698,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             only_links = True
             earlier = [None, *anchors]
             later = [*anchors, None]
-            for (node, field), value, first, last in zip(slots, values, earlier, later):
+            for (node, field), value, first, last in zip(places, values, earlier, later):
                 owner = node if field == "text" else node.getparent()
                 if value.strip() and owner is not None:
                     elements = (owner, *owner.iterancestors())
@@ -705,7 +713,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
             ending = source[len(source.rstrip()):]
 
             def replace(
-                text: str, targets=tuple(slots), markers=tuple(anchors), indent=indent, ending=ending
+                text: str, targets=tuple(places), markers=tuple(anchors), indent=indent, ending=ending
             ) -> None:
                 text = indent + text + ending
                 for (node, field), marker in zip(targets, markers):
@@ -715,8 +723,8 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
                 setattr(node, field, text)
 
             line_breaks = frozenset(
-                marker for marker, (node, field) in zip(anchors, slots[1:])
-                if xhtml and field == "tail" and _name(node) == "br"
+                marker for marker, before, after in zip(anchors, kept, kept[1:])
+                if xhtml and any(field == "tail" and _name(node) == "br" for node, field in slots[before + 1:after + 1])
             )
             holder = slots[0][0] if slots[0][1] == "text" else slots[0][0].getparent()
             show: Callable[[], None] | None = None
@@ -1126,13 +1134,40 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                 encoding, content = _decode_legacy_chinese(data, utf8_error)
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
-    lines = [part for line in TXT_LINE.findall(content) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
+    lines = [part for line in TXT_LINE.findall(_from_page(content)) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
     return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
 
 
 # Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
 # that some files carry inside a paragraph.
 TXT_LINE = re.compile(r"[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+\Z")
+
+
+# Characters that take no place. A site strews them over its text, so that 林\u200b凡 is no longer found as 林凡.
+_NO_WIDTH = re.compile("[\u200b\u2060\ufeff\u00ad]|(?<=[\u3000-\u9fff])[\u200c\u200d]+|[\u200c\u200d]+(?=[\u3000-\u9fff])")
+# What is left of a web page in a text saved from it.
+_PAGE_TAG = re.compile(r"</?(?:br|p|div|h[1-6]|li|ul|span|font|strong|em|b|i|u|a|center)(?:\s[^<>\n]{0,300})?/?>", re.IGNORECASE)
+_LINE_ENDS = re.compile(r"[ \t]{0,40}<(?:br\s*/?|/(?:p|div|h[1-6]|li|ul))\s*>[ \t]*(?:\r\n|[\r\n])?", re.IGNORECASE)
+_LINE_OPENS = re.compile(r"(^|[\r\n])?([ \t]{0,40})<(?:p|div|h[1-6]|li|ul)(?:\s[^<>\n]{0,300})?>", re.IGNORECASE)
+_PAGE_SIGN = re.compile(r"&(?:nbsp|[lr][ds]quo|hellip|mdash|ndash|middot|quot|amp|[lg]t|emsp|ensp|#[0-9]{2,6}|#x[0-9a-fA-F]{2,5});")
+# Not the folder C:\\new.
+_WRITTEN_BREAK = re.compile(r"(?:\\r)?\\n(?![A-Za-z])")
+_LEFT = 3
+
+
+def _from_page(content: str) -> str:
+    """The text without the invisible characters, tags and &nbsp; that it keeps from a page or a program."""
+    content = _NO_WIDTH.sub("", content)
+    ending = "\r\n" if "\r\n" in content else "\n"
+    if "\\n" in content and (breaks := len(_WRITTEN_BREAK.findall(content))) >= _LEFT and breaks > content.count("\n") + content.count("\r"):
+        content = _WRITTEN_BREAK.sub(lambda _: ending, content)
+    if "<" in content and sum(1 for _ in zip(range(_LEFT), _PAGE_TAG.finditer(content))) == _LEFT:
+        content = _LINE_ENDS.sub(ending, content)
+        content = _LINE_OPENS.sub(lambda match: (ending if match[1] is None else match[1]) + match[2], content)
+        content = _PAGE_TAG.sub("", content)
+    if "&" in content and sum(1 for _ in zip(range(_LEFT), _PAGE_SIGN.finditer(content))) == _LEFT:
+        content = _PAGE_SIGN.sub(lambda match: html.unescape(match[0]), content)
+    return content
 
 
 # A text copied from a page may have all its paragraphs in one line, each still with the indent it had: 他走了。　　她来了。
@@ -1367,24 +1402,69 @@ TXT_PARAGRAPH_END = "。！？!?…”」』\"'）)》】～~：:"
 TXT_INDENT = ("　", "  ", "\t")
 
 
-def _hard_wrap_width(lines: list[str]) -> int | None:
-    """Return the line width of a text that was wrapped at a fixed length, as in many old web novels."""
-    lengths = [len(line.strip()) for line in lines if HAN.search(line)]
-    if len(lengths) < 20:
+@dataclass(frozen=True)
+class _Wrap:
+    """The width at which the lines of a text were cut, by the measure that shows it."""
+
+    measure: Callable[[str], float]
+    width: float
+    # Paragraphs open with an indent or stand between empty lines, so a full line goes on whatever it ends with.
+    marked: bool
+
+    def full(self, line: str) -> bool:
+        return self.measure(line) >= self.width - 2
+
+
+def _columns(line: str) -> float:
+    """The width on the screen, where a Latin letter or a digit takes half of a Chinese character."""
+    line = line.rstrip()
+    narrow = sum(1 for character in line if character < "\u0300") if not line.isascii() else len(line)
+    return len(line) - narrow / 2
+
+
+def _hard_wrap(lines: list[str]) -> _Wrap | None:
+    """How a text was wrapped at a fixed length, as in many old web novels, or None for one line to a paragraph."""
+    told = [line for line in lines if HAN.search(line)]
+    if len(told) < 20:
         return None
-    counts: dict[int, int] = {}
-    for length in lengths:
-        if length >= 10:
-            counts[length] = counts.get(length, 0) + 1
-    if not counts:
+    measures: tuple[Callable[[str], float], ...] = (lambda line: len(line.strip()), lambda line: len(line.rstrip()), _columns)
+    found: list[tuple[int, float, Callable[[str], float]]] = []
+    for place, measure in enumerate(measures):
+        lengths = [measure(line) for line in told]
+        counts = Counter(length for length in lengths if length >= 10)
+        if not counts:
+            continue
+        # Most lines are full.
+        width = max(counts, key=lambda length: (counts[length], length))
+        full = [line for line, length in zip(told, lengths) if width - 2 <= length <= width + 1]
+        cut = sum(1 for line in full if not line.rstrip().endswith(tuple(TXT_PARAGRAPH_END)))
+        if place == 0 and 16 <= width <= 80 and len(full) >= 0.5 * len(lengths) and cut >= 0.5 * len(full):
+            found.append((counts[width], width, measure))
+            continue
+        # Or many lines are as long as the longest one and stop in the middle of a sentence. In a text with a line
+        # to a paragraph the longest lines are few, of all lengths, and end with a full stop.
+        longest = sorted(lengths)[-1 - len(lengths) // 100]
+        near = [length for length in counts if longest - 2 <= length <= longest]
+        if not near:
+            continue
+        width = max(near, key=lambda length: (counts[length], length))
+        full = [line for line, length in zip(told, lengths) if width - 1 <= length <= width + 1]
+        cut = sum(1 for line in full if not line.rstrip().endswith(tuple(TXT_PARAGRAPH_END)))
+        shorter = sum(1 for length in lengths if width - 12 <= length < width - 2) / 10
+        if 16 <= width <= 80 and len(full) >= max(8, 0.05 * len(lengths)) and cut >= 0.6 * len(full) and counts[width] >= 3 * shorter:
+            found.append((counts[width], width, measure))
+    if not found:
         return None
-    width = max(counts, key=lambda length: (counts[length], length))
-    full = [line.strip() for line in lines
-            if HAN.search(line) and width - 2 <= len(line.strip()) <= width + 1]
-    open_ended = sum(1 for line in full if not line.endswith(tuple(TXT_PARAGRAPH_END)))
-    if not 16 <= width <= 80 or len(full) < 0.5 * len(lengths) or open_ended < 0.5 * len(full):
-        return None
-    return width
+    _, width, measure = max(found, key=lambda option: option[0])
+    wrap = _Wrap(measure, width, False)
+    # What follows a line that is not full begins a paragraph.
+    begun = [(before, line) for before, line in zip(lines, lines[1:]) if HAN.search(line) and before.strip() and not wrap.full(before)]
+    parted = sum(1 for before, line in zip(lines, lines[1:]) if HAN.search(line) and not before.strip())
+    marked = [line.startswith(TXT_INDENT) for _, line in begun]
+    return _Wrap(measure, width, len(marked) >= 5 and sum(marked) >= 0.9 * len(marked) or parted >= 10 and parted >= 10 * len(begun))
+
+
+_ONLY_MARKS = re.compile(r"[。！？!?…”」』）)，、；：—]+")
 
 
 def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int, int]:
@@ -1393,7 +1473,7 @@ def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int,
     Usually a paragraph is one line. In a hard-wrapped text a full-width line without closing punctuation
     continues on the next unindented line, so the model gets whole sentences.
     """
-    width = _hard_wrap_width(lines)
+    wrap = _hard_wrap(lines)
     segments: dict[int, int] = {}
     index = 0
     while index < len(lines):
@@ -1403,14 +1483,14 @@ def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int,
             continue
         start = index
         index += 1
-        if width is not None and txt_auto_title(line) is None:
-            core = line.strip()
-            while (index < len(lines) and len(core) >= width - 2 and not core.endswith(tuple(TXT_PARAGRAPH_END))
-                   and (following := lines[index]).strip() and HAN.search(following)
+        if wrap is not None and txt_auto_title(line) is None:
+            before = line
+            while (index < len(lines) and wrap.full(before) and (wrap.marked or not before.rstrip().endswith(tuple(TXT_PARAGRAPH_END)))
+                   and (following := lines[index]).strip() and (HAN.search(following) or _ONLY_MARKS.fullmatch(following.strip()))
                    and not following.startswith(TXT_INDENT)
                    and (txt_auto_title(following) is None or _clause_heading(following))
                    and (anchors is None or index + 1 not in anchors)):
-                core = following.strip()
+                before = following
                 index += 1
         segments[start] = index
     return segments
@@ -1756,6 +1836,7 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
     note_targets = _fb2_note_targets(root)
     for body_index, body in enumerate(root.findall("{*}body")):
         body_name = body.get("name", "").strip().casefold()
+        _join_cut_paragraphs(body)
         if body_name in FB2_AUXILIARY_BODIES:
             sections.append(_xml_units([body]))
             continue
@@ -2205,6 +2286,8 @@ CSS_VERTICAL_WRITING = re.compile(
     r"(?<![\w-])((?:-epub-|-webkit-|-ms-)?writing-mode\s*:\s*)(vertical-rl|vertical-lr|sideways-rl|sideways-lr|tb-rl|tb-lr|tb)\b",
     re.IGNORECASE,
 )
+# Chinese may break a line after any character; Russian words would be cut anywhere, without a hyphen.
+CSS_BREAK_ANYWHERE = re.compile(r"(?<![\w-])((?:-ms-)?word-break\s*:\s*break-all|(?:-webkit-|-ms-)?line-break\s*:\s*anywhere)\b", re.IGNORECASE)
 CSS_FONT_FAMILY = re.compile(r"(?<![\w-])(font-family\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
 # An unterminated rule runs to the end of the sheet; without \Z the search would rescan the rest of it at
 # every "@font-face{", which takes minutes on a small hostile stylesheet.
@@ -2228,10 +2311,28 @@ CHINESE_FONTS = frozenset(name.casefold() for name in (
 SANS_FONT_HINTS = ("黑", "hei", "yahei", "jhenghei", "pingfang", "sans", "gothic")
 
 
-def _neutral_families(families: str) -> str | None:
-    """The family list without Chinese system fonts, or None when it names none."""
+# What one @font-face says.
+_FACE_NAME = re.compile(r"(?<![\w-])font-family\s*:\s*([^;}]+)", re.IGNORECASE)
+_FACE_LOCAL = re.compile(r"\blocal\(\s*[\"']?([^\"')]+)", re.IGNORECASE)
+_FACE_FILE = re.compile(r"\burl\(\s*[\"']?([^\"')]+)", re.IGNORECASE)
+MAX_FONT_SIZE = 64 * 1024 * 1024
+
+
+def _chinese_faces(css: str, spaced: Callable[[str], bool]) -> set[str]:
+    """The families of a sheet that stand for a Chinese font: one of the system, or a file for which ``spaced`` is true."""
+    found = set()
+    for rule in CSS_FONT_FACE.findall(css):
+        name = _FACE_NAME.search(rule)
+        if name is not None and (any(local.strip().casefold() in CHINESE_FONTS for local in _FACE_LOCAL.findall(rule))
+                                 or any(spaced(url.strip()) for url in _FACE_FILE.findall(rule))):
+            found.add(name[1].strip().strip("'\"").strip().casefold())
+    return found
+
+
+def _neutral_families(families: str, faces: Collection[str] = ()) -> str | None:
+    """The family list without Chinese system fonts and ``faces``, or None when it names none."""
     names = [part.strip() for part in families.split(",")]
-    removed = [name for name in names if name.strip("'\"").strip().casefold() in CHINESE_FONTS]
+    removed = [name for name in names if (plain := name.strip("'\"").strip().casefold()) in CHINESE_FONTS or plain in faces]
     if not removed:
         return None
     kept = [name for name in names if name not in removed]
@@ -2241,8 +2342,8 @@ def _neutral_families(families: str) -> str | None:
     return ", ".join(kept)
 
 
-def _neutral_font_family(match: re.Match) -> str:
-    families = _neutral_families(match[2])
+def _neutral_font_family(match: re.Match, faces: Collection[str] = ()) -> str:
+    families = _neutral_families(match[2], faces)
     return match[0] if families is None else match[1] + families
 
 
@@ -2256,11 +2357,11 @@ CSS_FONT_SIZE = re.compile(
 )
 
 
-def _neutral_font_shorthand(match: re.Match) -> str:
+def _neutral_font_shorthand(match: re.Match, faces: Collection[str] = ()) -> str:
     size = CSS_FONT_SIZE.search(match[2])
     if size is None:
         return match[0]
-    families = _neutral_families(match[2][size.end():])
+    families = _neutral_families(match[2][size.end():], faces)
     return match[0] if families is None else match[1] + match[2][:size.end()] + families
 
 
@@ -2274,20 +2375,21 @@ def _russian_selector(match: re.Match) -> str:
     return match[1] + "ru" + match[3] if _chinese_language(match[2]) else match[0]
 
 
-def _horizontal_css(css: str) -> str:
-    """Lay Chinese vertical typesetting out horizontally and drop Chinese system fonts."""
+def _horizontal_css(css: str, faces: Collection[str] = ()) -> str:
+    """Lay Chinese vertical typesetting out horizontally, keep words whole and drop Chinese system fonts and ``faces``."""
     css = CSS_VERTICAL_WRITING.sub(
         lambda match: match[1] + ("lr-tb" if match[1].lower().startswith("-ms-") else "horizontal-tb"), css
     )
+    css = CSS_BREAK_ANYWHERE.sub(lambda match: match[1].partition(":")[0] + ": normal", css)
     # A @font-face rule names an embedded font; renaming it would detach the rules that use it.
     css = CSS_LANG_ATTRIBUTE.sub(_russian_selector, CSS_LANG_PSEUDO.sub(_russian_selector, css))
     pieces = CSS_FONT_FACE.split(css)
     return "".join(piece if index % 2 else CSS_FONT_SHORTHAND.sub(
-        _neutral_font_shorthand, CSS_FONT_FAMILY.sub(_neutral_font_family, piece))
+        partial(_neutral_font_shorthand, faces=faces), CSS_FONT_FAMILY.sub(partial(_neutral_font_family, faces=faces), piece))
                    for index, piece in enumerate(pieces))
 
 
-def _horizontal_stylesheet(data: bytes) -> bytes:
+def _horizontal_stylesheet(data: bytes, faces: Collection[str] = ()) -> bytes:
     bom = data.startswith(codecs.BOM_UTF8)
     body = data[len(codecs.BOM_UTF8):] if bom else data
     declared = CSS_CHARSET.match(body)
@@ -2298,7 +2400,7 @@ def _horizontal_stylesheet(data: bytes) -> bytes:
     for encoding in candidates:
         try:
             css = body.decode(encoding)
-            changed = _horizontal_css(css)
+            changed = _horizontal_css(css, faces)
             if declared is None and encoding != "utf-8":
                 # A stylesheet without @charset takes the encoding of the page that links it, and the
                 # rewritten pages are UTF-8. A BOM wins over both, so GB text stays readable in any page.
@@ -2314,26 +2416,26 @@ def _horizontal_stylesheet(data: bytes) -> bytes:
 SVG_VERTICAL_MODES = frozenset(("tb-rl", "tb-lr", "tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"))
 
 
-def _horizontal_markup(root: etree._Element) -> bool:
+def _horizontal_markup(root: etree._Element, faces: Collection[str] = ()) -> bool:
     changed = False
     for node in root.iter():
         if not isinstance(node.tag, str):
             continue
         style = node.get("style")
-        if style and (rewritten := _horizontal_css(style)) != style:
+        if style and (rewritten := _horizontal_css(style, faces)) != style:
             node.set("style", rewritten)
             changed = True
-        if _name(node) == "font" and (face := node.get("face")) and (families := _neutral_families(face)):
+        if _name(node) == "font" and (face := node.get("face")) and (families := _neutral_families(face, faces)):
             node.set("face", families)
             changed = True
         # SVG sets the same properties as presentation attributes: <text writing-mode="tb-rl" font-family="SimSun">.
         if (mode := node.get("writing-mode")) and mode.strip().lower() in SVG_VERTICAL_MODES:
             node.set("writing-mode", "lr-tb")
             changed = True
-        if (family := node.get("font-family")) and (families := _neutral_families(family)):
+        if (family := node.get("font-family")) and (families := _neutral_families(family, faces)):
             node.set("font-family", families)
             changed = True
-        if _name(node) == "style" and node.text and (rewritten := _horizontal_css(node.text)) != node.text:
+        if _name(node) == "style" and node.text and (rewritten := _horizontal_css(node.text, faces)) != node.text:
             # Keep a CDATA section where the source had one, so that "a > b" is not escaped.
             cdata = b"<![CDATA[" in etree.tostring(node)
             node.text = etree.CDATA(rewritten) if cdata else rewritten
@@ -2403,6 +2505,37 @@ def _strip_ruby_annotations(root: etree._Element) -> None:
                 _remove_keeping_tail(node)
 
 
+def _plain_text(node: etree._Element) -> etree._Element | None:
+    """The element with the whole text of a paragraph that has no markup but a <span> around it."""
+    if _name(node) != "p":
+        return None
+    while len(node) == 1 and not (node.text or "").strip() and not (node[0].tail or "").strip() and _name(node[0]) in ("span", "font"):
+        node = node[0]
+    return node if not len(node) and (node.text or "").strip() else None
+
+
+def _join_cut_paragraphs(root: etree._Element) -> bool:
+    """Put together the paragraphs of a book made from a PDF or a wrapped TXT, where every line became a <p> of its own."""
+    joined = False
+    for parent in {node.getparent() for node in root.iter("{*}p")}:
+        run: list[etree._Element] = []
+        for child in [*(parent if parent is not None else ()), None]:
+            if child is not None and (holder := _plain_text(child)) is not None:
+                run.append(holder)
+                continue
+            for start, end in _txt_segments([holder.text or "" for holder in run], None).items() if len(run) >= 20 else ():
+                for holder in run[start + 1:end]:
+                    node = next(node for node in (holder, *holder.iterancestors()) if node.getparent() is parent)
+                    if any(element.get("id") or element.get(XML_ID) for element in node.iter()):
+                        # A place that a link leads to.
+                        break
+                    run[start].text = _txt_join([(run[start].text or "").rstrip(), (holder.text or "").strip()])
+                    _remove_keeping_tail(node)
+                    joined = True
+            run = []
+    return joined
+
+
 def _encrypted_resources(archive: zipfile.ZipFile, read_markup: Callable[[str], bytes]) -> tuple[set[str], bool]:
     name = "META-INF/encryption.xml"
     protected = "META-INF/rights.xml" in archive.NameToInfo
@@ -2450,6 +2583,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
     rewritten: set[str] = set()
     xhtml_documents: set[str] = set()
     stylesheets: set[str] = set()
+    # The families of the book's own sheets that draw Russian letters like Chinese characters.
+    faces: set[str] = set()
     sections: list[list[Unit]] = []
     narrative_sections = set()
     chapter_regions = []
@@ -2492,6 +2627,25 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                     raise ValueError(f"Не удалось прочитать файл {name}: он зашифрован или повреждён. "
                                      "Возможно, книга защищена DRM: такие книги не поддерживаются.") from exc
                 raise
+
+        def embedded_faces(sheet: str) -> set[str]:
+            info = archive.NameToInfo[sheet]
+            data = archive.read(info) if info.file_size <= MAX_EPUB_MARKUP else b""
+            if b"@font-face" not in data.lower():
+                return set()
+
+            def spaced(url: str) -> bool:
+                try:
+                    font = archive.NameToInfo.get(_href(sheet, url))
+                    return font is not None and font.file_size <= MAX_FONT_SIZE and spaced_cyrillic(archive.read(font))
+                except (ValueError, zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, RuntimeError, OSError):
+                    return False
+
+            try:
+                css = data.decode("utf-8-sig")
+            except UnicodeError:
+                css = data.decode("gb18030", "replace")
+            return _chinese_faces(css, spaced)
 
         encrypted: set[str] = set()
         if len(set(names)) != len(names):
@@ -2584,6 +2738,12 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             raise ValueError(f"Неподдерживаемый раздел в порядке чтения EPUB: {', '.join(unreadable)}. "
                              "В книге нет разделов XHTML или SVG.")
 
+        for item in manifest.values():
+            if _media_type(item) == "text/css":
+                with contextlib.suppress(ValueError):
+                    if (name := _href(package_name, item.get("href", ""))) in archive.NameToInfo and name not in encrypted:
+                        faces |= embedded_faces(name)
+
         resources = {}
         for identifier in dict.fromkeys(spine_resources + list(manifest)):
             if identifier not in manifest:
@@ -2616,9 +2776,9 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if xhtml:
                 xhtml_documents.add(name)
                 _strip_ruby_annotations(tree.getroot())
-                if _ensure_body(tree):
+                if _ensure_body(tree) | _join_cut_paragraphs(tree.getroot()):
                     rewritten.add(name)
-            if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot()):
+            if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot(), faces):
                 rewritten.add(name)
             resources[name] = (identifier, media_type, tree)
 
@@ -2803,7 +2963,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                         if name in rewritten:
                             target.writestr(_spelled(info), _serialize(documents[name], xhtml=name in xhtml_documents))
                         elif name in stylesheets and info.file_size <= MAX_EPUB_MARKUP:
-                            target.writestr(_spelled(info), _horizontal_stylesheet(source.read(info)))
+                            target.writestr(_spelled(info), _horizontal_stylesheet(source.read(info), faces))
                         else:
                             # Untouched documents keep their bytes: a rewrite would only change their formatting.
                             with source.open(info) as resource, target.open(_spelled(info), "w") as duplicate:

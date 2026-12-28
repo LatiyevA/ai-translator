@@ -53,6 +53,8 @@ _LOOSE = re.compile(rf"(?:[几幾数數多余餘来來近约約半]|(?<![早晚]
 _FREE_WORDS = frozenset((10, 12, 20, 24, 30, 40, 60, 100, 1000))
 _COUNTED = re.compile(r"\s+(?:час(?:а|ов)?|утра|вечера|ночи|дня)(?![а-яё])", re.IGNORECASE)
 _DECIMAL_SOURCE = re.compile(rf"([0-9]+)\.([0-9]+)([{''.join(UNITS)}]*)")
+# 四十有二 is 四十二 in an old style.
+_CLASSICAL = re.compile(r"(?<=[十百])有(?=[一二三四五六七八九](?![一-鿿]))")
 _THOUSANDS = re.compile(r"(?<=[0-9])[,，](?=[0-9]{3}(?![0-9]))")
 # Someone who is 二十五岁 «живёт двадцать шестой год».
 _YEAR_RUNS = re.compile(r"(?:ш[её]л|пошёл|пошел|ид[её]т)(?![а-яё])", re.IGNORECASE)
@@ -158,10 +160,16 @@ def _whole(match: re.Match[str]) -> str:
     return str(int(value)) if value == int(value) else match[0]
 
 
+def _said_short(value: float) -> float:
+    """«Миллион двести» is a million and two hundred thousand."""
+    rest = value % 10 ** 6
+    return value + rest * 999 if value > 10 ** 6 and rest < 1000 and rest % 50 == 0 else value
+
+
 def changed_number(source: str, translation: str) -> tuple[str, str] | None:
     """The numeral of the original that is missing and the number written instead, or None when all looks right."""
     # 1,000人 is a thousand people.
-    source = _DECIMAL_SOURCE.sub(_whole, _THOUSANDS.sub("", _simplified(source)))
+    source = _DECIMAL_SOURCE.sub(_whole, _THOUSANDS.sub("", _CLASSICAL.sub("", _simplified(source))))
     if len(source) > 4000 or len(translation) > 12000 or _LOOSE.search(source):
         return None
     originals: list[tuple[str, set[float]]] = []
@@ -194,7 +202,7 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
         originals.append((match[0], {rest, whole * 100 + rest}))
     if not originals:
         return None
-    stated = russian_numbers(translation)
+    stated = [(_said_short(value), in_digits) for value, in_digits in russian_numbers(translation)]
     values_written = {value for value, _ in stated}
     known: set[float] = set().union(*(values for _, values in originals))
     known |= {hour % 12 for hour in known if 12 < hour <= 24}
@@ -312,6 +320,9 @@ def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
         if (unit in ("点", "时") and value % 12 == count % 12 or unit == "分钟" and count >= 60
                 or unit == "年" and (value >= 1000 or len(numeral) > 1 and numeral.isdecimal())):
             # 乾隆三十年 is «1765 год», 85年 «1985 год» and 七十分钟 «час десять минут».
+            continue
+        if any(value in _readings(other[0]) for other in re.finditer(NUMBER, source) if len(other[0]) <= 12 and other.start() != originals[0].start(1)):
+            # 寿元五百，另一个有千年: the noun may go with the other number.
             continue
         if count > 1 and value > 1 and value != count and value == int(value):
             return originals[0][0], f"{words} {name}"

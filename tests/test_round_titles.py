@@ -44,6 +44,26 @@ class TitlesTests(TestCase):
         row, = self.rows(sign, ("【任务完成】", "[Задание выполнено.]"), sign, sign, ("【任务完成】", "[Квест завершён]"))
         self.assertEqual((row["block"], row["remark"]), (5, "任务完成 переводится «Задание выполнено»."))
 
+    def test_a_message_with_another_number_each_time(self):
+        lines = [(f"【获得经验值{number}点】", f"[Получено очков опыта: {number}]") for number in ("10", "250", "1000")]
+        row, = self.rows(*lines, ("【获得经验值7点】", "[Вам начислено 7 единиц опыта]"))
+        self.assertEqual(row["reason"], "获得经验值N点 в книге обычно «Получено очков опыта: N» (3), а здесь «Вам начислено N единиц опыта».")
+
+    def test_the_labels_of_a_status_window(self):
+        for usual, other in (
+            (("【等级：{}】", "[Уровень: {}]"), ("【等级：9】", "[Ранг: 9]")),
+            (("等级：{}", "Уровень: {}"), ("等级：9", "Ранг: 9")),
+            (("【姓名：林凡，等级：{}】", "[Имя: Линь Фань, уровень: {}]"), ("【姓名：林凡，等级：9】", "[Имя: Линь Фань, ранг: 9]")),
+        ):
+            with self.subTest(usual[0]):
+                lines = [tuple(text.format(number) for text in usual) for number in (1, 2, 3)]
+                row, = self.rows(*lines, other)
+                self.assertEqual((row["block"], row["remark"].lower()), (4, "等级 переводится «уровень»."))
+
+    def test_speech_after_a_colon_is_no_label(self):
+        lines = [("林凡说道：快走", "Линь Фань сказал: быстрее")] * 3
+        self.assertEqual(self.rows(*lines, ("林凡说道：快走", "Он бросил: быстрее")), [])
+
     def test_what_says_nothing(self):
         for name, paragraphs, glossary in (
             ("an even split", [*USUAL, OTHER, OTHER], {}),

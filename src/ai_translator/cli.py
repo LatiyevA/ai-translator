@@ -52,6 +52,7 @@ from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames
 from .joining import join_folder, joined_name
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
+from .excerpts import snippet
 from .proofreading import Proofreading
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
@@ -70,6 +71,9 @@ class _Terminated(KeyboardInterrupt):
     """SIGTERM or SIGHUP, handled like Ctrl+C so the run stops cleanly and reports its totals."""
 
 
+# A character of the font that only the site has, or the sign of one that was lost.
+_NO_CHARACTER = re.compile("[\ue000-\uf8ff\ufffd\U000f0000-\U0010fffd]")
+LOST_ENOUGH = 3
 # From this many batches on, a plan suggests to begin with about so many of them.
 LONG_BOOK, FIRST_BATCHES = 200, 40
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
@@ -685,6 +689,12 @@ def _run(args: argparse.Namespace) -> None:
         if kana * 3 > sum(len(HAN.findall(piece.text)) for group in groups[:20] for piece in group):
             report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
                    "перевод с другого языка будет ненадёжным.", error_stream=True)
+        lost = [snippet(piece.unit.visible_text(piece.text), match.start(), match.end(), 12) for group in groups for piece in group
+                for match in _NO_CHARACTER.finditer(piece.unit.visible_text(piece.text))]
+        if len(lost) >= LOST_ENOUGH:
+            report("lost_characters", f"В тексте {len(lost)} знаков, которые не читаются: файл повреждён, или сайт заменил часть иероглифов "
+                   f"своими значками. Например: «{lost[0]}». Модель угадает их по смыслу и может ошибиться, поэтому поищите другой файл книги.",
+                   error_stream=True, places=len(lost), examples=list(dict.fromkeys(lost))[:SITE_LINES_SHOWN])
         amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
         report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(book_groups)}.{encoding_note}",
                units=units, characters=characters, batches=len(book_groups), operation=operation, selected_batches=initial_count,
