@@ -126,7 +126,11 @@ def _alone(source: str, translation: str) -> str | None:
     single = rf"(?:(?<!\w)(?:только|лишь|единственн\w+|один|одна|одни)[^.!?;]{{0,12}}{_one(name)}|{_one(name)}\s+(?:один|одна|одни|единственн\w+))"
     everybody = rf"(?<!\w)(?:все|каждый|остальные)(?!\w)[^.!?;]*(?<!\w)кроме\s+{_one(of_name)}|(?<!\w)кроме\s+{_one(of_name)}[^.!?;]*(?<!\w)все(?!\w)"
     for sentence in re.split(r"[.!?…\n]", translation):
-        alone, others = (re.search(pattern, sentence, re.IGNORECASE) is not None for pattern in (single, everybody))
+        others = re.search(everybody, sentence, re.IGNORECASE) is not None
+        if not others:
+            # «Он молчал, не ел, и знал об этом он один»: a denial of another clause is not his.
+            sentence = next((clause for clause in re.split("[,;:]", sentence) if re.search(single, clause, re.IGNORECASE)), "")
+        alone = re.search(single, sentence, re.IGNORECASE) is not None
         if alone != others and re.search(does, sentence, re.IGNORECASE) is not None:
             # «Он один не знал» is «все, кроме него, знали».
             return f"В оригинале {only[0]}, а в переводе всё наоборот." if (alone != (_HAS_NOT.search(sentence) is not None)) == but else None
