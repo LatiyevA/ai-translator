@@ -16,7 +16,7 @@ from .formats import Unit, read_book
 from .markup import HAN
 from .numerals import NUMBER, _integer, _simplified
 from .learning import learned_glossary
-from .pairs import TABLES, read_pairs, write_pairs
+from .pairs import TABLES, read_pairs, write_pairs, write_text_table, write_workbook
 from .paths import book_suffix
 from .pipeline import Glossary, Piece, _GroupResult, expand_glossary, glossary_notes, load_glossary, paragraph_doubts
 from .proofreading import Proofreading, same_title
@@ -50,6 +50,8 @@ _MISSING = 8
 _LEAST_ADDED = 10
 # What a paragraph speaks of may be named in the paragraphs of the same batch.
 _BATCH = 8
+PLACES = (".txt", ".xlsx", ".csv")
+PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
 
 @dataclass(frozen=True)
@@ -372,6 +374,14 @@ class Check:
         return text
 
     def write_places(self, path: Path, kind: str = ".txt") -> None:
+        """A list to read, or a table to sort by the kind of the remark and to tick off."""
+        if kind != ".txt":
+            rows = [(pair.chapter, str(pair.place), reason, pair.translation, pair.source) for pair, _, reason in self.found]
+            if kind == ".xlsx":
+                write_workbook(path, rows, PLACE_COLUMNS, (24, 9, 45, 70, 50))
+            else:
+                write_text_table(path, rows, PLACE_COLUMNS)
+            return
         path.write_text("\n\n".join([self.summary(), *(place_text(pair, reason) for pair, _, reason in self.found)]) + "\n", encoding="utf-8")
 
     def write_table(self, path: Path, kind: str) -> None:

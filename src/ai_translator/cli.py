@@ -33,7 +33,7 @@ from dataclasses import replace
 from . import __version__
 from .awake import awake
 from .comparison import Earlier, side_by_side, tally
-from .checking import Check, place_text
+from .checking import PLACES, Check, place_text
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -207,7 +207,7 @@ def _parser() -> argparse.ArgumentParser:
                                             "Модель не нужна, поэтому проверка бесплатна.")
     check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX или HTML.")
     check.add_argument("translation", type=Path, metavar="ПЕРЕВОД", help="Её русский перевод в любом из этих форматов.")
-    check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест в TXT, а не печатать его.")
+    check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, XLSX или CSV.")
     check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
     check.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий, по которому сверить имена и термины.")
     check.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить глоссарий с именами, найденными в переводе: JSON, XLSX или CSV.")
@@ -1792,8 +1792,8 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         if not book.is_file():
             raise UsageError(f"Файл книги не найден: {book}")
     save_pairs, save_glossary = args.save_pairs, args.save_glossary
-    if args.output is not None and args.output.suffix.lower() != ".txt":
-        raise UsageError("Список мест сохраняется в файл с расширением .txt.")
+    if args.output is not None and args.output.suffix.lower() not in PLACES:
+        raise UsageError(f"Список мест сохраняется в файл {', '.join(PLACES)}.")
     if save_pairs is not None and save_pairs.suffix.lower() not in TABLES:
         raise UsageError(f"--save-pairs сохраняет таблицу {', '.join(TABLES)}.")
     if save_glossary is not None and save_glossary.suffix.lower() not in GLOSSARY_FILES:

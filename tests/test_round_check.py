@@ -75,6 +75,12 @@ class CheckTests(_Checked):
         self.assertNotIn("правой руке", printed)
         self.assertIn("Глава вторая. Ночь · абзац 7\n    В оригинале 左手, а в переводе «правой руке».", target.read_text(encoding="utf-8"))
         self.assertIn("уже существует", self.check(RIGHT, "-o", target, code=1))
+        for suffix in (".xlsx", ".csv"):
+            table = self.folder / f"места{suffix}"
+            self.check([line.replace("левой", "правой") for line in RIGHT], "-o", table)
+            [(chapter, original, translation)] = read_pairs(table)
+            self.assertEqual((chapter, original[:5], "правой" in translation), ("Глава вторая. Ночь", "她左手拿着", True))
+        self.assertIn("Список мест сохраняется в файл .txt, .xlsx, .csv.", self.check(RIGHT, "-o", self.folder / "места.pdf", code=2))
 
     def test_what_does_not_fit_is_said(self):
         self.assertIn("нет китайского текста", self.check(RIGHT, code=1, original=RIGHT))
