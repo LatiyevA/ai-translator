@@ -4,6 +4,7 @@ import re
 from html import unescape
 from pathlib import Path
 
+from .markup import note_lines, shifted
 from .txt_reading import read_txt_document
 
 MARKDOWN = frozenset({".md", ".markdown"})
@@ -20,21 +21,60 @@ _SLANTED = re.compile(r"(?<!\*)\*(?=[^\s*])([^*]+?)(?<=[^\s*])\*(?!\*)|(?<![\w_]
 _CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _TAG = re.compile(r"</?[A-Za-z][^<>]{0,300}>|<!--.*?-->")
 _ESCAPED = re.compile(r"\\([\\`*_{}\[\]()#+\-.!>~|])")
+_MARKED = re.compile(r"(?<![=\w])==(?=[^\s=])(.+?)(?<=[^\s=])==(?![=\w])|(?<!=)==(?=[\u3400-\u9fff])([^=]+)==(?!=)")
+_READING = re.compile(r"<r[tp]\b[^>]*>.*?</r[tp]>", re.IGNORECASE)
+_SMALL = re.compile(r"<(su[pb])\b[^>]*>(.*?)</\1>|(?<=[0-9A-Za-z])([\^~])([0-9+-]{1,4}|n)\3", re.IGNORECASE)
+# «|---|:-:|» under the names of the columns, and the cells of a row.
+_COLUMNS = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*|\s*\|\s*:?-+:?\s*\|\s*")
+_DEFINED = re.compile(r"\s{0,3}\[\^([^\]\s]+)\]:\s*(.*)")
 # An escaped mark waits here while the others are taken away.
 _HIDDEN = 0xF0000
 
 
 def _plain(line: str) -> list[str]:
     line = _ESCAPED.sub(lambda found: chr(_HIDDEN + ord(found[1])), line)
-    line = _IMAGE.sub("", line)
+    line = _READING.sub("", _IMAGE.sub("", line))
+    line = _SMALL.sub(lambda found: shifted(line[max(0, found.start() - 6):found.start()], found[2] if found[1] else found[4],
+                                            lowered=(found[1] or "").lower() == "sub" or found[3] == "~"), line)
     line = _LINK.sub(r"\1", line)
     line = _NOTE.sub(lambda note: f"{note[1]}. " if note[2] else "", line)
     line = _CODE.sub(r"\2", line)
     for _ in range(3):
         line = _BOLD.sub(r"\2", line)
+    line = _MARKED.sub(lambda found: found[1] or found[2], line)
     line = _SLANTED.sub(lambda found: found[1] or found[2], line)
     parts = re.split(r"<br\s*/?>", line, flags=re.IGNORECASE)
     return ["".join(chr(ord(char) - _HIDDEN) if _HIDDEN < ord(char) < _HIDDEN + 128 else char for char in unescape(_TAG.sub("", part))).strip(" \t\u00a0\u3000") for part in parts]
+
+
+def _notes(source: list[str]) -> tuple[dict[str, str], list[str]]:
+    """The notes that the text points to, and the lines without them."""
+    whole = "\n".join(source)
+    notes: dict[str, str] = {}
+    rest: list[str] = []
+    name = None
+    for line in source:
+        if (found := _DEFINED.fullmatch(line)) is not None and found[1] not in notes and re.search(re.escape(f"[^{found[1]}]") + "(?!:)", whole) is not None:
+            name = found[1]
+            notes[name] = " ".join(_plain(found[2]))
+        elif name is not None and line.startswith(("    ", "\t")) and line.strip():
+            notes[name] += " " + " ".join(_plain(line))
+        else:
+            name = name if not line.strip() else None
+            rest.append(line)
+    return notes, rest
+
+
+def _tables(source: list[str]) -> set[int]:
+    """The numbers of the lines that are rows of a table: it has a line of dashes under its heading."""
+    rows: set[int] = set()
+    for number, line in enumerate(source):
+        if number and _COLUMNS.fullmatch(line) and "|" in source[number - 1]:
+            end = number + 1
+            while end < len(source) and "|" in source[end]:
+                end += 1
+            rows.update(range(number - 1, end))
+    return rows
 
 
 def markdown_lines(path: Path) -> list[str]:
@@ -43,7 +83,20 @@ def markdown_lines(path: Path) -> list[str]:
         # The table of an author's site: title, date and tags.
         source = source[closing.index("---") + 2:]
     lines: list[str] = []
-    for line in source:
+    notes, source = _notes(source)
+    waiting: list[str] = []
+    table = _tables(source)
+    for number, line in enumerate([*source, ""]):
+        if waiting and (not line.strip() or _HEADING.fullmatch(line) or _RULE.fullmatch(line)):
+            # The notes stand under their paragraph, which may take several lines.
+            lines += note_lines(waiting).splitlines()
+            waiting = []
+        if number == len(source) or number in table and _COLUMNS.fullmatch(line):
+            continue
+        if number in table:
+            lines.append(" ".join(filter(None, (" ".join(_plain(cell)) for cell in re.split(r"(?<!\\)\|", line)))))
+            continue
+        waiting += [notes[found[1]] for found in _NOTE.finditer(line) if found[1] in notes]
         if line.strip().startswith("```") or _TARGET.fullmatch(line):
             continue
         if _UNDERLINE.fullmatch(line) and lines and lines[-1]:
