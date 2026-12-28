@@ -13,6 +13,8 @@ PAGE_SUFFIXES = frozenset((".html", ".htm", ".xhtml", ".shtml"))
 _MAX_PAGE = 32 * 1024 * 1024
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
 _NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head".split())
+# «ad», «ad-top», «comments»: blocks that a site names for what they are.
+_ASIDE = re.compile(r"(?:^|[\s_-])(?:ads?|adv|advert\w*|adsbygoogle|banner|recommend\w*|related|comments?|breadcrumbs?|share|toolbar|pagination|pager|copyright)(?=$|[\s_-])", re.IGNORECASE)
 _LINES = frozenset("p div br h1 h2 h3 h4 h5 h6 li ul ol dl dd dt tr table section article main blockquote header hr center pre".split())
 _HEADINGS = ("h1", "h2", "h3")
 # 第十二章 初见_雪夜_笔趣阁
@@ -79,6 +81,11 @@ def story_lines(path: Path) -> list[str]:
     if root is None:
         return []
     title = "".join(root.xpath("//title//text()"))
+    whole = len(HAN.findall("".join(root.itertext())))
+    for node in list(root.iter("div", "p", "section", "ul", "ins", "span", "table")):
+        # A theme may call the whole page by such a name.
+        if _ASIDE.search(f"{node.get('class', '')} {node.get('id', '')}") and len(HAN.findall("".join(node.itertext()))) * 3 < whole:
+            node.tag = "aside"
     for node in list(root.iter(*_NOT_STORY)):
         if (parent := node.getparent()) is not None:
             if node.tail:
