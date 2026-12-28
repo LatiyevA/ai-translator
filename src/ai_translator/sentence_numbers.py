@@ -8,6 +8,7 @@ translation states another one.
 import re
 from functools import lru_cache
 
+from .clock import clock_or_price, without_clock
 from .numerals import DIGITS, MONTH_NAME, MONTH_STEMS, NUMBER, UNITS, _estimate, _integer, _simplified, plain_words
 
 _ENDING = r"(?:[а-яё]*)"
@@ -177,6 +178,7 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
     source = _DECIMAL_SOURCE.sub(_whole, _THOUSANDS.sub("", _CLASSICAL.sub("", _simplified(source))))
     if len(source) > 4000 or len(translation) > 12000 or _LOOSE.search(source):
         return None
+    translation, told = without_clock(translation)
     originals: list[tuple[str, set[float]]] = []
     for match in re.finditer(NUMBER, source):
         numeral = match[0]
@@ -211,7 +213,7 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
     if not originals:
         return None
     stated = [(_said_short(value), in_digits) for value, in_digits in russian_numbers(translation)]
-    values_written = {value for value, _ in stated}
+    values_written = {value for value, _ in stated} | told
     known: set[float] = set().union(*(values for _, values in originals))
     known |= {hour % 12 for hour in known if 12 < hour <= 24}
     missing = next((numeral for numeral, values in originals if not values & values_written), None)
@@ -284,8 +286,22 @@ _COUNTS = (
     ("个月|個月", r"месяц(?:а|ев|ем|ам|ами|ах)?"), ("个?小时|個?小時|个?钟头|個?鐘頭|点|點|时(?![候辰])|時(?![候辰])", r"час(?:а|ов|ам|ами|у)?"),
     ("分钟|分鐘", r"минут(?:а|ы|у|ам|ами)?"), ("[个個名位]?人", r"человек(?:а|у|ом)?|люд(?:и|ей|ям|ьми)"),
     ("[个個]?儿子|[个個]?兒子", r"сын(?:а|овей|овья|овьям|овьями)?"), ("[个個]?女儿|[个個]?女兒", r"доч(?:ь|ери|ерей|ерям|ерьми|ка|ки|ек|кам)"),
-    ("[个個]?孩子", r"дет(?:и|ей|ям|ьми)|реб[её]нка|ребят(?:а|ишек)?"), ("[次回]", r"раз(?:а|у)?"), ("步", r"шаг(?:а|ов|и|ам|ами)?"),
+    ("[个個]?孩子", r"дет(?:и|ей|ям|ьми)|реб[её]нка|ребят(?:а|ишек)?"), ("[次回遍趟下](?![雨雪来去面午个車车])", r"раз(?:а|у)?"), ("步", r"шаг(?:а|ов|и|ам|ами)?"),
+    # Things with a count word of their own: 三杯酒 as «две рюмки».
+    ("杯", r"(?:рюм[ок]|чаш[ек]|чашеч[ек]|бокал|чар[ок]|чароч[ек]|стакан|круж[ек]|пиал|стоп[ок])\w*"), ("碗", r"(?:мис[ок]|чаш[ек]?|пиал|тарел[ок]|плош[ек]|порци)\w*"),
+    ("壶|壺|瓶|坛|壇|罐", r"(?:чайник|кувшин|бутыл[ок]|флакон|склян[ок]|жбан|банк|банок|горш)\w*"), ("本书?|本書|册|冊", r"(?:книг|книж[ек]|том|тетрад|альбом)(?!ител)\w*"),
+    ("[个個位名]?客人", r"гост(?:я|ей|и|ям|ями)"), ("件衣[服裳]|套衣[服裳]", r"(?:плать|наряд|костюм|одея)\w*"), ("[辆輛]", r"(?:машин|повоз[ок]|карет|телег|экипаж|автомобил|автобус|грузовик|велосипед)\w*"),
+    ("棵|株", r"(?:дерев|сос[ен]|ив|тополе?|куст|саженц|берёз|берез|слив|персик)\w*"), ("[个個记記]?(?:巴掌|耳光)", r"(?:пощ[её]чин|оплеух|затрещин)\w*"),
+    ("把(?:刀|剑|劍|匕首|枪|槍|椅|伞|傘|钥匙|鑰匙|锁|鎖)", r"(?:нож|меч|сабл|кинжал|пистолет|ружь|ружей|стул|зонт|ключ|зам[ок])\w*"), ("[颗顆]", r"(?:звезд|зв[её]зд|жемчуж|зуб|пул|бусин|конфет|гвозд|пилюл|зерн|зёр)\w*"),
+    ("[层層](?!次)", r"этаж(?:а|ей|и|ах|ам|ами)|слой|слоя|сло[её]в|ярус\w*"), ("封", r"пис(?:ьм|ем)\w*"), ("[双雙对對](?![方面])", r"пар(?:ы|у|ами|ах)?"), ("枚", r"(?:кол(?:ьц|ец)|перст|монет|печат|медал|яиц|яйц|снаряд)\w*"),
+    ("句(?:话|話|诗|詩)?", r"(?:фраз|строк|строч[ек]|слов|реплик|предложени)\w*"), ("[张張]", r"(?:лист|билет|стол|стул|карт|кроват|снимк|фотографи|талисман|банкнот|купюр)\w*"),
+    ("[间間]", r"(?:комнат|палат|лав[ок]|зал|камер|помещени)\w*"), ("扇", r"(?:двер|окн|окон|створ[ок]|ворот)\w*"), ("座", r"(?:гор|город|дом|баш[ен]|мост|храм|могил|остров|дворц|пик|вершин)\w*"),
+    ("艘", r"(?:корабл|лодок|лодк|суд|катер|джон[ок])\w*"), ("[种種]", r"(?:вид|сорт|способ|вариант|рода?)\w*"), ("箱", r"(?:ящик|сундук|короб[ок]|чемодан)\w*"), ("滴", r"кап(?:л|ель)\w*"),
+    ("[支枝]", r"(?:стрел|кист|сигарет|ручк|ручек|карандаш|роз|свеч|цвет)\w*"), ("[只隻条條](?:狗|小狗)", r"(?:собак|пс|щен)\w*"), ("[只隻](?:猫|貓)", r"(?:кош[ек]|кот)\w*"), ("匹", r"(?:кон|лошад|скакун)\w*"),
+    ("[只隻](?:鸟|鳥|鸡|雞)", r"(?:птиц|птах|кур|петух)\w*"), ("[条條]鱼|[条條]魚|尾", r"(?:рыб)\w*"), ("[个個](?:男孩|少年)", r"(?:мальчи|юнош|парн)\w*"), ("[个個](?:女孩|少女|姑娘)", r"(?:девоч|девуш|девиц)\w*"),
 )
+_TWICE = {"дважды": "два раза", "трижды": "три раза", "четырежды": "четыре раза"}
+_ADVERBS = re.compile(r"(?<!\w)(?:дважды|трижды|четырежды)(?!\w)", re.IGNORECASE)
 _COUNTED_SOURCE = [(re.compile(rf"(?<![第{''.join(DIGITS)}{''.join(UNITS)}0-9.])({NUMBER})({unit})"),
                     re.compile(rf"(?<![а-яё])(?:{noun})(?![а-яё])", re.IGNORECASE)) for unit, noun in _COUNTS]
 # «три его сына», «двух маленьких детей»; not «три часа дня».
@@ -315,6 +331,7 @@ def _russian_count(text: str) -> tuple[float, str] | None:
 def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
     if _LOOSE.search(source) or _NO_COUNT.search(source):
         return None
+    translation = _ADVERBS.sub(lambda match: _TWICE[match[0].lower()], without_clock(translation)[0])
     for counted, noun in _COUNTED_SOURCE:
         # With several counts of one kind it is not known which is which.
         if len(originals := list(counted.finditer(source))) != 1:
@@ -333,6 +350,9 @@ def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
                 or unit == "年" and (value >= 1000 or len(numeral) > 1 and numeral.isdecimal())):
             # 乾隆三十年 is «1765 год», 85年 «1985 год» and 七十分钟 «час десять минут».
             continue
+        if count >= 100 and unit in "次回遍趟下":
+            # 一万遍 as «тысячу раз»: a great many either way.
+            continue
         if any(value in _readings(other[0]) for other in re.finditer(NUMBER, source) if len(other[0]) <= 12 and other.start() != originals[0].start(1)):
             # 寿元五百，另一个有千年: the noun may go with the other number.
             continue
@@ -350,7 +370,8 @@ _ORDER_PHRASES = re.compile(r"перв\w+\s+(?:делом|время|очере�
 _ORDERED = re.compile(rf"第({NUMBER})(?![{''.join((*DIGITS, *UNITS))}年])|({NUMBER})(?:层?楼(?![梯房])|世纪|年级)")
 _PARTS = ((re.compile("三分之一"), "трет|33", "четверт(?:ь|и|ью)|половин"), (re.compile("四分之一"), "четверт|25", "трет(?:ь|и|ью)|половин"),
           (re.compile("三分之二"), "трет|66|67", "четверт(?:ь|и|ью)|половин"), (re.compile("(?<![一两三四五六七八九])一半|半数"), "пол|50|пят\\w*\\s+на", "трет(?:ь|и|ью)|четверт(?:ь|и|ью)"),
-          (re.compile("(?<![了出])两倍"), "вдвое|дв|удв", "втрое|вчетверо|впятеро"), (re.compile("(?<![了出])三倍"), "втрое|тр|утр", "вдвое|вчетверо|впятеро"),
+          (re.compile("(?<![了出])两倍"), "вдвое|дв|удв", "втрое|вчетверо|впятеро|тройн|утро"), (re.compile("(?<![了出])三倍"), "втрое|тр|утр", "вдвое|вчетверо|впятеро|двойн|удво"),
+          (re.compile("翻了?一番|翻了?一倍"), "вдвое|дв|удв", "втрое|вчетверо|утро|пол"),
           (re.compile("几十(?![万亿])|数十(?![万亿])"), "десят|дцат|пол", "сотн|тысяч"), (re.compile("几百(?![万亿])|数百(?![万亿])|上百"), "сот|сто|ст[аоу]", "десятк|тысяч"),
           (re.compile("几千(?![万亿])|数千(?![万亿])|上千|成千"), "тысяч", "десятк|сотн"))
 _PART_WORDS = [(here, re.compile(rf"(?<!\w)(?:{own})", re.IGNORECASE), re.compile(rf"(?<!\w)(?:{other})\w*", re.IGNORECASE)) for here, own, other in _PARTS]
@@ -362,6 +383,9 @@ _KIN = {"два": 2, "две": 2, "двух": 2, "три": 3, "трех": 3, "т
 _PAST_TENS = re.compile("([二三四五六七八九])十(?:多|来|几|出头)岁?")
 _PAST = {"двадцать": 2, "тридцать": 3, "сорок": 4, "пятьдесят": 5, "шестьдесят": 6, "семьдесят": 7, "восемьдесят": 8, "девяносто": 9}
 _PAST_WORDS = re.compile(rf"(?<!\w)(?:за|под|лет)\s+({'|'.join(_PAST)})(?!\w)", re.IGNORECASE)
+
+_JUST_OVER = re.compile("([二三四五六七八九])十(?:多岁|出头|开外)")
+_NOT_YET = re.compile("(?:快|年近|将近|不到|未满)([二三四五六七八九])十(?=岁|了|的人|[，。！])")
 
 
 def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
@@ -385,6 +409,11 @@ def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
         # «Под сорок» is thirty-something as well.
         if not (past[0].lower().startswith("под") and _PAST[past[1].lower()] == _integer(age[1]) + 1):
             return age[0], past[0]
+    # 四十出头 as «под сорок» and 年近六十 as «за шестьдесят».
+    for here, wrong in ((_JUST_OVER, r"под|почти"), (_NOT_YET, r"за|давно\s+за|больше|старше")):
+        if (age := here.search(source)) and (past := re.search(rf"(?<!\w)(?:{wrong})\s+({'|'.join(_PAST)})(?!\w)", translation, re.IGNORECASE)) \
+                and _PAST[past[1].lower()] == _integer(age[1]):
+            return age[0], past[0]
     return None
 
 
@@ -399,7 +428,7 @@ def number_doubt(source: str, translation: str) -> str | None:
     if len(source) > 4000 or len(translation) > 12000:
         return None
     if changed := _changed_day_part(source, translation) or _changed_month(source, translation) \
-            or _changed_count(source, translation) or _changed_order(source, translation):
+            or _changed_count(source, translation) or _changed_order(source, translation) or clock_or_price(source, translation):
         start = source.find(changed[0])
         original = printed[start:start + len(changed[0])] if start >= 0 else changed[0]
         return f"В оригинале «{original}», а в переводе «{changed[1]}». Сверьте с оригиналом."
