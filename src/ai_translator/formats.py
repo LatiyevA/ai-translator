@@ -1836,6 +1836,7 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
     note_targets = _fb2_note_targets(root)
     for body_index, body in enumerate(root.findall("{*}body")):
         body_name = body.get("name", "").strip().casefold()
+        _join_cut_paragraphs(body)
         if body_name in FB2_AUXILIARY_BODIES:
             sections.append(_xml_units([body]))
             continue
@@ -2504,6 +2505,37 @@ def _strip_ruby_annotations(root: etree._Element) -> None:
                 _remove_keeping_tail(node)
 
 
+def _plain_text(node: etree._Element) -> etree._Element | None:
+    """The element with the whole text of a paragraph that has no markup but a <span> around it."""
+    if _name(node) != "p":
+        return None
+    while len(node) == 1 and not (node.text or "").strip() and not (node[0].tail or "").strip() and _name(node[0]) in ("span", "font"):
+        node = node[0]
+    return node if not len(node) and (node.text or "").strip() else None
+
+
+def _join_cut_paragraphs(root: etree._Element) -> bool:
+    """Put together the paragraphs of a book made from a PDF or a wrapped TXT, where every line became a <p> of its own."""
+    joined = False
+    for parent in {node.getparent() for node in root.iter("{*}p")}:
+        run: list[etree._Element] = []
+        for child in [*(parent if parent is not None else ()), None]:
+            if child is not None and (holder := _plain_text(child)) is not None:
+                run.append(holder)
+                continue
+            for start, end in _txt_segments([holder.text or "" for holder in run], None).items() if len(run) >= 20 else ():
+                for holder in run[start + 1:end]:
+                    node = next(node for node in (holder, *holder.iterancestors()) if node.getparent() is parent)
+                    if any(element.get("id") or element.get(XML_ID) for element in node.iter()):
+                        # A place that a link leads to.
+                        break
+                    run[start].text = _txt_join([(run[start].text or "").rstrip(), (holder.text or "").strip()])
+                    _remove_keeping_tail(node)
+                    joined = True
+            run = []
+    return joined
+
+
 def _encrypted_resources(archive: zipfile.ZipFile, read_markup: Callable[[str], bytes]) -> tuple[set[str], bool]:
     name = "META-INF/encryption.xml"
     protected = "META-INF/rights.xml" in archive.NameToInfo
@@ -2744,7 +2776,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if xhtml:
                 xhtml_documents.add(name)
                 _strip_ruby_annotations(tree.getroot())
-                if _ensure_body(tree):
+                if _ensure_body(tree) | _join_cut_paragraphs(tree.getroot()):
                     rewritten.add(name)
             if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot(), faces):
                 rewritten.add(name)
