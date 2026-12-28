@@ -111,7 +111,7 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     elif suffix == ".fb2.zip":
         novel = novel_from_fb2_zip(path, "", moment)
     else:
-        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, HTML, PDF, MOBI или AZW3.")
+        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, MD, HTML, PDF, MOBI или AZW3.")
     found = []
     for section in novel.sections:
         if section.title:
@@ -435,10 +435,10 @@ class Check:
         if not runs or any(pair.source for pair in self.pairs[runs[-1].stop:]):
             return None
         first = next((place for place in runs[-1] if self.pairs[place].opens), None)
-        if first is None or self.original.suffix.lower() in PAGE_SUFFIXES - DOCUMENTS:
+        if first is None:
             return None
         heading = " ".join(self.pairs[first].source.split())
-        if self.original.suffix.lower() in DOCUMENTS:
+        if self.original.suffix.lower() in PAGE_SUFFIXES:
             # The list of chapters is made for the TXT that is translated in its place.
             return sum(pair.opens for pair in self.pairs[:first]) + 1, sum(pair.opens for pair in self.pairs), heading
         # Every volume may have a chapter with the same heading.

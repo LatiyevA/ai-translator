@@ -279,7 +279,7 @@ def _cut_short(error: UnicodeDecodeError, data: bytes) -> bool:
 
 
 def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: bool = True) -> TxtDocument:
-    if path.suffix.lower() != ".txt" or not path.is_file():
+    if path.suffix.lower() not in (".txt", ".md", ".markdown") or not path.is_file():
         raise ValueError("Для карты нужен обычный файл TXT.")
     data = _read_limited(path, MAX_TXT_BYTES)
     if encoding:

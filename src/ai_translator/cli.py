@@ -63,7 +63,7 @@ from .series import add_names, begin, begun_with, load_series, rename_names, wit
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
 from .term_table import GLOSSARY_FILES, write_glossary
 from .txt_reading import read_txt_document
-from .webpage import DOCUMENTS, PAGE_SUFFIXES
+from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
 from .ebook import writer as book_writer
@@ -229,7 +229,7 @@ def _parser() -> argparse.ArgumentParser:
     unite.add_argument("--force", action="store_true", help="Разрешить замену существующего файла.")
     unite.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
-        ("translate", "Перевести книгу TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, PDF, MOBI или AZW3."),
+        ("translate", "Перевести книгу TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, MD, HTML, PDF, MOBI или AZW3 либо папку с главами."),
         ("sample", "Перевести начало книги и сохранить двуязычный TXT для оценки."),
         ("glossary", "Подготовить редактируемый глоссарий: JSON, XLSX или CSV."),
         ("inspect", "Показать число блоков и пакетов без обращения к модели."),
@@ -239,7 +239,7 @@ def _parser() -> argparse.ArgumentParser:
         book, names, quality, place, finished, output, run = (sub.add_argument_group(title) for title in (
             "исходная книга", "имена и термины", "модель и качество", "что взять", "готовая книга", "результат", "ход работы"))
         output.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
-        book.add_argument("input", type=Path, metavar="КНИГА", help="Исходный TXT, EPUB, FB2 или FB2.ZIP. Из DOCX, RTF, ODT, PDF, MOBI и AZW3 рядом сохраняется TXT, и переводится он.")
+        book.add_argument("input", type=Path, metavar="КНИГА", help="Исходный TXT, EPUB, FB2 или FB2.ZIP. Из DOCX, RTF, ODT, MD, HTML, PDF, MOBI, AZW3, папки или архива с главами рядом сохраняется TXT, и переводится он.")
         quality.add_argument("--config", type=Path, metavar="ФАЙЛ", help="Файл параметров TOML.")
         book.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
         book.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
@@ -394,19 +394,35 @@ def _check_sign_in(provider: str) -> str:
     return f"Вход через {_PROVIDER_NAMES.get(provider, provider)} подтверждён."
 
 
-def _text_of(document: Path, report: Callable[..., None]) -> Path:
-    """The TXT made of a PDF, a book of Kindle or a document: it is translated, corrected by hand and kept beside its cache as any other book."""
-    book = joined_name(document.resolve())
-    if not book.exists():
-        joined = join_folder(document.resolve().parent, None, [document.resolve()])
-        write_outputs([(book, joined.write)], False)
-        report("joined", f"Текст взят из файла «{document.name}» и сохранён рядом: {book.name}. Переводиться будет он.", error_stream=True,
-               files=[document.name], skipped=[], copies=[], separate_books=False)
-    elif not book.is_file() or not any(HAN.search(line) for line in read_txt_document(book, None, fingerprint=False).lines):
+def _text_of(source: Path, report: Callable[..., None]) -> Path:
+    """The TXT made of a PDF, a book of Kindle, a document or a folder with chapters: it is translated, corrected by hand and kept beside its cache."""
+    document = source.resolve()
+    book, many = joined_name(document), document.is_dir() or is_archive(document)
+    if book.exists() and (not book.is_file() or not any(HAN.search(line) for line in read_txt_document(book, None, fingerprint=False).lines)):
         raise ValueError(f"Из «{document.name}» получился бы файл {book.name}, но рядом уже лежит другой с этим именем. "
-                         f"Дайте тексту книги своё имя: ai-translator join \"{document}\" -o \"{book.stem}.zh.txt\".")
-    else:
+                         f"Дайте тексту книги своё имя: ai-translator join \"{source}\" -o \"{book.stem}.zh.txt\".")
+    if book.exists() and not many:
         report("notice", f"Взят текст, сохранённый раньше: {book.name}. Чтобы взять его из «{document.name}» заново, удалите этот файл.", error_stream=True, outputs=[])
+        return book
+    joined = join_archive(document) if is_archive(document) else join_folder(document) if many else join_folder(document.parent, None, [document])
+    if many and whole_books(joined.files):
+        raise ValueError(f"В папке «{document.name}» лежат отдельные книги: в каждой свои главы с первой. Переводите их по одной.")
+    before = book.read_bytes().decode("utf-8", "replace").rstrip() if book.exists() else ""
+    if before == joined.text.rstrip():
+        return book
+    if before and not joined.text.startswith(before + "\n"):
+        # The reader may have corrected it by hand.
+        report("notice", f"Взят текст, собранный раньше: {book.name}. С тех пор файлы в «{document.name}» изменились не только в конце. "
+               f"Чтобы собрать книгу заново: ai-translator join \"{source}\" --force.", error_stream=True, outputs=[])
+        return book
+    write_outputs([(book, joined.write)], bool(before))
+    root = document if many else document.parent
+    names = [str(path.relative_to(root)) for path in joined.files]
+    said = f"Добавлены новые главы: {book.name}. Файлов теперь {len(names)}, последний «{names[-1]}»." if before else \
+        f"Собрано файлов: {len(names)}, от «{names[0]}» до «{names[-1]}». Книга сохранена рядом: {book.name}. Переводиться будет она." if many else \
+        f"Текст взят из файла «{document.name}» и сохранён рядом: {book.name}. Переводиться будет он."
+    report("joined", said, error_stream=True, files=names, skipped=[str(path.relative_to(root)) for path in joined.skipped],
+           copies=[str(path.relative_to(root)) for path in joined.copies], separate_books=False)
     return book
 
 
@@ -494,7 +510,7 @@ def _run(args: argparse.Namespace) -> None:
         report("output", str(output), path=str(output.resolve()), role="book")
         return
 
-    document = args.input if args.input.suffix.lower() in DOCUMENTS and args.input.is_file() else None
+    document = args.input if args.input.is_dir() and book_suffix(args.input) not in BOOK_FORMATS or is_archive(args.input) or args.input.suffix.lower() in PAGE_SUFFIXES and args.input.is_file() else None
     if document is not None:
         args.input = _text_of(args.input, report)
     if args.input.suffix.lower() != ".txt":

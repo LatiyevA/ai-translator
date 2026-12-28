@@ -1,13 +1,17 @@
 """The story of a saved web page: its heading and its paragraphs, without the menu and the notes of the site."""
 
+import email
 import re
 import zipfile
 import zlib
+from email import policy
+from email.message import EmailMessage
 from pathlib import Path
 
 from lxml import etree
 
 from .kindle import KINDLE, kindle_page
+from .markdown import MARKDOWN, markdown_lines
 from .markup import HAN, LEGACY_XML_ENCODINGS, _name
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
@@ -16,8 +20,10 @@ from .txt_structure import site_line, txt_auto_title
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
-DOCUMENTS = EBOOKS | {".docx", ".rtf", ".odt"}
-PAGE_SUFFIXES = DOCUMENTS | {".html", ".htm", ".xhtml", ".shtml"}
+DOCUMENTS = EBOOKS | MARKDOWN | {".docx", ".rtf", ".odt"}
+# A page with its pictures in one file, as browsers of phones save it.
+_WHOLE_PAGES = frozenset({".mhtml", ".mht"})
+PAGE_SUFFIXES = DOCUMENTS | _WHOLE_PAGES | {".html", ".htm", ".xhtml", ".shtml"}
 _TITLE_PAGE = 12
 _MAX_PAGE = 32 * 1024 * 1024
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
@@ -30,11 +36,26 @@ _HEADINGS = ("h1", "h2", "h3")
 _TITLE_PARTS = re.compile(r"\s*[_|–—»>]\s*|\s+-\s+|(?<=[\u4e00-\u9fff])-(?=[\u4e00-\u9fff])")
 
 
-def _decoded(data: bytes) -> str:
+def _page(path: Path) -> str:
+    data = path.read_bytes()
+    if path.suffix.lower() not in _WHOLE_PAGES:
+        return _decoded(data)
+    message = email.message_from_bytes(data, policy=policy.default)
+    pages = []
+    for part in message.walk():
+        if isinstance(part, EmailMessage) and part.get_content_type() in ("text/html", "application/xhtml+xml") and isinstance(content := part.get_payload(decode=True), bytes):
+            pages.append(_decoded(content, part.get_param("charset")))
+    if not pages:
+        raise ValueError(f"{path.name} не похож на сохранённую страницу сайта.")
+    # The frames of the advertisements are pages too.
+    return max(pages, key=lambda page: len(HAN.findall(page)))
+
+
+def _decoded(data: bytes, said: object = None) -> str:
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         return data.decode("utf-16", "replace")
     declared = _CHARSET.search(data[:4096])
-    name = declared[1].decode("ascii").lower().replace("_", "-") if declared else "utf-8"
+    name = declared[1].decode("ascii").lower().replace("_", "-") if declared else said.lower().replace("_", "-") if isinstance(said, str) else "utf-8"
     try:
         # A site often names another encoding than its server sent, and a browser saves in UTF-8.
         return data.decode("utf-8-sig")
@@ -128,13 +149,15 @@ def every_line(path: Path) -> list[str]:
         return rtf_lines(path)
     if path.suffix.lower() == ".odt":
         return odt_lines(path)
+    if path.suffix.lower() in MARKDOWN:
+        return markdown_lines(path)
     credits: list[str] = []
     if path.suffix.lower() in KINDLE:
         text = f"<html><body>{kindle_page(path, credits)}</body></html>"
     elif path.stat().st_size > _MAX_PAGE * 8:
         raise ValueError("Страница больше 256 МиБ.")
     else:
-        text = _decoded(path.read_bytes())
+        text = _page(path)
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True)) if text.strip() else None
     body = root.find(".//body") if root is not None else None
     lines = _lines(body) if body is not None else []
@@ -155,7 +178,7 @@ def story_lines(path: Path) -> list[str]:
         return [line for line in every_line(path) if not site_line(line)]
     if path.stat().st_size > _MAX_PAGE:
         raise ValueError("Страница больше 32 МиБ.")
-    text = _decoded(path.read_bytes())
+    text = _page(path)
     if not text.strip():
         return []
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True))

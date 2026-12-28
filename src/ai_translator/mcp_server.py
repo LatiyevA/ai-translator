@@ -46,7 +46,7 @@ TEXT_LIMIT = 20_000
 STOP_GRACE = 10.0
 FINISHED_JOB_LIMIT = 50
 PASSAGE_DAYS = 30
-_BY_JOINING = (".docx", ".rtf", ".odt", ".pdf", ".mobi", ".azw3", ".azw", ".prc")
+_BY_JOINING = (".docx", ".rtf", ".odt", ".md", ".markdown", ".pdf", ".mobi", ".azw3", ".azw", ".prc")
 
 MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. Установите его командой uv sync --extra mcp "
                "или uv tool install \"ai-translator[mcp]\".")
@@ -529,10 +529,10 @@ class Translator:
     def join_chapters(self, folder: str, output: str | None = None, encoding: str | None = None,
                       overwrite: bool = False) -> dict[str, Any]:
         """One TXT from a folder where every chapter is a file."""
-        from .webpage import DOCUMENTS
+        from .webpage import PAGE_SUFFIXES
 
         source = _absolute(folder, "папка")
-        if not source.is_dir() and not (source.suffix.lower() in {".zip", *DOCUMENTS} and source.is_file()):
+        if not source.is_dir() and not (source.suffix.lower() in {".zip", *PAGE_SUFFIXES} and source.is_file()):
             raise ServerError(f"Папка с главами не найдена: {source}")
         arguments = ["join", "--json-events"]
         _optional_path(arguments, "-o", output, "выходной файл")
