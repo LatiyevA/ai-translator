@@ -44,7 +44,7 @@ from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .excerpts import Doubt
 from .gender import pronoun_doubt
-from .leftovers import is_note, not_the_book
+from .leftovers import is_note, not_the_book, without_talk
 from .limits import changed_limit
 from .marks import other_language
 from .measures import measure_doubt, unit_doubt
@@ -1711,7 +1711,7 @@ def _tidy(text: str, source: str, spellings: list[str]) -> str:
     text = text.strip()
     if any(spelling in text for spelling in spellings):
         return text
-    tidied = russian_punctuation(russian_letters(without_formatting(text, source), source))
+    tidied = russian_punctuation(russian_letters(without_formatting(without_talk(text, source), source), source))
     tidied = russian_spacing(russian_dashes(russian_hyphens(russian_quotes(tidied)), source), source)
     tidied = printed_numbers(russian_spelling(tidied, source)).strip()
     # The repairs must not touch the markup markers or leave the block empty.

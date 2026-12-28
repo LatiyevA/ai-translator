@@ -5,6 +5,9 @@ from functools import lru_cache
 
 _NOTE = r"(?<!\w)(?:примечани[ея]|прим\.?|комментари[йи]|заметк[аи]|от)\s*(?:пер\.|перев\.|переводчика|переводчицы|редактора|ред\.)"
 _ABOUT_AI = re.compile("人工智能|机器人|智能|语言模型|[AＡaａ][IＩiｉ]|系统|程序|电脑")
+# The patterns below that stand before the text and after it.
+_BEFORE, _AFTER = (0, 1, 3), (8, 9)
+_FENCE, _CYRILLIC = re.compile(r"\s*```(?:[a-z]*\s*\n)?\s*"), re.compile("[А-Яа-яЁё]")
 # A list of a book has such numbers too, so only the original tells whose they are.
 _NUMBERED, _NUMBER = re.compile(r"\s*\d{1,3}[.)]\s+(?=[—«\"]?\s*[А-ЯЁ])"), re.compile("[0-9０-９①-⑳]|[一二三四五六七八九十]+[、.．:：]|[第首其]")
 # What the pattern finds, and what of the original explains it.
@@ -43,6 +46,20 @@ def _patterns() -> list[tuple[re.Pattern[str], re.Pattern[str]]]:
 def _any() -> re.Pattern[str]:
     # One look tells that a paragraph has none of them, as nearly all have.
     return re.compile("|".join(f"(?:{said})" for said, _ in _SAID), re.IGNORECASE)
+
+
+def without_talk(text: str, source: str = "") -> str:
+    """The text without «Вот перевод:» before it, the hopes of the model after it and the fence around it."""
+    if "```" in text and "`" not in source:
+        text = _FENCE.sub("", text).strip()
+    for said in (_patterns()[number] for number in _BEFORE):
+        if (found := said[0].match(text)) and not (source and said[1].search(source)) and _CYRILLIC.search(text, found.end()):
+            text = text[found.end():].lstrip(" \n*")
+    for said in (_patterns()[number] for number in _AFTER):
+        if (found := said[0].search(text)) and found.start() and not (source and said[1].search(source)) \
+                and text[:found.start()].rstrip().endswith((".", "!", "?", "…", "»", ")")) and _CYRILLIC.search(text[:found.start()]):
+            text = text[:found.start()].rstrip()
+    return text
 
 
 def is_note(words: str) -> bool:

@@ -202,6 +202,15 @@ def _with_vowel(match: re.Match[str]) -> str:
 _BRACKET = re.compile(r"(?<=[а-яё])\((?=[А-Яа-яё][^()\n]{3,200}\))")
 
 
+# «Он вошёл…и сел», but «по…помогите» and «не…не надо» of a stammer.
+_DOTS_INSIDE = re.compile(r"(?<![\w-])([а-яё]{2,})…(?=([а-яё]+))", re.IGNORECASE)
+
+
+def _apart(match: re.Match[str]) -> str:
+    before, after = match[1].lower(), match[2].lower()
+    return match[0] if after.startswith(before[:2]) or before.startswith(after[:2]) and len(after) > 1 else f"{match[0]} "
+
+
 def russian_spacing(text: str, source: str) -> str:
     """«— Идём , —сказал он !?» with the spaces and marks of a printed book: «— Идём, — сказал он?!»."""
     if not _CYRILLIC.search(text):
@@ -214,7 +223,7 @@ def russian_spacing(text: str, source: str) -> str:
     text = _SPACE_INSIDE.sub("", _SPACE_BEFORE.sub("", text))
     text = _TWO_MARKS.sub(lambda match: "," if match[0][-1] == "," and len(match[0]) > 1 else "", text)
     text = _DOTS_BEFORE_CAPITAL.sub("… ", _SPACE_AFTER.sub(lambda match: match[0] + " ", text))
-    text = _BRACKET.sub(" (", text)
+    text = _DOTS_INSIDE.sub(_apart, _BRACKET.sub(" (", text))
     text = _FLEETING.sub(_with_vowel, text)
     text = _TWICE.sub(lambda match: match[1] if match[2].islower() else match[0], text)
     if not any(mark in source for mark in "-–"):
@@ -230,6 +239,8 @@ def russian_spacing(text: str, source: str) -> str:
 _PARTICLE = re.compile(r"(?<![\w-])((?:к|ч)(?:то|его|ого|ему|ому|ем|ём|ом)|как(?:ой|ая|ое|ие|ого|ую|им|их|ими|ом)?|где|куда|когда|откуда|почему|зачем|чей|чья|ч[ьъ][её]|чьи|сколько)"
                        r"(?: - ?| -)(то|нибудь|либо)(?![\w-])", re.IGNORECASE)
 _PREPOSITION = re.compile(r"(?<![\w-])(из)(?: - ?| -)(за|под)(?![\w-])", re.IGNORECASE)
+_LOST_DASH = re.compile(r"(?<=[а-яё»)]) -(?=[а-яё]{3,})")
+_LOST_HYPHEN = re.compile(r"(?<=[а-яё]) -(?=(?:то|таки|ка|де|нибудь|либо)(?![\w-]))")
 _LAUGH = re.compile(r"(?<![\w-])([А-Яа-яЁё]{1,3})((?:(?: - ?| -)[а-яё]{1,3}){1,9})(?![\w-])")
 _SHOUT = re.compile(r"([!?])\1{3,}")
 _YEARS = re.compile(r"(?<![\w.-])(1[0-9]{3}|20[0-9]{2})-(1[0-9]{3}|20[0-9]{2})(?![\w-])")
@@ -238,6 +249,8 @@ _RANGE = re.compile(r"(?<![\w.,–-])([0-9]{1,4})-([0-9]{1,4})(?=[ \u00a0](?:л�
                     r"юан|рубл|процент|градус|страниц|тысяч|(?:км|кг|см|м|л|г)(?!\w)))")
 _ENDING = re.compile(r"(?<![\w-])([0-9]+)-(?:ти|и|х|ми)[ -](?=(?:летн(?![а-яё]+ (?:месяц|дн|ноч|вечер|утр|каникул))|годов|метров|этажн|дневн|часов|минутн|"
                      r"килограммов|километров|тысячн|процентн|звёздн|ступенчат)(?:[ыи]й|ая|яя|[ое]е|[ыи]е|[ое]го|[ое]му|[ое]й|ую|юю|[ое]м|[ыи]м|[ыи]х|[ыи]ми)(?!\w))")
+# «1999г.» and «5кг».
+_UNIT = re.compile(r"(?<=[0-9])(?=(?:(?:гг?|р|руб|коп|тыс|млн|млрд|мин|сек|шт|стр)\.|(?:км|кг|см|мм)(?!\w)))")
 _MINUS = re.compile(r"(?<=[А-Яа-яЁё] )-(?=[0-9]{1,3}(?:[.,][0-9]+)?(?: ?°| градус))")
 _POINT = re.compile(r"(?<![\w.,])([0-9]{1,6})\.([0-9]{1,3})(?=[ \u00a0](?:метр|километр|сантиметр|миллиметр|грамм|килограмм|тонн|литр|градус|процент|"
                     r"тысяч|миллион|миллиард|раза(?!\w)|балл|кв\.|км(?!\w)|кг(?!\w)|см(?!\w)|м(?!\w))| ?%)")
@@ -255,7 +268,9 @@ def russian_hyphens(text: str) -> str:
         return "-".join(parts) if len({part.lower() for part in parts}) == 1 else match[0]
 
     text = _PREPOSITION.sub(r"\1-\2", _PARTICLE.sub(r"\1-\2", text))
-    return _LAUGH.sub(laugh, text)
+    # «Он -старший брат» has lost a space of its dash.
+    text = _LOST_HYPHEN.sub("-", text)
+    return _LOST_DASH.sub(" — ", _LAUGH.sub(laugh, text))
 
 
 def printed_numbers(text: str) -> str:
@@ -266,6 +281,7 @@ def printed_numbers(text: str) -> str:
     if not re.search("[0-9]", text):
         return text
     text = _RANGE.sub(lambda match: f"{match[1]}–{match[2]}" if int(match[1]) + 1 < int(match[2]) else match[0], _ENDING.sub(r"\1-", text))
+    text = _UNIT.sub("\u00a0", text)
     text = _POINT.sub(r"\1,\2", _MINUS.sub("−", _YEARS.sub(r"\1–\2", text)))
     return _THOUSANDS.sub(lambda match: f"{int(match[1]):,}".replace(",", "\u00a0"), text)
 
