@@ -58,6 +58,15 @@ class NamedChaptersTests(TestCase):
             archive.writestr("word/styles.xml", f"<w:styles {W}>{styles}</w:styles>")
         self.assertEqual([line for line in story_lines(self.folder / "a.docx") if "#" in line], ["## 初雪", "## 归人", "## 春天"])
 
+    def test_rtf(self):
+        def hans(text):
+            return "".join(f"\\u{ord(character)}?" for character in text)
+
+        body = "".join(f"\\pard\\outlinelevel1 {{\\b {hans(title)}}}\\par\\pard {hans(TEXT)}{{\\footnote {hans('注')}}}\\par\\line {hans('雪停了。')}\\par\n" for title in list(TITLES)[1:])
+        (self.folder / "a.rtf").write_text("{\\rtf1\\ansi " + body + "}", encoding="ascii")
+        self.assertEqual([line for line in story_lines(self.folder / "a.rtf") if line],
+                         [line for title in list(TITLES)[1:] for line in (f"## {title}", TEXT, "（注：注）", "雪停了。")])
+
     def test_numbered_chapters_need_no_sign(self):
         (self.folder / "a.md").write_text(f"# 雪夜奇谭\n\n## 第一章 初雪\n\n{TEXT}\n\n## 第二章 归人\n\n{TEXT}\n", encoding="utf-8")
         self.assertFalse(any("#" in line for line in story_lines(self.folder / "a.md")))

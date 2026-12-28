@@ -50,6 +50,8 @@ def rtf_lines(path: Path) -> list[str]:
     # The same for the code of a field.
     field: tuple[int, int] | None = None
     starred = False
+    # How deep a heading the paragraph is, and where it begins.
+    depth = begun = 0
     notes: list[str] = []
     opened, skip = False, 0
 
@@ -107,6 +109,8 @@ def rtf_lines(path: Path) -> list[str]:
                 font = value
             elif word == b"fcharset" and listed and value in _CHARSETS and value:
                 fonts[font] = _CHARSETS[value]
+            elif word == b"outlinelevel" and value is not None and note is None and text:
+                depth = value + 1 if value < 6 else 0
             elif word == b"uc" and value is not None:
                 after = max(0, value)
             elif word in (b"v", b"deleted"):
@@ -122,6 +126,7 @@ def rtf_lines(path: Path) -> list[str]:
                 flush()
                 lower()
                 raised, hidden = None, hidden and word != b"plain"
+                depth = 0 if word == b"pard" and note is None else depth
             elif text and not hidden:
                 if word == b"u" and value is not None:
                     flush()
@@ -130,10 +135,15 @@ def rtf_lines(path: Path) -> list[str]:
                     skip = after
                 elif word in _BREAKS:
                     flush()
+                    if note is None and word in (b"par", b"sect"):
+                        if depth and field is None and raised is None:
+                            parts.insert(begun, HEADING * depth)
+                        begun = len(parts) + 1
                     parts.append("\n")
                     if note is None and notes and word in (b"par", b"sect"):
                         parts.append(note_lines(notes))
                         notes.clear()
+                        begun = len(parts)
                 elif word in _SIGNS:
                     flush()
                     parts.append(_SIGNS[word])
