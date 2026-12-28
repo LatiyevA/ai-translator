@@ -73,7 +73,7 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 10
+CHAPTER_CATALOG_VERSION = 11
 FORMAT_CATALOG_VERSIONS = {".fb2": 12, ".zip": 12, ".epub": 14}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
@@ -1204,7 +1204,7 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
     lines = [part for line in TXT_LINE.findall(_from_page(content)) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
-    return TxtDocument(without_pages(lines), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
+    return TxtDocument(_headings_apart(without_pages(lines)), encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
 
 
 # Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
@@ -1261,6 +1261,29 @@ def _paragraphs_of(line: str) -> list[str]:
             parts.append(line[start:place].rstrip() + (ending or "\n"))
             start = place
     return [*parts, line[start:]]
+
+
+_HEADING_START = rf"第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[章节節回]"
+_WIDE_GAP = r"(?:\u3000{2,}|[ \u00a0]{4,})"
+# 第一章 初见　　他走了很久。 · 第一章　　他走了很久。
+_HEADING_FIRST = re.compile(rf"(\s*{_HEADING_START}(?:[ \t\u3000]*[^\s。！？!?…，“”][^。！？!?…“”\u3000]{{0,29}}?(?={_WIDE_GAP})|))(?={_WIDE_GAP}[^\s\u3000])")
+# 他走了。　　第二章 离别 · 他走了。第二章 离别
+_HEADING_LAST = re.compile(rf"(?<=[。！？!?…”])[ \t\u3000]*(?={_HEADING_START}[^。！？!?…，,“”]{{0,30}}\s*$)")
+_HEADINGS_INSIDE = 3
+
+
+def _headings_apart(lines: list[str]) -> list[str]:
+    """Put a heading that shares its line with the story on a line of its own, where a book has it so again and again."""
+    first = {index: match.end() for index, line in enumerate(lines) if "第" in line[:60] and (match := _HEADING_FIRST.match(line))
+             and TXT_SENTENCE_END.search(line, match.end())}
+    last = {index: match.start() for index, line in enumerate(lines) if "第" in line[-60:] and index not in first
+            and (match := _HEADING_LAST.search(line, max(0, len(line) - 60)))}
+    places = {**(first if len(first) >= _HEADINGS_INSIDE else {}), **(last if len(last) >= _HEADINGS_INSIDE else {})}
+    if not places:
+        return lines
+    ending = next((line[len(line.rstrip("\r\n")):] for line in lines if line.endswith(("\r", "\n"))), "\n")
+    return [part for index, line in enumerate(lines)
+            for part in ((line[:places[index]].rstrip() + ending, line[places[index]:]) if index in places else (line,))]
 
 
 def _short_heading(core: str) -> bool:
@@ -1362,7 +1385,21 @@ def txt_auto_titles(lines: list[str]) -> dict[int, str]:
     if sum(_numbered_heading(title) is not None or TXT_LATIN_HEADING.match(title) is not None for title in titles.values()) < 2 \
             and (counted := _counted_titles(lines)):
         return dict(sorted({**counted, **titles}.items()))
-    return titles
+    return titles if any(map(_numbered_heading, titles.values())) else _named_titles(lines) or titles
+
+
+# 雪夜 第1章 初见 · 《雪夜》第1章 初见: the name of the book before every heading.
+_NAMED_HEADING = re.compile(rf"([^\s，。！？“”][^，。！？“”]{{0,29}}?)[ \t\u3000_-]*{_HEADING_START}")
+
+
+def _named_titles(lines: list[str]) -> dict[int, str]:
+    found: dict[str, dict[int, str]] = {}
+    for index, line in enumerate(lines, 1):
+        core = line.strip()
+        if "第" in core[:32] and (match := _NAMED_HEADING.match(core)) is not None and _short_heading(core):
+            found.setdefault(match[1].strip(), {})[index] = core
+    best = max(found.values(), key=len, default={})
+    return best if len(best) >= 3 and len(best) * 5 >= 4 * sum(map(len, found.values())) else {}
 
 
 def _counted_anchors(lines: list[str]) -> dict[int, str] | None:
