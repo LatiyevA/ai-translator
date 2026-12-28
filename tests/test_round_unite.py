@@ -72,6 +72,16 @@ class UniteTests(TestCase):
         self.run_cli(path, "-o", self.folder / "книга.fb2")
         self.assertIn('<p>Он ушёл.</p><p xml:lang="zh">他走了。</p>', (self.folder / "книга.fb2").read_text(encoding="utf-8"))
 
+    def test_the_chapters_of_a_folder_become_a_book(self):
+        folder = self.folder / "Снежная ночь"
+        folder.mkdir()
+        for number in (1, 2, 10):
+            (folder / f"Глава {number}.html").write_text(f"<h1>Снег</h1><div><p>Он ушёл далеко, глава {number}.</p><p>Она ждала его дома.</p></div>", encoding="utf-8")
+        self.assertIn("Книга собрана из глав папки, заголовков: 3. Название: «Снежная ночь».", self.run_cli(folder, "-o", self.folder / "книга.epub"))
+        book = read_novel(self.folder / "книга.epub", MOMENT)
+        self.assertEqual([section.title for section in book.sections if section.title], ["Глава 1", "Глава 2", "Глава 10"])
+        self.assertEqual(book.sections[-1].paragraphs, ["Он ушёл далеко, глава 10.", "Она ждала его дома."])
+
     def test_parts_of_a_novel_go_on(self):
         first, second = volume("Снежная ночь, главы 1–3", 1), volume("Снежная ночь, главы 3–5", 3)
         second.sections[0] = Section(first.sections[-1].title, 1, list(first.sections[-1].paragraphs))

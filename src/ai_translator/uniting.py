@@ -9,7 +9,7 @@ from pathlib import Path
 from .checking import Paragraph, opened_chapter, read_paragraphs
 from .ebook import Novel, Original, Picture, Section
 from .footnotes import _CLOSE, _MARK, _OPEN
-from .joining import _order
+from .joining import _order, chapter_files
 from .markup import HAN
 from .paths import BOOK_FORMATS, book_suffix
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
@@ -23,6 +23,8 @@ _PART_OF_FILE = re.compile(r"(?:\.part|\.[0-9]+-[0-9]+)?(?:\.(?:zh-)?ru)?$", re.
 
 
 def _named(path: Path) -> str:
+    if path.is_dir():
+        return path.name
     return _PART_OF_FILE.sub("", path.name.removesuffix(path.suffix).removesuffix(".fb2"))
 
 
@@ -53,6 +55,14 @@ def _numbers(book: Novel) -> list[int]:
 def books_in(folder: Path) -> list[Path]:
     """The finished books of a folder in the order of their numbers."""
     return in_order([path for path in folder.iterdir() if path.is_file() and not path.name.startswith(".") and book_suffix(path) in BOOK_FORMATS[:-1]])
+
+
+def holds_chapters(folder: Path) -> bool:
+    """Whether the files of a folder are the chapters of one book, as a team of translators puts them on its site."""
+    files = chapter_files(folder)
+    if len(files) < 2 or any(book_suffix(path) in (".epub", ".fb2", ".fb2.zip") for path in folder.iterdir() if path.is_file()):
+        return False
+    return all(sum(item.opens is not None for item in read_paragraphs(path)) <= 1 for path in files)
 
 
 def in_order(paths: list[Path]) -> list[Path]:
@@ -109,6 +119,6 @@ def unite(books: Sequence[Novel], title: str = "", author: str = "") -> Novel:
 def united(paths: Sequence[Path], title: str = "", author: str = "") -> Novel:
     moment = datetime.now(timezone.utc)
     for path in paths:
-        if book_suffix(path) not in BOOK_FORMATS[:-1] and path.suffix.lower() not in PAGE_SUFFIXES:
+        if not path.is_dir() and book_suffix(path) not in BOOK_FORMATS[:-1] and path.suffix.lower() not in PAGE_SUFFIXES:
             raise ValueError(f"Соединить можно книги TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, PDF и других читаемых форматов, а не {path.name}.")
     return unite([read_novel(path, moment) for path in paths], title, author)
