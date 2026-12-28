@@ -19,11 +19,13 @@ from .kindle import KINDLE, kindle_page, kindle_pictures
 from .markup import HAN
 from .webpage import own_cover
 
-# The last letters before a picture, and the picture.
-Drawn = tuple[str, Cover]
+# The last letters of the paragraphs before a picture, the nearest last, and the picture.
+Drawn = tuple[tuple[str, ...], Cover]
 _LETTERS = re.compile(r"[^\W\d_]")
 # So many letters tell a place in any book; a number that Word writes itself or a line of a site leave fewer. Two characters of Chinese make a word.
 _TOLD, _TOLD_BY_HAN = (48, 24, 12), (6, 3)
+# A line of the site just before the picture is not in the book, so the paragraphs above it tell the place.
+_PARAGRAPHS, _LEFT_OUT = 8, 3
 # A smaller picture marks a list or decorates a line.
 _LEAST = 40
 _MOST_DATA = 200 * 1024 * 1024
@@ -36,23 +38,32 @@ _BROKEN = (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, NotImple
 def _walk(root: etree._Element, letters: Callable[[etree._Element], bool], named: Callable[[etree._Element, str], str | None], read: Callable[[str], bytes | None]) -> list[Drawn]:
     found: list[Drawn] = []
     waiting: list[Cover] = []
-    said, spent = "", 0
+    said: list[str] = []
+    spent, opened = 0, True
+
+    def say(text: str) -> None:
+        nonlocal opened
+        if letters_of := "".join(_LETTERS.findall(text)):
+            said[len(said) - (not opened):] = [((said[-1] if said and not opened else "") + letters_of)[-_TOLD[0]:]]
+            del said[:-_PARAGRAPHS]
+            opened = False
+
     known: dict[str, Cover | None] = {}
     walk = etree.iterwalk(root, events=("start", "end"))
     for event, node in walk:
         if not isinstance(node.tag, str):
             continue
         kind = node.tag.rpartition("}")[2]
-        if kind in _BLOCKS and waiting:
+        if kind in _BLOCKS:
             # A picture inside a paragraph goes after it.
-            found += [(said, picture) for picture in waiting]
-            waiting = []
+            found += [(tuple(said), picture) for picture in waiting]
+            waiting, opened = [], True
         if event == "start":
             if kind in _NOT_PRINTED:
                 walk.skip_subtree()
                 continue
             if letters(node):
-                said = (said + "".join(_LETTERS.findall(node.text or "")))[-_TOLD[0]:]
+                say(node.text or "")
             if (name := named(node, kind)) is not None:
                 if name not in known:
                     data = read(name) if spent < _MOST_DATA else None
@@ -62,8 +73,8 @@ def _walk(root: etree._Element, letters: Callable[[etree._Element], bool], named
                 if (picture := known[name]) is not None:
                     waiting.append(picture)
         if event == "end" and kind not in _NOT_PRINTED and node.tail and node is not root and (parent := node.getparent()) is not None and letters(parent):
-            said = (said + "".join(_LETTERS.findall(node.tail)))[-_TOLD[0]:]
-    return found + [(said, picture) for picture in waiting]
+            say(node.tail)
+    return found + [(tuple(said), picture) for picture in waiting]
 
 
 def _attribute(node: etree._Element, *names: str) -> str | None:
@@ -142,8 +153,11 @@ def placed(drawn: Sequence[Drawn], lines: Iterable[tuple[int, str]]) -> dict[int
     found: dict[int, list[Cover]] = defaultdict(list)
     last = -1
     for told, picture in drawn:
-        for length in (*_TOLD, *(_TOLD_BY_HAN if HAN.search(told[-3:]) else ())) if told else ():
-            places = ends.get(told[-length:], [])
+        ways = [("".join(told[:len(told) - left])[-length:], length) for lengths in (_TOLD, _TOLD_BY_HAN) for left in range(min(_LEFT_OUT, len(told))) for length in lengths]
+        for ending, length in ways:
+            if length < _TOLD[-1] and not HAN.search(ending):
+                continue
+            places = ends.get(ending, [])
             if (place := bisect_left(places, last)) < len(places):
                 last = places[place]
                 break

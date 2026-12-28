@@ -120,9 +120,9 @@ class IllustratedTests(TestCase):
     def test_the_place_is_told_by_the_text(self):
         lines = [(0, "第一章 湖"), (2, "他来到湖边。"), (3, "水面很平静。"), (5, "第二章 上山路"), (6, "他来到湖边。")]
         # Word writes «第二章» itself, a site line is left out, and the same line stands twice.
-        self.assertEqual(placed([("", COVER), ("湖他来到湖边", LAKE), ("水面很平静上山路", MAP), ("路他来到湖边", LAKE)], lines),
+        self.assertEqual(placed([((), COVER), (("湖", "他来到湖边"), LAKE), (("水面很平静", "上山路", "请收藏本站"), MAP), (("路", "他来到湖边"), LAKE)], lines),
                          {-1: [COVER], 2: [LAKE], 5: [MAP], 6: [LAKE]})
-        self.assertEqual(placed([("没有这一行", LAKE)], lines), {-1: [LAKE]})
+        self.assertEqual(placed([(("没有这一行",), LAKE)], lines), {-1: [LAKE]})
         self.assertEqual(placed([], lines), {})
 
     def test_a_txt_says_what_it_lacks(self):
