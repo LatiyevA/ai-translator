@@ -39,6 +39,7 @@ from .provider import (
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
+from .gender import pronoun_doubt
 from .measures import measure_doubt
 from .negations import lost_negation
 from .opposites import opposite_doubt
@@ -1614,6 +1615,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield opposite
     if (lost := lost_negation(source, translation)) is not None:
         yield lost
+    if (another := pronoun_doubt(source, translation)) is not None:
+        yield another
     # «Цао Цао» is a name: 曹操.
     double = next((found for found in _DOUBLE_WORD.finditer(translation) if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
     if double is not None and _DOUBLE_HAN.search(source) is None:
