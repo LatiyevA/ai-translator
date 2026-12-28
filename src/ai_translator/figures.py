@@ -63,7 +63,7 @@ def _figures(source: str, translation: str) -> tuple[str, str] | None:
     if len(parts) == len(said) == 1 and parts[0][0] != parts[0][1] and said[0] == parts[0][::-1]:
         return "/".join(parts[0]), "/".join(said[0])
     clocks, told = _CLOCK.findall(source), _CLOCK.findall(translation)
-    if len(clocks) == len(told) == 1 and clocks[0][1:] != told[0][1:] and not re.search("[点时晚下早上比]", source):
+    if len(clocks) == len(told) == 1 and clocks[0][1:] != told[0][1:] and not re.search("[点晚早比]|[上下]午|时(?![间长])", source):
         return ":".join(filter(None, clocks[0])), ":".join(filter(None, told[0]))
     shares, given = _PERCENT.findall(source), _PERCENT.findall(translation)
     if len(shares) == len(given) == 1 and float(shares[0].replace(",", ".")) != float(given[0].replace(",", ".")) and "折" not in source:
