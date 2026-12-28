@@ -2,7 +2,7 @@
 
 import re
 
-from .numerals import _simplified
+from .numerals import _simplified, plain_words
 
 # Each part of the body with its Russian names: «правую створку» near 左手 is another thing.
 _PARTS = (("[手掌臂拳](?![边邊])", r"(?:рук|ладон|кула[кч]|запяст)\w*"), ("[脚腳腿]", r"(?:ног|нож|ступн|колен)\w*"), ("眼", r"глаз\w*"), ("肩", r"плеч\w*"),
@@ -87,11 +87,12 @@ def opposite_doubt(source: str, translation: str) -> str | None:
     """Why a word should be compared with the original: the translation has its opposite."""
     if (day := _changed_weekday(source, translation)) is not None:
         return day
-    source = _simplified(source)
+    printed = _simplified(source)
+    source = plain_words(printed)
     if len(source) > 4000 or len(translation) > 12000:
         return None
     for here, there, right, wrong in _PAIRS:
         if (found := here.search(source)) and not there.search(source) and not right.search(translation) \
                 and (written := wrong.search(translation)):
-            return f"В оригинале {found[0]}, а в переводе «{written[0].lower()}»."
+            return f"В оригинале {printed[found.start():found.end()]}, а в переводе «{written[0].lower()}»."
     return None
