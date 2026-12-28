@@ -1088,7 +1088,7 @@ def build_server(translator: Translator | None = None):
     NameList = Annotated[bool, Field(description=(
         "Добавить в конец книги главу «Имена и термины»: русские имена, их иероглифы и пояснения из глоссария, а также меры, титулы и предметы вроде «шичэнь». Новых запросов нет."))]
     SavePairs = Annotated[str | None, Field(description=(
-        "Сохранить вместе с книгой таблицу XLSX или CSV «глава, оригинал, перевод» по этому абсолютному пути. Её читает read_pairs."))]
+        "Сохранить вместе с книгой таблицу XLSX, CSV или TMX «глава, оригинал, перевод» по этому абсолютному пути. Её читает read_pairs."))]
     FreshContext = Annotated[bool, Field(description=(
         "Запрашивать пакет заново и тогда, когда изменился только перевод перед ним. Обычно не нужно."))]
     LeaveFailed = Annotated[bool, Field(description=(

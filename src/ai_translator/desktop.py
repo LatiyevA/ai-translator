@@ -26,7 +26,7 @@ from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, w
 from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_title, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
-from .pairs import read_pairs, write_pairs
+from .pairs import TABLES, read_pairs, write_pairs
 from .renaming import Renames, parse_rename
 from .paths import book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
@@ -431,7 +431,7 @@ class Window(QMainWindow):
         self.fix_undo.toggled.connect(self._update_fix)
         self.fix_text.textChanged.connect(self._update_fix)
         form.addRow(self.fix_undo)
-        self.fix_file = self._path_field(form, "Или список исправлений", "Список или таблица (*.txt *.csv *.xlsx)")
+        self.fix_file = self._path_field(form, "Или список исправлений", "Список или таблица (*.txt *.csv *.xlsx *.tmx)")
         self.fix_file.setPlaceholderText("Файл с замечаниями или исправленная таблица")
         self.fix_file.textChanged.connect(self._update_fix)
         self.fix_file_row = self.last_browse_row
@@ -1614,19 +1614,19 @@ class Window(QMainWindow):
         source, rows = self.source.text().strip(), self.reading.rows()
         if not rows:
             return
-        filename, _ = QFileDialog.getSaveFileName(self, "Сохранить таблицу «оригинал и перевод»", str(Path(source).with_suffix(".table.xlsx")),
-                                                  "Таблица (*.xlsx *.csv)", options=QFileDialog.Option.DontConfirmOverwrite)
+        filename, chosen = QFileDialog.getSaveFileName(self, "Сохранить таблицу «оригинал и перевод»", str(Path(source).with_suffix(".table.xlsx")),
+                                                  "Excel (*.xlsx);;CSV (*.csv);;Память переводов (*.tmx)", options=QFileDialog.Option.DontConfirmOverwrite)
         if not filename:
             return
         path = Path(filename)
-        if path.suffix.lower() not in (".xlsx", ".csv"):
-            path = path.with_name(f"{path.name}.xlsx")
+        if path.suffix.lower() not in TABLES:
+            path = path.with_name(path.name + next((kind for kind in TABLES if kind in chosen), TABLES[0]))
         try:
             validate_job_paths([*self._protected_inputs(), *([self.last_output] if self.last_output else [])], None, [path], force=True)
             force = path.exists() or path.is_symlink()
             if force and not dialogs._confirm_replace(self, "Заменить таблицу?", str(path)):
                 return
-            write_outputs([(path, lambda target: write_pairs(target, iter(rows), path.suffix.lower() == ".xlsx"))], force=force)
+            write_outputs([(path, lambda target: write_pairs(target, iter(rows), path.suffix.lower()))], force=force)
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось сохранить таблицу. {describe(exc)}")
             return
@@ -1635,7 +1635,7 @@ class Window(QMainWindow):
     def _compare_table(self) -> None:
         """Show another translation of the book, saved as a table, beside the one in the tab «Чтение»."""
         source = self.source.text().strip()
-        filename, _ = QFileDialog.getOpenFileName(self, "Таблица с другим переводом", str(Path(source).parent), "Таблица (*.xlsx *.csv)")
+        filename, _ = QFileDialog.getOpenFileName(self, "Таблица с другим переводом", str(Path(source).parent), "Таблица (*.xlsx *.csv *.tmx)")
         if not filename:
             return
         try:
