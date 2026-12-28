@@ -1550,7 +1550,7 @@ _SENTENCES = re.compile(r"[^.!?…\n]+")
 _HAN_CLAUSES = re.compile("[^。！？!?…；，,\n]+")
 
 
-def _said_twice(translation: str, source: str) -> str | None:
+def said_twice(translation: str, source: str) -> str | None:
     """A sentence that the model wrote twice in a row; an original that repeats itself may do so for effect."""
     sentences = [" ".join(re.findall(r"\w+", sentence)) for sentence in _SENTENCES.findall(translation)]
     clauses = [clause.strip("“”「」『』\"’ ") for clause in _HAN_CLAUSES.findall(source)]
@@ -1608,6 +1608,12 @@ _STATES = re.compile("[谁誰](?:不|会|會|能|敢|还|還|知道|[让讓叫])
                      "|还用|還用|有什[么麼](?:好|可)|(?:不是|不就|不都|没|沒).*[吗嗎][？?]")
 
 
+def double_word(translation: str) -> str | None:
+    """A word that stands twice in a row. «Цао Цао» is a name: 曹操."""
+    return next((found[0] for found in _DOUBLE_WORD.finditer(translation)
+                 if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
+
+
 def _doubts(source: str, translation: str) -> Iterator[str]:
     """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
     # The tables are written in simplified characters.
@@ -1649,11 +1655,10 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(f"В оригинале {person[0]}, то есть «{person[1]}», а в переводе «{person[2]}».", "name_unexpected")
     if (slip := disagreement(translation)) is not None:
         yield Doubt(f"Слова не согласуются: «{slip}».", "grammar")
-    # «Цао Цао» is a name: 曹操.
-    double = next((found for found in _DOUBLE_WORD.finditer(translation) if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
+    double = double_word(translation)
     if double is not None and _DOUBLE_HAN.search(source) is None:
-        yield f"В переводе слово написано дважды: «{double[0]}»."
-    if (repeated := _said_twice(translation, source)) is not None:
+        yield f"В переводе слово написано дважды: «{double}»."
+    if (repeated := said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
 
 

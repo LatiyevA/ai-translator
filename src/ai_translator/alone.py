@@ -1,0 +1,156 @@
+"""What a translation without its original tells against itself: words that do not agree, a name written in two ways, a chapter that is missing."""
+
+import re
+from collections import Counter, defaultdict
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+
+from .checking import KIND_NAMES, Check, Pair, Paragraph, read_translation
+from .gender import PLACES_SHOWN, GenderUse
+from .grammar import disagreement
+from .markup import HAN
+from .names import CAPITALISED, SYLLABLES, WORDS, declined, misspelled
+from .pipeline import CYRILLIC, double_word, said_twice
+
+# A name that the text has as often is spelt as the translator wants it, and one that it has as rarely may be a slip.
+_KNOWN, _RARE = 5, 2
+# No list and no poem has lines as long.
+_SENTENCE = 60
+# The paragraph of this many letters is no phrase that a book repeats.
+_REPEATED = 30
+# A gap larger than this is another numbering.
+_LOST_CHAPTERS = 30
+_FOREIGN = re.compile(r"(?<![\w@./:-])[a-z]{3,}(?![\w@/:]|\.\w)")
+
+
+def _names(texts: Sequence[str]) -> tuple[list[str], list[str]]:
+    """The Chinese names that the book uses all the time, and all those that it has more than once or twice."""
+    seen: Counter[str] = Counter()
+    for text in texts:
+        for match in CAPITALISED.finditer(text):
+            run = match[0].replace("ё", "е")
+            words = WORDS.split(run)
+            if 2 <= len(words) <= 3 and all(map(SYLLABLES.fullmatch, words)):
+                seen[run] += 1
+    # The nominative is the form that the others are declined from.
+    forms: dict[str, int] = {}
+    for run in sorted(seen, key=lambda run: (len(run), -seen[run])):
+        words = WORDS.split(run)
+        base = next((name for name in forms if len(parts := WORDS.split(name)) == len(words) and all(map(declined, words, parts))), None)
+        if base is None:
+            forms[run] = seen[run]
+        else:
+            forms[base] += seen[run]
+    return [name for name, times in forms.items() if times >= _KNOWN], [name for name, times in forms.items() if times > _RARE]
+
+
+def _spellings(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+    known, others = _names(texts)
+    if not known:
+        return
+    settled = [WORDS.split(name) for name in others]
+    judged: dict[str, tuple[str, str] | None] = {}
+    for place, text in enumerate(texts):
+        for match in CAPITALISED.finditer(text):
+            run = match[0]
+            if run not in judged:
+                words = WORDS.split(run.replace("ё", "е"))
+                judged[run] = None
+                if len(words) > 1 and not any(len(words) == len(name) and all(map(declined, words, name)) for name in settled):
+                    judged[run] = next(((name, found) for name in known if (found := misspelled(name, run, others)) is not None), None)
+            if (slip := judged[run]) is not None:
+                yield place, "name_misspelled", f"В книге обычно «{slip[0]}», а здесь «{slip[1]}»."
+
+
+def _chapters(paragraphs: Sequence[Paragraph]) -> Iterator[tuple[int, str, str]]:
+    before, heading = None, ""
+    for place, paragraph in enumerate(paragraphs):
+        if (number := paragraph.opens) is None:
+            continue
+        if before is not None and before + 1 < number <= before + 1 + _LOST_CHAPTERS:
+            lost = f"нет главы {before + 1}" if number == before + 2 else f"нет глав с {before + 1} по {number - 1}"
+            yield place, "chapters", f"После главы {before} идёт глава {number}: {lost}."
+        elif number == before and paragraph.text != heading:
+            yield place, "chapters", f"Две главы подряд под номером {number}."
+        before, heading = number, paragraph.text
+
+
+def _ends(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+    for place, text in enumerate(texts):
+        ending = text.rstrip("»“”\"’)） ")[-1:]
+        if len(text) < _SENTENCE or not (ending.isalpha() and ending.islower() or ending == ","):
+            continue
+        after = texts[place + 1].lstrip("«„“\"(") if place + 1 < len(texts) else ""
+        if after[:1].islower():
+            yield place, "unverified", "Абзац разорван: фраза продолжается в следующем."
+        else:
+            yield place, "unverified", "Абзац обрывается посреди фразы."
+
+
+def _quotes(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+    # A speech of several paragraphs opens in one of them and closes in another.
+    open_ones = [text.count("«") - text.count("»") for text in texts]
+    for place, balance in enumerate(open_ones):
+        near = open_ones[max(0, place - 5):place] if balance < 0 else open_ones[place + 1:place + 6]
+        if balance and not any(other * balance < 0 for other in near):
+            yield place, "unverified", "Кавычка открыта и не закрыта или наоборот."
+
+
+def _words(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+    foreign: defaultdict[str, list[int]] = defaultdict(list)
+    for place, text in enumerate(texts):
+        if (slip := disagreement(text)) is not None:
+            yield place, "grammar", f"Слова не согласуются: «{slip}»."
+        if (double := double_word(text)) is not None:
+            yield place, "unverified", f"Слово написано дважды: «{double}»."
+        if (repeated := said_twice(text, "")) is not None:
+            yield place, "unverified", f"Дважды подряд одна и та же фраза: «{repeated[:60]}»."
+        if left := "".join(HAN.findall(text)):
+            yield place, "left_untranslated", f"В переводе остались иероглифы: {left[:20]}."
+        if len(CYRILLIC.findall(text)) >= _REPEATED and text in texts[max(0, place - 3):place]:
+            yield place, "unverified", "Абзац повторяет соседний."
+        if CYRILLIC.search(text):
+            for word in dict.fromkeys(_FOREIGN.findall(text)):
+                foreign[word].append(place)
+    for word, places in foreign.items():
+        times = f" Таких абзацев {len(places)}." if len(places) > PLACES_SHOWN else ""
+        for place in places[:PLACES_SHOWN]:
+            yield place, "latin_left", f"Слово латиницей: «{word}».{times}"
+
+
+def _genders(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+    use: GenderUse[int] = GenderUse(_names(texts)[0])
+    for place, text in enumerate(texts):
+        use.read(text, place)
+    for doubt in use.doubts():
+        yield doubt.place, "gender_changes", str(doubt)
+
+
+class OwnCheck(Check):
+    """A translation that is looked over by itself, since nobody has its original."""
+
+    kind_names = KIND_NAMES | {"unverified": "фразы и кавычки"}
+
+    def __init__(self, translation: Path) -> None:
+        paragraphs = read_translation(translation)
+        if not any(CYRILLIC.search(item.text) for item in paragraphs):
+            raise ValueError(f"В книге {translation.name} нет русского текста. Без оригинала проверяется готовый перевод, а с ним укажите обе книги: сначала оригинал.")
+        self.translation, self.original, self.encoding = translation, translation, None
+        self.entries, self.terms = {}, {}
+        self.pairs, chapter = [], ""
+        for place, item in enumerate(paragraphs, 1):
+            chapter = item.text if item.opens is not None else chapter
+            self.pairs.append(Pair("", item.text, chapter, place, item.opens is not None))
+        self.paragraphs = self.translated = len(paragraphs)
+        self.matched = 1.0
+        texts = [" ".join(item.text.split()) for item in paragraphs]
+        rows = [*_words(texts), *_spellings(texts), *_genders(texts), *_chapters(paragraphs), *_ends(texts), *_quotes(texts)]
+        self.found = [(self.pairs[place], kind, reason) for place, kind, reason in sorted(dict.fromkeys(rows), key=lambda row: row[0])]
+        self.kinds = Counter(kind for _, kind, _ in self.found)
+
+    @property
+    def mendable(self) -> int:
+        return 0
+
+    def amounts(self) -> str:
+        return f"Абзацев в переводе {self.translated}, оригинала нет, поэтому смысл не сверялся."

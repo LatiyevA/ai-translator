@@ -33,6 +33,7 @@ from dataclasses import replace
 from . import __version__
 from .awake import awake
 from .comparison import Earlier, side_by_side, tally
+from .alone import OwnCheck
 from .checking import PLACES, Check, place_text
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
@@ -211,7 +212,8 @@ def _parser() -> argparse.ArgumentParser:
                                 description="Сверить любой готовый перевод с китайским оригиналом: числа, имена вещей, отрицания, потерянные абзацы. "
                                             "Модель не нужна, поэтому проверка бесплатна.")
     check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, MD, HTML, PDF, MOBI, AZW3 либо папка с главами.")
-    check.add_argument("translation", type=Path, metavar="ПЕРЕВОД", help="Её русский перевод в любом из этих форматов.")
+    check.add_argument("translation", type=Path, nargs="?", metavar="ПЕРЕВОД",
+                       help="Её русский перевод в любом из этих форматов. Если оригинала нет, укажите один перевод: проверятся согласование слов, имена, род героев и главы.")
     check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, HTML, XLSX или CSV.")
     check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
     check.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий, по которому сверить имена и термины.")
@@ -1944,7 +1946,8 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
 
 def _check_translation(args: argparse.Namespace, report: Callable[..., None]) -> None:
     """The places of a ready translation that say something else than the original, and the paragraphs that it has lost."""
-    for book in (args.original, args.translation):
+    books = [args.original, *([args.translation] if args.translation is not None else [])]
+    for book in books:
         if not book.exists():
             raise UsageError(f"Файл книги не найден: {book}")
     save_pairs, save_glossary = args.save_pairs, args.save_glossary
@@ -1954,9 +1957,11 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         raise UsageError(f"--save-pairs сохраняет таблицу {', '.join(TABLES)}.")
     if save_glossary is not None and save_glossary.suffix.lower() not in GLOSSARY_FILES:
         raise UsageError(f"--save-glossary сохраняет глоссарий {', '.join(GLOSSARY_FILES)}.")
+    if args.translation is None and (save_pairs, save_glossary, args.glossary) != (None, None, None):
+        raise UsageError("--glossary, --save-glossary и --save-pairs нужен оригинал: check ОРИГИНАЛ ПЕРЕВОД.")
     if targets := [path for path in (args.output, save_pairs, save_glossary) if path is not None]:
-        validate_job_paths([args.original, args.translation, *([args.glossary] if args.glossary else [])], None, targets, args.force)
-    check = Check(args.original, args.translation, args.encoding, args.glossary)
+        validate_job_paths([*books, *([args.glossary] if args.glossary else [])], None, targets, args.force)
+    check = Check(args.original, args.translation, args.encoding, args.glossary) if args.translation is not None else OwnCheck(args.original)
     if args.output is None or args.json_events:
         for pair, kind, reason in check.found:
             message = place_text(pair, reason)

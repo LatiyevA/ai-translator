@@ -7,7 +7,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from . import desktop_dialogs as dialogs
-from .checking import KIND_NAMES, Check
+from .alone import OwnCheck
+from .checking import Check
 from .desktop_panels import EnterSafeDialog
 from .errors import describe
 from .publication import validate_job_paths, write_outputs
@@ -20,14 +21,14 @@ ROWS_SHOWN = 1000
 class CheckDialog(EnterSafeDialog):
     """The places where a ready translation and its original part ways, and what can be saved of the two."""
 
-    def __init__(self, original: Path, translation: Path, encoding: str | None, glossary: Path | None, parent=None):
+    def __init__(self, original: Path | None, translation: Path, encoding: str | None, glossary: Path | None, parent=None):
         super().__init__(parent)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            self.check = Check(original, translation, encoding, glossary)
+            self.check = Check(original, translation, encoding, glossary) if original is not None else OwnCheck(translation)
         finally:
             QApplication.restoreOverrideCursor()
-        self.protected = [original, translation, *([glossary] if glossary else [])]
+        self.protected = [*([original] if original else []), translation, *([glossary] if glossary else [])]
         self.translation = translation
         self.setWindowTitle(f"Проверка перевода · {translation.name}")
         self.resize(1000, 560)
@@ -39,7 +40,7 @@ class CheckDialog(EnterSafeDialog):
         self.kind.setAccessibleName("Вид замечаний")
         self.kind.addItem(f"Все замечания: {len(found)}", None)
         for kind, count in self.check.kinds.most_common():
-            self.kind.addItem(f"{KIND_NAMES.get(kind, kind).capitalize()}: {count}", kind)
+            self.kind.addItem(f"{self.check.kind_names.get(kind, kind).capitalize()}: {count}", kind)
         self.kind.setVisible(len(self.check.kinds) > 1)
         self.kind.currentIndexChanged.connect(self._show_kind)
         self.table = QTableWidget(0, 4)
@@ -50,9 +51,12 @@ class CheckDialog(EnterSafeDialog):
         self.table.setWordWrap(True)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnHidden(3, original is None)
         self._show_kind()
         self.save_places, self.save_names, self.save_table = QPushButton("Сохранить список…"), QPushButton("Сохранить имена…"), QPushButton("Сохранить таблицей…")
         self.save_places.setEnabled(bool(found))
+        for button in (self.save_names, self.save_table):
+            button.setVisible(original is not None)
         self.save_names.setToolTip("Глоссарий с именами, как их пишет этот перевод. С ним следующий том назовёт героев так же.")
         self.save_table.setToolTip("Оригинал и перевод по абзацам, для Excel или программы переводчика")
         self.save_places.clicked.connect(lambda: self._save("Сохранить список мест", ".check.txt", "Текст (*.txt);;Страница для браузера (*.html);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_places))

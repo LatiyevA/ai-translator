@@ -69,7 +69,7 @@ _LEAST_ADDED = 10
 _BATCH = 8
 # So many remarks in one chapter say something about the chapter itself.
 _CROWD = 5
-KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}
+KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала", "chapters": "номера глав"}
 PLACES = (".txt", ".html", ".xlsx", ".csv")
 PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
@@ -440,6 +440,8 @@ def with_genders(names: dict[str, str], translation: Iterable[str]) -> Glossary:
 class Check:
     """A ready translation beside its original, with everything that can be told and saved about the two."""
 
+    kind_names = KIND_NAMES
+
     def __init__(self, original: Path, translation: Path, encoding: str | None = None, glossary: Path | None = None):
         self.translation = translation
         self.original, self.encoding = original, encoding
@@ -500,9 +502,12 @@ class Check:
         usual = len(self.found) / len(counts) if counts else 0
         return [(chapter, count) for chapter, count in counts.most_common(3) if count >= _CROWD and count >= 2 * usual and len(counts) > 3]
 
+    def amounts(self) -> str:
+        return f"Абзацев в оригинале {self.paragraphs}, в переводе {self.translated}."
+
     def summary(self) -> str:
-        listed = ", ".join(f"{KIND_NAMES.get(kind, kind)} {count}" for kind, count in self.kinds.most_common())
-        text = (f"Абзацев в оригинале {self.paragraphs}, в переводе {self.translated}. "
+        listed = ", ".join(f"{self.kind_names.get(kind, kind)} {count}" for kind, count in self.kinds.most_common())
+        text = (f"{self.amounts()} "
                 f"Стоит проверить мест: {len(self.found)}{f' ({listed})' if listed else ''}.")
         if crowded := self.crowded():
             text += f" Больше всего мест: {', '.join(f'{chapter[:60]} ({count})' for chapter, count in crowded)}."
@@ -516,7 +521,7 @@ class Check:
             write_page(path, f"Что проверить: {self.translation.name}", self.summary(), (
                 Doubt(kind, f"{pair.chapter or 'Начало книги'} · абзац {pair.place}", reason, pair.translation, pair.source,
                       reason if pair.translation else "")
-                for pair, kind, reason in self.found), KIND_NAMES)
+                for pair, kind, reason in self.found), self.kind_names)
             return
         if kind != ".txt":
             rows = [(pair.chapter, str(pair.place), reason, pair.translation, pair.source) for pair, _, reason in self.found]

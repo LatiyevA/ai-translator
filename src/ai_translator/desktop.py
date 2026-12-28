@@ -1740,17 +1740,20 @@ class Window(QMainWindow):
 
     def _check_translation(self) -> None:
         """Hold a translation from elsewhere against the chosen book and show the doubtful places."""
-        source = Path(self.source.text().strip())
-        if not self.source.text().strip() or not source.is_file():
-            self.status.setText("Сначала выберите оригинал на китайском.")
+        chosen = self.source.text().strip()
+        source = Path(chosen) if chosen else None
+        if source is not None and not source.is_file():
+            self.status.setText("Файл оригинала не найден. Выберите его снова или очистите поле «Книга», чтобы проверить один перевод.")
             return
-        filename, _ = QFileDialog.getOpenFileName(self, "Готовый перевод этой книги", str(source.parent), BOOKS)
+        # Without the original the translation is looked over by itself.
+        filename, _ = QFileDialog.getOpenFileName(self, "Готовый перевод этой книги" if source else "Готовый перевод, у которого нет оригинала",
+                                                  str(source.parent) if source else self._browse_start(self.source), BOOKS)
         if not filename:
             return
         glossary = self.glossary.text().strip()
         try:
-            dialog = CheckDialog(source, Path(filename), self.encoding.text().strip() or None if source.suffix.lower() == ".txt" else None,
-                                 self._beside_book(glossary) if glossary else None, self)
+            dialog = CheckDialog(source, Path(filename), self.encoding.text().strip() or None if source is not None and source.suffix.lower() == ".txt" else None,
+                                 self._beside_book(glossary) if glossary and source is not None else None, self)
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось проверить перевод. {describe(exc)}")
             return

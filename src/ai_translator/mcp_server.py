@@ -570,7 +570,7 @@ class Translator:
         saved = [event["path"] for event in events if event["event"] == "output"]
         return {"book": saved[0], **({"saved": saved} if len(saved) > 1 else {}), **_fields(found["united"])}
 
-    def check_translation(self, original: str, translation: str, encoding: str | None = None, since: int = 0, glossary: str | None = None,
+    def check_translation(self, original: str | None, translation: str, encoding: str | None = None, since: int = 0, glossary: str | None = None,
                           save_glossary: str | None = None, save_pairs: str | None = None, save_places: str | None = None, overwrite: bool = False) -> dict[str, Any]:
         """The doubtful places of anyone's ready translation, a page at a time."""
         if since < 0:
@@ -584,7 +584,7 @@ class Translator:
         _optional_path(arguments, "-o", save_places, "список мест")
         if overwrite:
             arguments.append("--force")
-        books = [str(existing_file(original, "оригинал")), str(existing_file(translation, "перевод"))]
+        books = [*([str(existing_file(original, "оригинал"))] if original else []), str(existing_file(translation, "перевод"))]
         code, events, stderr = self._quick([*arguments, "--", *books])
         if code != 0:
             raise ServerError(failure_message(code, events, stderr))
@@ -1266,8 +1266,9 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.join_chapters(folder, output, encoding, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def check_translation(original: Annotated[str, Field(description="Абсолютный путь к китайской книге TXT, EPUB, FB2 или FB2.ZIP либо к папке с её главами.")],
-                          translation: Annotated[str, Field(description="Абсолютный путь к её русскому переводу в любом из этих форматов, в DOCX, PDF или HTML либо к папке с главами.")],
+    def check_translation(translation: Annotated[str, Field(description="Абсолютный путь к русскому переводу TXT, EPUB, FB2, FB2.ZIP, DOCX, PDF или HTML либо к папке с главами.")],
+                          original: Annotated[str | None, Field(description="Абсолютный путь к китайской книге в любом из этих форматов либо к папке с её главами. "
+                                                                            "Без неё проверяются согласование слов, имена, род героев и главы.")] = None,
                           encoding: str | None = None,
                           since: Annotated[int, Field(description="С какого места продолжить: next_since из прошлого ответа.")] = 0,
                           glossary: OptionalFile = None,

@@ -16,8 +16,11 @@ uv tool run --from mypy==1.15.0 --with lxml-stubs==0.5.1 mypy --python-executabl
 - `txt_reading.py` и `pagination.py`: кодировка TXT, остатки веб-страниц, номера страниц PDF.
 - `txt_structure.py`: заголовки глав, строки, обрезанные по ширине, вставки сайтов.
 - `webpage.py`, `markdown.py` и `joining.py`: главы из сохранённых страниц, документов Markdown и отдельных файлов.
+- `old_word.py`, `rich_text.py`, `pdf.py` и `kindle.py`: документы DOC и WPS, RTF и ODT, PDF с текстом (и напечатанный столбцами), книги Kindle.
 - `printing.py`: PDF для печати, `places_page.py`: список сомнительных мест страницей для браузера.
 - `checking.py`: абзацы чужого перевода рядом с оригиналом для команды `check` и окна `desktop_checking.py`.
+- `alone.py`: перевод, у которого нет оригинала, `grammar.py`: слова, которые не согласуются.
+- `swaps.py`, `things.py`, `antonyms.py`, `events.py`, `sayings.py`: таблицы вещей, противоположных слов, событий и поговорок. Они написаны упрощёнными иероглифами, традиционные к ним приводит `traditional.py`.
 - `amounts.py`: числа, которые русский прячет в слово или говорит по-своему: «двухэтажный», «метр восемьдесят».
 - `learning.py`: глоссарий из имён, которые нашлись в готовом переводе.
 - `styles.py` и `fonts.py`: оформление китайского EPUB для русского текста.
