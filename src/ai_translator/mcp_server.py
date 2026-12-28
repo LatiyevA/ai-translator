@@ -572,10 +572,11 @@ class Translator:
         found = {event["event"]: event for event in events}
         saved = [event["path"] for event in events if event["event"] == "output"]
         return {"book": saved[0], **({"saved": saved} if len(saved) > 1 else {}), **_fields(found["united"]),
-                **({"tidied": found["tidied"]["paragraphs"]} if "tidied" in found else {})}
+                **({"tidied": found["tidied"]["paragraphs"]} if "tidied" in found else {}),
+                **({"two_spellings": {pair["old"]: pair["new"] for pair in found["rename_advice"]["pairs"]}} if "rename_advice" in found else {})}
 
     def check_translation(self, original: str | None, translation: str, encoding: str | None = None, since: int = 0, glossary: str | None = None,
-                          save_glossary: str | None = None, save_pairs: str | None = None, save_places: str | None = None, overwrite: bool = False) -> dict[str, Any]:
+                          save_glossary: str | None = None, save_pairs: str | None = None, save_places: str | None = None, overwrite: bool = False, seen: str | None = None) -> dict[str, Any]:
         """The doubtful places of anyone's ready translation, a page at a time."""
         if since < 0:
             raise ServerError("since не может быть отрицательным.")
@@ -583,6 +584,7 @@ class Translator:
         if encoding:
             arguments += ["--encoding", encoding]
         _optional_file(arguments, "--glossary", glossary, "глоссарий")
+        _optional_file(arguments, "--seen", seen, "прежний список мест")
         _optional_path(arguments, "--save-glossary", save_glossary, "глоссарий")
         _optional_path(arguments, "--save-pairs", save_pairs, "таблица")
         _optional_path(arguments, "-o", save_places, "список мест")
@@ -607,6 +609,9 @@ class Translator:
                 result["from_chapter"] = event["chapter"]
             elif event["event"] == "check_mendable":
                 result["mendable"] = event["paragraphs"]
+            elif event["event"] == "tidy_advice":
+                # What unite_books with tidy sets in order.
+                result["untidy"] = event["paragraphs"]
         return result
 
     def save_fixes(self, book: str, output: str, state: str | None = None, encoding: str | None = None,
@@ -1279,26 +1284,28 @@ def build_server(translator: Translator | None = None):
                           save_glossary: Annotated[str | None, Field(description="Куда сохранить глоссарий с именами, найденными в переводе: .json, .xlsx или .csv.")] = None,
                           save_pairs: Annotated[str | None, Field(description="Куда сохранить таблицу «оригинал и перевод»: .xlsx, .csv или .tmx.")] = None,
                           save_places: Annotated[str | None, Field(description="Куда сохранить список сомнительных мест: .html для браузера, .txt, .xlsx или .csv.")] = None,
-                          overwrite: Annotated[bool, Field(description="Разрешить замену существующих файлов.")] = False) -> dict[str, Any]:
+                          overwrite: Annotated[bool, Field(description="Разрешить замену существующих файлов.")] = False,
+                          seen: Annotated[str | None, Field(description="Список из прошлой проверки (save_places в .txt, .xlsx или .csv): вернутся только новые места.")] = None) -> dict[str, Any]:
         """Сверить любой готовый перевод с оригиналом без обращения к модели, в том числе сделанный другой программой или человеком.
 
         Абзацы сопоставляются по главам и длине. В items места, где в переводе другое число, вещь, лицо или отрицание, и абзацы без перевода.
         С save_glossary имена из перевода становятся глоссарием, например для следующего тома. Если перевод оборвался, from_chapter
         называет главу, с которой его продолжит start_job, а с этим же переводом в ready готовые главы войдут в книгу. Из целого перевода start_job
-        с ready и mend_of переведёт заново только сомнительные места, mendable говорит, сколько их."""
-        return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, save_places, overwrite))
+        с ready и mend_of переведёт заново только сомнительные места, mendable говорит, сколько их. Без original поле untidy
+        говорит, сколько абзацев приведёт в порядок unite_books с tidy."""
+        return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, save_places, overwrite, seen))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def unite_books(books: Annotated[list[str], Field(description="Абсолютные пути к готовым книгам по порядку или к папке с главами.", min_length=1)],
                     output: Annotated[str, Field(description="Абсолютный путь к общей книге: .epub, .fb2, .docx, .html, .pdf или .txt.")],
                     title: str | None = None, author: str | None = None,
                     chapters_per_file: Annotated[int | None, Field(description="Разделить книгу на файлы по столько глав.", ge=1)] = None,
-                    tidy: Annotated[bool, Field(description="Привести в порядок чужой перевод: тире, кавычки, пробелы и абзацы, разорванные посреди фразы.")] = False,
+                    tidy: Annotated[bool, Field(description="Привести в порядок чужой перевод: тире, кавычки, пробелы, опечатки и абзацы, разорванные посреди фразы; строки сайта убрать.")] = False,
                     rename: Annotated[dict[str, str] | None, Field(description="Имена, которые заменить во всей книге во всех падежах: {\"Чен Вей\": \"Чэнь Вэй\"}.")] = None,
                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди.
 
-        Одна книга сохраняется в другом формате."""
+        Одна книга сохраняется в другом формате. Если тома пишут одно имя по-разному, two_spellings называет замены для rename."""
         return guarded(lambda: tools.unite_books(books, output, title, author, overwrite, chapters_per_file, tidy, rename))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))

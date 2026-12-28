@@ -2,15 +2,19 @@
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from .checking import KIND_NAMES, Check, Pair, Paragraph, read_translation
 from .gender import PLACES_SHOWN, GenderUse
 from .grammar import disagreement
 from .markup import HAN
-from .names import CAPITALISED, SYLLABLES, WORDS, declined, misspelled
+from .names import CAPITALISED, SYLLABLES, WORDS, declined, misspelled, one_letter_apart
 from .pipeline import CYRILLIC, double_word, said_twice
+from .site_words import russian_site_line
+from .spelling import russian_spelling
+from .tidy import russian_words
 
 # A name that the text has as often is spelt as the translator wants it, and one that it has as rarely may be a slip.
 _KNOWN, _RARE = 5, 2
@@ -23,8 +27,8 @@ _LOST_CHAPTERS = 30
 _FOREIGN = re.compile(r"(?<![\w@./:-])[a-z]{3,}(?![\w@/:]|\.\w)")
 
 
-def _names(texts: Sequence[str]) -> tuple[list[str], list[str]]:
-    """The Chinese names that the book uses all the time, and all those that it has more than once or twice."""
+def _forms(texts: Iterable[str]) -> dict[str, int]:
+    """Every Chinese name of two or three words in the nominative, and how often the book has it in any case."""
     seen: Counter[str] = Counter()
     for text in texts:
         for match in CAPITALISED.finditer(text):
@@ -41,6 +45,12 @@ def _names(texts: Sequence[str]) -> tuple[list[str], list[str]]:
             forms[run] = seen[run]
         else:
             forms[base] += seen[run]
+    return forms
+
+
+def _names(texts: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The names that the book uses all the time, and all those that it has more than once or twice."""
+    forms = _forms(texts)
     return [name for name, times in forms.items() if times >= _KNOWN], [name for name, times in forms.items() if times > _RARE]
 
 
@@ -63,6 +73,27 @@ def _spellings(texts: Sequence[str], renames: dict[str, str]) -> Iterator[tuple[
                 if all(one == other or one[-1] == other[-1] and len(one) == len(other) for one, other in zip(WORDS.split(slip[1]), WORDS.split(slip[0]))):
                     renames[slip[1]] = slip[0]
                 yield place, "name_misspelled", f"В книге обычно «{slip[0]}», а здесь «{slip[1]}»."
+
+
+def two_spellings(books: Sequence[Iterable[str]]) -> dict[str, str]:
+    """The names that one of the books writes otherwise than another: the rarer spelling → the usual one."""
+    found = [_forms(book) for book in books]
+    whole: Counter[str] = Counter()
+    for forms in found:
+        whole.update(forms)
+    known = [name for name, times in whole.items() if times >= _KNOWN]
+    pairs: dict[str, str] = {}
+    for place, one in enumerate(known):
+        for other in known[place + 1:]:
+            # Two people of one book may well have names one letter apart.
+            if any(one in forms and other in forms for forms in found):
+                continue
+            first, second = WORDS.split(one), WORDS.split(other)
+            changed = [pair for pair in zip(first, second) if pair[0] != pair[1]]
+            if len(first) == len(second) and len(changed) == 1 and one_letter_apart(*changed[0]) and changed[0][0][0] == changed[0][1][0]:
+                rare, usual = sorted((one, other), key=lambda name: whole[name])
+                pairs[rare] = usual
+    return pairs
 
 
 def _chapters(paragraphs: Sequence[Paragraph]) -> Iterator[tuple[int, str, str]]:
@@ -99,9 +130,26 @@ def _quotes(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
             yield place, "unverified", "Кавычка открыта и не закрыта или наоборот."
 
 
+def _changed(text: str, mended: str) -> str:
+    """The first words that the two texts write otherwise: «незнаю» → «не знаю»."""
+    first, second = text.split(), mended.split()
+    ways = SequenceMatcher(None, first, second, autojunk=False).get_opcodes()
+    one, other = next((" ".join(first[start:end]), " ".join(second[begin:stop])) for way, start, end, begin, stop in ways if way != "equal")
+    marks = " .,;:!?…«»„“\"()—"
+    return f"«{one.strip(marks)}» вместо «{other.strip(marks)}»"
+
+
 def _words(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
     foreign: defaultdict[str, list[int]] = defaultdict(list)
     for place, text in enumerate(texts):
+        if russian_site_line(text):
+            yield place, "site_lines", "Строка сайта или переводчика, не часть книги."
+            continue
+        # «Не смотря на него» may be about the eyes, and only the original tells.
+        if (mended := russian_spelling(text, "看")) != text:
+            yield place, "spelling", f"Опечатка: {_changed(text, mended)}."
+        if (mended := russian_words(text)) != text:
+            yield place, "spelling", f"Латинские буквы в русском слове: «{_changed(text, mended).partition('» вместо «')[2]}."
         if (slip := disagreement(text)) is not None:
             yield place, "grammar", f"Слова не согласуются: «{slip}»."
         if (double := double_word(text)) is not None:
@@ -132,7 +180,7 @@ def _genders(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
 class OwnCheck(Check):
     """A translation that is looked over by itself, since nobody has its original."""
 
-    kind_names = KIND_NAMES | {"unverified": "фразы и кавычки"}
+    kind_names = KIND_NAMES | {"unverified": "фразы и кавычки", "spelling": "опечатки"}
 
     def __init__(self, translation: Path) -> None:
         paragraphs = read_translation(translation)

@@ -12,6 +12,7 @@ from .markup import HAN
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs
 from .pipeline import INVALID_TEXT, Glossary, Piece, _with_marks
+from .site_words import russian_site_line
 
 _SENTENCE = re.compile(r"(?<=[.!?…])[»”\"]?\s+(?=\W*[А-ЯЁ])")
 # A translation has so many Russian letters for a Chinese character. Another book, paired by force, has far less or far more.
@@ -40,7 +41,7 @@ def _halves(text: str, share: float) -> tuple[str, str] | None:
 
 
 def _of_book(path: Path, source: Sequence[Paragraph]) -> Iterator[tuple[str, str]]:
-    translation = [item for item in read_translation(path) if _CYRILLIC.search(item.text) or not HAN.search(item.text)]
+    translation = [item for item in read_translation(path) if (_CYRILLIC.search(item.text) or not HAN.search(item.text)) and not russian_site_line(item.text)]
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
     paired = characters = 0

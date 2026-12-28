@@ -19,13 +19,14 @@ from .mending import MENDABLE
 from .numerals import NUMBER, _integer, _simplified
 from .joining import chapters_of, is_archive, number_of
 from .learning import learned_glossary
-from .pairs import TABLES, read_pairs, write_pairs, write_text_table, write_workbook
+from .pairs import TABLES, read_pairs, table_cells, write_pairs, write_text_table, write_workbook
 from .paths import book_suffix
 from .places_page import Doubt, write_page
 from .pipeline import Glossary, Piece, _GroupResult, expand_glossary, glossary_notes, load_glossary, paragraph_doubts
 from .proofreading import Proofreading, same_title
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .sentence_numbers import russian_numbers
+from .site_words import russian_site_line
 from .term_table import write_glossary
 from .titles import Titles
 from .txt_reading import MAX_TXT_BYTES, read_txt_document, russian_text
@@ -69,7 +70,7 @@ _LEAST_ADDED = 10
 _BATCH = 8
 # So many remarks in one chapter say something about the chapter itself.
 _CROWD = 5
-KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала", "chapters": "номера глав"}
+KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала", "chapters": "номера глав", "site_lines": "строки сайта"}
 PLACES = (".txt", ".html", ".xlsx", ".csv")
 PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
@@ -332,19 +333,25 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
     """The paragraphs of both books side by side."""
     pairs = []
     chapter = ""
+    # A line that a site has added would take the place of a paragraph.
+    places = [place for place, item in enumerate(translation) if not russian_site_line(item.text)]
+    whole, translation = translation, [translation[place] for place in places]
+    added = [place for place, item in enumerate(whole) if russian_site_line(item.text)]
     for first, take, second, give in _steps(source, translation):
+        while give and added and added[0] < places[second]:
+            pairs.append(Pair("", whole[added[0]].text, chapter, added.pop(0) + 1))
         if take and source[first].opens is not None or give and translation[second].opens is not None:
             chapter = (translation[second] if give else source[first]).text[:80]
         pairs.append(Pair(" ".join(item.text for item in source[first:first + take]), " ".join(item.text for item in translation[second:second + give]),
-                          chapter, second + 1, bool(take) and source[first].opens is not None))
-    return pairs
+                          chapter, (places[second] if second < len(places) else len(whole)) + 1, bool(take) and source[first].opens is not None))
+    return pairs + [Pair("", whole[place].text, chapter, place + 1) for place in added]
 
 
 def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, str, str]]:
     """Another translation of these paragraphs, from a table of pairs or from a book in Russian of any format."""
     if path.suffix.lower() in TABLES:
         return read_pairs(path)
-    source, translation = _numbered([" ".join(text.split()) for text in originals]), read_translation(path)
+    source, translation = _numbered([" ".join(text.split()) for text in originals]), [item for item in read_translation(path) if not russian_site_line(item.text)]
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
     found = []
@@ -398,6 +405,8 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
                 rows.append((number, "not_translated", f"Отсюда подряд {len(runs[number])} {_paragraphs(len(runs[number]))} без перевода."))
             elif len(HAN.findall(pair.source)) > 1 and number not in told:
                 rows.append((number, "not_translated", "Этому абзацу не нашлось перевода."))
+            elif not pair.source and russian_site_line(pair.translation):
+                rows.append((number, "site_lines", "Строка сайта или переводчика, не часть книги."))
             elif not pair.source and len(_CYRILLIC.findall(pair.translation)) >= _LEAST_ADDED:
                 rows.append((number, "not_in_original", "Этому абзацу не нашлось оригинала: возможно, это вставка сайта или примечание."))
             continue
@@ -426,6 +435,31 @@ def place_text(pair: Pair, reason: str) -> str:
     """One doubtful place as a list has it: where it is, what is wrong and both texts."""
     where = f"{pair.chapter or 'Начало книги'} · абзац {pair.place}"
     return "\n    ".join(filter(None, (where, reason, " ".join(pair.translation.split())[:200], " ".join(pair.source.split())[:100])))
+
+
+def _known(reason: str, translation: str, source: str) -> tuple[str, str]:
+    """What one place is told by from one list to the next: its paragraph may have moved and its number changed."""
+    return " ".join(reason.split()), " ".join((translation or source).split())[:100]
+
+
+def seen_places(path: Path) -> Counter[tuple[str, str]]:
+    """The places of a list that a check has saved, as a text or as a table."""
+    if path.suffix.lower() == ".txt":
+        blocks = [block.splitlines() for block in re.split(r"\n(?=\S)", path.read_text(encoding="utf-8-sig"))]
+        places = [[line.strip() for line in lines if line.strip()] for lines in blocks]
+        found = Counter(_known(lines[1], *(lines[2:] + ["", ""])[:2]) for lines in places if len(lines) > 1 and " · абзац " in lines[0])
+    elif path.suffix.lower() in (".xlsx", ".csv"):
+        rows = table_cells(path)
+        heading = [cell.strip() for cell in rows[0]] if rows else []
+        if not set(PLACE_COLUMNS[2:]) <= set(heading):
+            raise ValueError(f"В таблице {path.name} нет столбцов «Замечание», «Перевод» и «Оригинал».")
+        reason, translation, source = (heading.index(name) for name in PLACE_COLUMNS[2:])
+        found = Counter(_known(*(row[place].strip() if place < len(row) else "" for place in (reason, translation, source))) for row in rows[1:] if any(row))
+    else:
+        raise ValueError(f"Прежний список мест читается из файла .txt, .xlsx или .csv: {path.name}.")
+    if not found:
+        raise ValueError(f"В файле {path.name} нет мест из прежней проверки.")
+    return found
 
 
 def with_genders(names: dict[str, str], translation: Iterable[str]) -> Glossary:
@@ -459,6 +493,21 @@ class Check:
         self.found = look_over(self.pairs, self.terms, glossary_notes(self.entries))
         self.kinds = Counter(kind for _, kind, _ in self.found)
 
+    # What an earlier list has told already: the places that are still there, and those that are gone.
+    left_out: tuple[int, int] | None = None
+    _whole: list[tuple[Pair, str, str]] | None = None
+
+    def leave_out(self, seen: Counter[tuple[str, str]]) -> None:
+        """Only the places that the earlier list does not have stay."""
+        rest, fresh = seen.copy(), []
+        for pair, kind, reason in self.found:
+            if rest[known := _known(reason, pair.translation, pair.source)] > 0:
+                rest[known] -= 1
+            else:
+                fresh.append((pair, kind, reason))
+        self._whole, self.left_out = self._whole or self.found, (len(self.found) - len(fresh), rest.total())
+        self.found, self.kinds = fresh, Counter(kind for _, kind, _ in fresh)
+
     @cached_property
     def names(self) -> dict[str, str]:
         """The names that the glossary lacks, as this translation writes them, then what stands in brackets: 《九阳真经》 and 【系统】."""
@@ -491,10 +540,10 @@ class Check:
 
     @property
     def mendable(self) -> int:
-        """How many paragraphs of a whole translation a model can put right by the remark alone."""
+        """How many paragraphs of a whole translation a model can put right by the remark alone, whether an earlier list has them or not."""
         if self.matched < _POOR_MATCH or self.unfinished is not None:
             return 0
-        return len({id(pair) for pair, kind, _ in self.found if kind in MENDABLE and pair.source and pair.translation})
+        return len({id(pair) for pair, kind, _ in self._whole or self.found if kind in MENDABLE and pair.source and pair.translation})
 
     def crowded(self) -> list[tuple[str, int]]:
         """The chapters with the most remarks of a long list, when a few stand out."""
@@ -508,7 +557,9 @@ class Check:
     def summary(self) -> str:
         listed = ", ".join(f"{self.kind_names.get(kind, kind)} {count}" for kind, count in self.kinds.most_common())
         text = (f"{self.amounts()} "
-                f"Стоит проверить мест: {len(self.found)}{f' ({listed})' if listed else ''}.")
+                f"{'Новых мест, которые стоит проверить' if self.left_out else 'Стоит проверить мест'}: {len(self.found)}{f' ({listed})' if listed else ''}.")
+        if self.left_out:
+            text += f" Из прежнего списка осталось {self.left_out[0]}, ушло {self.left_out[1]}."
         if crowded := self.crowded():
             text += f" Больше всего мест: {', '.join(f'{chapter[:60]} ({count})' for chapter, count in crowded)}."
         if self.matched < _POOR_MATCH:

@@ -13,10 +13,10 @@ from .familiarity import Familiarity
 from .formats import Unit
 from .markup import HAN
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
-from .grammar import disagreement
 from .known_names import is_known, known_names
-from .names import LearnedNames, Strangers, misspelled
+from .names import CAPITALISED, LearnedNames, Strangers, misspelled
 from .phrases import Phrases
+from .roles import names_changed_roles
 from .titles import Titles
 from .pipeline import (
     BROKEN_OFF, CYRILLIC, LATIN, LATIN_WORD, Glossary, Group, Piece, Requests, _GroupResult, _normalize_form, _relevant, _renders,
@@ -31,6 +31,8 @@ MEASURED_BLOCK = 40
 MEASURED_BLOCKS = 20
 # Real translations stay well within these bounds of the usual length; a lost or an added sentence does not.
 TOO_SHORT, TOO_LONG = 0.6, 1.7
+# Slips that no reader has to judge: --mend asks for a new text by itself.
+SURE = frozenset(("grammar", "literal"))
 # The share of the usual gender from which the rest are taken for slips.
 SETTLED_GENDER = 0.8
 # What to mend in a paragraph whose translation breaks off.
@@ -64,7 +66,7 @@ class _Wishes:
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
     ATTENTION: dict[str, str] = {
-        "meaning_changed": "смысл изменился", "number_changed": "числа и единицы", "speech_lost": "речь и вопросы", "grammar": "согласование слов", "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
+        "meaning_changed": "смысл изменился", "number_changed": "числа и единицы", "speech_lost": "речь и вопросы", "grammar": "согласование слов", "literal": "переведено дословно", "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
         "gender_changes": "род героя", "name_misspelled": "написание имени", "name_unexpected": "чужое имя", "latin_left": "латиница",
         "title_varies": "разные названия", "address_varies": "«ты» и «вы»",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
@@ -140,6 +142,7 @@ class Proofreading:
         self.bracketed(group, record.source, texts)
         self.known_names(group, record.source, texts, glossary)
         self.misplaced(group, record.source, texts)
+        self.changed_places(group, record.source, texts, glossary)
         for piece, text in zip(group, texts):
             self.phrases.read(piece.unit.visible_text(text))
         for key, stage, reason in record.notes:
@@ -149,8 +152,7 @@ class Proofreading:
                 self.wish(piece, WHOLE)
                 self.decision(piece, stage, "unverified", reason, WHOLE, place, sure=True)
             else:
-                # Russian alone shows a slip of grammar, so it needs no look at the original.
-                sure = doubt_kind(reason) == "grammar"
+                sure = doubt_kind(reason) in SURE
                 if sure or doubt_kind(reason) in self.mended_kinds:
                     self.wish(piece, reason)
                 self.decision(piece, stage, doubt_kind(reason), reason, reason, place, sure=sure)
@@ -201,6 +203,17 @@ class Proofreading:
                 if self.known[found.name, found.usual] <= PLACES_SHOWN:
                     self.decision(piece, "translate", "name_misspelled", str(found), f"{found.original} — «{found.usual}».",
                                   _place(translation, found.written))
+
+    def changed_places(self, group: Group, source: list[str], result: list[str], glossary: Glossary) -> None:
+        """Report the characters who do to each other what the original says the other way round."""
+        names = {term: ru for term, entry in glossary.items() if len(term) > 1 and CAPITALISED.fullmatch(ru := entry if isinstance(entry, str) else entry["ru"])}
+        for piece, original, text in zip(group, source, result):
+            translation = piece.unit.visible_text(text)
+            if (turned := names_changed_roles(original, translation, names)) is not None:
+                reason = f"В оригинале {turned[0]}, а в переводе всё наоборот: действует «{turned[1]}»."
+                if "meaning_changed" in self.mended_kinds:
+                    self.wish(piece, reason)
+                self.decision(piece, "translate", "meaning_changed", reason, reason, _place(translation, turned[1]))
 
     def misplaced(self, group: Group, source: list[str], result: list[str]) -> None:
         """Report a paragraph that says what the translation of a paragraph just before it in the same answer says already."""
@@ -452,9 +465,9 @@ class Proofreading:
         check.spellings([piece], source, [text], {**self.learned, **glossary})
         check.latin_words([piece], source, [text], glossary)
         check.left_latin()
-        if broken_off(source[0], piece.unit.visible_text(text)) or disagreement(piece.unit.visible_text(text)) is not None:
+        if broken_off(source[0], piece.unit.visible_text(text)):
             return True
-        if self.mended_kinds and any(doubt_kind(reason) in self.mended_kinds for reason in paragraph_doubts(source[0], piece.unit.visible_text(text))):
+        if any(doubt_kind(reason) in self.mended_kinds | SURE for reason in paragraph_doubts(source[0], piece.unit.visible_text(text))):
             # The model says the same again, so it may be the check that is wrong.
             return True
         women = self.women.get(id(piece.unit), {})

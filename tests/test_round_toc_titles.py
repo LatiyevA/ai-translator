@@ -73,8 +73,8 @@ class TableTitleTests(TestCase):
                 re.findall(r"<dc:title>(.*?)</dc:title>", read("content.opf")))
 
     def test_headings_with_a_line_break_or_a_span_give_their_words_to_both_tables(self):
-        write_book(self.source, ["第一章 风起", "第二章<br/>云涌", "<span>第三章</span> 雨落"],
-                   ["第一章 风起", "第二章 云涌", "<span>第三章</span> 雨落"], ["第一章 风起", "第二章 云涌", "第三章 雨落"])
+        write_book(self.source, ["第一章 风起", "第二章<br/>云涌", '<span class="n">第三章</span> 雨落'],
+                   ["第一章 风起", "第二章 云涌", '<span class="n">第三章</span> 雨落'], ["第一章 风起", "第二章 云涌", "第三章 雨落"])
         for order in (None, lambda sections: reversed(sections)):
             with self.subTest(reversed=order is not None):
                 headings, nav, ncx, title = self.translate(order)
@@ -82,7 +82,7 @@ class TableTitleTests(TestCase):
                 self.assertEqual([" ".join(w) for w in words], ncx[1:])
                 self.assertEqual(nav[:2], ncx[1:3])
                 self.assertEqual(re.sub(r"<[^>]+>", "", nav[2]), ncx[3])
-                self.assertIn("<span>", nav[2])
+                self.assertIn('<span class="n">', nav[2])
                 self.assertEqual(ncx[0], title[0])
 
     def test_entries_of_the_two_tables_agree_without_a_heading(self):

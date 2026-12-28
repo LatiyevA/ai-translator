@@ -9,14 +9,16 @@ from pathlib import Path
 
 from lxml import etree
 
+from .contents import disguised
 from .kindle import KINDLE, kindle_page
 from .markdown import MARKDOWN, markdown_lines
-from .markup import HAN, LEGACY_XML_ENCODINGS, _name, raised_note
+from .markup import HAN, LEGACY_XML_ENCODINGS, _name, raised_note, read_drawn_characters
 from .old_word import OLD_WORD, SIGNATURE, old_word_lines
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page, russian_text
 from .txt_structure import site_line, txt_auto_title
+from .unseen import drop_unseen
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
@@ -31,7 +33,9 @@ _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+
 _NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head rt rp rtc".split())
 # «ad», «ad-top», «comments»: blocks that a site names for what they are.
 _ASIDE = re.compile(r"(?:^|[\s_-])(?:ads?|adv|advert\w*|adsbygoogle|banner|recommend\w*|related|comments?|breadcrumbs?|share|toolbar|pagination|pager|copyright)(?=$|[\s_-])", re.IGNORECASE)
-_LINES = frozenset("p div br h1 h2 h3 h4 h5 h6 li ul ol dl dd dt tr table section article main blockquote header hr center pre".split())
+_LINES = frozenset("p div br h1 h2 h3 h4 h5 h6 li ul ol dl dd dt tr table section article main blockquote header hr center pre details summary figcaption".split())
+# Stands in the text for a character that the page has as a picture alone.
+_UNKNOWN = "□"
 _HEADINGS = ("h1", "h2", "h3")
 # 第十二章 初见_雪夜_笔趣阁
 _TITLE_PARTS = re.compile(r"\s*[_|–—»>]\s*|\s+-\s+|(?<=[\u4e00-\u9fff])-(?=[\u4e00-\u9fff])")
@@ -89,6 +93,12 @@ def _lines(node: etree._Element) -> list[str]:
     parts: list[str] = []
     # Tags that a page forgets to close stand in one another by the thousand, too deep for a call in a call.
     ahead: list[etree._Element | str] = [node]
+    # A page of plain text has its line breaks as they are.
+    plain = {inner for block in node.iter("pre") for inner in block.iter()}
+
+    def spaced(text: str | None, printed: bool) -> str:
+        return (text or "").replace("\r", "") if printed else re.sub(r"[ \t\r\n]+", " ", text or "")
+
     while ahead:
         element = ahead.pop()
         if isinstance(element, str):
@@ -97,10 +107,11 @@ def _lines(node: etree._Element) -> list[str]:
         if _name(element) == "sup" and raised_note("".join(parts[-6:]), "".join(element.itertext())):
             continue
         end = "\n" if _name(element) in _LINES else ""
-        parts += [end, re.sub(r"[ \t\r\n]+", " ", element.text or "")]
-        ahead.append(end)
+        opening, closing = ("“", "”") if _name(element) == "q" else ("", " ") if _name(element) in ("td", "th") else (end, end)
+        parts += [opening, spaced(element.text, element in plain)]
+        ahead.append(closing)
         for child in reversed(element):
-            ahead.append(re.sub(r"[ \t\r\n]+", " ", child.tail or ""))
+            ahead.append(spaced(child.tail, element in plain))
             if isinstance(child.tag, str) and _name(child) not in _NOT_STORY:
                 ahead.append(child)
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).split("\n")]
@@ -150,6 +161,8 @@ def word_lines(path: Path) -> list[str]:
 
 def every_line(path: Path) -> list[str]:
     """The lines of a page in any language, of a document, a PDF or a Kindle book: a translation has no Chinese to tell the story by."""
+    if (advice := disguised(path)) is not None:
+        raise ValueError(advice)
     if path.suffix.lower() in OLD_WORD | {".docx"}:
         # The name often says one kind of Word and the file is of another.
         with path.open("rb") as stream:
@@ -179,6 +192,10 @@ def every_line(path: Path) -> list[str]:
         text = _page(path)
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True)) if text.strip() else None
     body = root.find(".//body") if root is not None else None
+    if body is not None:
+        assert root is not None
+        drop_unseen(root)
+        read_drawn_characters(body, _UNKNOWN)
     lines = _lines(body) if body is not None else []
     if credits and HAN.search(credits[0]) and not any(credits[0] in line for line in [line for line in lines if line][:_TITLE_PAGE]):
         # The book knows its title, though it has no page with it.
@@ -200,6 +217,8 @@ def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True))
     if root is None:
         return []
+    drop_unseen(root)
+    read_drawn_characters(root, _UNKNOWN)
     title = "".join(root.xpath("//title//text()"))
     whole = len(letters.findall("".join(root.itertext())))
     for node in list(root.iter("div", "p", "section", "ul", "ins", "span", "table")):

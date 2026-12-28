@@ -107,6 +107,19 @@ class CheckWindowTests(TestCase):
         dialog.kind.setCurrentIndex(2)
         self.assertEqual((dialog.table.rowCount(), dialog.table.item(0, 2).text()), (1, "Эту строку вставил сайт с пиратскими книгами."))
 
+    def test_the_places_of_an_earlier_list_go(self):
+        dialog = CheckDialog(self.original, self.translation, None, None)
+        self.addCleanup(dialog.deleteLater)
+        seen = self.folder / "места.txt"
+        dialog.check.write_places(seen)
+        with patch("ai_translator.desktop_checking.QFileDialog.getOpenFileName", return_value=(str(self.translation), "")):
+            dialog.known.click()
+        self.assertIn("Не удалось прочитать список. В файле перевод.txt нет мест из прежней проверки.", dialog.saved.text())
+        with patch("ai_translator.desktop_checking.QFileDialog.getOpenFileName", return_value=(str(seen), "")):
+            dialog.known.click()
+        self.assertIn("Из прежнего списка осталось 1, ушло 0.", dialog.summary.text())
+        self.assertEqual((dialog.table.rowCount(), dialog.known.isEnabled(), dialog.save_places.isEnabled(), dialog.saved.text()), (0, False, False, ""))
+
     def test_the_doubtful_places_are_translated_again(self):
         with patch("ai_translator.desktop.QSettings", lambda *_: QSettings(str(self.folder / "settings.ini"), QSettings.Format.IniFormat)):
             window = Window()

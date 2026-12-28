@@ -1,10 +1,11 @@
 """What the readers of the formats share: Chinese characters, languages and names of elements."""
 
 import re
-
+from collections.abc import Collection
 
 from lxml import etree
 
+XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
 XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
 EPUB_TYPE = "{http://www.idpf.org/2007/ops}type"
 XHTML = "{http://www.w3.org/1999/xhtml}"
@@ -41,3 +42,107 @@ _NOTED = re.compile(r"(?:(?!米)[\u3400-\u9fff]|[，。！？；：、…—”�
 def raised_note(before: str, text: str) -> bool:
     """Whether a raised text is the number of a note, which leads nowhere once the notes are gone."""
     return _RAISED.fullmatch(text) is not None and _NOTED.search(before[-8:]) is not None
+
+
+def remove_keeping_tail(node: etree._Element) -> None:
+    parent = node.getparent()
+    if parent is None:
+        return
+    if node.tail:
+        previous = node.getprevious()
+        if previous is not None:
+            previous.tail = (previous.tail or "") + node.tail
+        else:
+            parent.text = (parent.text or "") + node.tail
+    parent.remove(node)
+
+
+def read_drawn_characters(root: etree._Element, unknown: str = "") -> None:
+    """Put a character in the place of its picture: books draw those that a font lacks, and the sentence needs the word.
+
+    ``unknown`` stands for a picture that does not say which character it is.
+    """
+    for picture in list(root.iter("{*}img")):
+        character = (picture.get("alt") or "").strip()
+        # The mark of a footnote and the word under an illustration are single characters as well.
+        if character in tuple("图圖注註照") or next(picture.iterancestors("{*}a"), None) is not None:
+            continue
+        previous, parent = picture.getprevious(), picture.getparent()
+        before = (previous.tail if previous is not None else parent.text if parent is not None else "") or ""
+        after = picture.tail or ""
+        if len(character) != 1 or not HAN.fullmatch(character):
+            if not unknown or not HAN.fullmatch(before[-1:]) or not HAN.fullmatch(after[:1]):
+                continue
+            character = unknown
+        if HAN.search(before[-3:] + after[:3]):
+            picture.tail = character + after
+            remove_keeping_tail(picture)
+
+
+_PLAIN = frozenset(("span", "font"))
+_LETTERS = _PLAIN | {"b", "strong", "i", "em", "u"}
+
+
+# The classes that a sheet lays out as blocks, so that two pieces stand on two lines.
+_LAID_OUT = re.compile(r"\.([\w-]+)[^{}.,]*(?:,[^{}]*)?\{[^{}]*(?<![\w-])(?:display|float|position)\s*:", re.IGNORECASE)
+
+
+# «.title span {…}»: a tag without a class has a look of its own.
+_BY_NAME = re.compile(r"(?<![\w.#-])(span|font)(?![\w-])[^{};]*\{", re.IGNORECASE)
+
+
+def laid_out(css: str) -> set[str]:
+    """The names for ``join_same_letters`` to leave alone: such classes, and the tags that the sheet names."""
+    return {*_LAID_OUT.findall(css), *(f"<{name.lower()}>" for name in _BY_NAME.findall(css))}
+
+
+def join_same_letters(root: etree._Element, blocks: Collection[str] = ()) -> bool:
+    """Put together the words that a converter has cut into pieces of one look: <span class="a">他</span><span class="a">来了</span>.
+
+    Every piece would be a mark in the sentence that the model has to keep, and between them there is nothing to keep.
+    Pieces of the classes ``blocks`` stay apart: a sheet makes lines of them.
+    """
+    joined = False
+    blocks = {*blocks, *(name for sheet in root.iter("{*}style") for name in laid_out("".join(sheet.itertext())))}
+    for node in list(root.iter()):
+        if not isinstance(node.tag, str) or _name(node) not in _LETTERS or node.getparent() is None:
+            continue
+        previous = node.getprevious()
+        if previous is not None and previous.tag == node.tag and not previous.tail and dict(previous.attrib) == dict(node.attrib) \
+                and node.get("id") is None and node.get(XML_ID) is None \
+                and "display" not in node.get("style", "") and blocks.isdisjoint(node.get("class", "").split()):
+            _add_text(previous, node.text)
+            previous.extend(list(node))
+            node.text = None
+            remove_keeping_tail(node)
+            joined = True
+    for node in list(root.iter()):
+        if isinstance(node.tag, str) and _name(node) in _PLAIN and not node.attrib and f"<{_name(node)}>" not in blocks and (parent := node.getparent()) is not None:
+            _unwrap(node, parent)
+            joined = True
+    return joined
+
+
+def _add_text(node: etree._Element, text: str | None) -> None:
+    """Text after all that the element has."""
+    if text and len(node):
+        node[-1].tail = (node[-1].tail or "") + text
+    elif text:
+        node.text = (node.text or "") + text
+
+
+def _unwrap(node: etree._Element, parent: etree._Element) -> None:
+    """The contents of the element in its place."""
+    place = parent.index(node)
+    if place:
+        parent[place - 1].tail = (parent[place - 1].tail or "") + (node.text or "")
+    else:
+        parent.text = (parent.text or "") + (node.text or "")
+    node.text = None
+    children = list(node)
+    if children:
+        children[-1].tail = (children[-1].tail or "") + (node.tail or "")
+        node.tail = None
+    for child in reversed(children):
+        parent.insert(place, child)
+    remove_keeping_tail(node)

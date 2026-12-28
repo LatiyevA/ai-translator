@@ -15,7 +15,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from contextlib import closing, contextmanager
 import dataclasses
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from itertools import accumulate, groupby
 from pathlib import Path
@@ -863,8 +863,9 @@ class Requests:
 
     def run(self, stage: str, prompt: str, payload: dict, schema: dict, validate: Callable[[Any], Any],
             *, keep_rejection: bool = False, announce: Callable[[], None] | None = None, cached_only: bool = False,
-            renew: bool = False, repair: Callable[[Any], Any] | None = None) -> Any:
+            renew: bool = False, repair: Callable[[Any], Any] | None = None, keep_refusal: bool = False) -> Any:
         """Return the validated answer. With ``keep_rejection`` a final rejection is stored and raised again later.
+        With ``keep_refusal`` a refusal by the provider is one of them.
 
         After it the glossary and the translation go on another way, without the terms or in smaller parts, which
         a refusal by the provider does not call for and a request to retry kept drafts does not concern.
@@ -886,7 +887,7 @@ class Requests:
         self._local.replayed = False
         editorial = stage in ("edit", "review")
         # A refused edit keeps the draft and a refused paragraph may stay in Chinese; both are stored outcomes.
-        refusal_stored = keep_rejection and (editorial or stage == "translate" and self.leave_failed)
+        refusal_stored = keep_rejection and (keep_refusal or editorial or stage == "translate" and self.leave_failed)
         model = self.settings.models[stage]
         instructions = f"{GUIDANCE}\n\n{prompt}"
         data = _json(payload)
@@ -1650,7 +1651,7 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if (literal := literal_saying(plain, translation)) is not None:
         start, end, meaning, written = literal
         saying = unicodedata.normalize("NFKC", source)[start:end]
-        yield Doubt(f"В оригинале выражение {saying}, оно говорит про {meaning}, а в переводе дословно «{written}».", "meaning_changed")
+        yield Doubt(f"В оригинале выражение {saying}, оно говорит про {meaning}, а в переводе дословно «{written}».", "literal")
     if (person := wrong_surname(plain, translation)) is not None:
         yield Doubt(f"В оригинале {person[0]}, то есть «{person[1]}», а в переводе «{person[2]}».", "name_unexpected")
     if (slip := disagreement(translation)) is not None:
@@ -1888,10 +1889,29 @@ GLOSSARY_WAY_OUT = ("Термины этого пакета можно внес�
                     "без автоматического сбора терминов, с параметром --no-auto-glossary.")
 
 
+# Names need less care than prose, so one request looks for them in the text of several batches. The largest batches
+# are long enough by themselves.
+GLOSSARY_BATCHES, GLOSSARY_LIMIT = 3, 4000
+
+
+def glossary_batches(groups: list[Group], batch_chars: int) -> list[list[Group]]:
+    """The batches whose names are asked for together."""
+    found: list[list[Group]] = []
+    size = 0
+    for group in groups:
+        length = sum(len(piece.text) for piece in group)
+        if not found or batch_chars > GLOSSARY_LIMIT or size + length > GLOSSARY_BATCHES * batch_chars:
+            found.append([])
+            size = 0
+        found[-1].append(group)
+        size += length
+    return found
+
+
 def extract(requests: Requests, groups: list[Group], glossary: Glossary, progress: Progress,
             *, proofreading: "Proofreading | None" = None, translating: bool = False,
             book_groups: list[Group] | None = None, first: int = 0,
-            skipped: Callable[[str], None] | None = None, workers: int = 1) -> Glossary:
+            skipped: Callable[[str], None] | None = None, workers: int = 1, together: bool = False) -> Glossary:
     """``translating`` is set when the terms are gathered before a translation, which can also run without them.
 
     When ``groups`` is a slice of the book's batches, ``book_groups`` and ``first`` place it, so a rejection names
@@ -1902,6 +1922,9 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
     a row do stop the run, before the rest of the book is paid for in vain; the last of them is asked again next time.
 
     With ``workers`` above 1 the batches are asked in rounds, several at once.
+
+    With ``together`` one request takes several batches, see ``glossary_batches``. A book whose names an earlier version
+    began to gather batch by batch goes on that way, so its answers stay of use.
     """
     glossary = glossary.copy()
     known = expand_glossary(glossary)
@@ -1910,6 +1933,8 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
                       else (GLOSSARY_PROMPT, GLOSSARY_SCHEMA))
     failed = reached = 0
     lock = threading.Lock()
+    batch_by_batch, shared = groups, [[group] for group in groups]
+    places = list(range(len(groups)))
 
     def announce() -> None:
         nonlocal reached
@@ -1917,39 +1942,64 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
             reached += 1
             progress("Глоссарий", reached, len(groups))
 
-    def location(index: int) -> str:
-        return _batch_location(book_groups or groups, first + index)
+    def location(place: int) -> str:
+        return _batch_location(book_groups or batch_by_batch, first + place)
 
     def ask(index: int, terms: Glossary, *, keep_rejection: bool = True, cached_only: bool = False) -> _Terms:
-        source = [piece.unit.visible_text(piece.text) for piece in groups[index]]
+        parts = shared[index]
+        if len(parts) == 1:
+            return ask_for(parts[0], places[index], terms, keep_rejection=keep_rejection, cached_only=cached_only, announce=announce)
+        found = ask_for(groups[index], places[index], terms, keep_rejection=True, keep_refusal=True, cached_only=cached_only, announce=announce)
+        if found.failure is None:
+            return found
+        # Its parts may still pass, and tell which of them the provider refuses.
+        entries: Glossary = {}
+        answers: list[_Terms] = []
+        in_a_row = failed
+        for place, part in enumerate(parts, places[index]):
+            answers.append(answer := ask_for(part, place, {**expand_glossary(entries), **terms}, cached_only=cached_only,
+                                             keep_rejection=in_a_row + 1 < SKIPPED_IN_A_ROW))
+            entries = {**answer.entries, **entries}
+            in_a_row = in_a_row + 1 if answer.failure is not None else 0
+            if in_a_row >= SKIPPED_IN_A_ROW:
+                break
+        return _Terms(entries, parts=answers)
+
+    def ask_for(group: Group, place: int, terms: Glossary, *, keep_rejection: bool, cached_only: bool,
+                keep_refusal: bool = False, announce: Callable[[], None] | None = None) -> _Terms:
+        source = [piece.unit.visible_text(piece.text) for piece in group]
         relevant = _relevant(terms, source)
         try:
             entries = requests.run("glossary", prompt, {
-                "fandom": requests.settings.fandom, "blocks": _blocks(groups[index]), "glossary": relevant,
+                "fandom": requests.settings.fandom, "blocks": _blocks(group), "glossary": relevant,
             }, schema, lambda response: _entries(response, source, relevant), keep_rejection=keep_rejection,
-                announce=announce, cached_only=cached_only)
+                keep_refusal=keep_refusal, announce=announce, cached_only=cached_only)
         except (RejectedAnswer, AnswerTooLong) as exc:
-            return _Terms({}, failure=exc)
+            return _Terms({}, place, group, failure=exc)
         except ProviderRefusal as exc:
-            raise ProviderRefusal(f"{exc} {location(index)} "
+            raise ProviderRefusal(f"{exc} {location(place)} "
                                   f"{GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
-        return _Terms(entries, rejection=requests.last_rejection)
+        return _Terms(entries, place, group, rejection=requests.last_rejection)
 
-    def accept(index: int, terms: _Terms) -> None:
+    def accept(terms: _Terms) -> None:
         nonlocal failed
+        for part in terms.parts:
+            accept(part)
+        if terms.parts:
+            return
         if (exc := terms.failure) is not None:
             failed += 1
             if failed >= SKIPPED_IN_A_ROW:
                 requests.forget_rejection(getattr(exc, "key", None))
-                raise RejectedAnswer(f"Термины не собраны в {failed} пакетах подряд. {exc} {location(index)} "
+                raise RejectedAnswer(f"Термины не собраны в {failed} пакетах подряд. {exc} {location(terms.place)} "
                                      f"{GLOSSARY_WAY_OUT if translating else GLOSSARY_BY_HAND}") from exc
             if skipped is not None:
-                skipped(f"Термины не собраны. {exc} {location(index)} {GLOSSARY_BY_HAND}")
+                skipped(f"Термины не собраны. {exc} {location(terms.place)} {GLOSSARY_BY_HAND}")
             return
         failed = 0
         if proofreading is not None:
             requests.last_rejection = terms.rejection
-            proofreading.rejection(requests, groups[index], "glossary")
+            proofreading.rejection(requests, terms.group, "glossary")
         for term, entry in terms.entries.items():
             # In a round two batches may name one term; the earlier one wins, as it does when they run in turn.
             if term not in known:
@@ -1960,6 +2010,28 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
         survey["glossary"] += 1
         return _Terms({})
 
+    def kept(group: Group, terms: Glossary) -> _Terms | None:
+        try:
+            return ask_for(group, 0, terms, keep_rejection=True, cached_only=True)
+        except CacheMiss:
+            return None
+
+    def begun_before(opening: Group) -> bool:
+        hits = requests.hits
+        try:
+            # A sample of one batch asks for its names alone as well, so the first batch alone says nothing.
+            return kept(opening, known) is None and (one := kept(batch_by_batch[0], known)) is not None \
+                and kept(batch_by_batch[1], {**expand_glossary(one.entries), **known}) is not None
+        finally:
+            requests.hits = hits
+
+    if together and len(groups) > 1:
+        shared = glossary_batches(groups, requests.settings.batch_chars)
+        groups = [[piece for part in parts for piece in part] for parts in shared]
+        places = list(accumulate((len(parts) for parts in shared[:-1]), initial=0))
+        if len(shared[0]) > 1 and begun_before(groups[0]):
+            groups, shared, places = batch_by_batch, [[group] for group in batch_by_batch], list(range(len(batch_by_batch)))
+
     if workers <= 1:
         for index in range(len(groups)):
             try:
@@ -1968,7 +2040,7 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
                 if requests.survey is None:
                     raise
                 terms = unknown(requests.survey)
-            accept(index, terms)
+            accept(terms)
         return glossary
 
     for start in range(0, len(groups), GLOSSARY_ROUND):
@@ -1986,7 +2058,7 @@ def extract(requests: Requests, groups: list[Group], glossary: Glossary, progres
 
             _in_parallel(requests, [partial(collect, index, known) for index in missing], workers)
         for index in indexes:
-            accept(index, found[index])
+            accept(found[index])
     return glossary
 
 
@@ -1998,8 +2070,12 @@ GLOSSARY_ROUND = 8
 @dataclass(slots=True)
 class _Terms:
     entries: Glossary
+    place: int = 0
+    group: Group = field(default_factory=list)
     rejection: str | None = None
     failure: ProviderError | None = None
+    # The answers for the batches one by one, when the request for all of them brought nothing.
+    parts: "list[_Terms]" = field(default_factory=list)
 
 
 def _cached_round(ask: Callable[..., _Terms], indexes: range, known: Glossary) -> dict[int, _Terms]:

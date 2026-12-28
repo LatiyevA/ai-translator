@@ -37,7 +37,10 @@ from .errors import os_error, xml_error
 from .fonts import spaced_cyrillic
 from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
 from .kindle import KINDLE
-from .markup import EPUB_TYPE, HAN, LEGACY_XML_ENCODINGS, XHTML, XLINK_HREF, _chinese_language, _name
+from .markup import (
+    EPUB_TYPE, HAN, LEGACY_XML_ENCODINGS, XHTML, XLINK_HREF, XML_ID, _chinese_language, _name, join_same_letters, laid_out, read_drawn_characters, remove_keeping_tail,
+)
+from .contents import disguised
 from .pagination import page_lines
 from .paths import book_suffix
 from .styles import MAX_FONT_SIZE, _chinese_faces, _horizontal_markup, _horizontal_stylesheet
@@ -50,11 +53,12 @@ from .txt_structure import (
     _heading_numbers, _numbered_heading, _txt_headings, _txt_join, _txt_segments, _txt_titles, paged_headings, site_line,
     txt_auto_title, without_site_words,
 )
+from .unseen import drop_unseen
 
 ANCHOR = re.compile(r"⟦A[0-9]{1,18}⟧")
 HTML_CHARSET = re.compile(r"(\bcharset\s*=\s*)[\"']?[^\s;\"']*[\"']?", re.IGNORECASE)
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
-XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
+
 DC = "{http://purl.org/dc/elements/1.1/}"
 SVG = "{http://www.w3.org/2000/svg}"
 SVG_TEXT_POSITION = frozenset(("x", "y", "dx", "dy", "rotate"))
@@ -854,7 +858,7 @@ def _show_original(paragraph: etree._Element, xhtml: bool) -> None:
         if element is not original and (_name(element) in _PICTURES or _name(element) == "a"
                                         and not HAN.search("".join(element.itertext()))):
             # The mark of a footnote, [1], goes with its link.
-            _remove_keeping_tail(element)
+            remove_keeping_tail(element)
         for name in ("id", XML_ID, EPUB_TYPE):
             element.attrib.pop(name, None)
     etree.strip_tags(original, "{*}a")
@@ -1675,19 +1679,6 @@ EPUB_METADATA = frozenset(DC + name for name in ("title", "description", "subjec
 FONT_OBFUSCATION = frozenset(("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"))
 
 
-def _remove_keeping_tail(node: etree._Element) -> None:
-    parent = node.getparent()
-    if parent is None:
-        return
-    if node.tail:
-        previous = node.getprevious()
-        if previous is not None:
-            previous.tail = (previous.tail or "") + node.tail
-        else:
-            parent.text = (parent.text or "") + node.tail
-    parent.remove(node)
-
-
 def _ensure_body(tree: etree._ElementTree) -> bool:
     """Give a chapter written without <body>, or with <body> as its root, the usual <html><body> shape.
 
@@ -1734,7 +1725,7 @@ def _strip_ruby_annotations(root: etree._Element) -> None:
                                   'or local-name()="rtc"])]'))
         if HAN.search(base):
             for node in notes:
-                _remove_keeping_tail(node)
+                remove_keeping_tail(node)
 
 
 def _plain_text(node: etree._Element) -> etree._Element | None:
@@ -1772,7 +1763,7 @@ def _join_cut_paragraphs(root: etree._Element) -> bool:
                         first.text = _txt_join([(first.text or "").rstrip(), lines[index].strip()])
                         gone.add(index)
                 for index in gone:
-                    _remove_keeping_tail(paragraphs[index])
+                    remove_keeping_tail(paragraphs[index])
                 joined = joined or bool(gone)
             run = []
     return _join_cut_breaks(root) or joined
@@ -1850,6 +1841,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
     stylesheets: set[str] = set()
     # The families of the book's own sheets that draw Russian letters like Chinese characters.
     faces: set[str] = set()
+    laid: set[str] = set()
     sections: list[list[Unit]] = []
     narrative_sections = set()
     chapter_regions = []
@@ -1896,6 +1888,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         def embedded_faces(sheet: str) -> set[str]:
             info = archive.NameToInfo[sheet]
             data = archive.read(info) if info.file_size <= MAX_EPUB_MARKUP else b""
+            laid.update(laid_out(data.decode("latin-1")))
             if b"@font-face" not in data.lower():
                 return set()
 
@@ -2042,7 +2035,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             if xhtml:
                 xhtml_documents.add(name)
                 _strip_ruby_annotations(tree.getroot())
-                if _ensure_body(tree) | _join_cut_paragraphs(tree.getroot()):
+                read_drawn_characters(tree.getroot())
+                if drop_unseen(tree.getroot()) | join_same_letters(tree.getroot(), laid) | _ensure_body(tree) | _join_cut_paragraphs(tree.getroot()):
                     rewritten.add(name)
             if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot(), faces):
                 rewritten.add(name)
@@ -2278,11 +2272,15 @@ def repeated_passages(book: Book) -> list[tuple[str, int]]:
 
 # What to do with a book in another format; the names are those of the files readers actually have.
 _PAGES = {".html", ".htm", ".xhtml", ".shtml", ".mhtml", ".mht"}
-_EBOOKS = {".djvu", ".lit", ".chm", ".umd"}
-_PLAIN_TEXT = {".text", ".log", ".srt", ""}
+_EBOOKS = {".djvu", ".lit", ".chm", ".umd", ".snb", ".pdb", ".xps", ".lrf"}
+_PLAIN_TEXT = {".text", ".log", ".srt", "", ".asc", ".nfo", ".bak"}
+_IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".cbz", ".cbr"}
+_OFFICE = {".docm", ".dotx", ".pages", ".xlsx", ".xls", ".pptx", ".ppt", ".odp", ".wpd"}
 
 
 def unsupported_format(path: Path) -> str:
+    if (advice := disguised(path)) is not None:
+        return advice
     message = "Поддерживаются файлы TXT, EPUB, FB2 и FB2.ZIP."
     if path.is_dir():
         return f"{path} — папка. Главы из файлов TXT или сохранённых страниц HTML соберёт в одну книгу команда ai-translator join."
@@ -2304,7 +2302,13 @@ def unsupported_format(path: Path) -> str:
         return f"{message} Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join, а готовую книгу из архива сначала распакуйте."
     if suffix in (".rar", ".7z"):
         return f"{message} Распакуйте архив и выберите книгу из него."
-    return message
+    if suffix in _IMAGES:
+        return f"{message} В картинках текста нет: распознайте его программой распознавания и сохраните в TXT или Word."
+    if suffix in _OFFICE:
+        return f"{message} Откройте файл в его программе и сохраните как DOCX."
+    if suffix == ".kfx":
+        return f"{message} Скачайте книгу Kindle в формате AZW3 или MOBI либо преобразуйте её в EPUB."
+    return f"{message} Подойдут и DOCX, DOC, RTF, ODT, MD, HTML, PDF, MOBI, AZW3: из них сначала получится TXT."
 
 
 def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = False,
@@ -2313,6 +2317,8 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
     if suffix in (".txt", ".fb2", ".epub", ".fb2.zip") and not path.is_file():
         raise ValueError(f"Нужен обычный файл книги: {path}" if path.exists() or path.is_symlink()
                          else f"Файл книги не найден: {path}")
+    if (advice := disguised(path)) is not None:
+        raise ValueError(advice)
     if suffix == ".txt":
         return _txt(path, encoding, with_chapters=with_chapters, txt_map=txt_map, skip_site_lines=skip_site_lines)
     if txt_map is not None:

@@ -86,6 +86,15 @@ class UniteTests(TestCase):
         self.run_cli(path, "-o", self.folder / "книга.fb2")
         self.assertIn('<p>Он ушёл.</p><p xml:lang="zh">他走了。</p>', (self.folder / "книга.fb2").read_text(encoding="utf-8"))
 
+    def test_volumes_that_spell_a_name_in_two_ways(self):
+        for number, name in ((1, "Сюй Фэн"), (2, "Сюй Фен")):
+            (self.folder / f"том {number}.txt").write_text(f"Глава {number}. Снег\nЛинь Юэ и Линь Юй ушли.\n" + f"{name} ушёл в горы.\n" * (9 - number), encoding="utf-8")
+        books = [str(self.folder / "том 1.txt"), str(self.folder / "том 2.txt")]
+        said = self.run_cli(*books, "-o", self.folder / "а.txt")
+        self.assertIn("В книгах имена пишутся по-разному: «Сюй Фен» и «Сюй Фэн». Одинаково их напишет та же команда с --rename \"Сюй Фен=Сюй Фэн\".", str(said))
+        self.assertNotIn("пишутся по-разному", str(self.run_cli(*books, "-o", self.folder / "б.txt", "--rename", "Сюй Фен=Сюй Фэн")))
+        self.assertEqual({"Сюй Фен": "Сюй Фэн"}, Translator().unite_books(books, str(self.folder / "в.txt"))["two_spellings"])
+
     def test_the_chapters_of_a_folder_become_a_book(self):
         folder = self.folder / "Снежная ночь"
         folder.mkdir()
@@ -185,6 +194,13 @@ class UniteWindowTests(TestCase):
                 with patch("ai_translator.desktop.dialogs.confirm", return_value=apart):
                     choose(folder / f"том{apart}.epub")
         self.assertEqual({path.name for path in folder.glob("том[TF]*")}, {"томTrue.1-4.epub", "томTrue.5-6.epub", "томFalse.epub"})
+        for number, name in ((4, "Сюй Фэн"), (5, "Сюй Фен")):
+            (folder / f"том {number}.txt").write_text(f"Глава {number}. Снег\n" + f"{name} ушёл в горы.\n" * (10 - number), encoding="utf-8")
+        for alike in (True, False):
+            with patch("ai_translator.desktop.dialogs.confirm", return_value=alike) as asked:
+                choose(folder / f"имена{alike}.txt", names=("том 4.txt", "том 5.txt"))
+            self.assertIn("«Сюй Фен» и «Сюй Фэн»", asked.call_args.args[2])
+            self.assertEqual("Сюй Фен" in (folder / f"имена{alike}.txt").read_text(encoding="utf-8"), not alike)
         rough = folder / "том 3.txt"
         rough.write_text("Глава 1. Снег\n" + "- Привет, - сказал он...\n" * 6, encoding="utf-8")
         for tidy in (True, False):

@@ -34,7 +34,7 @@ from . import __version__
 from .awake import awake
 from .comparison import Earlier, side_by_side, tally
 from .alone import OwnCheck
-from .checking import PLACES, Check, place_text
+from .checking import PLACES, Check, place_text, seen_places
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -53,7 +53,7 @@ from .places_page import Doubt, write_page
 from .posix_job import SUPERVISOR_FLAG
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars, expected_cost, price_note, price_of
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_batches, glossary_notes, load_glossary, open_state,
     opening_chapters,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
@@ -68,7 +68,7 @@ from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
 from .ebook import read_cover
-from .uniting import books_in, files_of, holds_chapters, renamed, tidied, united
+from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, untidy, volumes, without_site_lines
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
 from .proofreading import Proofreading
@@ -217,6 +217,7 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, HTML, XLSX или CSV.")
     check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
     check.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий, по которому сверить имена и термины.")
+    check.add_argument("--seen", type=Path, metavar="СПИСОК", help="Прежний список мест, сохранённый через -o в TXT, XLSX или CSV: показать только новые места.")
     check.add_argument("--save-glossary", type=Path, metavar="ФАЙЛ", help="Сохранить глоссарий с именами, найденными в переводе: JSON, XLSX или CSV.")
     check.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ", help="Сохранить таблицу «оригинал и перевод» по абзацам: XLSX, CSV или TMX.")
     check.add_argument("--force", action="store_true", help="Разрешить замену существующих файлов.")
@@ -231,7 +232,7 @@ def _parser() -> argparse.ArgumentParser:
     unite.add_argument("--chapters-per-file", type=_positive, metavar="ЧИСЛО", help="Разделить книгу на файлы по столько глав: книга.1-200.epub, книга.201-400.epub.")
     unite.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
                        help="Заменить имя во всей книге, во всех падежах: \"Чен Вей=Чэнь Вэй\". Так тома разных переводчиков называют героя одинаково. Параметр можно повторять.")
-    unite.add_argument("--tidy", action="store_true", help="Привести в порядок чужой перевод: тире в репликах, кавычки «ёлочки», пробелы, многоточия и абзацы, разорванные посреди фразы.")
+    unite.add_argument("--tidy", action="store_true", help="Привести в порядок чужой перевод: тире в репликах, кавычки «ёлочки», пробелы, многоточия, опечатки и абзацы, разорванные посреди фразы. Строки сайта вроде «Спасибо за главу!» убираются.")
     unite.add_argument("--force", action="store_true", help="Разрешить замену существующего файла.")
     unite.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
@@ -816,7 +817,7 @@ def _run(args: argparse.Namespace) -> None:
         if operation == "glossary" or not args.no_auto_glossary:
             glossary_groups = work_groups[offset:offset + limit] if preview else lacking(work_groups)
             terms = extract(requests, glossary_groups, terms, progress, proofreading=proofreading,
-                            workers=settings.parallel, translating=operation != "glossary", book_groups=None if ready_texts else work_groups, first=offset if preview else 0,
+                            workers=settings.parallel, together=not places, translating=operation != "glossary", book_groups=None if ready_texts else work_groups, first=offset if preview else 0,
                             skipped=None if requests.inspect_cache else lambda message: report(
                                 "glossary_skipped", message, error_stream=True))
             if not requests.inspect_cache and (doubts := name_doubts(
@@ -872,7 +873,8 @@ def _run(args: argparse.Namespace) -> None:
     if args.command == "inspect":
         units = chapter.unit_count if chapter is not None else sum(map(len, book.sections)) - len(beyond)
         initial_count = len(groups[offset:offset + limit]) if preview else len(lacking(groups))
-        glossary_calls = initial_count if operation == "glossary" or not args.no_auto_glossary else 0
+        chosen = groups[offset:offset + limit] if preview else lacking(groups)
+        glossary_calls = 0 if operation != "glossary" and args.no_auto_glossary else len(chosen if places else glossary_batches(chosen, settings.batch_chars))
         group_label = "Пакетов до автоглоссария" if operation == "translate" and glossary_calls else "Пакетов"
         encoding_note = ""
         if book.encoding:
@@ -1943,10 +1945,13 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     except ValueError as exc:
         raise UsageError(f"--rename: {exc}") from None
     renames = Renames({old: new for old, new in wanted if new})
-    book = renamed(united(books, title, author), renames)
+    parts = volumes(books)
+    apart = {old: new for old, new in names_apart(parts).items() if old not in renames.pairs}
+    book = renamed(unite(parts, title, author), renames)
     if missing := renames.missing(wanted):
         raise ValueError(f"В книге нет имени: {', '.join(f'«{old}»' for old in missing)}. Укажите его так, как оно написано в переводе, в именительном падеже.")
     if args.tidy:
+        book, gone = without_site_lines(book)
         book, changed = tidied(book)
     files = files_of(book, output, args.chapters_per_file)
     paths = [path for path, _ in files]
@@ -1956,8 +1961,16 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     report("united", f"{f'Собрано книг: {len(books)}' if len(books) > 1 else 'Книга собрана из глав папки' if books[0].is_dir() else 'Книга сохранена в другом формате'}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
            chapters=chapters, title=book.title)
     _report_renames(report, renames)
+    if apart:
+        shown = ", ".join(f"«{old}» и «{new}»" for old, new in list(apart.items())[:NAME_DOUBTS_SHOWN])
+        options = " ".join(f'--rename "{old}={new}"' for old, new in apart.items())
+        report("rename_advice", f"В книгах имена пишутся по-разному: {shown}. Одинаково их напишет та же команда с {options}.", error_stream=True,
+               pairs=[{"old": old, "new": new} for old, new in apart.items()])
     if args.tidy:
-        report("tidied", f"Приведено в порядок абзацев: {changed}." if changed else "Тире, кавычки и абзацы уже в порядке.", error_stream=True, paragraphs=changed)
+        shown = "; ".join(f"«{line[:60]}»" for line in dict.fromkeys(gone[:NAME_DOUBTS_SHOWN]))
+        report("tidied", (f"Приведено в порядок абзацев: {changed}." if changed else "Тире, кавычки и абзацы уже в порядке.")
+               + (f" Убрано строк сайта: {len(gone)} ({shown}{' и другие' if len(gone) > NAME_DOUBTS_SHOWN else ''})." if gone else ""),
+               error_stream=True, paragraphs=changed, **({"site_lines": len(gone)} if gone else {}))
     for path in paths:
         report("output", str(path), path=str(path.resolve()), role="book")
 
@@ -1968,6 +1981,8 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
     for book in books:
         if not book.exists():
             raise UsageError(f"Файл книги не найден: {book}")
+    if args.seen is not None and not args.seen.is_file():
+        raise UsageError(f"Прежний список мест не найден: {args.seen}")
     save_pairs, save_glossary = args.save_pairs, args.save_glossary
     if args.output is not None and args.output.suffix.lower() not in PLACES:
         raise UsageError(f"Список мест сохраняется в файл {', '.join(PLACES)}.")
@@ -1979,7 +1994,11 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         raise UsageError("--glossary, --save-glossary и --save-pairs нужен оригинал: check ОРИГИНАЛ ПЕРЕВОД.")
     if targets := [path for path in (args.output, save_pairs, save_glossary) if path is not None]:
         validate_job_paths([*books, *([args.glossary] if args.glossary else [])], None, targets, args.force)
+    # Read first: the new list may take its place.
+    seen = seen_places(args.seen) if args.seen is not None else None
     check = Check(args.original, args.translation, args.encoding, args.glossary) if args.translation is not None else OwnCheck(args.original)
+    if seen is not None:
+        check.leave_out(seen)
     if args.output is None or args.json_events:
         for pair, kind, reason in check.found:
             message = place_text(pair, reason)
@@ -1992,12 +2011,18 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         # The temporary file has another name, so the format is told by the one that the user gave.
         write_outputs([(path, partial(writer, kind=path.suffix.lower())) for path, writer, _ in outputs], args.force)
     report("checked", check.summary(), error_stream=True, paragraphs=check.paragraphs, translated=check.translated, doubts=len(check.found),
-           kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3))
-    if isinstance(check, OwnCheck) and check.renames:
-        options = " ".join(f'--rename "{written}={usual}"' for written, usual in check.renames.items())
-        target = args.original.stem.removesuffix(".ru") + ".new.epub"
-        report("rename_advice", f"Имена во всём переводе исправит команда: ai-translator unite \"{args.original}\" -o \"{target}\" {options}.", error_stream=True,
-               pairs=[{"old": written, "new": usual} for written, usual in check.renames.items()])
+           kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3),
+           **({"known": check.left_out[0], "gone": check.left_out[1]} if check.left_out else {}))
+    if isinstance(check, OwnCheck):
+        amount, stem = untidy(args.original), args.original.stem.removesuffix(".ru")
+        command = f'ai-translator unite "{args.original}" -o "{stem}.new.epub"' + (" --tidy" if amount else "")
+        if check.renames:
+            options = " ".join(f'--rename "{written}={usual}"' for written, usual in check.renames.items())
+            report("rename_advice", f"Имена во всём переводе исправит команда: {command} {options}.", error_stream=True,
+                   pairs=[{"old": written, "new": usual} for written, usual in check.renames.items()])
+        if amount:
+            report("tidy_advice", f"Абзацев с опечатками, строками сайта, тире или кавычками не по-русски: {amount}. "
+                   + ("Их исправит та же команда." if check.renames else f"Их исправит команда: {command}."), error_stream=True, paragraphs=amount)
     if check.unfinished is not None:
         number, total, heading = check.unfinished
         glossary = f' --glossary "{save_glossary}"' if save_glossary is not None else ""

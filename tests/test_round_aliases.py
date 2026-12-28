@@ -117,6 +117,8 @@ class GlossaryBatchTests(TestCase):
         self.folder = TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.book = Path(self.folder.name) / "book.txt"
+        # What happens to one batch; tests/test_round_glossary_together.py has several in one request.
+        self.enterContext(patch.object(pipeline, "GLOSSARY_BATCHES", 1))
         SplitGlossary.asked = []
 
     def run_command(self, *lines, arguments=("translate",)):
@@ -200,7 +202,7 @@ class ParallelGlossaryTests(TestCase):
                 Recording.calls = []
                 status = cli(["translate", "--parallel", "2", str(book)])
                 self.assertEqual(status, 0, stderr.getvalue())
-        self.assertEqual(gathered, ["glossary", "glossary"])
+        self.assertEqual(gathered, ["glossary"])
         # The translation splits the book by chapters too, so every glossary answer comes from the cache.
         self.assertEqual(Recording.calls, ["translate", "translate"])
 
