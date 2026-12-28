@@ -1,5 +1,6 @@
 """One TXT from a folder where every chapter is a file of its own, as many downloaders save a web novel."""
 
+import errno
 import lzma
 import re
 import shutil
@@ -110,7 +111,10 @@ def join_archive(archive: Path, encoding: str | None = None) -> Joined:
         try:
             _unpack(archive, folder)
             joined = join_folder(folder, encoding)
-        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, NotImplementedError, RuntimeError) as exc:
+        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, NotImplementedError, RuntimeError, UnicodeDecodeError, OSError) as exc:
+            # BZIP2 calls damaged data an OSError without a number, and a wrong offset in the archive is EINVAL.
+            if isinstance(exc, OSError) and exc.errno not in (None, errno.EINVAL):
+                raise
             raise ValueError(f"Архив {archive.name} повреждён или закрыт паролем. Распакуйте его и соберите книгу из папки.") from exc
         except ValueError as exc:
             raise ValueError(str(exc).replace(str(folder), str(archive)).replace("В папке нет", "В архиве нет")) from exc.__cause__

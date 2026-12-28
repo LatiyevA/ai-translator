@@ -80,3 +80,24 @@ class JoinArchiveTests(TestCase):
         self.assertFalse(whole_books(sorted(folder.iterdir())))
         (folder / "雪夜2.txt").write_text(book.replace("第1章", "第8章"), encoding="utf-8")
         self.assertFalse(whole_books(sorted(folder.iterdir())))
+
+
+class DamagedBookTests(TestCase):
+    def test_a_damaged_book_is_explained_in_russian(self):
+        path = Path(self.enterContext(TemporaryDirectory())).resolve() / "书.fb2.zip"
+        text = '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body><section><p>他走了。</p></section></body></FictionBook>'
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("书.fb2", text)
+        whole = path.read_bytes()
+        name = whole.rindex("书".encode())
+        version = whole.index(b"PK\1\2") + 6
+        damaged = {"name": whole[:name] + b"\xff" + whole[name + 1:], "version": whole[:version] + b"\x80" + whole[version + 1:],
+                   "cut": whole[:-30], "text": whole.replace("走".encode(), "来".encode(), 1)}
+        for what, data in damaged.items():
+            with self.subTest(what):
+                path.write_bytes(data)
+                output = io.StringIO()
+                with redirect_stdout(output), redirect_stderr(output):
+                    self.assertEqual(cli(["inspect", str(path)]), 1)
+                self.assertRegex(output.getvalue(), r"^Ошибка: .*(?:скачайте|Скачайте) книгу заново\.\s*$")
+                self.assertNotRegex(output.getvalue(), "codec|file|version|CRC")

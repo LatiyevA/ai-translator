@@ -3,6 +3,7 @@
 import codecs
 import contextlib
 import copy
+import errno
 import hashlib
 import lzma
 import os
@@ -30,7 +31,7 @@ from lxml import etree
 
 from .ebook import Cover, Line, Novel, Section, novel, typeset
 from .ebook import writer as ebook_writer
-from .errors import xml_error
+from .errors import os_error, xml_error
 from .fonts import spaced_cyrillic
 from .markup import HAN, LEGACY_XML_ENCODINGS, _chinese_language, _name
 from .pagination import page_lines
@@ -1314,7 +1315,11 @@ def _check_epub_directory(stream, kind: str = "EPUB") -> None:
 
 def _checked_zip(stream, kind: str = "EPUB") -> zipfile.ZipFile:
     _check_epub_directory(stream, kind)
-    archive = zipfile.ZipFile(stream)
+    try:
+        archive = zipfile.ZipFile(stream)
+    except (UnicodeDecodeError, NotImplementedError) as error:
+        # A damaged entry of the directory: a name that is no UTF-8 or a version of ZIP that does not exist.
+        raise zipfile.BadZipFile("Каталог ZIP повреждён.") from error
     try:
         for info in archive.infolist():
             if info.compress_type not in SUPPORTED_COMPRESSION:
@@ -1337,9 +1342,10 @@ def _verify_entries(archive: zipfile.ZipFile, kind: str) -> None:
             with archive.open(info) as entry:
                 while entry.read(1024 * 1024):
                     pass
-        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, lzma.LZMAError) as error:
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, lzma.LZMAError, NotImplementedError, UnicodeDecodeError) as error:
             # BZIP2 reports damaged data as OSError and LZMA with its own error.
-            raise ValueError(f"Файл {info.filename} в {kind} повреждён и не читается ({error}). "
+            reason = f" ({os_error(error)})" if isinstance(error, OSError) and error.errno not in (None, errno.EINVAL) else ""
+            raise ValueError(f"Файл {info.filename} в {kind} повреждён и не читается{reason}. "
                              "Скачайте книгу заново.") from error
 
 

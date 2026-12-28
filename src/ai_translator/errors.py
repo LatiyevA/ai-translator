@@ -107,9 +107,9 @@ def archive_error(exc: zipfile.BadZipFile | zlib.error) -> str:
     """A damaged ZIP (EPUB, FB2.ZIP) described in Russian; messages of this program pass through unchanged."""
     message = str(exc)
     if _CYRILLIC.search(message):
-        return message
+        return f"{message} Файл повреждён или скачан не полностью, скачайте книгу заново."
     if match := _BAD_CRC.search(message):
-        return f"архив повреждён: контрольная сумма файла {match[1]} не совпадает."
+        return f"архив повреждён: контрольная сумма файла {match[1]} не совпадает. Скачайте книгу заново."
     if isinstance(exc, zlib.error):
         return "архив повреждён: не удалось распаковать сжатые данные."
     return "архив повреждён или не является ZIP-файлом."
