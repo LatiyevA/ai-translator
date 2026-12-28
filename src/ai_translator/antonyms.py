@@ -34,6 +34,7 @@ from .realm import REALM
 from .relations import RELATIONS
 from .scenes import SCENES
 from .spans import SPANS
+from .sentences import said_near
 from .stances import STANCES
 from .standing import STANDING
 from .things import MISTAKEN
@@ -429,7 +430,8 @@ def antonym(source: str, translation: str) -> tuple[int, int, str] | None:
         if (found := here.search(source)) is None:
             continue
         doubtful, said, contrary = _signs(unclear, trace, wrong)
-        if not doubtful.search(_told_beside(source, found.start(), found.end())) and not said.search(translation) and (written := contrary.search(translation)):
+        if not doubtful.search(_told_beside(source, found.start(), found.end())) and not said.search(translation) and (written := contrary.search(translation)) \
+                and said_near(source, translation, found.start(), contrary):
             return found.start(), found.end(), written[0].lower()
     return None
 

@@ -85,3 +85,13 @@ def paired_sentences(source: str, translation: str) -> tuple[tuple[str, str], ..
         pairs.append(("".join(ours[before[0]:place[0]]), "".join(theirs[before[1]:place[1]]).strip()))
         place = before
     return tuple(reversed(pairs))
+
+
+def said_near(source: str, translation: str, start: int, word: re.Pattern[str]) -> bool:
+    """Whether the word stands in the translation of the sentence with this place: another sentence may well speak of something else."""
+    end = 0
+    for one, other in paired_sentences(source, translation):
+        end += len(one)
+        if start < end:
+            return word.search(other) is not None
+    return True

@@ -155,6 +155,9 @@ def _readings(numeral: str) -> set[float]:
         for stop in range(start + 1, len(numeral) + 1):
             # 一百二 is only ever 120: 102 would be written 一百零二.
             values.add(_integer(numeral[start:stop], shorthand=True))
+    if (between := re.fullmatch("(.*[十百千万])[一二两三四五六七八]([二三四五六七八九])", numeral)) is not None:
+        # 十二三 is twelve or thirteen.
+        values.add(_integer(between[1] + between[2], shorthand=True))
     return values
 
 
@@ -216,6 +219,9 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
     values_written = {value for value, _ in stated} | told
     known: set[float] = set().union(*(values for _, values in originals))
     known |= {hour % 12 for hour in known if 12 < hour <= 24}
+    if "后天" in source or "大前天" in source:
+        # «Через 3 дня».
+        known |= {2.0, 3.0}
     missing = next((numeral for numeral, values in originals if not values & values_written), None)
     if missing is None:
         return None

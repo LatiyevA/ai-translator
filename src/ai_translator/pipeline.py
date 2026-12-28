@@ -1650,8 +1650,10 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt("Оригинал заканчивается вопросом, а в переводе вопроса нет.", "speech_lost")
     if "您" in source and "你" not in source and (familiar := _FAMILIAR.search(translation)) and not _POLITE.search(translation):
         yield f"В оригинале вежливое 您, а в переводе «{familiar[0].lower()}». Проверьте, на «вы» ли говорят герои."
-    if source.count("“") <= 1 and "你" in source and not _SEVERAL.search(source) and (familiar := _FAMILIAR.search(translation)) \
-            and (polite := _POLITE.search(translation)):
+    # What others say in the next sentence is no address to the same person.
+    addressed = " ".join(other for one, other in paired_sentences(source, translation) if "你" in one) or translation
+    if source.count("“") <= 1 and "你" in source and not _SEVERAL.search(source) and (familiar := _FAMILIAR.search(addressed)) \
+            and (polite := _POLITE.search(addressed)):
         yield f"В одной реплике и «{familiar[0].lower()}», и «{polite[0].lower()}», а в оригинале обращаются к одному человеку."
     if broken_off(source, translation):
         yield BROKEN_OFF

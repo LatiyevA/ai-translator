@@ -3,6 +3,7 @@
 import re
 from functools import cache
 
+from .sentences import said_near
 from .things import THINGS
 
 # How a thing stands in the original so that it is really there, the characters that may speak of it at all,
@@ -306,6 +307,7 @@ def swapped_thing(source: str, translation: str) -> tuple[int, int, str] | None:
                     or _LIKENED.search(source, max(0, found.start() - 6), found.end() + 3):
                 continue
             for other, trace, _, name in group:
-                if other is not here and not trace.search(source) and (written := name.search(translation)):
+                if other is not here and not trace.search(source) and (written := name.search(translation)) \
+                        and said_near(source, translation, found.start(), name):
                     return found.start(), found.end(), written[0].lower()
     return None
