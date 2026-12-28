@@ -88,8 +88,10 @@ class NamedChaptersTests(TestCase):
         self.assertEqual(joined.text, "\n".join(f"# {title}\n{TEXT}\n" for title in titles))
         # A book joined before the signs were written only gets its new chapters.
         old = self.folder / "雪.txt"
-        old.write_text("\n".join(f"{title}\n{TEXT}\n" for title in titles[:2]), encoding="utf-8")
-        self.assertEqual(joined.like(old).growth(old), f"\n\n{titles[2]}\n{TEXT}\n")
+        # Notepad saves the ends of the lines and the beginning of the file in its own way.
+        for encoding, ends in (("utf-8", "\n"), ("utf-8-sig", "\r\n")):
+            old.write_text("\n".join(f"{title}\n{TEXT}\n" for title in titles[:2]), encoding=encoding, newline=ends)
+            self.assertEqual(joined.like(old).growth(old), f"\n\n{titles[2]}\n{TEXT}\n")
         for text in (joined.text, "Другое"):
             old.write_text(text, encoding="utf-8")
             self.assertEqual(joined.like(old), joined)
