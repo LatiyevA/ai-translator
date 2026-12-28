@@ -1059,13 +1059,32 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                 encoding, content = _decode_legacy_chinese(data, utf8_error)
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
-    lines = [line.removeprefix("\ufeff") for line in TXT_LINE.findall(content)]
+    lines = [part for line in TXT_LINE.findall(content) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
     return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
 
 
 # Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
 # that some files carry inside a paragraph.
 TXT_LINE = re.compile(r"[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+\Z")
+
+
+# A text copied from a page may have all its paragraphs in one line, each still with the indent it had: 他走了。　　她来了。
+_INDENT_INSIDE = re.compile(r"(?<=\S)[ \t]*(?=(?:\u3000{2,}|[ \u00a0]{4,})[^\s\u3000])")
+_RUN_TOGETHER, _INDENTS = 200, 3
+_ONLY_NUMBER = re.compile(rf"\s*第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[章节節回卷部篇集]\s*")
+
+
+def _paragraphs_of(line: str) -> list[str]:
+    if len(line) < _RUN_TOGETHER or len(places := [match.end() for match in _INDENT_INSIDE.finditer(line)]) < _INDENTS:
+        return [line]
+    ending = line[len(line.rstrip("\r\n")):]
+    parts, start = [], 0
+    for place in places:
+        # 第一章　　初见 is one heading.
+        if _ONLY_NUMBER.fullmatch(line, start, place) is None:
+            parts.append(line[start:place].rstrip() + (ending or "\n"))
+            start = place
+    return [*parts, line[start:]]
 
 
 def _short_heading(core: str) -> bool:
