@@ -54,6 +54,13 @@ class CheckTests(_Checked):
         self.assertEqual(items[2]["original"], ORIGINAL[6])
         self.assertEqual(summary["kinds"], {"not_translated": 1, "number_changed": 1, "meaning_changed": 1})
 
+    def test_what_the_original_lacks_and_what_stayed_in_chinese(self):
+        strange = [*RIGHT[:4], "Перевод выполнен для сайта «Лучшие новеллы», подписывайтесь на наш канал и поддержите переводчика.", RIGHT[4], RIGHT[5],
+                   RIGHT[6].replace("лампу", "лампу 灯"), *RIGHT[7:]]
+        items, summary = self.events(strange)
+        self.assertEqual([(item["status"], item["paragraph"]) for item in items], [("not_in_original", 5), ("left_untranslated", 8)])
+        self.assertIn("абзацы без оригинала 1", summary["message"])
+
     def test_two_paragraphs_for_one_stay_together(self):
         divided = [*RIGHT[:2], "Он распахнул дверь.", "Снаружи валил густой снег, и во дворе не было ни души.", *RIGHT[3:]]
         self.assertEqual(self.events(divided)[0], [])

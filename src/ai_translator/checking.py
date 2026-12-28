@@ -42,6 +42,8 @@ _LONG, _SHORT_SHARE, _ENOUGH = 20, 0.4, 5
 _SAME_BOOK = 0.5
 # With less of the original paired, the two books hardly belong together.
 _POOR_MATCH = 0.6
+# A shorter line without an original, «***» or «12», says nothing.
+_LEAST_ADDED = 10
 # What a paragraph speaks of may be named in the paragraphs of the same batch.
 _BATCH = 8
 
@@ -225,7 +227,11 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
         if not pair.translation or not pair.source:
             if len(HAN.findall(pair.source)) > 1:
                 rows.append((number, "not_translated", "Этому абзацу не нашлось перевода."))
+            elif not pair.source and len(_CYRILLIC.findall(pair.translation)) >= _LEAST_ADDED:
+                rows.append((number, "not_in_original", "Этому абзацу не нашлось оригинала: возможно, это вставка сайта или примечание."))
             continue
+        if left := "".join(HAN.findall(pair.translation)):
+            rows.append((number, "left_untranslated", f"В переводе остались иероглифы: {left[:20]}."))
         pieces.append(Piece(Unit(pair.source, lambda text: None), pair.source, True, True, 0, 0, address=(0, number, 0)))
     for start in range(0, len(pieces), _BATCH):
         group = pieces[start:start + _BATCH]
@@ -275,7 +281,7 @@ class Check:
         return learned_glossary(((pair.source, pair.translation) for pair in self.pairs if pair.source and pair.translation), self.terms)
 
     def summary(self) -> str:
-        words = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода"}
+        words = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}
         listed = ", ".join(f"{words.get(kind, kind)} {count}" for kind, count in self.kinds.most_common())
         text = (f"Абзацев в оригинале {self.paragraphs}, в переводе {self.translated}. "
                 f"Стоит проверить мест: {len(self.found)}{f' ({listed})' if listed else ''}.")
