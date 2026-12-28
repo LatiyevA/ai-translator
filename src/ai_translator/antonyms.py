@@ -6,6 +6,7 @@ from functools import cache
 from .acts import ACTS
 from .claims import CLAIMS
 from .deeds import DEEDS
+from .degrees import DEGREES
 from .events import EVENTS
 from .fates import FATES
 from .handling import HANDLING
@@ -371,7 +372,7 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING))
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES))
 
 
 @cache
