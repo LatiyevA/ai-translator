@@ -727,7 +727,7 @@ def _run(args: argparse.Namespace) -> None:
     lost = [] if list_chapters else [
         snippet(text, match.start(), match.end(), 12) for section in book.sections for unit in section
         if _NO_CHARACTER.search(unit.source) and (text := unit.visible_text(unit.source)) for match in _NO_CHARACTER.finditer(text)]
-    if book.absent and not list_chapters:
+    if not list_chapters and book.absent:
         shown = ", ".join(book.absent[:SITE_LINES_SHOWN]) + (f" и ещё {len(book.absent) - SITE_LINES_SHOWN}" if len(book.absent) > SITE_LINES_SHOWN else "")
         report("absent", f"В книге нет файлов, которые названы в её порядке чтения: {shown}. Переведётся остальное; если это главы, скачайте книгу заново.",
                error_stream=True, files=list(book.absent))
