@@ -12,6 +12,9 @@ class Doubt(str):
         doubt.kind = kind
         return doubt
 
+    def __reduce__(self) -> tuple[type["Doubt"], tuple[str, str]]:
+        return type(self), (str(self), self.kind)
+
 
 def doubt_kind(reason: str) -> str:
     return reason.kind if isinstance(reason, Doubt) else "unverified"

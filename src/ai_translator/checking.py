@@ -29,6 +29,7 @@ from .sentence_numbers import russian_numbers
 from .site_words import russian_site_line
 from .term_table import write_glossary
 from .titles import Titles
+from .together import for_each
 from .txt_reading import MAX_TXT_BYTES, read_txt_document, russian_text
 from .txt_structure import txt_auto_title, txt_auto_titles
 from .webpage import DOCUMENTS, PAGE_SUFFIXES, every_line, story_lines
@@ -413,10 +414,11 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
         if left := "".join(HAN.findall(pair.translation)):
             rows.append((number, "left_untranslated", f"В переводе остались иероглифы: {left[:20]}."))
         pieces.append(Piece(Unit(pair.source, lambda text: None), pair.source, True, True, 0, 0, address=(0, number, 0)))
+    told_alone = for_each(paragraph_doubts, [(piece.text, pairs[piece.address[1]].translation) for piece in pieces if piece.address])
     for start in range(0, len(pieces), _BATCH):
         group = pieces[start:start + _BATCH]
         source, texts = [piece.text for piece in group], [pairs[piece.address[1]].translation for piece in group if piece.address]
-        doubts = [(key, "translate", doubt) for key, (one, other) in enumerate(zip(source, texts), 1) for doubt in paragraph_doubts(one, other)]
+        doubts = [(key, "translate", doubt) for key, found in enumerate(told_alone[start:start + _BATCH], 1) for doubt in found]
         proofreading.batch(group, _GroupResult(source, texts, None, texts, {}, set(), [], doubts), [None] * len(group), glossary, notes)
     proofreading.finish(glossary)
     # A long paragraph is judged by the length once, also in a short book.
