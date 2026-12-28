@@ -40,9 +40,11 @@ def _in_processes(work: Callable[[str, str], Result], texts: Sequence[Texts], pr
 def for_each(work: Callable[[str, str], Result], texts: Sequence[Texts]) -> list[Result]:
     """What ``work``, a function of a module, says of every pair of texts, in their order."""
     processes = min(_MOST_PROCESSES, os.cpu_count() or 1)
-    main = getattr(sys.modules.get("__main__"), "__file__", None)
+    main = sys.modules.get("__main__")
     # Another process begins with the file of this one, which a program given on the standard input does not have.
-    if len(texts) < LEAST or processes < 2 or main is not None and not os.path.exists(main):
+    # The launcher of Windows has no such file either, but it is found by its name.
+    typed = getattr(main, "__spec__", None) is None and not os.path.exists(getattr(main, "__file__", None) or os.devnull)
+    if len(texts) < LEAST or processes < 2 or typed:
         return _of_part(work, texts)
     try:
         return _in_processes(work, texts, processes)
