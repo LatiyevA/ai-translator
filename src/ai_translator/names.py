@@ -9,7 +9,7 @@ from typing import Generic, TypeVar
 
 from .markup import HAN
 from .numerals import _simplified
-from .palladius import surname_spelling, transcription, usual_spelling
+from .palladius import DOUBLE_SURNAMES, full_spelling, surname_spelling, transcription, usual_spelling
 
 Place = TypeVar("Place")
 
@@ -48,9 +48,12 @@ class NameDoubt:
 def _person(term: str, ru: str) -> tuple[str, str] | None:
     """The surname in Chinese and in Russian of 张伟 «Чжан Вэй»; a title such as 张大人 «господин Чжан» gives none."""
     words = ru.split()
-    if not (2 <= len(term) <= 3 and term[0] in SURNAMES and len(words) == 2 and all(word[:1].isupper() for word in words)):
+    surname = term[:2] if len(term) > 2 and term[:2] in DOUBLE_SURNAMES else term[:1]
+    if not (surname in SURNAMES or surname in DOUBLE_SURNAMES) or not 1 <= len(term) - len(surname) <= 2:
         return None
-    return term[0], words[0].casefold()
+    if len(words) != 2 or not all(word[:1].isupper() for word in words):
+        return None
+    return surname, words[0].casefold()
 
 
 def name_doubts(glossary: Mapping[str, str], approved: Container[str] = ()) -> list[NameDoubt]:
@@ -66,7 +69,7 @@ def name_doubts(glossary: Mapping[str, str], approved: Container[str] = ()) -> l
         person = persons[term]
         if person is None:
             continue
-        if person not in chosen and (usual_name := usual_spelling(person[0], ru)) is not None:
+        if person not in chosen and (usual_name := full_spelling(plain, ru) or usual_spelling(person[0], ru)) is not None:
             doubts.append(NameDoubt(False, (term, ru), (term, usual_name), misspelled=True))
             if usual_name.split()[0].casefold() != person[1]:
                 continue

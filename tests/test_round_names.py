@@ -43,6 +43,17 @@ class NameTests(TestCase):
             with self.subTest(term):
                 self.assertEqual(self.doubts({term: written}), [f"{term} «{written}», обычно пишут «{usual}»"])
 
+    def test_the_whole_name_is_read_by_its_characters(self):
+        for term, written, usual in (
+            ("张三", "Чжан Сан", "Чжан Сань"), ("徐峰", "Сю Фэн", "Сюй Фэн"), ("葉凡", "Е Фан", "Е Фань"), ("林雪", "Линь Сюе", "Линь Сюэ"),
+            ("李清云", "Ли Цинюнь", "Ли Цинъюнь"), ("欧阳锋", "Оуян Фен", "Оуян Фэн"), ("諸葛亮", "Чжугэ Лян", None), ("司马懿", "Сыма Йи", None),
+            ("慕容晴", "Му Жунцин", "Мужун Цин"), ("王长安", "Ван Чанань", None), ("林动", "Линь Ветер", None), ("叶子", "Е Лист", None),
+        ):
+            with self.subTest(term):
+                self.assertEqual(self.doubts({term: written}), [f"{term} «{written}», обычно пишут «{usual}»"] if usual else [])
+        # A name with a character of several readings is judged by its syllables alone.
+        self.assertEqual(self.doubts({"王行": "Ван Син", "王乐": "Ван Юэ", "李长生": "Ли Чаншэн"}), [])
+
     def test_other_names_are_left_alone(self):
         glossary = {"金成": "Ким Чен", "成龙": "Джеки Чан", "孙中山": "Сунь Ятсен", "白虎": "Белый Тигр", "欧阳锋": "Оуян Фэн", "夏侯惇": "Сяхоу Дунь",
                     "徐长安": "Сюй Чанъань", "周恩来": "Чжоу Энь-лай", "蓝忘机": "Лань Ванцзи", "王雪": "Ван Снежинка", "李小龙": "Брюс Ли",
