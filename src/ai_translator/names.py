@@ -8,8 +8,8 @@ from difflib import SequenceMatcher
 from typing import Generic, TypeVar
 
 from .markup import HAN
-from .numerals import _simplified
-from .palladius import DOUBLE_SURNAMES, full_spelling, surname_spelling, transcription, usual_spelling
+from .numerals import TRADITIONAL, _simplified
+from .palladius import DOUBLE_SURNAMES, full_spelling, surname_spelling, syllable_counts, transcription, usual_spelling
 
 Place = TypeVar("Place")
 
@@ -87,7 +87,8 @@ def name_doubts(glossary: Mapping[str, str], approved: Container[str] = ()) -> l
     return [doubt for doubt in doubts if doubt.first[0] not in approved or doubt.second[0] not in approved]
 
 
-CAPITALISED = re.compile(r"(?<!\w)[А-ЯЁ][а-яё]+(?:[ -][А-ЯЁ][а-яё]+)*(?!\w)")
+# «Е Фань»: the only surname of one letter that is no Russian word.
+CAPITALISED = re.compile(r"(?<!\w)(?:Е )?[А-ЯЁ][а-яё]+(?:[ -][А-ЯЁ][а-яё]+)*(?!\w)")
 WORDS = re.compile(r"[ -]")
 # Чжан, Циньюнь, Сяо: Chinese syllables in Cyrillic. «Синий Клинок» has endings of its own and is left alone.
 SYLLABLES = re.compile(r"(?:(?:чж|цз|дз|[бпмфдтнлгкхчшжцсв])?[аоеэёуюяыи]{1,3}(?:нь|[нйр])?ъ?)+", re.IGNORECASE)
@@ -251,18 +252,21 @@ class LearnedNames(Generic[Place]):
         for pair in here:
             self.written[pair].append((source, place))
 
-    def _characters(self, sources: list[str]) -> str | None:
+    def _characters(self, sources: list[str], pair: tuple[str, str]) -> str | None:
         """The Chinese name that these originals share."""
         found: Counter[str] = Counter()
         for source in sources:
-            found.update({source[start:start + length] for start, char in enumerate(source) for length in (2, 3)
-                          if _simplified(char).translate(_TRADITIONAL) in SURNAMES and start + length <= len(source)
-                          and all(map(HAN.fullmatch, source[start:start + length]))})
+            plain = source.translate(TRADITIONAL).translate(_TRADITIONAL)
+            found.update({source[start:start + length] for start, char in enumerate(plain)
+                          for length in ((3, 4) if plain[start:start + 2] in DOUBLE_SURNAMES
+                                         else (2, 3) if char in SURNAMES and plain[max(0, start - 1):start + 1] not in DOUBLE_SURNAMES else ())
+                          if start + length <= len(source) and all(map(HAN.fullmatch, source[start:start + length]))})
         # What the rest of the book has as often is a companion of this person or a common word.
         best = [term for term, amount in found.items() if amount >= len(sources) * _SAME_CHARACTERS
                 and amount * 2 >= sum(term in source for source in self.sources)]
-        # 徐峰 is in every place that has 徐峰说, and 徐子峰 says more than 徐子.
-        return max(best, key=lambda term: (found[term], len(term))) if best else None
+        # 徐峰 is in every place that has 徐峰说, and 徐子峰 says more than 徐子. «Е Фань» is two characters, not 叶凡走.
+        lengths = {first + second for first in syllable_counts(pair[0].casefold()) for second in syllable_counts(pair[1].casefold())}
+        return max(best, key=lambda term: (found[term], len(term) in lengths, len(term))) if best else None
 
     def slips(self) -> Iterator[NameSlip[Place]]:
         names = sorted(self.written, key=lambda pair: (-len(self.written[pair]), pair))
@@ -292,13 +296,14 @@ class LearnedNames(Generic[Place]):
                           or _misheard(other[0], pair[0]) and declined(other[1], pair[1])
                           and sum(len(self.written[one]) for one in families[other[0]]) < _SETTLED_NAME
                           and not any(ru.startswith(f"{other[0]} ") for ru in self.known))]
-            foreign = any(transcription(part.casefold()) not in (None, part.casefold()) for part in pair)
-            if not rarer and not foreign:
-                continue
-            term = self._characters([source for form in forms[pair] for source, _ in self.written[form]])
+            term = self._characters([source for form in forms[pair] for source, _ in self.written[form]], pair)
             if term is None or term in self.glossary:
                 continue
-            if foreign and (usual := usual_spelling(_simplified(term[0]).translate(_TRADITIONAL), name)) is not None:
+            plain = _simplified(term).translate(_TRADITIONAL)
+            surname = plain[:2] if plain[:2] in DOUBLE_SURNAMES else plain[0]
+            usual = full_spelling(plain, name) or usual_spelling(surname, name)
+            # «Сунь Яна» may be the only form that the book has of «Сунь Ян».
+            if usual is not None and not all(map(declined, pair, usual.split())):
                 self.unusual.append((term, name, usual))
             for other in rarer:
                 for source, place in self.written[other]:
