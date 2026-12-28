@@ -84,10 +84,10 @@ def name_doubts(glossary: Mapping[str, str], approved: Container[str] = ()) -> l
     return [doubt for doubt in doubts if doubt.first[0] not in approved or doubt.second[0] not in approved]
 
 
-_CAPITALISED = re.compile(r"(?<!\w)[А-ЯЁ][а-яё]+(?:[ -][А-ЯЁ][а-яё]+)*(?!\w)")
-_WORDS = re.compile(r"[ -]")
+CAPITALISED = re.compile(r"(?<!\w)[А-ЯЁ][а-яё]+(?:[ -][А-ЯЁ][а-яё]+)*(?!\w)")
+WORDS = re.compile(r"[ -]")
 # Чжан, Циньюнь, Сяо: Chinese syllables in Cyrillic. «Синий Клинок» has endings of its own and is left alone.
-_SYLLABLES = re.compile(r"(?:(?:чж|цз|дз|[бпмфдтнлгкхчшжцсв])?[аоеэёуюяыи]{1,3}(?:нь|[нйр])?)+", re.IGNORECASE)
+SYLLABLES = re.compile(r"(?:(?:чж|цз|дз|[бпмфдтнлгкхчшжцсв])?[аоеэёуюяыи]{1,3}(?:нь|[нйр])?ъ?)+", re.IGNORECASE)
 # What the letters after the stem become when a name is declined, by the last letter of the name. A name in another
 # vowel, Ли or Сяо, never changes.
 _HARD, _SOFT, _SHORT_I = ((frozenset(forms.split()) | extra) for forms, extra in (
@@ -109,7 +109,7 @@ def _stem(name: str) -> tuple[str, frozenset[str]]:
     return name, _HARD if name[-1] not in "еиоуыэю" else frozenset(("",))
 
 
-def _declined(word: str, name: str) -> bool:
+def declined(word: str, name: str) -> bool:
     stem, forms = _stem(name)
     return word.startswith(stem) and word[len(stem):] in forms
 
@@ -136,20 +136,20 @@ def _misheard(word: str, name: str) -> bool:
 
 def misspelled(name: str, text: str, others: Iterable[str]) -> str | None:
     """What the text has in place of a name that it lacks: a spelling one letter apart that is no other name of the book."""
-    words = _WORDS.split(name.replace("ё", "е"))
-    if not all(word[:1].isupper() and _SYLLABLES.fullmatch(word) for word in words) or len(words) == 1 and len(name) < _LONE_WORD:
+    words = WORDS.split(name.replace("ё", "е"))
+    if not all(word[:1].isupper() and SYLLABLES.fullmatch(word) for word in words) or len(words) == 1 and len(name) < _LONE_WORD:
         return None
     written = None
-    for match in _CAPITALISED.finditer(text):
-        run = _WORDS.split(match[0].replace("ё", "е"))
+    for match in CAPITALISED.finditer(text):
+        run = WORDS.split(match[0].replace("ё", "е"))
         for start in range(len(run) - len(words) + 1):
             found = run[start:start + len(words)]
-            wrong = [(word, right) for word, right in zip(found, words) if not _declined(word, right)]
+            wrong = [(word, right) for word, right in zip(found, words) if not declined(word, right)]
             if not wrong:
                 return None
             if written is None and len(wrong) == 1 and _misheard(*wrong[0]) and not any(
-                    len(known) == len(found) and all(map(_declined, found, known))
-                    for known in (_WORDS.split(other.replace("ё", "е")) for other in others)):
+                    len(known) == len(found) and all(map(declined, found, known))
+                    for known in (WORDS.split(other.replace("ё", "е")) for other in others)):
                 written = " ".join(found)
     return written
 
@@ -174,11 +174,11 @@ class Strangers:
         A character of the name is reason enough: 梅姐 may well be «Ли Мэй».
         """
         found: dict[str, str] = {}
-        for match in _CAPITALISED.finditer(text):
-            run = _WORDS.split(match[0].replace("ё", "е"))
+        for match in CAPITALISED.finditer(text):
+            run = WORDS.split(match[0].replace("ё", "е"))
             for surname, given in zip(run, run[1:]):
                 for known, (name, signs) in self.people.get(surname, {}).items():
-                    if _declined(given, known) and signs.isdisjoint(source):
+                    if declined(given, known) and signs.isdisjoint(source):
                         found.setdefault(name, f"{surname} {given}")
         return list(found.items())
 
@@ -188,7 +188,7 @@ _SETTLED_NAME, _RARER = 5, 4
 # The share of these paragraphs whose original must have the characters that are taken for the name.
 _SAME_CHARACTERS = 0.8
 # Words that begin a sentence before a name and look like a Chinese syllable: «Но Сюй Фэн молчал».
-_OPENING = frozenset("А Во Вы Да До Же За И К Ко Мы На Не Ни Но Ну О Он Она Они Оно По Со Та Там Те То Ту Тут Ты У Уж Чей Чья Эй Эта Эти Это Я".split())
+OPENING = frozenset("А Во Вы Да До Же За И К Ко Мы На Не Ни Но Ну О Он Она Они Оно По Со Та Там Те То Ту Тут Ты У Уж Чей Чья Эй Эта Эти Это Я".split())
 
 
 @dataclass(frozen=True)
@@ -216,9 +216,9 @@ class LearnedNames(Generic[Place]):
     def read(self, text: str, source: str, place: Place) -> None:
         self.sources.append(source)
         here: set[tuple[str, str]] = set()
-        for match in _CAPITALISED.finditer(text):
-            run = _WORDS.split(match[0].replace("ё", "е"))
-            here.update(pair for pair in zip(run, run[1:]) if all(map(_SYLLABLES.fullmatch, pair)) and pair[0] not in _OPENING)
+        for match in CAPITALISED.finditer(text):
+            run = WORDS.split(match[0].replace("ё", "е"))
+            here.update(pair for pair in zip(run, run[1:]) if all(map(SYLLABLES.fullmatch, pair)) and pair[0] not in OPENING)
         for pair in here:
             self.written[pair].append((source, place))
 
@@ -244,8 +244,8 @@ class LearnedNames(Generic[Place]):
         alike: dict[str, list[str]] = defaultdict(list)
         for surname in families:
             alike[surname[0]].append(surname)
-        surnames = {surname: [other for other in alike[surname[0]] if _declined(other, surname)] for surname in families}
-        forms = {pair: [other for surname in surnames[pair[0]] for other in families[surname] if _declined(other[1], pair[1])]
+        surnames = {surname: [other for other in alike[surname[0]] if declined(other, surname)] for surname in families}
+        forms = {pair: [other for surname in surnames[pair[0]] for other in families[surname] if declined(other[1], pair[1])]
                  for pair in names}
         amounts = {pair: sum(len(self.written[form]) for form in forms[pair]) for pair in names}
         # «Сюй Фэна» could be a name of its own, but beside «Сюй Фэн» it is one of its forms.
@@ -260,7 +260,7 @@ class LearnedNames(Generic[Place]):
             rarer = [other for other in names if other not in forms[pair] and amounts[other] * _RARER <= amounts[pair]
                      and (other[0] == pair[0] and _misheard(other[1], pair[1])
                           # «Чжао» is a surname of its own in a book that has it more often.
-                          or _misheard(other[0], pair[0]) and _declined(other[1], pair[1])
+                          or _misheard(other[0], pair[0]) and declined(other[1], pair[1])
                           and sum(len(self.written[one]) for one in families[other[0]]) < _SETTLED_NAME
                           and not any(ru.startswith(f"{other[0]} ") for ru in self.known))]
             foreign = any(transcription(part.casefold()) not in (None, part.casefold()) for part in pair)

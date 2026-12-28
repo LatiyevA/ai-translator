@@ -10,9 +10,12 @@ from pathlib import Path
 
 from .ebook import Novel, Original
 from .footnotes import without_marks
+from .formats import Unit
 from .markup import HAN
 from .numerals import NUMBER, _integer, _simplified
 from .paths import book_suffix
+from .pipeline import Glossary, Piece, _GroupResult, paragraph_doubts
+from .proofreading import Proofreading
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .sentence_numbers import russian_numbers
 from .txt_reading import read_txt_document
@@ -30,6 +33,8 @@ _ALONE, _JOINED, _SIGN = 3.5, 3.0, 1.6
 _LEAST_RATIO, _USUAL_RATIO, _MOST_RATIO = 1.5, 3.2, 6.0
 # A paragraph of so many characters whose translation has less than this share of the usual letters has lost something.
 _LONG, _SHORT_SHARE, _ENOUGH = 20, 0.4, 5
+# What a paragraph speaks of may be named in the paragraphs of the same batch.
+_BATCH = 8
 
 
 @dataclass(frozen=True)
@@ -173,6 +178,29 @@ def shortened(pairs: Sequence[Pair]) -> set[int]:
         return set()
     least = usual[len(usual) // 2] * _SHORT_SHARE
     return {place for place, (characters, letters) in enumerate(sizes) if characters >= _LONG and 0 < letters < characters * least}
+
+
+def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) -> list[tuple[Pair, str, str]]:
+    """Everything that proofreading tells about these paragraphs: the pair, the kind and the words of every doubt, in the order of the book."""
+    rows: list[tuple[int, str, str]] = []
+    proofreading = Proofreading(lambda row: rows.append((row["block"], row["status"], row["reason"])) if row["attention"] else None)
+    pieces: list[Piece] = []
+    for number, pair in enumerate(pairs):
+        if not pair.translation or not pair.source:
+            if len(HAN.findall(pair.source)) > 1:
+                rows.append((number, "not_translated", "Этому абзацу не нашлось перевода."))
+            continue
+        pieces.append(Piece(Unit(pair.source, lambda text: None), pair.source, True, True, 0, 0, address=(0, number, 0)))
+    for start in range(0, len(pieces), _BATCH):
+        group = pieces[start:start + _BATCH]
+        source, texts = [piece.text for piece in group], [pairs[piece.address[1]].translation for piece in group if piece.address]
+        doubts = [(key, "translate", doubt) for key, (one, other) in enumerate(zip(source, texts), 1) for doubt in paragraph_doubts(one, other)]
+        proofreading.batch(group, _GroupResult(source, texts, None, texts, {}, set(), [], doubts), [None] * len(group), glossary, notes)
+    proofreading.finish(glossary)
+    # A long paragraph is judged by the length once, also in a short book.
+    short = shortened(pairs) - {number for number, kind, _ in rows if kind == "length_unusual"}
+    rows += [(number, "length_unusual", "Перевод намного короче оригинала: возможно, часть пропущена.") for number in short]
+    return [(pairs[number], kind, reason) for number, kind, reason in sorted(rows, key=lambda row: row[0])]
 
 
 def matched(pairs: Sequence[Pair]) -> float:

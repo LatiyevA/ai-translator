@@ -39,6 +39,16 @@ _REPAIRS = (("нг", "н"), ("дж", "чж"), ("кс", "с"), ("щ", "с"), ("е
 _ALIKE = 0.5
 
 
+def syllable_counts(word: str) -> frozenset[int]:
+    """In how many syllables, that is characters, the word may be written: «Лоян» in two, «сянь» in one or two."""
+    counts: list[set[int]] = [{0}, *(set() for _ in word)]
+    for stop in range(1, len(word) + 1):
+        for start in range(max(0, stop - 6), stop):
+            if word[start:stop].removesuffix("ъ") in _SYLLABLES:
+                counts[stop].update(count + 1 for count in counts[start])
+    return frozenset(counts[-1])
+
+
 def transcription(word: str) -> str | None:
     """The word if it is written in syllables of the system, or what it becomes when an English spelling is undone."""
     if _VALID.fullmatch(word):
