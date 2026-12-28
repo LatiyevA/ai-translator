@@ -39,7 +39,7 @@ from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
 from .footnotes import Footnotes
-from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, missing_book, read_book, read_chapters, repeated_passages
 from .markup import HAN
 from .names import name_doubts
 from .mending import MENDABLE, mend
@@ -129,10 +129,20 @@ class _Parser(argparse.ArgumentParser):
     commands: Mapping[str, argparse.ArgumentParser] = {}
 
     def parse_args(self, args=None, namespace=None):
+        given = sys.argv[1:] if args is None else list(args)
+        if given and self.commands and not given[0].startswith("-") and given[0] not in self.commands:
+            self.error(self._unknown(given[0]))
         found, extra = self.parse_known_args(args, namespace)
         if extra:
             self.error(f"неизвестные аргументы: {' '.join(extra)}" + self._hint(getattr(found, "command", None), extra))
         return found
+
+    def _unknown(self, word: str) -> str:
+        """What to write in place of the first word that is no command."""
+        if Path(word).suffix or os.sep in word or Path(word).exists():
+            return f'перед книгой нужна команда. Чтобы перевести её: ai-translator translate "{word}"'
+        close = get_close_matches(word, self.commands, 1, 0.6)
+        return f"неизвестная команда {word!r}." + (f" Может быть, {close[0]}?" if close else "") + f" Команды: {', '.join(self.commands)}."
 
     def _hint(self, command: str | None, extra: list[str]) -> str:
         """Where an option that this command does not take belongs, or how it is really spelled."""
@@ -165,6 +175,18 @@ def _doubt_kinds(value: str) -> frozenset[str]:
         unknown = ", ".join(sorted(kinds - Proofreading.ATTENTION.keys())) or "ничего"
         raise argparse.ArgumentTypeError(f"Такого вида замечаний нет: {unknown}. Есть: {', '.join(Proofreading.ATTENTION)}.")
     return kinds
+
+
+class _Chapters(argparse.Action):
+    """--chapters 5-10 stands for --from-chapter 5 --until-chapter 10."""
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: object, option_string: str | None = None) -> None:
+        found = re.fullmatch(r"\s*([0-9]*)\s*([-–—:]?)\s*([0-9]*)\s*", str(values))
+        first, last = ((int(number) if number else None) for number in found.group(1, 3)) if found is not None else (None, None)
+        if found is None or first is last is None or 0 in (first, last) or first is not None and last is not None and first > last:
+            parser.error(f"параметр --chapters: {values} — не промежуток глав. Пишите 5-10, 5- или 7.")
+        namespace.from_chapter = first
+        namespace.until_chapter = last if found[2] else first
 
 
 def _positive(value: str) -> int:
@@ -292,6 +314,8 @@ def _parser() -> argparse.ArgumentParser:
             place.add_argument("--from-chapter", type=_positive, metavar="N",
                                help="Начать с главы N, а не с первой: для книги, которую вы уже дочитали до этого места. Вместе с --until-chapter "
                                     "берутся главы с N по M.")
+            place.add_argument("--chapters", action=_Chapters, metavar="N-M",
+                               help="То же одним параметром: --chapters 5-10 берёт главы с пятой по десятую, 5- с пятой до конца, 7 одну седьмую.")
         if command in ("sample", "inspect"):
             chapters = place.add_mutually_exclusive_group()
             chapters.add_argument("--chapter", type=_chapter_reference, action="append", metavar="N[@РЕВИЗИЯ]",
@@ -1953,7 +1977,7 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
         elif path.is_file():
             books.append(path)
         else:
-            raise UsageError(f"Файл книги не найден: {path}")
+            raise UsageError(missing_book(path))
     output: Path = args.output
     if book_suffix(output) == ".pdf" and not can_print():
         raise UsageError(NEEDS_QT)
@@ -2009,7 +2033,7 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
     books = [args.original, *([args.translation] if args.translation is not None else [])]
     for book in books:
         if not book.exists():
-            raise UsageError(f"Файл книги не найден: {book}")
+            raise UsageError(missing_book(book))
     if args.seen is not None and not args.seen.is_file():
         raise UsageError(f"Прежний список мест не найден: {args.seen}")
     save_pairs, save_glossary = args.save_pairs, args.save_glossary
