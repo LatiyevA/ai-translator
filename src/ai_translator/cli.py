@@ -31,6 +31,7 @@ from dataclasses import replace
 
 from . import __version__
 from .awake import awake
+from .comparison import Earlier, side_by_side
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -258,6 +259,10 @@ def _parser() -> argparse.ArgumentParser:
             place.add_argument("--start-batch", type=_positive, metavar="НОМЕР", help="Номер первого пакета пробы по пакетам (по умолчанию 1).")
             place.add_argument("--spread", action="store_true", help="Взять пакеты пробы из разных мест книги: "
                              f"начала, середины и конца (по умолчанию {SPREAD_BATCHES}).")
+        if command == "sample":
+            output.add_argument("--beside", type=Path, action="append", default=[], metavar="ФАЙЛ",
+                                  help="Поставить под каждым абзацем и его перевод из другой пробы TXT или таблицы --save-pairs, чтобы сравнить "
+                                       "модели или настройки. Параметр можно повторять.")
         if command == "inspect":
             place.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
                              default="translate", help="Действие для расчёта запросов (по умолчанию translate).")
@@ -941,10 +946,12 @@ def _run(args: argparse.Namespace) -> None:
     if cover is not None:
         book.cover = read_cover(cover)
     book.named, book.written_by = (" ".join(INVALID_TEXT.sub(" ", getattr(args, option, None) or "").split()) for option in ("title", "author"))
+    beside_paths: list[Path] = getattr(args, "beside", [])
+    beside = [Earlier(path) for path in beside_paths]
     if glossary_output is not None and glossary_output.suffix.lower() not in GLOSSARY_FILES:
         raise UsageError("Выходной глоссарий должен иметь расширение .json, .xlsx или .csv.")
 
-    reads = [path for path in (args.input, args.config, args.glossary, args.series, args.txt_map, chapter_file, fix_file, cover) if path is not None]
+    reads = [path for path in (args.input, args.config, args.glossary, args.series, args.txt_map, chapter_file, fix_file, cover, *beside_paths) if path is not None]
     outputs = [output]
     if not collect and glossary_output is not None:
         outputs.append(glossary_output)
@@ -1362,7 +1369,14 @@ def _run(args: argparse.Namespace) -> None:
         if not groups:
             pass  # only the glossary below
         elif sample is not None:
-            comparison = "\n\n".join(f"{pair.original}\n{_sample_line(pair)}" for pair in sample)
+            others = [[line for other in beside for line in other.of(pair.original)] for pair in sample]
+            label = settings.models["translate"].name + (" с редактурой" if args.edit else "")
+            comparison = (side_by_side(((pair.original, _sample_line(pair)) for pair in sample), label, others) if beside else
+                          "\n\n".join(f"{pair.original}\n{_sample_line(pair)}" for pair in sample))
+            for other in beside:
+                if other.found < len(sample):
+                    report("notice", f"В «{other.name}» нет {len(sample) - other.found} из {len(sample)} абзацев этой пробы. "
+                           "Возьмите обе пробы из одних и тех же мест книги.", error_stream=True)
             writers.append((output, _text_writer(comparison + ("\n" if comparison else ""))))
         elif not collect:
             if args.name_list:
@@ -1394,9 +1408,11 @@ def _run(args: argparse.Namespace) -> None:
         if sample_pairs:
             if glossary:
                 report("sample_glossary", "", glossary=glossary)
-            for pair in sample:
-                versions = ({"draft": pair.draft, "edited": pair.edited, "review_choice": pair.review_choice}
-                            if sample_versions else {})
+            for place, pair in enumerate(sample):
+                versions: dict = ({"draft": pair.draft, "edited": pair.edited, "review_choice": pair.review_choice}
+                                  if sample_versions else {})
+                if beside:
+                    versions["beside"] = others[place]
                 report("sample_pair", "", original=pair.original, translation=pair.translation, **versions)
         if args.series is not None and args.command == "translate":
             try:
