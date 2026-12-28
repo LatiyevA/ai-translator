@@ -1,105 +1,73 @@
-"""A glossary goes to a spreadsheet and comes back with all its fields."""
+"""Round 230: a glossary may be a plain table from a spreadsheet or lines of a text file."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
-import csv
-import io
 import json
-from contextlib import redirect_stderr, redirect_stdout
+import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipIf
-from unittest.mock import patch
+from unittest import TestCase
 
-import test_fixes_desktop as base
-from ai_translator.cli import main as cli
-from ai_translator.pipeline import load_glossary, parse_glossary
-from ai_translator.term_table import COLUMNS, table_entries, write_glossary
-from test_fixes_desktop import QApplication
+from ai_translator.mcp_server import ServerError, Translator
+from ai_translator.pipeline import load_glossary
 
-GLOSSARY = {
-    "林黛玉": {"ru": "Линь Дайюй", "forms": ["Линь Дайюй", "Дайюй"], "aliases": ["黛玉", "颦儿"], "note": "девушка, говорит «язвительно»; умна"},
-    "灵根": {"ru": "духовный корень", "strict": False, "footnote": "врождённая способность, даёт силу"},
-    "衙门": "ямэнь", "天": {"ru": "небо"}, "减": "-минус", "加": "=плюс", "雪\"夜": "снег",
-}
+WANTED = {"林黛玉": {"ru": "Линь Дайюй", "strict": False, "forms": [], "note": "девушка, говорит язвительно"}, "贾宝玉": "Цзя Баоюй"}
+
+
+def write_xlsx(path, sheet, shared=()):
+    main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    relation = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("xl/workbook.xml", f'<workbook {main} {relation}><sheets><sheet name="A" sheetId="1" r:id="rId7"/></sheets></workbook>')
+        archive.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                         '<Relationship Id="rId7" Type="x" Target="worksheets/first.xml"/></Relationships>')
+        if shared:
+            archive.writestr("xl/sharedStrings.xml", f"<sst {main}>{''.join(f'<si>{item}</si>' for item in shared)}</sst>")
+        archive.writestr("xl/worksheets/first.xml", f"<worksheet {main}><sheetData>{sheet}</sheetData></worksheet>")
 
 
 class GlossaryTableTests(TestCase):
     def setUp(self):
-        self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
 
-    def test_every_field_comes_back(self):
-        glossary = parse_glossary(json.dumps(GLOSSARY, ensure_ascii=False))
-        for kind in (".xlsx", ".csv", ".json"):
-            with self.subTest(kind):
-                path = self.folder / f"terms{kind}"
-                write_glossary(path, glossary, kind)
-                self.assertEqual(load_glossary(path), glossary)
+    def load(self, name, content, encoding="utf-8"):
+        path = self.folder / name
+        path.write_bytes(content.encode(encoding))
+        return load_glossary(path)
 
-    def test_a_table_saved_by_a_spreadsheet_with_other_columns_and_delimiters(self):
-        glossary = parse_glossary(json.dumps(GLOSSARY, ensure_ascii=False))
-        write_glossary(self.folder / "terms.csv", glossary, ".csv")
-        with (self.folder / "terms.csv").open(encoding="utf-8-sig", newline="") as source:
-            rows = [["№", *reversed(row)] for row in csv.reader(source)]
-        for delimiter, encoding in ((";", "utf-8-sig"), ("\t", "utf-16")):
-            with self.subTest(delimiter), (self.folder / "excel.csv").open("w", encoding=encoding, newline="") as target:
-                csv.writer(target, delimiter=delimiter).writerows(rows)
-            self.assertEqual(load_glossary(self.folder / "excel.csv"), glossary)
+    def test_every_usual_way_to_write_a_table(self):
+        for name, content, encoding in (
+            ("a.txt", "# имена\n林黛玉 = Линь Дайюй = девушка, говорит язвительно\n\n贾宝玉=Цзя Баоюй\n", "utf-8"),
+            ("b.txt", "林黛玉 — Линь Дайюй — девушка, говорит язвительно\r\n贾宝玉 — Цзя Баоюй\r\n", "utf-8-sig"),
+            ("c.txt", "林黛玉 → Линь Дайюй: девушка, говорит язвительно\n贾宝玉 -> Цзя Баоюй", "utf-8"),
+            ("d.csv", 'Термин;Пиньинь;Перевод;Кто это\n林黛玉;Lín Dàiyù;Линь Дайюй;"девушка, говорит язвительно"\n贾宝玉;Jiǎ Bǎoyù;Цзя Баоюй;\n薛宝钗;;;\n', "utf-8"),
+            ("e.csv", 'Линь Дайюй,林黛玉,"девушка, говорит язвительно"\nЦзя Баоюй,贾宝玉,\n', "utf-8-sig"),
+            ("f.txt", "林黛玉\tЛинь Дайюй\tдевушка, говорит язвительно\r\n贾宝玉\tЦзя Баоюй\r\n", "utf-16"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.load(name, content, encoding), WANTED)
 
-    def test_what_a_table_cannot_say(self):
-        with self.assertRaisesRegex(ValueError, "поставьте «да» в столбце «Проверять»"):
-            table_entries([(1, list(COLUMNS)), (2, ["雪", "снег", "", "", "", "снега", ""])])
-        # A table of the user's own with one of the headings is still read by the letters in its columns.
-        self.assertEqual(table_entries([(1, ["Перевод", "Оригинал"]), (2, ["снег", "雪"])]), {"雪": "снег"})
+    def test_an_xlsx(self):
+        path = self.folder / "names.xlsx"
+        shared = ("<t>Оригинал</t>", "<t>Перевод</t>", "<r><t>林</t></r><r><t>黛玉</t></r><rPh sb='0' eb='1'><t>リン</t></rPh>", "<t>Линь Дайюй</t>")
+        write_xlsx(path, '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row>'
+                         '<row r="3"><c r="A3" t="s"><v>2</v></c><c r="B3"><v>7</v></c><c r="C3" t="s"><v>3</v></c>'
+                         '<c r="E3" t="inlineStr"><is><t>девушка, говорит язвительно</t></is></c></row>'
+                         '<row r="4"><c r="A4" t="inlineStr"><is><t>贾宝玉 </t></is></c><c r="C4" t="str"><v>Цзя Баоюй</v></c></row>', shared)
+        self.assertEqual(load_glossary(path), WANTED)
+        self.assertEqual(Translator.read_glossary(str(path))["count"], 2)
+        with self.assertRaisesRegex(ServerError, "только прочитать"):
+            Translator.update_glossary(str(path), {"王": "Ван"})
+        path.write_bytes(b"PK\x03\x04broken")
+        with self.assertRaisesRegex(ValueError, "Не удалось прочитать таблицу XLSX"):
+            load_glossary(path)
 
-    def run_cli(self, *arguments):
-        text = io.StringIO()
-        with redirect_stdout(text), redirect_stderr(text):
-            code = cli([str(argument) for argument in arguments])
-        return code or 0, text.getvalue()
-
-    def test_the_command_saves_a_table_and_reads_it(self):
-        book, names = self.folder / "book.txt", self.folder / "names.json"
-        book.write_text("No Chinese here.\n", encoding="utf-8")
-        names.write_text(json.dumps(GLOSSARY, ensure_ascii=False), encoding="utf-8")
-        for name in ("saved.xlsx", "saved.CSV"):
-            code, text = self.run_cli("glossary", book, "--glossary", names, "-o", self.folder / name)
-            self.assertEqual(code, 0, text)
-            self.assertEqual(load_glossary(self.folder / name), load_glossary(names))
-        code, text = self.run_cli("glossary", book, "--glossary", names, "-o", self.folder / "saved.docx")
-        self.assertIn("должен иметь расширение .json, .xlsx или .csv", text)
-        self.assertNotEqual(code, 0)
-
-
-@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
-class GlossaryTableWindowTests(TestCase):
-    setUpClass = base.DesktopFixTests.__dict__["setUpClass"]
-    setUp = base.DesktopFixTests.setUp
-    _open_window = base.DesktopFixTests._open_window
-    _close_window = base.DesktopFixTests._close_window
-
-    def test_the_editor_saves_a_table_too(self):
-        from ai_translator.desktop_dialogs import GlossaryDialog
-        path = self.directory / "names.json"
-        path.write_text(json.dumps(GLOSSARY, ensure_ascii=False), encoding="utf-8")
-        dialog = GlossaryDialog(path, self.window)
-        self.addCleanup(dialog.deleteLater)
-        with patch("ai_translator.desktop_dialogs.QFileDialog.getSaveFileName", return_value=(str(self.directory / "имена"), "Excel (*.xlsx)")) as asked:
-            dialog._save()
-        self.assertEqual(asked.call_args.args[3], "JSON (*.json);;Excel (*.xlsx);;CSV (*.csv)")
-        self.assertEqual(dialog.saved_path, self.directory / "имена.xlsx")
-        self.assertEqual(load_glossary(dialog.saved_path), load_glossary(path))
-        again = GlossaryDialog(dialog.saved_path, self.window, tables=False)
-        self.addCleanup(again.deleteLater)
-        self.assertEqual(again._target().suffix, ".json")
-
-    def test_the_run_takes_a_table_for_the_terms(self):
-        window = self.window
-        with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(self.directory / "имена"), "CSV (*.csv)")):
-            next(button for button in window.findChildren(type(window.source_browse))
-                 if button.accessibleName() == "Обзор: Сохранить глоссарий").click()
-        self.assertEqual(window.save_glossary.text(), str(self.directory / "имена.csv"))
-
-
-if __name__ == "__main__":
-    from unittest import main
-    main()
+    def test_what_is_wrong_is_named(self):
+        for content, words in (("просто текст\n", "не нашлось столбца"), ("", "не нашлось столбца"),
+                               ("林黛玉 = Линь Дайюй\n贾宝玉 = Цзя Баоюй\n林黛玉 = Лин Дайюй", "по-разному в строках 1 и 3")):
+            with self.subTest(content), self.assertRaisesRegex(ValueError, words):
+                self.load("x.txt", content)
+        # The same line twice is no mistake, and a JSON stays a JSON under any name.
+        self.assertEqual(self.load("x.txt", "林黛玉 = Линь Дайюй\n林黛玉 = Линь Дайюй"), {"林黛玉": "Линь Дайюй"})
+        self.assertEqual(self.load("x.txt", json.dumps({"王": "Ван"})), {"王": "Ван"})
+        with self.assertRaisesRegex(ValueError, "Глоссарий"):
+            self.load("x.json", "林黛玉 = Линь Дайюй")

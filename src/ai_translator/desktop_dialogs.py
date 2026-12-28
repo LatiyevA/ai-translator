@@ -782,18 +782,15 @@ class GlossaryDialog(EnterSafeDialog):
         return json.dumps(parse_glossary(json.dumps(data, ensure_ascii=False)), ensure_ascii=False, indent=2) + "\n"
 
     def _target(self) -> Path:
-        """Where the glossary is offered to be saved: a table is only read, so its terms go to a JSON beside it."""
+        """Where the glossary is offered to be saved: a table may have columns of its own, so the terms go to a JSON beside it."""
         path = self.path or self.suggested_path or Path("glossary.json")
-        return path if path.suffix.lower() in self.kinds.values() else path.with_suffix(".json")
+        return path if path.suffix.lower() == ".json" else path.with_suffix(".json")
 
     def _save(self):
         try:
             content = self._content()
-            target = self._target()
-            # The kind that the glossary has already goes first.
-            kinds = sorted(self.kinds, key=lambda name: self.kinds[name] != target.suffix.lower())
             filename, chosen = QFileDialog.getSaveFileName(
-                self, "Сохранить глоссарий", str(target), ";;".join(kinds),
+                self, "Сохранить глоссарий", str(self._target()), ";;".join(self.kinds),
                 options=QFileDialog.Option.DontConfirmOverwrite,
             )
             if not filename:

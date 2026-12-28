@@ -49,6 +49,9 @@ def text_rows(text: str) -> list[Row]:
                     if any(cell.strip() for cell in cells) and not cells[0].lstrip().startswith("#")]
         except csv.Error:
             continue
+        if rows and {"оригинал", "перевод"} <= {cell.casefold() for cell in rows[0][1]}:
+            # The headings of the table show the sign between its columns.
+            return rows
         pairs = sum(any(HAN.search(cell) and not RUSSIAN.search(cell) for cell in cells)
                     and any(RUSSIAN.search(cell) and not HAN.search(cell) for cell in cells) for _, cells in rows)
         if pairs > most:
