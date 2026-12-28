@@ -59,8 +59,15 @@ class BookFormatTests(TestCase):
                 self.assertEqual(self.offered(), offered)
                 self.assertEqual(window.output.placeholderText(), str(self.source.with_suffix(suffix)))
         window.source.setText(str(self.directory / "книга.fb2"))
-        self.assertFalse(self.offered())
+        # Another book keeps its own format until told otherwise, and the choice for a TXT stays remembered.
+        self.assertEqual((self.offered(), window.book_format.currentData()), (True, ".fb2"))
         self.assertEqual(Path(window.output.placeholderText()).name, "книга.part.ru.fb2")
+        self.assertFalse(window.form.isRowVisible(window.title))
+        self.choose(".docx")
+        self.assertEqual(Path(window.output.placeholderText()).name, "книга.part.ru.docx")
+        self.assertTrue(window.form.isRowVisible(window.title))
+        window.source.setText(str(self.source))
+        self.assertEqual(window.book_format.currentData(), ".epub")
 
     def test_the_file_dialog_offers_every_format(self):
         window = self.window

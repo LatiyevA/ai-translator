@@ -131,8 +131,8 @@ class EbookTests(TestCase):
         self.assertIn(".txt, .epub, .fb2, .fb2.zip, .docx, .html, .zip", errors)
         self.book = self.folder / "книга.fb2"
         self.book.write_text("<FictionBook/>", encoding="utf-8")
-        code, errors = self.run_cli("-o", str(self.folder / "книга.epub"))
-        self.assertIn("тот же формат, что и исходный: .fb2", errors)
+        code, errors = self.run_cli("-o", str(self.folder / "книга.mobi"))
+        self.assertIn("в одном из форматов: .fb2, .txt, .epub", errors)
 
     def test_the_finished_part_can_be_an_epub(self):
         self.assertEqual(self.run_cli("--force")[0], 0)

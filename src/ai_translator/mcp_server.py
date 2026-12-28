@@ -1205,7 +1205,7 @@ def build_server(translator: Translator | None = None):
                       description="Максимум новых запросов за запуск. Для openai-api и anthropic-api обязателен он или max_cost.")] = None,
                   output: Annotated[str | None, Field(description="Абсолютный путь результата. По умолчанию рядом с "
                                                                   "книгой: книга.ru.epub, книга.sample.ru.txt. "
-                                                                  "Перевод TXT можно сохранить в .epub, .fb2, .fb2.zip, .docx, .html (одна страница для браузера) или .zip, где каждая глава — свой TXT.")] = None,
+                                                                  "Перевод можно сохранить и в другом формате: .txt, .epub, .fb2, .fb2.zip, .docx, .html (одна страница для браузера) или .zip, где каждая глава — свой TXT.")] = None,
                   edit: bool = False, review: Review = "off", parallel: int | None = None, chapters: Chapters = None,
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: OptionalFile = None, save_glossary: OptionalFile = None, config: OptionalFile = None,
@@ -1235,7 +1235,7 @@ def build_server(translator: Translator | None = None):
                       "«фраза := свой текст». Или таблица save_pairs, где изменён перевод."))] = None,
                   bilingual: Bilingual = False, name_list: NameList = False,
                   cover: Annotated[str | None, Field(description=(
-                      "Обложка: абсолютный путь к JPEG или PNG. Только для EPUB, FB2, DOCX или HTML из TXT."))] = None,
+                      "Обложка: абсолютный путь к JPEG или PNG. Только для книги другого формата, например EPUB из TXT."))] = None,
                   spread: Spread = False,
                   rename: Annotated[dict[str, str] | None, Field(description=(
                       "Заменить имена во всей готовой книге, во всех падежах и без запросов к модели: {\"Чен Вей\": \"Чэнь Вэй\"}. "
@@ -1250,8 +1250,8 @@ def build_server(translator: Translator | None = None):
                   mend_of: Annotated[list[str] | None, Field(description=(
                       "Кроме явных ошибок перевести заново и сомнительные места этих видов: meaning_changed, number_changed, speech_lost, unverified. "
                       "Новый текст принимается, если сомнение исчезло. По запросу на абзац, не больше 50 за запуск."))] = None,
-                  title: Annotated[str | None, Field(description="Название книги по-русски. Только для EPUB, FB2, DOCX или HTML из TXT.")] = None,
-                  author: Annotated[str | None, Field(description="Автор книги. Только для EPUB, FB2, DOCX или HTML из TXT.")] = None,
+                  title: Annotated[str | None, Field(description="Название книги по-русски. Только для книги другого формата, например EPUB из TXT.")] = None,
+                  author: Annotated[str | None, Field(description="Автор книги. Только для книги другого формата, например EPUB из TXT.")] = None,
                   beside: Annotated[list[str] | None, Field(description=(
                       "Другие пробы этой книги, TXT или таблицы save_pairs, абсолютные пути: их перевод встанет под каждым "
                       "абзацем пробы, чтобы сравнить модели или настройки. Только для action=sample."))] = None,

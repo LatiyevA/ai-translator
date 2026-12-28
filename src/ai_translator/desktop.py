@@ -469,7 +469,9 @@ class Window(QMainWindow):
         form.addRow(self.save_fixes)
         self.book_format = QComboBox()
         self.book_format.setAccessibleName("Формат перевода")
-        self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера или архив, где каждая глава — свой файл TXT.")
+        # The format of the book that the choice belongs to.
+        self.format_of = ".txt"
+        self.book_format.setToolTip("Перевод можно сохранить в другом формате: собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера или архив, где каждая глава — свой файл TXT.")
         for extension in output_suffixes(Path("book.txt")):
             self.book_format.addItem({".zip": "Главы отдельными файлами, ZIP", ".docx": "Документ Word, DOCX", ".html": "Страница для браузера, HTML"}.get(extension, extension[1:].upper()), extension)
         form.addRow("Формат", self.book_format)
@@ -985,7 +987,7 @@ class Window(QMainWindow):
             if save and not selection:
                 extensions = [extension] if extension else []
                 if field is self.output and self._formats_offered():
-                    extensions += [other for other in output_suffixes(Path("book.txt")) if other != extension]
+                    extensions += [other for other in output_suffixes(Path(f"book{self.format_of}")) if other != extension]
                 elif field is self.output and extension == ".json":
                     extensions = list(GLOSSARY_FILES)
                 offered = {f"{ending[1:].upper()} (*{ending})": ending for ending in extensions}
@@ -2105,12 +2107,12 @@ class Window(QMainWindow):
         return self.operation.currentData() in BOOK_ACTIONS and len(output_suffixes(Path(source))) > 1
 
     def _cover_wanted(self) -> bool:
-        """Whether the run makes an EPUB or an FB2 out of a TXT; other books bring their own cover."""
-        return self._formats_offered() and self.book_format.currentData() not in (".txt", ".zip")
+        """Whether the run makes a book of another format, which may get another cover and title."""
+        return self._formats_offered() and self.book_format.currentData() not in (".txt", ".zip", self.format_of)
 
     def _suggested_output(self, source: Path, action: str, chapter) -> Path:
         book_format = (self.book_format.currentData()
-                       if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
+                       if action in BOOK_ACTIONS and book_suffix(source) == self.format_of else None)
         # The corrected paragraph goes into the translated book itself.
         return default_output(source, "translate" if action in ("fix", "rename") else action, chapter=chapter, book_format=book_format,
                               bilingual=self.bilingual.isChecked(), until=self.until.value() or None if action != "sample" else None,
@@ -2124,7 +2126,8 @@ class Window(QMainWindow):
 
     def _format_chosen(self) -> None:
         extension = self.book_format.currentData()
-        self.preferences.setValue("bookFormat", extension)
+        if self.format_of == ".txt":
+            self.preferences.setValue("bookFormat", extension)
         typed = self.output.text().strip()
         if typed and (old := book_suffix(Path(typed))) in output_suffixes(Path("book.txt")):
             self.output.setText(typed[:-len(old)] + extension)
@@ -2133,6 +2136,10 @@ class Window(QMainWindow):
     def _update_form(self):
         operation = self.operation.currentData()
         source = self.source.text().strip()
+        if is_book(Path(source)) and (own := book_suffix(Path(source))) != self.format_of:
+            # A TXT gets the format chosen for the last one, and other books keep their own unless told otherwise.
+            self.format_of = own
+            self.book_format.setCurrentIndex(max(0, self.book_format.findData(self.preferences.value("bookFormat", ".txt") if own == ".txt" else own)))
         if self.output_selection is not None and source != self.output_selection[0]:
             self._clear_source_results()
             previous_source = self.output_selection[0]
