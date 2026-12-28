@@ -12,7 +12,9 @@ from unittest import TestCase
 from ai_translator.checking import read_paragraphs
 from ai_translator.cli import main as cli
 from ai_translator.formats import unsupported_format
+from ai_translator.mcp_server import _BY_JOINING, ServerError, Translator
 from ai_translator.pdf import pdf_lines
+from ai_translator.webpage import DOCUMENTS
 
 LONG = "他推开了门，雪落在肩上。她抬起头，看见远处的灯火，心里忽然安静下来，一句话也没有说。"
 BOOK = ["第一章 雪", LONG + LONG, "“走！”", "老人说：“天冷，进来坐吧。”", LONG + "他走了。", "第二章 夜", LONG, "她笑了。", LONG + LONG + LONG]
@@ -147,6 +149,24 @@ class PdfTests(TestCase):
     def test_the_book_becomes_a_txt(self):
         self.assertIn("Текст взят из файла «雪夜.pdf»", self.run_cli("join", self.write(typeset(BOOK))))
         self.assertEqual((self.folder / "雪夜.txt").read_text(encoding="utf-8").split(), " ".join(BOOK).split())
+
+    def test_the_book_is_translated_at_once(self):
+        path, text = self.write(typeset(BOOK)), self.folder / "雪夜.txt"
+        printed = self.run_cli("inspect", path)
+        self.assertIn("Текст взят из файла «雪夜.pdf» и сохранён рядом: 雪夜.txt. Переводиться будет он.", printed)
+        self.assertIn("Блоков с китайским текстом", printed)
+        # The reader corrected the text by hand: it is not taken from the PDF again.
+        text.write_text("第一章\n他走了。\n", encoding="utf-8")
+        printed = self.run_cli("inspect", path)
+        self.assertIn("Взят текст, сохранённый раньше: 雪夜.txt.", printed)
+        self.assertIn("Блоков с китайским текстом: 2.", printed)
+        self.assertEqual(text.read_text(encoding="utf-8"), "第一章\n他走了。\n")
+        text.write_text("Перевод этой книги.\n", encoding="utf-8")
+        self.assertIn("рядом уже лежит другой с этим именем", self.run_cli("inspect", path, code=1))
+        self.assertEqual(text.read_text(encoding="utf-8"), "Перевод этой книги.\n")
+        with self.assertRaisesRegex(ServerError, "join_chapters"):
+            Translator().estimate(str(path.resolve()))
+        self.assertEqual(set(_BY_JOINING), DOCUMENTS)
 
     def test_what_cannot_be_read_is_said(self):
         self.assertIn("закрыт паролем", self.run_cli("join", self.write(typeset(BOOK), tail="/Encrypt << /Filter /Standard >>"), code=1))

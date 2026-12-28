@@ -46,6 +46,7 @@ TEXT_LIMIT = 20_000
 STOP_GRACE = 10.0
 FINISHED_JOB_LIMIT = 50
 PASSAGE_DAYS = 30
+_BY_JOINING = (".docx", ".rtf", ".odt", ".pdf", ".mobi", ".azw3", ".azw", ".prc")
 
 MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. Установите его командой uv sync --extra mcp "
                "или uv tool install \"ai-translator[mcp]\".")
@@ -192,6 +193,11 @@ def existing_file(value: str, what: str) -> Path:
         raise ServerError(f"{path} — папка. Если в ней главы TXT, соберите их в одну книгу: join_chapters.")
     if not path.is_file():
         raise ServerError(f"Файл не найден ({what}): {path}")
+    if what == "книга" and path.suffix.lower() in _BY_JOINING:
+        # The command makes a TXT of it by itself; an estimate promises to write nothing, so an agent asks for the TXT.
+        from .formats import unsupported_format
+
+        raise ServerError(client_words(unsupported_format(path)))
     return path
 
 

@@ -61,7 +61,8 @@ from .renaming import Renames, parse_rename
 from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
 from .term_table import GLOSSARY_FILES, write_glossary
-from .webpage import PAGE_SUFFIXES
+from .txt_reading import read_txt_document
+from .webpage import DOCUMENTS, PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
 from .ebook import writer as book_writer
@@ -227,7 +228,7 @@ def _parser() -> argparse.ArgumentParser:
     unite.add_argument("--force", action="store_true", help="Разрешить замену существующего файла.")
     unite.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
-        ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
+        ("translate", "Перевести книгу TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, PDF, MOBI или AZW3."),
         ("sample", "Перевести начало книги и сохранить двуязычный TXT для оценки."),
         ("glossary", "Подготовить редактируемый глоссарий: JSON, XLSX или CSV."),
         ("inspect", "Показать число блоков и пакетов без обращения к модели."),
@@ -237,7 +238,7 @@ def _parser() -> argparse.ArgumentParser:
         book, names, quality, place, finished, output, run = (sub.add_argument_group(title) for title in (
             "исходная книга", "имена и термины", "модель и качество", "что взять", "готовая книга", "результат", "ход работы"))
         output.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
-        book.add_argument("input", type=Path, metavar="КНИГА", help="Исходный TXT, EPUB, FB2 или FB2.ZIP.")
+        book.add_argument("input", type=Path, metavar="КНИГА", help="Исходный TXT, EPUB, FB2 или FB2.ZIP. Из DOCX, RTF, ODT, PDF, MOBI и AZW3 рядом сохраняется TXT, и переводится он.")
         quality.add_argument("--config", type=Path, metavar="ФАЙЛ", help="Файл параметров TOML.")
         book.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка входного TXT.")
         book.add_argument("--txt-map", type=Path, metavar="ФАЙЛ", help="JSON-карта ручных границ TXT.")
@@ -392,6 +393,22 @@ def _check_sign_in(provider: str) -> str:
     return f"Вход через {_PROVIDER_NAMES.get(provider, provider)} подтверждён."
 
 
+def _text_of(document: Path, report: Callable[..., None]) -> Path:
+    """The TXT made of a PDF, a book of Kindle or a document: it is translated, corrected by hand and kept beside its cache as any other book."""
+    book = joined_name(document.resolve())
+    if not book.exists():
+        joined = join_folder(document.resolve().parent, None, [document.resolve()])
+        write_outputs([(book, joined.write)], False)
+        report("joined", f"Текст взят из файла «{document.name}» и сохранён рядом: {book.name}. Переводиться будет он.", error_stream=True,
+               files=[document.name], skipped=[], copies=[], separate_books=False)
+    elif not book.is_file() or not any(HAN.search(line) for line in read_txt_document(book, None, fingerprint=False).lines):
+        raise ValueError(f"Из «{document.name}» получился бы файл {book.name}, но рядом уже лежит другой с этим именем. "
+                         f"Дайте тексту книги своё имя: ai-translator join \"{document}\" -o \"{book.stem}.zh.txt\".")
+    else:
+        report("notice", f"Взят текст, сохранённый раньше: {book.name}. Чтобы взять его из «{document.name}» заново, удалите этот файл.", error_stream=True, outputs=[])
+    return book
+
+
 def _run(args: argparse.Namespace) -> None:
     printing = {"saved": False, "silent": False}
 
@@ -476,6 +493,8 @@ def _run(args: argparse.Namespace) -> None:
         report("output", str(output), path=str(output.resolve()), role="book")
         return
 
+    if args.input.suffix.lower() in DOCUMENTS and args.input.is_file():
+        args.input = _text_of(args.input, report)
     if args.input.suffix.lower() != ".txt":
         if getattr(args, "txt_map", None) is not None:
             raise UsageError("--txt-map применяется только к TXT.")
