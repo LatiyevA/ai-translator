@@ -139,7 +139,12 @@ def characters(pattern: str) -> frozenset[str]:
             if needed is not None and (best is None or weight(needed) < weight(best)):
                 best = needed
         found.append(best)
-        return None if None in found else frozenset().union(*(some for some in found if some is not None))
+        together: set[str] = set()
+        for some in found:
+            if some is None:
+                return None
+            together |= some
+        return frozenset(together)
 
     def weight(signs: frozenset[str]) -> float:
         return sum(_FREQUENT.get(sign, 0.001) for sign in signs)
