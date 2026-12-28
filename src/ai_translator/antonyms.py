@@ -3,7 +3,9 @@
 import re
 from functools import cache
 
+from .deeds import DEEDS
 from .numerals import characters
+from .turns import TURNS
 
 # A quality is meant only where the original speaks of it by itself: 很重。 and not 很重要 or 很长时间.
 _VERY = "(?<![不没])(?:很|真|太|好|挺|非常|十分|特别|极其|极|格外|相当)"
@@ -359,7 +361,7 @@ _ROWS = (
 def _table() -> list[tuple[frozenset[str], re.Pattern[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]]:
     """Compiled when the first translation is checked, so that the program starts without a delay."""
     return [(characters(here), re.compile(here), re.compile(unclear or "(?!)"), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE), re.compile(rf"(?<!не )(?<!ни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?!\s+не(?!\w)))", re.IGNORECASE))
-            for here, unclear, trace, wrong in _ROWS]
+            for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS)]
 
 
 # 差点摔倒 as «он упал»: what nearly happened did not.
