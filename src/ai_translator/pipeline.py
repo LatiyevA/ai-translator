@@ -1628,8 +1628,10 @@ def double_word(translation: str) -> str | None:
 
 
 def _by_sentences(check: Callable[[str, str], str | None], source: str, translation: str) -> str | None:
-    """The remark on the paragraph, or on one of its sentences, which the words of another neither explain nor contradict."""
-    return check(source, translation) or next(filter(None, (check(*pair) for pair in paired_sentences(source, translation))), None)
+    """The remark on one of the sentences, which the words of another neither explain nor contradict, or on the paragraph as a whole."""
+    if pairs := paired_sentences(source, translation):
+        return next(filter(None, (check(*pair) for pair in pairs)), None)
+    return check(source, translation)
 
 
 def _literal(source: str, translation: str) -> str | None:
