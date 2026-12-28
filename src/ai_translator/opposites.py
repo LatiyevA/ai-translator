@@ -4,6 +4,7 @@ import re
 from functools import cache
 
 from .antonyms import antonym, happened_after_all
+from .axes import other_end
 from .crossed import crossed
 from .numerals import DIGITS, UNITS, Rows, _simplified, plain_words
 from .order import added_negation, changed_order
@@ -314,7 +315,7 @@ def _opposite(source: str, translation: str) -> str | None:
     if (denied := added_negation(source, translation)) is not None:
         start, end, words = denied
         return f"В оригинале {printed[start:end]} без отрицания, а в переводе «{words}»."
-    if (swapped := antonym(source, translation) or swapped_thing(source, translation)) is not None:
+    if (swapped := antonym(source, translation) or swapped_thing(source, translation) or other_end(source, translation)) is not None:
         start, end, written_name = swapped
         return f"В оригинале {printed[start:end]}, а в переводе «{written_name}»."
     return None
