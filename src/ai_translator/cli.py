@@ -67,7 +67,7 @@ from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames
 from .term_table import GLOSSARY_FILES, write_glossary
 from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
-from .joining import is_archive, join_archive, join_folder, joined_name, pictures_of, shelf, whole_books
+from .joining import is_archive, join_archive, join_folder, joined_name, named_by, pictures_of, shelf, whole_books
 from .drawn import book_cover, own_pictures
 from .ebook import cover_beside, read_cover
 from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, untidy, volumes, without_site_lines
@@ -235,7 +235,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     join = commands.add_parser("join", help="Собрать главы TXT, страницы HTML или документы Word в одну книгу TXT.")
-    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT, HTML или DOCX, либо одна книга DOCX, RTF, ODT, PDF, MOBI или AZW3.")
+    join.add_argument("folder", type=Path, nargs="+", metavar="ПАПКА", help="Папка или архив ZIP, где каждая глава лежит в своём файле TXT, HTML или DOCX, либо одна книга DOCX, RTF, ODT, PDF, MOBI или AZW3. "
+                      "Файлы с главами можно перечислить и сами: они встанут по номерам.")
     join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
     join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
     join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
@@ -537,6 +538,21 @@ def _run(args: argparse.Namespace) -> None:
         return
 
     if args.command == "join":
+        args.folder = named_by(args.folder)
+        several = args.folder if len(args.folder) > 1 else []
+        args.folder = args.folder[0]
+        for path in several or [args.folder]:
+            if not path.exists():
+                raise UsageError(missing_book(path))
+            if several and not (path.is_file() and path.suffix.lower() in {".txt", *PAGE_SUFFIXES}):
+                raise UsageError(f"Несколькими путями перечисляют файлы с главами TXT, HTML или DOCX, а это не такой файл: {path}. Папку или архив укажите по одному.")
+        if several:
+            if args.output is None:
+                raise UsageError("Для нескольких файлов укажите, куда сохранить книгу: -o книга.txt")
+            several = list(dict.fromkeys(path.resolve() for path in several))
+            if len({path.anchor for path in several}) > 1:
+                raise UsageError("Файлы лежат на разных дисках. Положите их в одну папку.")
+            args.folder = Path(os.path.commonpath([path.parent for path in several]))
         archive = is_archive(args.folder)
         single = args.folder.suffix.lower() in PAGE_SUFFIXES and args.folder.is_file()
         if not archive and not single and not args.folder.is_dir():
@@ -545,10 +561,10 @@ def _run(args: argparse.Namespace) -> None:
         output = args.output or joined_name(folder)
         if output.suffix.lower() != ".txt" or output.is_dir():
             raise UsageError("Итоговый файл должен иметь расширение .txt.")
-        if not archive and not single and output.resolve().is_relative_to(folder):
+        if not archive and not single and not several and output.resolve().is_relative_to(folder):
             raise UsageError("Итоговый файл положите вне папки с главами, иначе следующая сборка примет его за главу.")
-        validate_job_paths([], None, [output], args.force)
-        joined = join_archive(folder, args.encoding) if archive else join_folder(folder.parent, args.encoding, [folder]) if single \
+        validate_job_paths(several, None, [output], args.force)
+        joined = join_folder(folder, args.encoding, several) if several else join_archive(folder, args.encoding) if archive else join_folder(folder.parent, args.encoding, [folder]) if single \
             else join_folder(folder, args.encoding)
         if single:
             folder = folder.parent
@@ -1127,7 +1143,7 @@ def _run(args: argparse.Namespace) -> None:
     if not collect and not preview and book_suffix(output) not in formats:
         raise UsageError(f"Выходной файл должен иметь тот же формат, что и исходный: {formats[0]}." if len(formats) == 1
                          else f"Перевод сохраняется в одном из форматов: {', '.join(formats)}.")
-    if book_suffix(output) == ".pdf" and not can_print():
+    if book_suffix(output) == ".pdf" and not collect and not can_print():
         raise UsageError(NEEDS_QT)
     cover = getattr(args, "cover", None)
     for option in ("cover", "title", "author"):
@@ -1980,7 +1996,7 @@ def _report_renames(report: Callable[..., None], renames: Renames, undone: Seque
 
 def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     books: list[Path] = []
-    for path in args.books:
+    for path in named_by(args.books):
         if path.is_dir():
             books += [path] if holds_chapters(path) else books_in(path)
         elif path.is_file():

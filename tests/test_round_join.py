@@ -85,7 +85,7 @@ class JoinTests(TestCase):
     def test_what_cannot_be_joined_is_named(self):
         self.write("b.txt", "hello")
         for arguments, code, message in (
-            ([self.folder], 1, "нет китайского текста"), ([self.root / "нет"], 2, "ждёт папку"),
+            ([self.folder], 1, "нет китайского текста"), ([self.root / "нет"], 2, "не найден"),
             ([self.folder, "-o", self.folder / "книга.txt"], 2, "вне папки"), ([self.folder, "-o", self.root / "книга.epub"], 2, ".txt"),
         ):
             with self.subTest(message=message):
