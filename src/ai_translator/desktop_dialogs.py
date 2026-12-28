@@ -532,7 +532,7 @@ class GlossaryDialog(EnterSafeDialog):
             buttons.addWidget(button)
         layout = QVBoxLayout(self)
         guide = QLabel("Варианты оригинала и допустимые формы разделяются точкой с запятой. Флажок включает проверку форм. "
-                       "Пояснение помогает модели выбрать род и тон: «девушка, говорит язвительно».")
+                       "Пояснение помогает модели выбрать род и тон: «девушка, говорит язвительно». Сноску увидит читатель, если включены сноски.")
         guide.setWordWrap(True)
         layout.addWidget(guide)
         if context:

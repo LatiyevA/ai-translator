@@ -150,3 +150,14 @@ class DesktopResultTests(TestCase):
         self.app.processEvents()
         for field in (self.window.source, self.window.output, self.window.glossary, self.window.cache):
             self.assertGreaterEqual(field.width(), 170)
+        form = self.window.options.widget(0)
+        self.assertEqual(form.horizontalScrollBar().maximum(), 0)
+
+    def test_the_buttons_of_the_check_go_on_in_the_next_line(self):
+        view = self.window.review_summary
+        lines = view.layout().itemAt(3).layout()
+        wide, narrow = lines.heightForWidth(2000), lines.heightForWidth(lines.minimumSize().width())
+        self.assertGreater(narrow, 2 * wide)
+        view.resize(view.minimumSizeHint())
+        view.layout().activate()
+        self.assertLessEqual(max(button.geometry().right() for button in (view.read, view.fix, view.fix_all)), view.width())

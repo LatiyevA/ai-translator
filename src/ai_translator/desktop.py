@@ -51,7 +51,7 @@ try:
     from PySide6.QtWidgets import (
         QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
         QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
-        QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget,
+        QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTabWidget,
         QVBoxLayout, QWidget,
     )
     from . import desktop_dialogs as dialogs
@@ -677,6 +677,8 @@ class Window(QMainWindow):
         self.results = QTabWidget()
         splitter.addWidget(self.results)
         splitter.setSizes([490, 570])
+        # A narrower panel would hide the ends of its rows, the buttons «Обзор…» among them.
+        self.options.setMinimumWidth(setup.minimumSizeHint().width() + self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent) + 8)
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setAccessibleName("Журнал перевода")
         self.log.setMaximumBlockCount(1000)
