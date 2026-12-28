@@ -112,6 +112,18 @@ def word_lines(path: Path) -> list[str]:
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).rstrip("\n").split("\n")]
 
 
+def every_line(path: Path) -> list[str]:
+    """The lines of a page in any language, or of a document of Word: a translation has no Chinese to tell the story by."""
+    if path.suffix.lower() == ".docx":
+        return word_lines(path)
+    if path.stat().st_size > _MAX_PAGE * 8:
+        raise ValueError("Страница больше 256 МиБ.")
+    text = _decoded(path.read_bytes())
+    root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True)) if text.strip() else None
+    body = root.find(".//body") if root is not None else None
+    return _lines(body) if body is not None else []
+
+
 def story_lines(path: Path) -> list[str]:
     """The heading of the chapter, if the page has one, and its paragraphs."""
     if path.suffix.lower() == ".docx":

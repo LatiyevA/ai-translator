@@ -85,10 +85,12 @@ class CheckTests(_Checked):
         moment = datetime(2026, 1, 2, tzinfo=timezone.utc)
         for lines, stem in ((ORIGINAL, "zh"), (RIGHT, "ru")):
             book = ebook.Novel(lines[0], "", [ebook.Section(lines[1], 1, lines[2:5]), ebook.Section(lines[5], 1, lines[6:])], moment)
-            for suffix in (".epub", ".fb2", ".fb2.zip"):
+            for suffix in (".epub", ".fb2", ".fb2.zip", ".docx", ".html"):
                 path = self.folder / (stem + suffix)
                 ebook.writer(path, lambda name, book=book: book)(path)
                 found = read_paragraphs(path)
+                # A page and a document of Word begin with the title of the book.
+                found = found[1:] if suffix in (".docx", ".html") else found
                 self.assertEqual([item.text.replace("\u00a0", " ") for item in found], lines[1:])
                 self.assertEqual([item.opens for item in found if item.opens is not None], [1, 2])
 

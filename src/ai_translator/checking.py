@@ -25,6 +25,7 @@ from .sentence_numbers import russian_numbers
 from .term_table import write_glossary
 from .txt_reading import read_txt_document
 from .txt_structure import txt_auto_titles
+from .webpage import PAGE_SUFFIXES, every_line, story_lines
 
 _SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回节節话話]")
 _HEADING = re.compile(r"\W*(?:глава|chapter|часть|раздел)\s+№?\s*([0-9]{1,5}|[а-яё]+(?:\s+[а-яё]+){0,3})", re.IGNORECASE)
@@ -70,6 +71,12 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     suffix = book_suffix(path)
     if suffix == ".txt":
         return [item for item in _numbered([line.strip() for line in read_txt_document(path, encoding, fingerprint=False).lines]) if item.text]
+    if path.suffix.lower() in PAGE_SUFFIXES:
+        # Chinese pages carry a menu of the site, and a page or a document in Russian is taken whole.
+        lines = every_line(path)
+        if any(HAN.search(line) for line in lines) and path.suffix.lower() != ".docx" and not any(_CYRILLIC.search(line) for line in lines):
+            lines = story_lines(path)
+        return [item for item in _numbered(lines) if item.text]
     moment = datetime(2000, 1, 1, tzinfo=timezone.utc)
     if suffix == ".epub":
         novel: Novel = novel_from_epub(path, "", moment)
@@ -78,7 +85,7 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     elif suffix == ".fb2.zip":
         novel = novel_from_fb2_zip(path, "", moment)
     else:
-        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2 или FB2.ZIP.")
+        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX или HTML.")
     found = []
     for section in novel.sections:
         if section.title:

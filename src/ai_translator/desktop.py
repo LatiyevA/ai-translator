@@ -1711,7 +1711,7 @@ class Window(QMainWindow):
         """Show another translation, a book or a table of pairs, beside the one in the tab «Чтение»."""
         source = self.source.text().strip()
         filename, _ = QFileDialog.getOpenFileName(self, "Другой перевод этой книги", str(Path(source).parent),
-                                                  "Книга или таблица (*.txt *.epub *.fb2 *.fb2.zip *.xlsx *.csv *.tmx)")
+                                                  "Книга или таблица (*.txt *.epub *.fb2 *.fb2.zip *.docx *.html *.htm *.xlsx *.csv *.tmx)")
         if not filename:
             return
         try:
