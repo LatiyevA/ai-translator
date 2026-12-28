@@ -14,7 +14,7 @@ import zipfile
 import zlib
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -30,6 +30,7 @@ from lxml import etree
 from .ebook import Cover, Line, Novel, Section, novel, typeset
 from .ebook import writer as ebook_writer
 from .errors import decode_error, json_error, text_codec, xml_error
+from .fonts import spaced_cyrillic
 from .numerals import _integer
 from .paths import book_suffix
 
@@ -2211,6 +2212,8 @@ CSS_VERTICAL_WRITING = re.compile(
     r"(?<![\w-])((?:-epub-|-webkit-|-ms-)?writing-mode\s*:\s*)(vertical-rl|vertical-lr|sideways-rl|sideways-lr|tb-rl|tb-lr|tb)\b",
     re.IGNORECASE,
 )
+# Chinese may break a line after any character; Russian words would be cut anywhere, without a hyphen.
+CSS_BREAK_ANYWHERE = re.compile(r"(?<![\w-])((?:-ms-)?word-break\s*:\s*break-all|(?:-webkit-|-ms-)?line-break\s*:\s*anywhere)\b", re.IGNORECASE)
 CSS_FONT_FAMILY = re.compile(r"(?<![\w-])(font-family\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
 # An unterminated rule runs to the end of the sheet; without \Z the search would rescan the rest of it at
 # every "@font-face{", which takes minutes on a small hostile stylesheet.
@@ -2234,10 +2237,28 @@ CHINESE_FONTS = frozenset(name.casefold() for name in (
 SANS_FONT_HINTS = ("黑", "hei", "yahei", "jhenghei", "pingfang", "sans", "gothic")
 
 
-def _neutral_families(families: str) -> str | None:
-    """The family list without Chinese system fonts, or None when it names none."""
+# What one @font-face says.
+_FACE_NAME = re.compile(r"(?<![\w-])font-family\s*:\s*([^;}]+)", re.IGNORECASE)
+_FACE_LOCAL = re.compile(r"\blocal\(\s*[\"']?([^\"')]+)", re.IGNORECASE)
+_FACE_FILE = re.compile(r"\burl\(\s*[\"']?([^\"')]+)", re.IGNORECASE)
+MAX_FONT_SIZE = 64 * 1024 * 1024
+
+
+def _chinese_faces(css: str, spaced: Callable[[str], bool]) -> set[str]:
+    """The families of a sheet that stand for a Chinese font: one of the system, or a file for which ``spaced`` is true."""
+    found = set()
+    for rule in CSS_FONT_FACE.findall(css):
+        name = _FACE_NAME.search(rule)
+        if name is not None and (any(local.strip().casefold() in CHINESE_FONTS for local in _FACE_LOCAL.findall(rule))
+                                 or any(spaced(url.strip()) for url in _FACE_FILE.findall(rule))):
+            found.add(name[1].strip().strip("'\"").strip().casefold())
+    return found
+
+
+def _neutral_families(families: str, faces: Collection[str] = ()) -> str | None:
+    """The family list without Chinese system fonts and ``faces``, or None when it names none."""
     names = [part.strip() for part in families.split(",")]
-    removed = [name for name in names if name.strip("'\"").strip().casefold() in CHINESE_FONTS]
+    removed = [name for name in names if (plain := name.strip("'\"").strip().casefold()) in CHINESE_FONTS or plain in faces]
     if not removed:
         return None
     kept = [name for name in names if name not in removed]
@@ -2247,8 +2268,8 @@ def _neutral_families(families: str) -> str | None:
     return ", ".join(kept)
 
 
-def _neutral_font_family(match: re.Match) -> str:
-    families = _neutral_families(match[2])
+def _neutral_font_family(match: re.Match, faces: Collection[str] = ()) -> str:
+    families = _neutral_families(match[2], faces)
     return match[0] if families is None else match[1] + families
 
 
@@ -2262,11 +2283,11 @@ CSS_FONT_SIZE = re.compile(
 )
 
 
-def _neutral_font_shorthand(match: re.Match) -> str:
+def _neutral_font_shorthand(match: re.Match, faces: Collection[str] = ()) -> str:
     size = CSS_FONT_SIZE.search(match[2])
     if size is None:
         return match[0]
-    families = _neutral_families(match[2][size.end():])
+    families = _neutral_families(match[2][size.end():], faces)
     return match[0] if families is None else match[1] + match[2][:size.end()] + families
 
 
@@ -2280,20 +2301,21 @@ def _russian_selector(match: re.Match) -> str:
     return match[1] + "ru" + match[3] if _chinese_language(match[2]) else match[0]
 
 
-def _horizontal_css(css: str) -> str:
-    """Lay Chinese vertical typesetting out horizontally and drop Chinese system fonts."""
+def _horizontal_css(css: str, faces: Collection[str] = ()) -> str:
+    """Lay Chinese vertical typesetting out horizontally, keep words whole and drop Chinese system fonts and ``faces``."""
     css = CSS_VERTICAL_WRITING.sub(
         lambda match: match[1] + ("lr-tb" if match[1].lower().startswith("-ms-") else "horizontal-tb"), css
     )
+    css = CSS_BREAK_ANYWHERE.sub(lambda match: match[1].partition(":")[0] + ": normal", css)
     # A @font-face rule names an embedded font; renaming it would detach the rules that use it.
     css = CSS_LANG_ATTRIBUTE.sub(_russian_selector, CSS_LANG_PSEUDO.sub(_russian_selector, css))
     pieces = CSS_FONT_FACE.split(css)
     return "".join(piece if index % 2 else CSS_FONT_SHORTHAND.sub(
-        _neutral_font_shorthand, CSS_FONT_FAMILY.sub(_neutral_font_family, piece))
+        partial(_neutral_font_shorthand, faces=faces), CSS_FONT_FAMILY.sub(partial(_neutral_font_family, faces=faces), piece))
                    for index, piece in enumerate(pieces))
 
 
-def _horizontal_stylesheet(data: bytes) -> bytes:
+def _horizontal_stylesheet(data: bytes, faces: Collection[str] = ()) -> bytes:
     bom = data.startswith(codecs.BOM_UTF8)
     body = data[len(codecs.BOM_UTF8):] if bom else data
     declared = CSS_CHARSET.match(body)
@@ -2304,7 +2326,7 @@ def _horizontal_stylesheet(data: bytes) -> bytes:
     for encoding in candidates:
         try:
             css = body.decode(encoding)
-            changed = _horizontal_css(css)
+            changed = _horizontal_css(css, faces)
             if declared is None and encoding != "utf-8":
                 # A stylesheet without @charset takes the encoding of the page that links it, and the
                 # rewritten pages are UTF-8. A BOM wins over both, so GB text stays readable in any page.
@@ -2320,26 +2342,26 @@ def _horizontal_stylesheet(data: bytes) -> bytes:
 SVG_VERTICAL_MODES = frozenset(("tb-rl", "tb-lr", "tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"))
 
 
-def _horizontal_markup(root: etree._Element) -> bool:
+def _horizontal_markup(root: etree._Element, faces: Collection[str] = ()) -> bool:
     changed = False
     for node in root.iter():
         if not isinstance(node.tag, str):
             continue
         style = node.get("style")
-        if style and (rewritten := _horizontal_css(style)) != style:
+        if style and (rewritten := _horizontal_css(style, faces)) != style:
             node.set("style", rewritten)
             changed = True
-        if _name(node) == "font" and (face := node.get("face")) and (families := _neutral_families(face)):
+        if _name(node) == "font" and (face := node.get("face")) and (families := _neutral_families(face, faces)):
             node.set("face", families)
             changed = True
         # SVG sets the same properties as presentation attributes: <text writing-mode="tb-rl" font-family="SimSun">.
         if (mode := node.get("writing-mode")) and mode.strip().lower() in SVG_VERTICAL_MODES:
             node.set("writing-mode", "lr-tb")
             changed = True
-        if (family := node.get("font-family")) and (families := _neutral_families(family)):
+        if (family := node.get("font-family")) and (families := _neutral_families(family, faces)):
             node.set("font-family", families)
             changed = True
-        if _name(node) == "style" and node.text and (rewritten := _horizontal_css(node.text)) != node.text:
+        if _name(node) == "style" and node.text and (rewritten := _horizontal_css(node.text, faces)) != node.text:
             # Keep a CDATA section where the source had one, so that "a > b" is not escaped.
             cdata = b"<![CDATA[" in etree.tostring(node)
             node.text = etree.CDATA(rewritten) if cdata else rewritten
@@ -2456,6 +2478,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
     rewritten: set[str] = set()
     xhtml_documents: set[str] = set()
     stylesheets: set[str] = set()
+    # The families of the book's own sheets that draw Russian letters like Chinese characters.
+    faces: set[str] = set()
     sections: list[list[Unit]] = []
     narrative_sections = set()
     chapter_regions = []
@@ -2498,6 +2522,25 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                     raise ValueError(f"Не удалось прочитать файл {name}: он зашифрован или повреждён. "
                                      "Возможно, книга защищена DRM: такие книги не поддерживаются.") from exc
                 raise
+
+        def embedded_faces(sheet: str) -> set[str]:
+            info = archive.NameToInfo[sheet]
+            data = archive.read(info) if info.file_size <= MAX_EPUB_MARKUP else b""
+            if b"@font-face" not in data.lower():
+                return set()
+
+            def spaced(url: str) -> bool:
+                try:
+                    font = archive.NameToInfo.get(_href(sheet, url))
+                    return font is not None and font.file_size <= MAX_FONT_SIZE and spaced_cyrillic(archive.read(font))
+                except (ValueError, zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, RuntimeError, OSError):
+                    return False
+
+            try:
+                css = data.decode("utf-8-sig")
+            except UnicodeError:
+                css = data.decode("gb18030", "replace")
+            return _chinese_faces(css, spaced)
 
         encrypted: set[str] = set()
         if len(set(names)) != len(names):
@@ -2590,6 +2633,12 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
             raise ValueError(f"Неподдерживаемый раздел в порядке чтения EPUB: {', '.join(unreadable)}. "
                              "В книге нет разделов XHTML или SVG.")
 
+        for item in manifest.values():
+            if _media_type(item) == "text/css":
+                with contextlib.suppress(ValueError):
+                    if (name := _href(package_name, item.get("href", ""))) in archive.NameToInfo and name not in encrypted:
+                        faces |= embedded_faces(name)
+
         resources = {}
         for identifier in dict.fromkeys(spine_resources + list(manifest)):
             if identifier not in manifest:
@@ -2624,7 +2673,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 _strip_ruby_annotations(tree.getroot())
                 if _ensure_body(tree):
                     rewritten.add(name)
-            if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot()):
+            if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot(), faces):
                 rewritten.add(name)
             resources[name] = (identifier, media_type, tree)
 
@@ -2809,7 +2858,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                         if name in rewritten:
                             target.writestr(_spelled(info), _serialize(documents[name], xhtml=name in xhtml_documents))
                         elif name in stylesheets and info.file_size <= MAX_EPUB_MARKUP:
-                            target.writestr(_spelled(info), _horizontal_stylesheet(source.read(info)))
+                            target.writestr(_spelled(info), _horizontal_stylesheet(source.read(info), faces))
                         else:
                             # Untouched documents keep their bytes: a rewrite would only change their formatting.
                             with source.open(info) as resource, target.open(_spelled(info), "w") as duplicate:
