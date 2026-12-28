@@ -7,6 +7,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from .checking import KIND_NAMES, Check, Pair, Paragraph, read_translation
+from .commas import russian_commas
 from .gender import PLACES_SHOWN, GenderUse
 from .grammar import disagreement
 from .markup import HAN
@@ -167,6 +168,9 @@ def _slips(text: str, _: str = "") -> list[tuple[str, str]]:
         found.append(("spelling", f"Опечатка: {_changed(text, mended)}."))
     if (mended := russian_words(text)) != text:
         found.append(("spelling", f"Латинские буквы в русском слове: «{_changed(text, mended).partition('» вместо «')[2]}."))
+    if (mended := russian_commas(text)) != text:
+        place = next(number for number, (one, other) in enumerate(zip(text, mended)) if one != other)
+        found.append(("spelling", f"Нет запятой: «{mended[:place].split()[-1]}, {mended[place + 1:].split()[0]}»."))
     if (slip := disagreement(text)) is not None:
         found.append(("grammar", f"Слова не согласуются: «{slip}»."))
     if (double := double_word(text)) is not None:

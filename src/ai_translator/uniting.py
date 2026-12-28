@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .alone import two_spellings
 from .checking import Paragraph, opened_chapter, read_paragraphs
+from .commas import russian_commas
 from .ebook import Novel, Original, Picture, Section, writer
 from .footnotes import _CLOSE, _MARK, _OPEN, without_marks
 from .joining import _order, chapter_files
@@ -182,7 +183,7 @@ def _tidied(text: str, _: str = "") -> str:
     if not _CYRILLIC.search(text):
         return text
     # Nobody knows whether «не смотря на него» is about the eyes, so the original is taken to have a look in it.
-    return _tidy(_QUOTED.sub(" ", _SPOKEN.sub(r"\1— ", text)), "看", [])
+    return russian_commas(_tidy(_QUOTED.sub(" ", _SPOKEN.sub(r"\1— ", text)), "看", []))
 
 
 def _goes_on(text: str, after: str) -> bool:
