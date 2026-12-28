@@ -11,12 +11,13 @@ from lxml import etree
 
 from .kindle import KINDLE, kindle_page
 from .markdown import MARKDOWN, markdown_lines
-from .markup import HAN, LEGACY_XML_ENCODINGS, _name, raised_note
+from .markup import HAN, LEGACY_XML_ENCODINGS, _name, raised_note, read_drawn_characters
 from .old_word import OLD_WORD, SIGNATURE, old_word_lines
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page, russian_text
 from .txt_structure import site_line, txt_auto_title
+from .unseen import drop_unseen
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
@@ -32,6 +33,8 @@ _NOT_STORY = frozenset("script style noscript template iframe svg nav aside foot
 # «ad», «ad-top», «comments»: blocks that a site names for what they are.
 _ASIDE = re.compile(r"(?:^|[\s_-])(?:ads?|adv|advert\w*|adsbygoogle|banner|recommend\w*|related|comments?|breadcrumbs?|share|toolbar|pagination|pager|copyright)(?=$|[\s_-])", re.IGNORECASE)
 _LINES = frozenset("p div br h1 h2 h3 h4 h5 h6 li ul ol dl dd dt tr table section article main blockquote header hr center pre".split())
+# Stands in the text for a character that the page has as a picture alone.
+_UNKNOWN = "□"
 _HEADINGS = ("h1", "h2", "h3")
 # 第十二章 初见_雪夜_笔趣阁
 _TITLE_PARTS = re.compile(r"\s*[_|–—»>]\s*|\s+-\s+|(?<=[\u4e00-\u9fff])-(?=[\u4e00-\u9fff])")
@@ -179,6 +182,10 @@ def every_line(path: Path) -> list[str]:
         text = _page(path)
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True)) if text.strip() else None
     body = root.find(".//body") if root is not None else None
+    if body is not None:
+        assert root is not None
+        drop_unseen(root)
+        read_drawn_characters(body, _UNKNOWN)
     lines = _lines(body) if body is not None else []
     if credits and HAN.search(credits[0]) and not any(credits[0] in line for line in [line for line in lines if line][:_TITLE_PAGE]):
         # The book knows its title, though it has no page with it.
@@ -200,6 +207,8 @@ def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[
     root = etree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text), etree.HTMLParser(huge_tree=True, remove_comments=True))
     if root is None:
         return []
+    drop_unseen(root)
+    read_drawn_characters(root, _UNKNOWN)
     title = "".join(root.xpath("//title//text()"))
     whole = len(letters.findall("".join(root.itertext())))
     for node in list(root.iter("div", "p", "section", "ul", "ins", "span", "table")):

@@ -5,6 +5,7 @@ import re
 
 from lxml import etree
 
+XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
 XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
 EPUB_TYPE = "{http://www.idpf.org/2007/ops}type"
 XHTML = "{http://www.w3.org/1999/xhtml}"
@@ -41,3 +42,38 @@ _NOTED = re.compile(r"(?:(?!米)[\u3400-\u9fff]|[，。！？；：、…—”�
 def raised_note(before: str, text: str) -> bool:
     """Whether a raised text is the number of a note, which leads nowhere once the notes are gone."""
     return _RAISED.fullmatch(text) is not None and _NOTED.search(before[-8:]) is not None
+
+
+def remove_keeping_tail(node: etree._Element) -> None:
+    parent = node.getparent()
+    if parent is None:
+        return
+    if node.tail:
+        previous = node.getprevious()
+        if previous is not None:
+            previous.tail = (previous.tail or "") + node.tail
+        else:
+            parent.text = (parent.text or "") + node.tail
+    parent.remove(node)
+
+
+def read_drawn_characters(root: etree._Element, unknown: str = "") -> None:
+    """Put a character in the place of its picture: books draw those that a font lacks, and the sentence needs the word.
+
+    ``unknown`` stands for a picture that does not say which character it is.
+    """
+    for picture in list(root.iter("{*}img")):
+        character = (picture.get("alt") or "").strip()
+        # The mark of a footnote and the word under an illustration are single characters as well.
+        if character in tuple("图圖注註照") or next(picture.iterancestors("{*}a"), None) is not None:
+            continue
+        previous, parent = picture.getprevious(), picture.getparent()
+        before = (previous.tail if previous is not None else parent.text if parent is not None else "") or ""
+        after = picture.tail or ""
+        if len(character) != 1 or not HAN.fullmatch(character):
+            if not unknown or not HAN.fullmatch(before[-1:]) or not HAN.fullmatch(after[:1]):
+                continue
+            character = unknown
+        if HAN.search(before[-3:] + after[:3]):
+            picture.tail = character + after
+            remove_keeping_tail(picture)
