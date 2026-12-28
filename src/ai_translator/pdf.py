@@ -265,8 +265,10 @@ class _Document:
 
     def pages(self) -> Iterator[tuple[dict[str, Any], dict[str, Any], list[float]]]:
         """Every page with the resources and the borders that it may take from the group above it."""
-        root = next((found for tail in reversed(self.tails) if (found := self.entries(tail.get("Root"))).get("Pages")), None) or next(
-            (value for value in reversed(self.objects.values()) if isinstance(value, dict) and value.get("Type") == "Catalog"), {})
+        # The newest list of the file comes last; without any the object itself says what it is.
+        roots = [self.entries(tail.get("Root")) for tail in reversed(self.tails)]
+        roots += [value for value in reversed(self.objects.values()) if isinstance(value, dict) and value.get("Type") == "Catalog"]
+        root: dict[str, Any] = next((found for found in roots if found.get("Pages")), {})
         ahead: list[tuple[Any, dict[str, Any], list[float]]] = [(root.get("Pages"), {}, [])]
         if not self.value(self.entries(root.get("Pages")).get("Kids")):
             # The list of the pages is lost, and the pages themselves may be whole.
