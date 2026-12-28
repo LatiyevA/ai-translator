@@ -59,6 +59,10 @@ class PagePicturesTests(Borrowed):
         (chapters / "1.html").write_text(f"<html><body>{ONE.format('p/lake.png')}</body></html>", encoding="utf-8")
         (chapters / "2.html").write_text(f"<html><body>{TWO.format('', 'p/map.png')}</body></html>", encoding="utf-8")
         self.assertEqual(self.CHAPTERS, self.translated(chapters)[1])
+        with zipfile.ZipFile(archive := self.folder / "архив.zip", "w") as packed:
+            for path in chapters.rglob("*.*"):
+                packed.write(path, path.relative_to(chapters))
+        self.assertEqual(self.CHAPTERS, self.translated(archive)[1])
 
     def test_nothing_is_taken_from_elsewhere(self) -> None:
         (self.folder / "secret.png").write_bytes(LAKE.data)
@@ -81,6 +85,15 @@ class WordPartsTests(Borrowed):
             new.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="a" '
                          'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="/word/document2.xml"/></Relationships>')
         self.assertEqual(self.CHAPTERS, self.translated(moved)[1])
+
+    def test_other_names_of_the_same_format(self) -> None:
+        path = self.word("第一章 湖", "他来到|lake|湖边。", "水面很平静。", "第二章 路", "map", "他打开地图。")
+        for suffix in (".docm", ".dotx", ".dotm", ".doc"):
+            with self.subTest(suffix):
+                other = path.with_suffix(suffix)
+                other.write_bytes(path.read_bytes())
+                self.assertEqual(self.CHAPTERS, self.translated(other)[1])
+                path.with_suffix(".txt").unlink()
 
     def test_the_strict_kind_and_the_hyphen_that_stays(self) -> None:
         path = self.folder / "strict.docx"

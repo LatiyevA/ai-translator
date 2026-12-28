@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from .old_word import SIGNATURE
+from .old_word import NEW_WORD, OLD_WORD, SIGNATURE
 
 _LIST = 1024 * 1024
 _FICTION_BOOK = re.compile(rb"<(?:\w+:)?FictionBook[\s>]")
@@ -13,9 +13,9 @@ _CONTROL = re.compile(rb"[\0-\x08\x0e-\x1f]")
 _NEVER_TEXT = frozenset((".epub", ".fb2", ".pdf", ".docx", ".odt", ".mobi", ".azw3", ".azw", ".prc", ".zip"))
 # The other extensions that such a file may rightly have.
 _ALSO = {
-    ".epub": {".epub"}, ".fb2.zip": {".zip"}, ".docx": {".docx", ".doc", ".wps"}, ".odt": {".odt"}, ".fb2": {".fb2"}, ".pdf": {".pdf"},
-    ".rtf": {".rtf", ".doc", ".docx", ".wps"}, ".doc": {".doc", ".wps", ".docx"}, ".azw3": {".azw3", ".azw", ".mobi", ".prc"}, ".txt": {".txt"},
-    ".html": {".html", ".htm", ".xhtml", ".shtml", ".doc", ".docx", ".txt", ".wps", ".md", ".markdown"},
+    ".epub": {".epub"}, ".fb2.zip": {".zip"}, ".docx": {*NEW_WORD, *OLD_WORD}, ".odt": {".odt", ".ott"}, ".fb2": {".fb2"}, ".pdf": {".pdf"},
+    ".rtf": {".rtf", *NEW_WORD, *OLD_WORD}, ".doc": {*OLD_WORD, *NEW_WORD}, ".azw3": {".azw3", ".azw", ".mobi", ".prc"}, ".txt": {".txt"},
+    ".html": {".html", ".htm", ".xhtml", ".shtml", ".txt", *OLD_WORD, *NEW_WORD, ".md", ".markdown"},
 }
 _NAMES = {".epub": "книга EPUB", ".fb2": "книга FB2", ".fb2.zip": "книга FB2 в архиве", ".docx": "документ Word", ".doc": "документ Word", ".odt": "документ ODT", ".rtf": "документ RTF",
           ".pdf": "файл PDF", ".azw3": "книга Kindle", ".html": "страница HTML", ".txt": "обычный текст"}
@@ -33,9 +33,11 @@ def _kind(path: Path) -> str | None:
             listed = listed[max(0, last - int.from_bytes(listed[last + 12:last + 16], "little")):max(0, last)]
             names = [listed[entry.start() + 46:entry.start() + 46 + int.from_bytes(listed[entry.start() + 28:entry.start() + 30], "little")]
                      for entry in re.finditer(rb"PK\x01\x02", listed)]
-            for inside, kind in ((b"META-INF/container.xml", ".epub"), (b"word/document.xml", ".docx"), (b"META-INF/manifest.xml", ".odt")):
+            for inside, kind in ((b"META-INF/container.xml", ".epub"), (b"META-INF/manifest.xml", ".odt")):
                 if inside in names:
                     return kind
+            if any(re.fullmatch(rb"word/document[0-9]*\.xml", name) for name in names):
+                return ".docx"
             return ".fb2.zip" if len(names) == 1 and names[0].lower().endswith(b".fb2") else None
     if start.startswith(b"%PDF-"):
         return ".pdf"

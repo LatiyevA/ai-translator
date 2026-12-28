@@ -2247,7 +2247,7 @@ _PAGES = {".html", ".htm", ".xhtml", ".shtml", ".mhtml", ".mht"}
 _EBOOKS = {".djvu", ".lit", ".chm", ".umd", ".snb", ".pdb", ".xps", ".lrf"}
 _PLAIN_TEXT = {".text", ".log", ".srt", "", ".asc", ".nfo", ".bak"}
 _IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".cbz", ".cbr"}
-_OFFICE = {".docm", ".dotx", ".pages", ".xlsx", ".xls", ".pptx", ".ppt", ".odp", ".wpd"}
+_OFFICE = {".pages", ".xlsx", ".xls", ".pptx", ".ppt", ".odp", ".wpd"}
 
 
 def unsupported_format(path: Path) -> str:
@@ -2263,8 +2263,8 @@ def unsupported_format(path: Path) -> str:
         return f"{message} Книгу Kindle превратит в TXT команда ai-translator join."
     if suffix == ".pdf":
         return f"{message} PDF с текстом превратит в TXT команда ai-translator join. Если в нём только картинки страниц, поищите книгу в другом формате."
-    if suffix in (".docx", ".doc", ".wps", ".rtf", ".odt", ".md", ".markdown"):
-        kind = {".docx": "Word", ".doc": "Word", ".md": "Markdown", ".markdown": "Markdown"}.get(suffix, suffix[1:].upper())
+    if suffix in (".docx", ".docm", ".dotx", ".dotm", ".doc", ".wps", ".rtf", ".odt", ".ott", ".md", ".markdown"):
+        kind = {".docx": "Word", ".docm": "Word", ".dotx": "Word", ".dotm": "Word", ".doc": "Word", ".md": "Markdown", ".markdown": "Markdown"}.get(suffix, suffix[1:].upper())
         return f"{message} Документ {kind} превратит в книгу TXT команда ai-translator join."
     if suffix in _PAGES:
         return f"{message} Сохранённые страницы сайта положите в папку: в одну книгу их соберёт команда ai-translator join."

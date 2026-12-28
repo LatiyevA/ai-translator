@@ -21,9 +21,10 @@ from .ebook import Cover, cover_of, picture_size
 from .kindle import KINDLE, kindle_page, kindle_pictures
 from .markdown import MARKDOWN, markdown_pictures
 from .markup import HAN
+from .old_word import NEW_WORD, OLD_WORD
 from .pdf import pdf_pictures
 from .rich_text import rtf_pictures
-from .webpage import PAGES, kept_pictures, main_part, own_cover, story_parts
+from .webpage import ODT, PAGES, kept_pictures, main_part, own_cover, story_parts
 
 # The last letters of the paragraphs before a picture, the nearest last, and the picture.
 Drawn = tuple[tuple[str, ...], Cover]
@@ -201,8 +202,12 @@ def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
     """The pictures of the book in their order, without its cover."""
     suffix = path.suffix.lower()
     try:
+        if suffix in OLD_WORD | NEW_WORD:
+            with path.open("rb") as stream:
+                start = stream.read(512).lstrip()
+            suffix = ".rtf" if start.startswith(b"{\\rtf") else ".docx" if start.startswith(b"PK") else suffix
         found = _kindle(path) if suffix in KINDLE else _packed(path, None) if suffix == ".docx" \
-            else _packed(path, "content.xml") if suffix == ".odt" else _page(path) if suffix in PAGES else _markdown(path) if suffix in MARKDOWN \
+            else _packed(path, "content.xml") if suffix in ODT else _page(path) if suffix in PAGES else _markdown(path) if suffix in MARKDOWN \
             else _told(rtf_pictures(path)) if suffix == ".rtf" else _told(pdf_pictures(path)) if suffix == ".pdf" else []
     except _BROKEN:
         # The text was read, and a book without its pictures is still a book.
@@ -212,7 +217,7 @@ def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
 
 def book_cover(path: Path) -> Cover | None:
     """The cover of the book: what a Kindle book calls so, or the picture before all the text of a document. One in a format of its own, such as GIF, stays behind."""
-    if path.suffix.lower() in {".odt", ".rtf", ".pdf"} | MARKDOWN:
+    if path.suffix.lower() in {*ODT, ".rtf", ".pdf"} | MARKDOWN:
         return next((picture for said, picture in own_pictures(path) if not said), None)
     return cover_of(data) if (data := own_cover(path)) is not None else None
 

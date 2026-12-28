@@ -13,7 +13,7 @@ from .contents import disguised
 from .kindle import KINDLE, kindle_cover, kindle_page
 from .markdown import MARKDOWN, markdown_lines
 from .markup import HAN, HEADING, LEGACY_XML_ENCODINGS, _name, note_lines, read_drawn_characters, shifted
-from .old_word import OLD_WORD, SIGNATURE, old_word_lines
+from .old_word import NEW_WORD, OLD_WORD, SIGNATURE, old_word_lines
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page, russian_text
@@ -23,7 +23,8 @@ from .word_numbers import Numbers
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
-DOCUMENTS = EBOOKS | MARKDOWN | OLD_WORD | {".docx", ".rtf", ".odt"}
+ODT = frozenset({".odt", ".ott"})
+DOCUMENTS = EBOOKS | MARKDOWN | OLD_WORD | NEW_WORD | ODT | {".rtf"}
 # A page with its pictures in one file, as browsers of phones save it.
 _WHOLE_PAGES = frozenset({".mhtml", ".mht"})
 PAGES = _WHOLE_PAGES | {".html", ".htm", ".xhtml", ".shtml"}
@@ -276,7 +277,7 @@ def word_lines(path: Path) -> list[str]:
 
 def own_cover(path: Path) -> bytes | None:
     """The cover that a book of Kindle or a DOCX has inside."""
-    return kindle_cover(path) if path.suffix.lower() in KINDLE else word_cover(path) if path.suffix.lower() == ".docx" else None
+    return kindle_cover(path) if path.suffix.lower() in KINDLE else word_cover(path) if path.suffix.lower() in NEW_WORD else None
 
 
 def _unmarked(line: str) -> str:
@@ -306,7 +307,7 @@ def _signed(lines: list[str], least: int = 2, letters: re.Pattern[str] = HAN) ->
 def _marked_lines(path: Path) -> list[str]:
     if (advice := disguised(path)) is not None:
         raise ValueError(advice)
-    if path.suffix.lower() in OLD_WORD | {".docx"}:
+    if path.suffix.lower() in OLD_WORD | NEW_WORD:
         # The name often says one kind of Word and the file is of another.
         with path.open("rb") as stream:
             start = stream.read(512).lstrip()
@@ -314,7 +315,7 @@ def _marked_lines(path: Path) -> list[str]:
             return rtf_lines(path)
         if start.startswith(SIGNATURE):
             return old_word_lines(path)
-        if path.suffix.lower() == ".docx" or start.startswith(b"PK"):
+        if path.suffix.lower() in NEW_WORD or start.startswith(b"PK"):
             return word_lines(path)
         if not start.startswith(b"<"):
             return old_word_lines(path)
@@ -322,7 +323,7 @@ def _marked_lines(path: Path) -> list[str]:
         return pdf_lines(path)
     if path.suffix.lower() == ".rtf":
         return rtf_lines(path)
-    if path.suffix.lower() == ".odt":
+    if path.suffix.lower() in ODT:
         return odt_lines(path)
     if path.suffix.lower() in MARKDOWN:
         return markdown_lines(path)
