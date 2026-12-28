@@ -51,6 +51,7 @@ from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
 from .omitted import added_sentence, another_text, omitted_sentence
 from .opposites import opposite_doubt
+from .rates import rate_doubt
 from .sayings import literal_saying
 from .sentences import paired_sentences
 from .kinds import other_of_its_kind
@@ -1667,6 +1668,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(changed, "number_changed")
     elif (amount := amount_doubt(plain, translation)) is not None:
         yield Doubt(f"В оригинале {amount[0]}, а в переводе «{amount[1]}».", "number_changed")
+    elif (rate := _by_sentences(rate_doubt, plain, translation)) is not None:
+        yield Doubt(rate, "number_changed")
     told = False
     for check in (opposite_doubt, lost_negation):
         if (changed_sense := _by_sentences(check, source, translation)) is not None:
