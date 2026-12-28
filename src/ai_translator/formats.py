@@ -1402,24 +1402,69 @@ TXT_PARAGRAPH_END = "。！？!?…”」』\"'）)》】～~：:"
 TXT_INDENT = ("　", "  ", "\t")
 
 
-def _hard_wrap_width(lines: list[str]) -> int | None:
-    """Return the line width of a text that was wrapped at a fixed length, as in many old web novels."""
-    lengths = [len(line.strip()) for line in lines if HAN.search(line)]
-    if len(lengths) < 20:
+@dataclass(frozen=True)
+class _Wrap:
+    """The width at which the lines of a text were cut, by the measure that shows it."""
+
+    measure: Callable[[str], float]
+    width: float
+    # Paragraphs open with an indent or stand between empty lines, so a full line goes on whatever it ends with.
+    marked: bool
+
+    def full(self, line: str) -> bool:
+        return self.measure(line) >= self.width - 2
+
+
+def _columns(line: str) -> float:
+    """The width on the screen, where a Latin letter or a digit takes half of a Chinese character."""
+    line = line.rstrip()
+    narrow = sum(1 for character in line if character < "\u0300") if not line.isascii() else len(line)
+    return len(line) - narrow / 2
+
+
+def _hard_wrap(lines: list[str]) -> _Wrap | None:
+    """How a text was wrapped at a fixed length, as in many old web novels, or None for one line to a paragraph."""
+    told = [line for line in lines if HAN.search(line)]
+    if len(told) < 20:
         return None
-    counts: dict[int, int] = {}
-    for length in lengths:
-        if length >= 10:
-            counts[length] = counts.get(length, 0) + 1
-    if not counts:
+    measures: tuple[Callable[[str], float], ...] = (lambda line: len(line.strip()), lambda line: len(line.rstrip()), _columns)
+    found: list[tuple[int, float, Callable[[str], float]]] = []
+    for place, measure in enumerate(measures):
+        lengths = [measure(line) for line in told]
+        counts = Counter(length for length in lengths if length >= 10)
+        if not counts:
+            continue
+        # Most lines are full.
+        width = max(counts, key=lambda length: (counts[length], length))
+        full = [line for line, length in zip(told, lengths) if width - 2 <= length <= width + 1]
+        cut = sum(1 for line in full if not line.rstrip().endswith(tuple(TXT_PARAGRAPH_END)))
+        if place == 0 and 16 <= width <= 80 and len(full) >= 0.5 * len(lengths) and cut >= 0.5 * len(full):
+            found.append((counts[width], width, measure))
+            continue
+        # Or many lines are as long as the longest one and stop in the middle of a sentence. In a text with a line
+        # to a paragraph the longest lines are few, of all lengths, and end with a full stop.
+        longest = sorted(lengths)[-1 - len(lengths) // 100]
+        near = [length for length in counts if longest - 2 <= length <= longest]
+        if not near:
+            continue
+        width = max(near, key=lambda length: (counts[length], length))
+        full = [line for line, length in zip(told, lengths) if width - 1 <= length <= width + 1]
+        cut = sum(1 for line in full if not line.rstrip().endswith(tuple(TXT_PARAGRAPH_END)))
+        shorter = sum(1 for length in lengths if width - 12 <= length < width - 2) / 10
+        if 16 <= width <= 80 and len(full) >= max(8, 0.05 * len(lengths)) and cut >= 0.6 * len(full) and counts[width] >= 3 * shorter:
+            found.append((counts[width], width, measure))
+    if not found:
         return None
-    width = max(counts, key=lambda length: (counts[length], length))
-    full = [line.strip() for line in lines
-            if HAN.search(line) and width - 2 <= len(line.strip()) <= width + 1]
-    open_ended = sum(1 for line in full if not line.endswith(tuple(TXT_PARAGRAPH_END)))
-    if not 16 <= width <= 80 or len(full) < 0.5 * len(lengths) or open_ended < 0.5 * len(full):
-        return None
-    return width
+    _, width, measure = max(found, key=lambda option: option[0])
+    wrap = _Wrap(measure, width, False)
+    # What follows a line that is not full begins a paragraph.
+    begun = [(before, line) for before, line in zip(lines, lines[1:]) if HAN.search(line) and before.strip() and not wrap.full(before)]
+    parted = sum(1 for before, line in zip(lines, lines[1:]) if HAN.search(line) and not before.strip())
+    marked = [line.startswith(TXT_INDENT) for _, line in begun]
+    return _Wrap(measure, width, len(marked) >= 5 and sum(marked) >= 0.9 * len(marked) or parted >= 10 and parted >= 10 * len(begun))
+
+
+_ONLY_MARKS = re.compile(r"[。！？!?…”」』）)，、；：—]+")
 
 
 def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int, int]:
@@ -1428,7 +1473,7 @@ def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int,
     Usually a paragraph is one line. In a hard-wrapped text a full-width line without closing punctuation
     continues on the next unindented line, so the model gets whole sentences.
     """
-    width = _hard_wrap_width(lines)
+    wrap = _hard_wrap(lines)
     segments: dict[int, int] = {}
     index = 0
     while index < len(lines):
@@ -1438,14 +1483,14 @@ def _txt_segments(lines: list[str], anchors: dict[int, str] | None) -> dict[int,
             continue
         start = index
         index += 1
-        if width is not None and txt_auto_title(line) is None:
-            core = line.strip()
-            while (index < len(lines) and len(core) >= width - 2 and not core.endswith(tuple(TXT_PARAGRAPH_END))
-                   and (following := lines[index]).strip() and HAN.search(following)
+        if wrap is not None and txt_auto_title(line) is None:
+            before = line
+            while (index < len(lines) and wrap.full(before) and (wrap.marked or not before.rstrip().endswith(tuple(TXT_PARAGRAPH_END)))
+                   and (following := lines[index]).strip() and (HAN.search(following) or _ONLY_MARKS.fullmatch(following.strip()))
                    and not following.startswith(TXT_INDENT)
                    and (txt_auto_title(following) is None or _clause_heading(following))
                    and (anchors is None or index + 1 not in anchors)):
-                core = following.strip()
+                before = following
                 index += 1
         segments[start] = index
     return segments
