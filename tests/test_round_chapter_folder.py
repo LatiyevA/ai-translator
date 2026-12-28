@@ -80,5 +80,5 @@ class ChapterFolderTests(TestCase):
         (shelf / "雪夜.epub").write_bytes(b"PK")
         output = io.StringIO()
         with patch.object(pipeline, "provider_backend", lambda *_: self.backend), redirect_stdout(output), redirect_stderr(output):
-            self.assertEqual(main(["translate", str(shelf)]), 1)
-        self.assertIn("лежит готовая книга: 雪夜.epub", output.getvalue())
+            self.assertEqual(main(["join", str(shelf)]), 1)
+        self.assertIn("лежат готовые книги: 雪夜.epub. Соединять в них нечего.", output.getvalue())

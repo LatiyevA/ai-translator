@@ -59,7 +59,7 @@ class AtOnceTests(TestCase):
         (self.folder / "книги").mkdir()
         for name, text in (("雪夜", "她推开门。"), ("江湖", "他走进客栈。")):
             (self.folder / "книги" / f"{name}.txt").write_text("".join(f"第{number}章 {name}\n{text}{number}\n" for number in range(1, 9)), encoding="utf-8")
-        self.assertIn("отдельные книги", self.inspect(self.folder / "книги", code=1))
+        self.assertIn("Книга 2 из 2: 雪夜.txt", self.inspect(self.folder / "книги"))
         self.assertFalse((self.folder / "книги.txt").exists())
 
     def test_an_archive_and_a_page(self):

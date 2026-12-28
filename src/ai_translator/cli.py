@@ -65,7 +65,7 @@ from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames
 from .term_table import GLOSSARY_FILES, write_glossary
 from .txt_reading import read_txt_document
 from .webpage import PAGE_SUFFIXES
-from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
+from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
 from .ebook import read_cover
 from .ebook import writer as book_writer
 from .uniting import books_in, holds_chapters, united
@@ -1736,6 +1736,32 @@ def _supervise(arguments: list[str]) -> int:
     return 2
 
 
+def _run_all(args: argparse.Namespace) -> None:
+    """The command; for a folder with several books, the command for each of them in turn."""
+    folder: Path | None = getattr(args, "input", None)
+    books = shelf(folder, args.encoding) if args.command in ("translate", "inspect") and folder is not None and folder.is_dir() and book_suffix(folder) not in BOOK_FORMATS else []
+    if folder is None or not books:
+        _run(args)
+        return
+    given = [option for option in ("output", "state", "txt_map", "ready", "fix", "fix_file", "unfix", "cover", "title", "author", "save_pairs", "save_doubts", "save_glossary", "save_fixes", "chapter", "chapter_file")
+             if getattr(args, option, None)]
+    if given:
+        raise UsageError(f"--{given[0].replace('_', '-')} применяется к одной книге, а в папке «{folder.name}» их {len(books)}.")
+    settings = dict(vars(args))
+    for number, book in enumerate(books, 1):
+        vars(args).update(settings, input=book)
+        ready = default_output(joined_name(book) if book.suffix.lower() in PAGE_SUFFIXES else book, "translate", bilingual=getattr(args, "bilingual", False),
+                               until=getattr(args, "until_chapter", None), first=getattr(args, "from_chapter", None) or 1)
+        done = args.command == "translate" and not args.force and not getattr(args, "partial", False) and ready.exists()
+        message = f"Книга {number} из {len(books)}: {book.name}" + (". Перевод уже есть, пропущена." if done else "")
+        if args.json_events:
+            print(json.dumps({"event": "book", "message": message, "number": number, "total": len(books), "path": str(book), "ready": done}, ensure_ascii=False), flush=True)
+        else:
+            _say(message, sys.stderr)
+        if not done:
+            _run(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else list(argv)
     if arguments[:1] == [SUPERVISOR_FLAG]:
@@ -1770,7 +1796,7 @@ def main(argv: list[str] | None = None) -> int:
 
     previous_handlers = _install_termination_handlers()
     try:
-        _run(args)
+        _run_all(args)
     except KeyboardInterrupt:
         failure("cancelled", "Прервано. Полученные ответы сохранены в кеше: следующий запуск продолжит с места остановки."
                 if getattr(args, "command", None) in ("translate", "sample", "glossary") else "Прервано.")
