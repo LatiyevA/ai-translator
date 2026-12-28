@@ -18,6 +18,7 @@ from .pipeline import _tidy
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .renaming import Renames
 from .site_words import russian_site_line
+from .together import for_each
 from .webpage import PAGE_SUFFIXES
 
 # «Снежная ночь, главы 1–50», «Снежная ночь. Том 2», «Снежная ночь (часть 1)»: the name of a part ends with its place in the whole.
@@ -177,7 +178,7 @@ _SPOKEN, _QUOTED = re.compile(r"^([\uf8f2-\uf8f5]*)(?:--+|[–—-])\s*(?=[«\"�
 _CUT = 60
 
 
-def _tidied(text: str) -> str:
+def _tidied(text: str, _: str = "") -> str:
     if not _CYRILLIC.search(text):
         return text
     # Nobody knows whether «не смотря на него» is about the eyes, so the original is taken to have a look in it.
@@ -193,6 +194,8 @@ def _goes_on(text: str, after: str) -> bool:
 def tidied(book: Novel) -> tuple[Novel, int]:
     """The book with the dashes, quotation marks and spaces that Russian has, and with its torn paragraphs whole; how many of them have changed."""
     changed, sections = 0, []
+    lines = [line for section in book.sections for line in section.paragraphs if type(line) is str and line]
+    ready = dict(zip(lines, for_each(_tidied, [(line, "") for line in lines])))
     for section in book.sections:
         paragraphs: list[str] = []
         for line in section.paragraphs:
@@ -203,7 +206,7 @@ def tidied(book: Novel) -> tuple[Novel, int]:
                 paragraphs[-1] = _tidied(f"{paragraphs[-1].rstrip()} {line.lstrip()}")
                 changed += 1
                 continue
-            paragraphs.append(_tidied(line))
+            paragraphs.append(ready[line])
             changed += paragraphs[-1] != line
         title = _tidied(section.title)
         changed += title != section.title

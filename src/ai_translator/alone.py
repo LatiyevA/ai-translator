@@ -16,6 +16,7 @@ from .pipeline import CYRILLIC, double_word, said_twice
 from .site_words import russian_site_line
 from .spelling import russian_spelling
 from .tidy import russian_words
+from .together import for_each
 
 # A name that the text has as often is spelt as the translator wants it, and one that it has as rarely may be a slip.
 _KNOWN, _RARE = 5, 2
@@ -156,25 +157,34 @@ def _changed(text: str, mended: str) -> str:
     return f"«{one.strip(marks)}» вместо «{other.strip(marks)}»"
 
 
+def _slips(text: str, _: str = "") -> list[tuple[str, str]]:
+    """The kinds and the words of what one paragraph tells against itself."""
+    if russian_site_line(text):
+        return [("site_lines", "Строка сайта или переводчика, не часть книги.")]
+    found = []
+    # «Не смотря на него» may be about the eyes, and only the original tells.
+    if (mended := russian_spelling(text, "看")) != text:
+        found.append(("spelling", f"Опечатка: {_changed(text, mended)}."))
+    if (mended := russian_words(text)) != text:
+        found.append(("spelling", f"Латинские буквы в русском слове: «{_changed(text, mended).partition('» вместо «')[2]}."))
+    if (slip := disagreement(text)) is not None:
+        found.append(("grammar", f"Слова не согласуются: «{slip}»."))
+    if (double := double_word(text)) is not None:
+        found.append(("unverified", f"Слово написано дважды: «{double}»."))
+    if (repeated := said_twice(text, "")) is not None:
+        found.append(("unverified", f"Дважды подряд одна и та же фраза: «{repeated[:60]}»."))
+    if left := "".join(HAN.findall(text)):
+        found.append(("left_untranslated", f"В переводе остались иероглифы: {left[:20]}."))
+    return found
+
+
 def _words(texts: Sequence[str]) -> Iterator[tuple[int, str, str]]:
     foreign: defaultdict[str, list[int]] = defaultdict(list)
-    for place, text in enumerate(texts):
-        if russian_site_line(text):
-            yield place, "site_lines", "Строка сайта или переводчика, не часть книги."
+    slips = for_each(_slips, [(text, "") for text in texts])
+    for place, (text, found) in enumerate(zip(texts, slips)):
+        yield from ((place, kind, reason) for kind, reason in found)
+        if any(kind == "site_lines" for kind, _ in found):
             continue
-        # «Не смотря на него» may be about the eyes, and only the original tells.
-        if (mended := russian_spelling(text, "看")) != text:
-            yield place, "spelling", f"Опечатка: {_changed(text, mended)}."
-        if (mended := russian_words(text)) != text:
-            yield place, "spelling", f"Латинские буквы в русском слове: «{_changed(text, mended).partition('» вместо «')[2]}."
-        if (slip := disagreement(text)) is not None:
-            yield place, "grammar", f"Слова не согласуются: «{slip}»."
-        if (double := double_word(text)) is not None:
-            yield place, "unverified", f"Слово написано дважды: «{double}»."
-        if (repeated := said_twice(text, "")) is not None:
-            yield place, "unverified", f"Дважды подряд одна и та же фраза: «{repeated[:60]}»."
-        if left := "".join(HAN.findall(text)):
-            yield place, "left_untranslated", f"В переводе остались иероглифы: {left[:20]}."
         if len(CYRILLIC.findall(text)) >= _REPEATED and text in texts[max(0, place - 3):place]:
             yield place, "unverified", "Абзац повторяет соседний."
         if CYRILLIC.search(text):
