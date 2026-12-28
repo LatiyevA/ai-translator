@@ -148,11 +148,23 @@ def _thinker(source: str, translation: str) -> str | None:
     return f"В оригинале {found[0][0].strip('，。！？“「')}, а в переводе наоборот: «{written[0].lower()}»."
 
 
+_BUT = re.compile(f"不是({_PERSON})(?!的)[^，。！？]{{0,4}}[，,]?(?:而是|是)({_PERSON})(?!的)")
+
+
+def _not_but(source: str, translation: str) -> str | None:
+    """不是他，而是她 as «не она, а он»."""
+    if (found := _BUT.search(source)) is None or found[1] == found[2]:
+        return None
+    one, two = ("|".join(_WHO[person]) for person in found.groups())
+    written = re.search(rf"(?<!\w)не\s+{_one(two)}[^.!?;]{{0,30}}(?<!\w)а\s+(?:\w+\s+)?{_one(one)}", translation, re.IGNORECASE)
+    return None if written is None else f"В оригинале {found[0]}, а в переводе наоборот: «{written[0].lower()}»."
+
+
 def changed_sides(source: str, translation: str) -> str | None:
     """The remark on a phrase whose two sides changed places in the translation of the simplified ``source``."""
     if len(source) > 200 or len(translation) > 800:
         return None
-    for check in (_than, _road, _choice, _alone, _thinker):
+    for check in (_than, _road, _choice, _alone, _thinker, _not_but):
         if (remark := check(source, translation)) is not None:
             return remark
     return None

@@ -11,6 +11,7 @@ from .events import EVENTS
 from .fates import FATES
 from .handling import HANDLING
 from .jianghu import JIANGHU
+from .logic import LOGIC
 from .looks import LOOKS
 from .manners import MANNERS
 from .numerals import Rows
@@ -121,7 +122,7 @@ _ROWS = (
     ("支持", "[不没无]|反对", "подд|за|пом|опор|выд|стор|сод|одоб|держ|подп|хват|терп", r"(?:был\w*|выступил\w*|выступал\w*)\s+против|возражал\w*|отверг\w*"),
     ("必须|务必", "[可能会或不没]|也许", "долж|обяз|над|нуж|необх|непр|след|треб|прид|приш|прих|люб|нельзя|хоть|пусть|смотр|нем|вын|только|никак|полож|изв|не|ни|сто|обя|кр[оа]вь|сроч", r"мо(?:жешь|жет|жете|гу|гут|жем|жно)"),
     ("不必|不用(?!说)|无须|无需|用不着|不需要", "不[能可得许准]|别|没", r"не(?:зачем|нуж|обяз)|не\s+(?:над|нуж|сто|обяз|треб|след|утр|бесп|вол|пережив|бой|спеш|торо|прих)|обойд|без|ни\s+к|можешь|можно|можете|лишн|избав|хват", r"нельзя|запрещено|не\s+смей(?:те)?|не\s+должн\w*|не\s+должен"),
-    ("没有?人|无人", "[都每不没]|所有|大家", "ни|не|нет|без|пус|кто|никт", r"все(?!\s+(?:ещ[её]|равно|же|таки))|каждый|каждая"),
+    ("没有?人|无人", "[都每不没]|所有|大家", "ни|не|нет|без|пус|кто|никт|молч|бо[яю]|стих|прит|отказ", r"все(?!\s+(?:ещ[её]|равно|же|таки))|каждый|каждая"),
     ("(?:大家|所有人|人人|每个人)都", "[不没无莫别未非]|难道", "вс[её]|кажд|люб|всяк|ост|цел|весь|вся|обо?их|оба|дружн|толп|люд|вмест", r"никто|ни\s+один"),
     ("(?:这|那|都|全)?是真的", "[假不吗骗没？]|难道", "прав|дейс|наст|реал|взап|впрям|точн|подл|верно|так|серь|вс[её]|факт|искр|чист", r"лож(?:ь|но)|неправда|подделка|вранье|враньё|выдумка|фальшив\w*"),
     ("(?:这|那|都|全)?是假的", "[真不]", "фальш|подд|лж|лож|нен|непр|вран|обм|выд|лип|бут|фик|иск|прит|не|понар|мним|накл", r"настоящ\w*|правда|подлинн\w*"),
@@ -373,13 +374,13 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING))
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC))
 
 
 @cache
 def _signs(unclear: str, trace: str, wrong: str) -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
     return (re.compile(unclear or "(?!)"), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE),
-            re.compile(rf"(?<!\bне )(?<!\bни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?!\s+не(?!\w)))", re.IGNORECASE))
+            re.compile(rf"(?<!\bне )(?<!\bни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?<=никому)|(?<=нигде)|(?<=никуда)|(?<=ничего)|(?!\s+не(?!\w)))", re.IGNORECASE))
 
 
 # 差点摔倒 as «он упал»: what nearly happened did not.
