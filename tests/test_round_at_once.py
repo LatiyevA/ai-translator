@@ -92,5 +92,9 @@ class AtOnceTests(TestCase):
         path.write_text('---\ntitle: 雪\n---\n第一章 初雪\n=====\n\n她推开门。**雪**下得*很大*。[^1] snake_case_x 不变，2\\*3。\n> 他说：“走吧。”\n![图](a.png)看[这里](http://a.b/c_(d)_e "t")。`代码`&nbsp;完<br>下一行\n'
                         "* 二\n* * *\n## 第二章 夜 ##\n他走了。\n\n[^1]: 注释。\n[ref]: http://x.y\n", encoding="utf-8")
         self.assertEqual([line for line in story_lines(path) if line], [
-            "第一章 初雪", "她推开门。雪下得很大。 snake_case_x 不变，2*3。", "他说：“走吧。”", "看这里。代码\u00a0完", "下一行", "二", "***", "第二章 夜", "他走了。", "1. 注释。"])
+            "第一章 初雪", "她推开门。雪下得很大。 snake_case_x 不变，2*3。", "他说：“走吧。”", "看这里。代码\u00a0完", "下一行", "二", "（注：注释。）", "***", "第二章 夜", "他走了。"])
         self.assertIn("Текст взят из файла «雪夜.md»", self.inspect(path))
+        path.write_text("# 第一章 雪\n\n10<sup>8</sup>米，H~2~O，x^2^，a~b~c，==重点==，a == b == c。[^甲]\n他走了。[^2]\n\n| 姓名 | 年龄 |\n|:--|--:|\n| 李\\|明 | **20** |\n\n"
+                        "<ruby>林<rp>(</rp><rt>lín</rt></ruby>来了 | 走了。\n\n[^甲]: 注一，\n    第二行。\n\n[^2]: Прим.: да.\n[^9]: 没有人用。\n", encoding="utf-8")
+        self.assertEqual([line for line in story_lines(path) if line], [
+            "第一章 雪", "10⁸米，H₂O，x²，a~b~c，重点，a == b == c。", "他走了。", "（注：注一， 第二行。）", "(Примечание: да.)", "姓名 年龄", "李|明 20", "林来了 | 走了。", "9. 没有人用。"])

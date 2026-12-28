@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from lxml import etree
 
+from .emphasis import plain
 from .markup import EPUB_TYPE, XLINK_HREF, _name
 from .realia import Mentions, Term
 
@@ -25,7 +26,8 @@ Notes = dict[int, str]
 
 
 def without_marks(text: str) -> str:
-    return _MARK.sub("", text)
+    """The words alone: no marks of the notes, of italics or of bold type."""
+    return plain(_MARK.sub("", text))
 
 
 class Footnotes:

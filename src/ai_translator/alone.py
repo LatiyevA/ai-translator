@@ -11,6 +11,7 @@ from .gender import PLACES_SHOWN, GenderUse
 from .grammar import disagreement
 from .markup import HAN
 from .names import CAPITALISED, SYLLABLES, WORDS, declined, misspelled, one_letter_apart
+from .palladius import respelled
 from .pipeline import CYRILLIC, double_word, said_twice
 from .site_words import russian_site_line
 from .spelling import russian_spelling
@@ -73,6 +74,22 @@ def _spellings(texts: Sequence[str], renames: dict[str, str]) -> Iterator[tuple[
                 if all(one == other or one[-1] == other[-1] and len(one) == len(other) for one, other in zip(WORDS.split(slip[1]), WORDS.split(slip[0]))):
                     renames[slip[1]] = slip[0]
                 yield place, "name_misspelled", f"В книге обычно «{slip[0]}», а здесь «{slip[1]}»."
+
+
+def _english(texts: Sequence[str], renames: dict[str, str]) -> Iterator[tuple[int, str, str]]:
+    """The names that came from an English translation: «Чен Лонг» is «Чэнь Лун» in Russian books."""
+    times: Counter[str] = Counter()
+    places: dict[str, int] = {}
+    for place, text in enumerate(texts):
+        for match in CAPITALISED.finditer(text):
+            run = match[0].replace("ё", "е").split()
+            for name in map(" ".join, zip(run, run[1:])):
+                times[name] += 1
+                places.setdefault(name, place)
+    for name, place in places.items():
+        if times[name] > _RARE and (usual := respelled(name)) is not None:
+            renames[name] = usual
+            yield place, "name_misspelled", f"Имя «{name}» записано с английского, в русских книгах пишут «{usual}». Таких мест {times[name]}."
 
 
 def two_spellings(books: Sequence[Iterable[str]]) -> dict[str, str]:
@@ -197,7 +214,7 @@ class OwnCheck(Check):
         # The wrong spelling of a name → the usual one.
         self.renames: dict[str, str] = {}
         texts = [" ".join(item.text.split()) for item in paragraphs]
-        rows = [*_words(texts), *_spellings(texts, self.renames), *_genders(texts), *_chapters(paragraphs), *_ends(texts), *_quotes(texts)]
+        rows = [*_words(texts), *_spellings(texts, self.renames), *_english(texts, self.renames), *_genders(texts), *_chapters(paragraphs), *_ends(texts), *_quotes(texts)]
         self.found = [(self.pairs[place], kind, reason) for place, kind, reason in sorted(dict.fromkeys(rows), key=lambda row: row[0])]
         self.kinds = Counter(kind for _, kind, _ in self.found)
 

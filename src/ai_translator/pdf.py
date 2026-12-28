@@ -10,7 +10,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any, NamedTuple
 
-from .markup import HAN
+from .markup import HAN, shifted
 from .txt_structure import txt_auto_title
 
 _MAX_FILE = 512 * 1024 * 1024
@@ -564,7 +564,8 @@ def _page_lines(pieces: Iterable[_Piece], columns: bool = False) -> list[_Line]:
                 # In a column only the heading has a blank worth keeping.
                 gap = True
             above = piece.x
-            line.text += (" " if gap else "") + piece.text
+            small = piece.size < line.size * 0.75 and not gap
+            line.text += (" " if gap else "") + (shifted(line.text[-6:], piece.text, lowered=piece.y < line.y) if small else piece.text)
             end = piece.end if piece.end > piece.x else None
         if len(line.pieces) > 1 and line.pieces[0].size < line.size * 0.75 and _NOTE_MARK.fullmatch(line.pieces[0].text):
             line.note = line.pieces[0].text.strip()

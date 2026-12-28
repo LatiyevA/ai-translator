@@ -4,7 +4,7 @@ import _isolation  # noqa: F401  # keeps the run away from the real cache key
 from unittest import TestCase
 
 from ai_translator.formats import Unit
-from ai_translator.names import LearnedNames
+from ai_translator.names import LearnedNames, Strangers, misspelled
 from ai_translator.pipeline import Piece
 from ai_translator.proofreading import Proofreading
 
@@ -57,8 +57,23 @@ class LearnedNamesTests(TestCase):
         for place, (source, text) in enumerate(texts):
             names.read(text, source, place)
         self.assertEqual((list(names.slips()), names.unusual), ([], [("陈伟", "Чен Вей", "Чэнь Вэй")]))
+        # «Е Фан» is a row of syllables as good as any, and still not how 葉凡 is read. A declined form is no other name.
+        for term, forms, usual in (("葉凡", ["Е Фан"] * 6, ["Е Фань"]), ("司马懿", ["Сыма Ий"] * 6, []), ("司马徽", ["Сыма Хуй"] * 6, ["Сыма Хуэй"]),
+                                   ("孙阳", ["Сунь Яна"] * 6, []), ("叶凡", ["Е Фань"] * 6, []), ("叶乐", ["Е Лэ"] * 6, []), ("王龙", ["Ванг Лонг"] * 6, ["Ван Лун"])):
+            with self.subTest(term):
+                names = LearnedNames({})
+                for place, form in enumerate(forms):
+                    names.read(f"Он видел, как {form} ушёл.", f"他看见{term}走了{'吗呢吧啊呀了'[place]}", place)
+                self.assertEqual((list(names.slips()), [name for _, _, name in names.unusual]), ([], usual))
         for paragraphs, glossary in ((texts[:5], {}), (texts, {"陈伟": "Чен Вей"}), (USUAL, {})):
             names = LearnedNames(glossary)
             for place, (source, text) in enumerate(paragraphs):
                 names.read(text, source, place)
             self.assertEqual((list(names.slips()), names.unusual), ([], []))
+
+
+class OneLetterTests(TestCase):
+    def test_a_surname_of_one_letter_is_seen(self):
+        self.assertEqual("Е Фан", misspelled("Е Фань", "Вошёл Е Фан.", ()))
+        self.assertIsNone(misspelled("Е Фань", "Вошёл с Е Фанем.", ()))
+        self.assertEqual([("Е Фань", "Е Фаня")], Strangers({"叶凡": "Е Фань"}).find("Он увидел Е Фаня.", "他看见了他。"))

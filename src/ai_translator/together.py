@@ -1,0 +1,48 @@
+"""Work on the paragraphs of a long book on several processors at once."""
+
+import multiprocessing
+import os
+import signal
+from collections.abc import Callable, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from typing import TypeVar
+
+Result = TypeVar("Result")
+Texts = tuple[str, str]
+
+# Another process takes about half a second to start: a shorter book is ready before that pays off.
+LEAST = 6000
+_MOST_PROCESSES = 4
+_PART = 500
+
+
+def _leave_the_stop_to_the_first() -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
+def _of_part(work: Callable[[str, str], Result], part: Sequence[Texts]) -> list[Result]:
+    return [work(one, other) for one, other in part]
+
+
+def _in_processes(work: Callable[[str, str], Result], texts: Sequence[Texts], processes: int) -> list[Result]:
+    parts = [texts[start:start + _PART] for start in range(0, len(texts), _PART)]
+    # A fork of a process with a window or with threads may stop for good.
+    with ProcessPoolExecutor(processes, multiprocessing.get_context("spawn"), _leave_the_stop_to_the_first) as pool:
+        try:
+            return [result for found in pool.map(_of_part, [work] * len(parts), parts) for result in found]
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+
+def for_each(work: Callable[[str, str], Result], texts: Sequence[Texts]) -> list[Result]:
+    """What ``work``, a function of a module, says of every pair of texts, in their order."""
+    processes = min(_MOST_PROCESSES, os.cpu_count() or 1)
+    if len(texts) < LEAST or processes < 2:
+        return _of_part(work, texts)
+    try:
+        return _in_processes(work, texts, processes)
+    except (OSError, ImportError, BrokenProcessPool, RuntimeError):
+        # A system without room for more processes, or one that forbids them.
+        return _of_part(work, texts)

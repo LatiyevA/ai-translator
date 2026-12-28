@@ -43,6 +43,17 @@ class NameTests(TestCase):
             with self.subTest(term):
                 self.assertEqual(self.doubts({term: written}), [f"{term} «{written}», обычно пишут «{usual}»"])
 
+    def test_the_whole_name_is_read_by_its_characters(self):
+        for term, written, usual in (
+            ("张三", "Чжан Сан", "Чжан Сань"), ("徐峰", "Сю Фэн", "Сюй Фэн"), ("葉凡", "Е Фан", "Е Фань"), ("林雪", "Линь Сюе", "Линь Сюэ"),
+            ("李清云", "Ли Цинюнь", "Ли Цинъюнь"), ("欧阳锋", "Оуян Фен", "Оуян Фэн"), ("諸葛亮", "Чжугэ Лян", None), ("司马懿", "Сыма Йи", None), ("陈龙", "Чен Лонг", "Чэнь Лун"), ("许青", "Ксу Чинг", "Сюй Цин"), ("陈长龙", "Чен Чанглонг", "Чэнь Чанлун"),
+            ("慕容晴", "Му Жунцин", "Мужун Цин"), ("王长安", "Ван Чанань", None), ("林动", "Линь Ветер", None), ("叶子", "Е Лист", None),
+        ):
+            with self.subTest(term):
+                self.assertEqual(self.doubts({term: written}), [f"{term} «{written}», обычно пишут «{usual}»"] if usual else [])
+        # A name with a character of several readings is judged by its syllables alone.
+        self.assertEqual(self.doubts({"王行": "Ван Син", "王乐": "Ван Юэ", "李长生": "Ли Чаншэн"}), [])
+
     def test_other_names_are_left_alone(self):
         glossary = {"金成": "Ким Чен", "成龙": "Джеки Чан", "孙中山": "Сунь Ятсен", "白虎": "Белый Тигр", "欧阳锋": "Оуян Фэн", "夏侯惇": "Сяхоу Дунь",
                     "徐长安": "Сюй Чанъань", "周恩来": "Чжоу Энь-лай", "蓝忘机": "Лань Ванцзи", "王雪": "Ван Снежинка", "李小龙": "Брюс Ли",
@@ -85,7 +96,9 @@ class CommandLineTests(TestCase):
             book.write_text("王五和王六走了。", encoding="utf-8")
             output = io.StringIO()
             with patch.object(pipeline, "provider_backend", lambda *_: Backend()), redirect_stdout(output), redirect_stderr(output):
-                self.assertEqual(cli(["translate", str(book)]) or 0, 0, output.getvalue())
+                # An answer of an earlier version, which put no name right.
+                with patch.object(pipeline, "name_doubts", lambda *_: []):
+                    self.assertEqual(cli(["translate", str(book)]) or 0, 0, output.getvalue())
                 self.assertEqual(cli(["inspect", str(book)]) or 0, 0)
         self.assertEqual(output.getvalue().count("Проверьте имена, которые собрала модель: 王六 «Вань Лю», обычно пишут «Ван Лю»."), 1)
         self.assertIn('меняет --rename "Вань Лю=Ван Лю".', output.getvalue())

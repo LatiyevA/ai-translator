@@ -136,7 +136,13 @@ def txt_auto_titles(lines: list[str]) -> dict[int, str]:
     if sum(_numbered_heading(title) is not None or TXT_LATIN_HEADING.match(title) is not None for title in titles.values()) < 2 \
             and (counted := _counted_titles(lines)):
         return dict(sorted({**counted, **titles}.items()))
-    return titles if any(map(_numbered_heading, titles.values())) else _named_titles(lines) or titles
+    found = titles if any(map(_numbered_heading, titles.values())) else _named_titles(lines) or titles
+    signed = {index: match[2] for index, line in enumerate(lines, 1) if (match := SIGNED_HEADING.fullmatch(line.strip())) is not None and HAN.search(match[2])}
+    return signed if len(signed) >= 2 and len(signed) > len(found) else found
+
+
+# «# 雪夜»: a heading with the sign of Markdown, for chapters that have a name and no number. «#雪夜» is a tag.
+SIGNED_HEADING = re.compile(r"(#{1,6})[ \t\u3000]+(\S.{0,118}?)[ \t#]*")
 
 
 # 雪夜 第1章 初见 · 《雪夜》第1章 初见: the name of the book before every heading.
@@ -403,6 +409,10 @@ def _txt_headings(lines: list[str], segments: dict[int, int], anchors: dict[int,
             if place is not None:
                 own = txt_auto_title(lines[place]) is not None or HAN.search(title) is not None
                 found[place] = _volume_kind(lines[place]), "" if own else title
+    signs = {place: len(match[1]) for place in found if (match := SIGNED_HEADING.fullmatch(lines[place].strip())) is not None}
+    if len(signs) * 2 > len(found):
+        ranks = {depth: rank for rank, depth in enumerate(sorted(set(signs.values())), 1)}
+        return {place: (min(3, ranks[signs[place]] if place in signs else len(ranks)), title) for place, (_, title) in found.items()}
     kinds = [found[place][0] for place in sorted(found)]
     outer = _outer_kind(kinds)
     levels = {outer: 1, "": 3 if outer else 2}

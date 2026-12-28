@@ -12,13 +12,14 @@ from lxml import etree
 from .contents import disguised
 from .kindle import KINDLE, kindle_page
 from .markdown import MARKDOWN, markdown_lines
-from .markup import HAN, LEGACY_XML_ENCODINGS, _name, raised_note, read_drawn_characters
+from .markup import HAN, HEADING, LEGACY_XML_ENCODINGS, _name, note_lines, read_drawn_characters, shifted
 from .old_word import OLD_WORD, SIGNATURE, old_word_lines
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page, russian_text
 from .txt_structure import site_line, txt_auto_title
 from .unseen import drop_unseen
+from .word_numbers import Numbers
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
@@ -37,6 +38,9 @@ _LINES = frozenset("p div br h1 h2 h3 h4 h5 h6 li ul ol dl dd dt tr table sectio
 # Stands in the text for a character that the page has as a picture alone.
 _UNKNOWN = "□"
 _HEADINGS = ("h1", "h2", "h3")
+_BEFORE_HEADING = HEADING + " \u00a0\u3000"
+# A longer line in the look of a heading is a sentence that the author wanted to stand out.
+_LONGEST_NAME = 60
 # 第十二章 初见_雪夜_笔趣阁
 _TITLE_PARTS = re.compile(r"\s*[_|–—»>]\s*|\s+-\s+|(?<=[\u4e00-\u9fff])-(?=[\u4e00-\u9fff])")
 
@@ -89,7 +93,7 @@ def _own_text(node: etree._Element, letters: re.Pattern[str] = HAN) -> int:
     return amount
 
 
-def _lines(node: etree._Element) -> list[str]:
+def _lines(node: etree._Element, marked: bool = False) -> list[str]:
     parts: list[str] = []
     # Tags that a page forgets to close stand in one another by the thousand, too deep for a call in a call.
     ahead: list[etree._Element | str] = [node]
@@ -104,10 +108,15 @@ def _lines(node: etree._Element) -> list[str]:
         if isinstance(element, str):
             parts.append(element)
             continue
-        if _name(element) == "sup" and raised_note("".join(parts[-6:]), "".join(element.itertext())):
-            continue
+        if _name(element) in ("sup", "sub"):
+            text = "".join(element.itertext())
+            if (small := shifted("".join(parts[-6:]), text, lowered=_name(element) == "sub")) != text:
+                parts.append(small)
+                continue
         end = "\n" if _name(element) in _LINES else ""
         opening, closing = ("“", "”") if _name(element) == "q" else ("", " ") if _name(element) in ("td", "th") else (end, end)
+        if marked and _name(element) in _HEADINGS:
+            opening += HEADING * int(_name(element)[1])
         parts += [opening, spaced(element.text, element in plain)]
         ahead.append(closing)
         for child in reversed(element):
@@ -119,8 +128,20 @@ def _lines(node: etree._Element) -> list[str]:
 
 _WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # What was struck out, the code of a field, and the older copy of a text box.
-_NOT_PRINTED = frozenset(f"{_WORD}{name}" for name in ("del", "moveFrom", "instrText", "delText", "pPr", "sectPr", "footnoteReference")) | {
+_NOT_PRINTED = frozenset(f"{_WORD}{name}" for name in ("del", "moveFrom", "instrText", "delText", "pPr", "sectPr", "rt")) | {
     "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"}
+
+
+def _word_part(archive: zipfile.ZipFile, entry: zipfile.ZipInfo) -> etree._Element:
+    return etree.fromstring(archive.read(entry), etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True))
+
+
+def _shift(run: etree._Element) -> int:
+    """1 for raised text, -1 for lowered text and 0 for the line itself."""
+    if (kind := run.find(f"{_WORD}rPr/{_WORD}vertAlign")) is not None:
+        return {"superscript": 1, "subscript": -1}.get(kind.get(f"{_WORD}val", ""), 0)
+    place = re.fullmatch(r"(-?)([0-9]+)", node.get(f"{_WORD}val", "")) if (node := run.find(f"{_WORD}rPr/{_WORD}position")) is not None else None
+    return 0 if place is None or int(place[2]) == 0 else -1 if place[1] else 1
 
 
 def word_lines(path: Path) -> list[str]:
@@ -132,35 +153,83 @@ def word_lines(path: Path) -> list[str]:
                 raise ValueError(f"{path.name} не похож на документ Word.")
             if entry.file_size > _MAX_PAGE * 8:
                 raise ValueError("Документ Word больше 256 МиБ.")
-            root = etree.fromstring(archive.read(entry), etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True))
+            root = _word_part(archive, entry)
+            notes = {}
+            beside = {info.filename.lower(): info for info in archive.infolist() if info.file_size <= _MAX_PAGE}
+            numbering, styles = (_word_part(archive, beside[name]) if name in beside else None for name in ("word/numbering.xml", "word/styles.xml"))
+            for kind in ("footnote", "endnote"):
+                for info in archive.infolist():
+                    if info.filename.lower() == f"word/{kind}s.xml" and info.file_size <= _MAX_PAGE:
+                        notes.update({(kind, note.get(f"{_WORD}id")): " ".join("".join(note.itertext(f"{_WORD}t")).split())
+                                      for note in _word_part(archive, info).iter(f"{_WORD}{kind}") if note.get(f"{_WORD}type") in (None, "normal")})
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError) as exc:
         raise ValueError(f"Документ {path.name} повреждён или закрыт паролем.") from exc
     parts: list[str] = []
+    waiting: list[str] = []
+    numbers = Numbers(numbering, styles)
+    # Where the raised or lowered text begins that is still going on, and which of the two it is. Word keeps «[», «1» and «]» apart.
+    small: tuple[int, int] | None = None
+
+    def settle() -> None:
+        nonlocal small
+        if small is not None:
+            start, shift = small
+            parts[start:] = [shifted("".join(parts[max(0, start - 6):start]), "".join(parts[start:]), lowered=shift < 0)]
+            small = None
 
     def visit(element: etree._Element) -> None:
+        nonlocal small
         for node in element:
             if not isinstance(node.tag, str) or node.tag in _NOT_PRINTED:
                 continue
             if node.tag == f"{_WORD}t":
                 parts.append(node.text or "")
+            elif node.tag in (f"{_WORD}footnoteReference", f"{_WORD}endnoteReference"):
+                if note := notes.get((etree.QName(node).localname.removesuffix("Reference"), node.get(f"{_WORD}id"))):
+                    waiting.append(note)
             elif node.tag in (f"{_WORD}br", f"{_WORD}cr", f"{_WORD}tab"):
                 parts.append(" " if node.tag.endswith("tab") else "\n")
             elif node.tag == f"{_WORD}r" and (hidden := node.find(f"{_WORD}rPr/{_WORD}vanish")) is not None and hidden.get(f"{_WORD}val") not in ("0", "false"):
                 continue
-            elif node.tag == f"{_WORD}r" and (raised := node.find(f"{_WORD}rPr/{_WORD}vertAlign")) is not None and raised.get(f"{_WORD}val") == "superscript" \
-                    and raised_note("".join(parts[-6:]), "".join(text.text or "" for text in node.iter(f"{_WORD}t"))):
-                continue
             else:
+                if node.tag == f"{_WORD}r" and (shift := _shift(node)) != (small[1] if small is not None else 0):
+                    settle()
+                    small = (len(parts), shift) if shift else None
+                begun = len(parts)
+                number = HEADING * numbers.level_of(node) + numbers.of(node) if node.tag == f"{_WORD}p" else ""
                 visit(node)
                 if node.tag == f"{_WORD}p":
+                    settle()
+                    if number and any(not part.isspace() for part in parts[begun:] if part):
+                        parts.insert(begun, number)
                     parts.append("\n")
+                    parts.append(note_lines(waiting))
+                    waiting.clear()
 
     visit(root)
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).rstrip("\n").split("\n")]
 
 
+def _unmarked(line: str) -> str:
+    return line.lstrip(_BEFORE_HEADING) if line.startswith(HEADING) else line
+
+
 def every_line(path: Path) -> list[str]:
     """The lines of a page in any language, of a document, a PDF or a Kindle book: a translation has no Chinese to tell the story by."""
+    return [_unmarked(line) for line in _marked_lines(path)]
+
+
+def _signed(lines: list[str], least: int = 2) -> list[str]:
+    """The marked lines without their marks. Chapters that have a name and no number get the sign of a heading: «# 雪夜» is one for a TXT too."""
+    headings = [_unmarked(line) for line in lines if line.startswith(HEADING) and HAN.search(line)]
+    named = [line for line in headings if txt_auto_title(line) is None and len(line) <= _LONGEST_NAME]
+    if len(named) < least or len(named) * 2 <= len(headings):
+        return [_unmarked(line) for line in lines]
+    return [f"{'#' * min(3, len(line) - len(line.lstrip(HEADING)))} {text}" if line.startswith(HEADING) and HAN.search(text := _unmarked(line)) else _unmarked(line)
+            for line in lines]
+
+
+def _marked_lines(path: Path) -> list[str]:
     if (advice := disguised(path)) is not None:
         raise ValueError(advice)
     if path.suffix.lower() in OLD_WORD | {".docx"}:
@@ -196,7 +265,7 @@ def every_line(path: Path) -> list[str]:
         assert root is not None
         drop_unseen(root)
         read_drawn_characters(body, _UNKNOWN)
-    lines = _lines(body) if body is not None else []
+    lines = _lines(body, marked=True) if body is not None else []
     if credits and HAN.search(credits[0]) and not any(credits[0] in line for line in [line for line in lines if line][:_TITLE_PAGE]):
         # The book knows its title, though it has no page with it.
         lines[:0] = [f"《{credits[0]}》", *([f"作者：{credits[1]}"] if credits[1] else [])]
@@ -208,7 +277,7 @@ def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[
     letters = HAN if heads is None else _RUSSIAN
     opens = heads or (lambda line: txt_auto_title(line) is not None)
     if path.suffix.lower() in DOCUMENTS:
-        return [line for line in every_line(path) if not site_line(line)]
+        return [line for line in _signed(_marked_lines(path)) if not site_line(line)]
     if path.stat().st_size > _MAX_PAGE:
         raise ValueError("Страница больше 32 МиБ.")
     text = _page(path)
@@ -241,7 +310,7 @@ def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[
     # A page with the whole book has a block for every chapter.
     chapters = [node for node in (best.getparent() if best.getparent() is not None else [best]) if node.tag == best.tag and _own_text(node, letters) > 0 and opens(next((line for line in _lines(node) if line), ""))]
     blocks = chapters if len(chapters) > 1 and best in chapters else [best]
-    lines = [line for block in blocks for line in _from_page("\n".join(_lines(block))).split("\n") if line and not site_line(line)]
+    lines = _signed([line for block in blocks for line in _from_page("\n".join(_lines(block, marked=True))).split("\n") if line and not site_line(_unmarked(line))], 3)
     if any(opens(line) for line in lines[:5]):
         return lines
     headings = [" ".join("".join(node.itertext()).split()) for node in root.iter(*_HEADINGS)]

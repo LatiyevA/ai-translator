@@ -11,7 +11,8 @@ from unittest import TestCase
 
 from ai_translator.cli import main as cli
 from ai_translator.formats import unsupported_format
-from ai_translator.rich_text import odt_lines, rtf_lines
+from ai_translator.rich_text import rtf_lines
+from ai_translator.webpage import every_line
 
 
 def bytes_of(text, encoding="gb18030"):
@@ -52,7 +53,7 @@ class RichTextTests(TestCase):
     def test_what_odt_says(self):
         path = self.odt('<t:tracked-changes><t:p>删</t:p></t:tracked-changes>\n<t:h t:outline-level="1">第一章<t:s/>雪</t:h>\n<t:p>他<t:span>来<t:span>了</t:span></t:span>。<t:line-break/>天黑了。'
                         "<t:note><t:note-citation>1</t:note-citation><t:note-body><t:p>注</t:p></t:note-body></t:note></t:p><t:p/>\n<t:list><t:list-item><t:p>信</t:p></t:list-item></t:list>")
-        self.assertEqual(odt_lines(path), ["第一章 雪", "他来了。", "天黑了。", "", "信"])
+        self.assertEqual(every_line(path), ["第一章 雪", "他来了。", "天黑了。", "（注：注）", "", "信"])
         self.assertIn("Текст взят из файла «雪夜.odt»", self.run_cli("join", path))
 
     def test_what_cannot_be_read_is_said(self):

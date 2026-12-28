@@ -139,6 +139,17 @@ class UniteTests(TestCase):
         found = read_novel(self.folder / "a.fb2", MOMENT)
         self.assertEqual((found.title, found.author, found.cover, len(found.notes), len(found.sections)), ("Комната 9", "Другой", COVER, 1, 3))
 
+    def test_the_cover_that_the_reader_wants(self):
+        one, picture, target = self.save(volume("Том 1", cover=COVER), "1.epub"), self.folder / "lake.png", self.folder / "a.epub"
+        picture.write_bytes(LAKE.data)
+        self.run_cli(one, "-o", target, "--cover", picture)
+        self.assertEqual(read_novel(target, MOMENT).cover, LAKE)
+        self.assertIn("не хранит обложку", self.run_cli(one, "-o", self.folder / "a.txt", "--cover", picture, code=2))
+        self.assertIn("Файл обложки не найден", self.run_cli(one, "-o", self.folder / "b.epub", "--cover", self.folder / "no.png", code=2))
+        self.assertIn("JPEG или PNG", self.run_cli(one, "-o", self.folder / "b.epub", "--cover", one, code=1))
+        Translator().unite_books([str(one)], str(self.folder / "c.fb2"), cover=str(picture))
+        self.assertEqual(read_novel(self.folder / "c.fb2", MOMENT).cover, LAKE)
+
     def test_what_cannot_be_united(self):
         one = self.save(volume("Том 1"), "1.epub")
         (self.folder / "empty").mkdir()

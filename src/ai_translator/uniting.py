@@ -10,7 +10,7 @@ from pathlib import Path
 from .alone import two_spellings
 from .checking import Paragraph, opened_chapter, read_paragraphs
 from .ebook import Novel, Original, Picture, Section, writer
-from .footnotes import _CLOSE, _MARK, _OPEN
+from .footnotes import _CLOSE, _MARK, _OPEN, without_marks
 from .joining import _order, chapter_files
 from .markup import HAN
 from .paths import BOOK_FORMATS, book_suffix
@@ -172,7 +172,7 @@ def chapters_in(book: Novel) -> int:
 
 
 # «--Привет» and «-Привет» open a speech, and a quotation stands apart from the colon before it.
-_SPOKEN, _QUOTED = re.compile(r"^(?:--+|[–—-])\s*(?=[«\"“„]?[А-ЯЁ])"), re.compile(r"(?<=[а-яё][:,])(?=[«\"“„][А-ЯЁа-яё])")
+_SPOKEN, _QUOTED = re.compile(r"^([\uf8f2-\uf8f5]*)(?:--+|[–—-])\s*(?=[«\"“„]?[А-ЯЁ])"), re.compile(r"(?<=[а-яё][:,])(?=[«\"“„][А-ЯЁа-яё])")
 # A line this long that ends with a letter has been cut by a page or a site.
 _CUT = 60
 
@@ -181,10 +181,11 @@ def _tidied(text: str) -> str:
     if not _CYRILLIC.search(text):
         return text
     # Nobody knows whether «не смотря на него» is about the eyes, so the original is taken to have a look in it.
-    return _tidy(_QUOTED.sub(" ", _SPOKEN.sub("— ", text)), "看", [])
+    return _tidy(_QUOTED.sub(" ", _SPOKEN.sub(r"\1— ", text)), "看", [])
 
 
 def _goes_on(text: str, after: str) -> bool:
+    text, after = without_marks(text), without_marks(after)
     ending = text.rstrip("»“”\"’)） ")[-1:]
     return len(text) >= _CUT and (ending.isalpha() and ending.islower() or ending == ",") and after.lstrip("«„“\"(")[:1].islower()
 
@@ -221,7 +222,7 @@ def without_site_lines(book: Novel) -> tuple[Novel, list[str]]:
     gone: list[str] = []
 
     def kept(line: str) -> bool:
-        if type(line) is str and russian_site_line(line):
+        if type(line) is str and russian_site_line(without_marks(line)):
             gone.append(line.strip())
             return False
         return True

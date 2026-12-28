@@ -3067,7 +3067,7 @@ class Window(QMainWindow):
             return
         if kind in {"inspection", "language", "repeated", "chapter_gaps", "lost_characters", "copies", "long_book", "site_lines", "sample_range", "plan", "cache_replay", "new_requests", "expected_cost", "request_budget",
                     "requests", "usage", "projection", "output", "notice", "partial", "fix", "fixes", "fixes_outdated", "renames", "mending", "proofreading", "worn_phrases", "worst_chapters", "footnotes", "kept_drafts",
-                    "glossary_skipped", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
+                    "glossary_skipped", "names_respelled", "glossary_doubts", "gender_advice", "rename_advice", "left_untranslated", "series", "series_saved"}:
             self.job_events.setdefault(kind, event)
         if kind in ("fix", "fix_failed"):
             # A list has many paragraphs; «Итог» shows what became of each, the failed ones first.
@@ -3312,6 +3312,8 @@ class Window(QMainWindow):
             if "glossary_skipped" in events:
                 rows.append("Термины части пакетов собрать не удалось: пакеты названы во вкладке «Журнал». "
                             "Недостающие термины можно внести в глоссарий вручную.")
+            if "names_respelled" in events:
+                rows.append(window_words(events["names_respelled"]["message"]))
             if "glossary_doubts" in events:
                 rows.append(window_words(events["glossary_doubts"]["message"]))
                 self._offer_rename(events["glossary_doubts"].get("pairs"))

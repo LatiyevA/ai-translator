@@ -12,6 +12,7 @@ from pathlib import Path
 
 from lxml import etree
 
+from .emphasis import dress
 from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
 
 # A paragraph of the original beside its translation. None stands for an empty line, a pair of empty strings
@@ -133,6 +134,9 @@ class Novel:
     cover: Cover | None = None
     # The footnotes that the marks in the paragraphs stand for.
     notes: Notes = field(default_factory=dict)
+    # What the book is about, by lines, and its series with the number in it.
+    about: str = ""
+    series: tuple[str, str] = "", ""
 
     @property
     def pictures(self) -> dict[Cover, str]:
@@ -205,6 +209,10 @@ def _credits(lines: Iterable[Line]) -> tuple[str, str, set[int]]:
     return title, author, used
 
 
+# The sign of a heading in a TXT, which the other formats need no more.
+_SIGNS = re.compile(r"^#{1,6}\s+|\s+#+$")
+
+
 def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, moment: datetime) -> Novel:
     """Arrange the translated lines; ``headings`` maps a line to its level and the title the user gave it, if any."""
     filled: list[int] = []
@@ -248,6 +256,7 @@ def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, mo
         if not text or index in credits:
             continue
         if index in headings:
+            text = _SIGNS.sub("", text) if source.lstrip().startswith("#") else text
             level, given = headings[index]
             repeated = previous is not None and previous in headings and lines[previous][0].strip() == source.strip()  # type: ignore[index]
             if repeated:
@@ -290,7 +299,7 @@ def _label(section: Section) -> str:
 
 
 _DASH_INSIDE = re.compile(r"(?<=\S) (?=— )")
-_DASH_OPENING = re.compile(r"^((?:⟦[^⟦⟧]*⟧)*—) ", re.MULTILINE)
+_DASH_OPENING = re.compile(r"^((?:⟦[^⟦⟧]*⟧|[\uf8f2-\uf8f5])*—) ", re.MULTILINE)
 
 # «10 лет», «№ 5», «А. С. Пушкин», «г. Пекин» and «и т. д.» are never parted by the end of a line in a printed book.
 _TIED = re.compile(r"(?<=[0-9]) (?=[а-яё]{2}|[мгтчл]\b|[%°])|(?<=№) (?=[0-9])|(?<=\b[А-ЯЁ]\.) (?=[А-ЯЁ])|(?<=\bт\.) (?=[депнк]\.)|(?<=\bг\.) (?=[А-ЯЁ])|(?<=\bул\.) (?=[А-ЯЁ])")
@@ -336,7 +345,7 @@ def _pages(book: Novel) -> Iterable[tuple[str, Section, bytes]]:
                 elif isinstance(text, Original):
                     _add(body, "p", text, lang="zh", **{"class": "original"})
                 elif text:
-                    _add(body, "p", typeset(text), **({"class": "break"} if separated else {}))
+                    dress(_add(body, "p", typeset(text), **({"class": "break"} if separated else {})), f"{{{XHTML_NS}}}em", f"{{{XHTML_NS}}}strong")
                 separated = not text
             if len(body) == 0:
                 continue
@@ -387,7 +396,18 @@ def write_epub(book: Novel, output: Path) -> None:
     if book.author:
         _add(metadata, f"{{{DC_NS}}}creator", book.author)
     _add(metadata, f"{{{DC_NS}}}language", "ru")
+    if book.about:
+        _add(metadata, f"{{{DC_NS}}}description", book.about)
     _add(metadata, "meta", book.moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), property="dcterms:modified")
+    if book.series[0]:
+        _add(metadata, "meta", book.series[0], property="belongs-to-collection", id="series")
+        _add(metadata, "meta", "series", refines="#series", property="collection-type")
+        if book.series[1]:
+            _add(metadata, "meta", book.series[1], refines="#series", property="group-position")
+        # Calibre and many readers know the series by these names.
+        _add(metadata, "meta", name="calibre:series", content=book.series[0])
+        if book.series[1]:
+            _add(metadata, "meta", name="calibre:series_index", content=book.series[1])
     if book.cover is not None:
         # EPUB 2 readers and library programs look for the cover here, the others by its property.
         _add(metadata, "meta", name="cover", content="cover-picture")
@@ -430,10 +450,16 @@ def _fb2(book: Novel) -> bytes:
     author = _add(information, "author")
     _add(author, "nickname", book.author or "Автор неизвестен")
     _add(information, "book-title", book.title)
+    if book.about:
+        about = _add(information, "annotation")
+        for line in book.about.split("\n"):
+            _add(about, "p", line)
     if book.cover is not None:
         _add(_add(information, "coverpage"), "image", **{f"{{{XLINK_NS}}}href": f"#{book.cover.filename}"})
     _add(information, "lang", "ru")
     _add(information, "src-lang", "zh")
+    if book.series[0]:
+        _add(information, "sequence", name=book.series[0], **({"number": book.series[1]} if book.series[1].isdecimal() else {}))
     document = _add(description, "document-info")
     _add(_add(document, "author"), "nickname", "AI Translator")
     _add(document, "program-used", "AI Translator")
@@ -457,6 +483,7 @@ def _fb2(book: Novel) -> bytes:
                 continue
             plain = isinstance(text, Original)
             line = _add(node, "p" if text else "empty-line", (text if plain else typeset(text)) or None)
+            dress(line, f"{{{FB2_NS}}}emphasis", f"{{{FB2_NS}}}strong")
             if isinstance(text, Original):
                 line.set("{http://www.w3.org/XML/1998/namespace}lang", "zh")
         return node
@@ -627,7 +654,7 @@ def _html(book: Novel) -> bytes:
             elif isinstance(text, Original):
                 add(part, "p", text, lang="zh", **{"class": "original"})
             elif text:
-                add(part, "p", typeset(text), **({"class": "break"} if separated else {}))
+                dress(add(part, "p", typeset(text), **({"class": "break"} if separated else {})), "em", "strong")
             separated = not text
         if len(part) == 0:
             continue

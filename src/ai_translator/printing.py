@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .ebook import Novel, Original, Picture, Section, _label, typeset
+from .emphasis import runs
 from .footnotes import _MARK, without_marks
 
 if TYPE_CHECKING:
@@ -116,12 +117,18 @@ def write_pdf(book: Novel, output: Path) -> None:
             cursor.setBlockCharFormat(look)
         above = QTextCharFormat(look)
         above.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignSuperScript)
-        written = 0
-        for mark in _MARK.finditer(text):
-            cursor.insertText(text[written:mark.start()], look)
-            cursor.insertText(mark[1], above)
-            written = mark.end()
-        cursor.insertText(text[written:], look)
+        for part, italic, bold in runs(text):
+            own = look
+            if italic or bold:
+                own = QTextCharFormat(look)
+                own.setFontItalic(italic)
+                own.setFontWeight(QFont.Weight.Bold if bold else QFont.Weight.Normal)
+            written = 0
+            for mark in _MARK.finditer(part):
+                cursor.insertText(part[written:mark.start()], own)
+                cursor.insertText(mark[1], above)
+                written = mark.end()
+            cursor.insertText(part[written:], own)
 
     images: dict[Any, Any] = {}
 

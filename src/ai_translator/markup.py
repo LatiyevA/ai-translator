@@ -44,6 +44,37 @@ def raised_note(before: str, text: str) -> bool:
     return _RAISED.fullmatch(text) is not None and _NOTED.search(before[-8:]) is not None
 
 
+_POWER, _INDEX = str.maketrans("0123456789+-−n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻ⁿ"), str.maketrans("0123456789+-−n", "₀₁₂₃₄₅₆₇₈₉₊₋₋ₙ")
+_SMALL = re.compile(r"\s*([+−-]?(?:[0-9]{1,4}|n)[+−-]?)\s*")
+
+
+def shifted(before: str, text: str, *, lowered: bool = False) -> str:
+    """Raised or lowered text on a plain line: nothing of the number of a note, and 10⁸ and H₂O instead of 108 and H2O."""
+    if not lowered and raised_note(before, text):
+        return ""
+    if re.search(r"(?:[0-9A-Za-z)）米]|\bк?м|\bсм)\Z", before) and (small := _SMALL.fullmatch(text)) is not None:
+        return small[1].translate(_INDEX if lowered else _POWER)
+    return text
+
+
+_READING = re.compile(r"\s*EQ\b.*?\\s\s*\\up\s*[0-9]+\s*\([^()]*\)\s*[,;](?P<base>[^()]*)\)\s*", re.DOTALL | re.IGNORECASE)
+
+
+def read_with(code: str) -> str:
+    """The characters of a field of Word that prints their reading over them: EQ \\o\\ad(\\s\\up 10(lín),林). Other fields have nothing to say."""
+    return found["base"].strip() if (found := _READING.fullmatch(code)) is not None else ""
+
+
+def note_lines(notes: list[str]) -> str:
+    """The notes of a paragraph after it: a TXT has no foot of the page."""
+    notes = [re.sub(r"^(?:\[?[0-9]+[\]、.]?\s*)?(?:注(?:释)?|Прим\.|Примечание)\s*[:：]\s*", "", note) for note in notes]
+    return "".join(f"（注：{note}）\n" if HAN.search(note) else f"(Примечание: {note})\n" for note in notes if note)
+
+
+# As many of these as the heading is deep stand before a line that the document itself calls a heading.
+HEADING = "\ufdd2"
+
+
 def remove_keeping_tail(node: etree._Element) -> None:
     parent = node.getparent()
     if parent is None:
@@ -62,7 +93,10 @@ def read_drawn_characters(root: etree._Element, unknown: str = "") -> None:
 
     ``unknown`` stands for a picture that does not say which character it is.
     """
-    for picture in list(root.iter("{*}img")):
+    # An FB2 calls it <image>, as SVG does, where it is no part of a line.
+    for picture in list(root.iter("{*}img", "{*}image")):
+        if picture.tag.startswith("{http://www.w3.org/2000/svg}"):
+            continue
         character = (picture.get("alt") or "").strip()
         # The mark of a footnote and the word under an illustration are single characters as well.
         if character in tuple("图圖注註照") or next(picture.iterancestors("{*}a"), None) is not None:
@@ -80,7 +114,7 @@ def read_drawn_characters(root: etree._Element, unknown: str = "") -> None:
 
 
 _PLAIN = frozenset(("span", "font"))
-_LETTERS = _PLAIN | {"b", "strong", "i", "em", "u"}
+_LETTERS = _PLAIN | {"b", "strong", "i", "em", "u", "emphasis", "style"}
 
 
 # The classes that a sheet lays out as blocks, so that two pieces stand on two lines.
@@ -105,7 +139,8 @@ def join_same_letters(root: etree._Element, blocks: Collection[str] = ()) -> boo
     joined = False
     blocks = {*blocks, *(name for sheet in root.iter("{*}style") for name in laid_out("".join(sheet.itertext())))}
     for node in list(root.iter()):
-        if not isinstance(node.tag, str) or _name(node) not in _LETTERS or node.getparent() is None:
+        # In a page <style> is a sheet, and in an FB2 the look of some words.
+        if not isinstance(node.tag, str) or _name(node) not in _LETTERS or _name(node) == "style" and node.get("name") is None or node.getparent() is None:
             continue
         previous = node.getprevious()
         if previous is not None and previous.tag == node.tag and not previous.tail and dict(previous.attrib) == dict(node.attrib) \
