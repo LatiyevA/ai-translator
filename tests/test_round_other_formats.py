@@ -27,7 +27,7 @@ class OtherFormatTests(TestCase):
         return status, [json.loads(line) for line in output.getvalue().splitlines()]
 
     def test_the_message_says_how_to_get_a_supported_file(self):
-        for name, hint in (("book.mobi", "ai-translator join"), ("book.PDF", "PDF с текстом"), ("book.md", "с расширением .txt"),
+        for name, hint in (("book.mobi", "book.mobi не похож на книгу Kindle"), ("book.PDF", "book.PDF не похож на PDF"), ("book.md", "с расширением .txt"),
                            ("book", "с расширением .txt"), ("books.zip", "ai-translator join"), ("books.rar", "Распакуйте архив"), ("book.xyz", "FB2.ZIP.")):
             with self.subTest(name=name):
                 status, events = self.inspect(name, "他走了。")
