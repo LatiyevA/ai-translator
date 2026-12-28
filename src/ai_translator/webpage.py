@@ -4,9 +4,7 @@ import email
 import re
 import zipfile
 import zlib
-from email import policy
 from collections.abc import Callable
-from email.message import EmailMessage
 from pathlib import Path
 
 from lxml import etree
@@ -42,10 +40,10 @@ def _page(path: Path) -> str:
     data = path.read_bytes()
     if path.suffix.lower() not in _WHOLE_PAGES:
         return _decoded(data)
-    message = email.message_from_bytes(data, policy=policy.default)
+    message = email.message_from_bytes(data)
     pages = []
     for part in message.walk():
-        if isinstance(part, EmailMessage) and part.get_content_type() in ("text/html", "application/xhtml+xml") and isinstance(content := part.get_payload(decode=True), bytes):
+        if part.get_content_type() in ("text/html", "application/xhtml+xml") and isinstance(content := part.get_payload(decode=True), bytes):
             pages.append(_decoded(content, part.get_param("charset")))
     if not pages:
         raise ValueError(f"{path.name} не похож на сохранённую страницу сайта.")
