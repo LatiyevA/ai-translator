@@ -23,9 +23,15 @@ def _width(lines: list[str]) -> int | None:
     if not _NARROWEST <= width <= _WIDEST or lengths[-1] > 1.5 * width:
         return None
     # A line that stops in the middle of a sentence was cut because the next word had no room.
-    cut = [(line.rstrip(), after.split()[0]) for line, after in zip(lines, lines[1:]) if _CYRILLIC.search(line) and after.strip() and not _ENDS.search(line)]
+    margin = min(_margin(line) for line in told)
+    cut = [(line.rstrip(), after.split()[0]) for line, after in zip(lines, lines[1:])
+           if _CYRILLIC.search(line) and after.strip() and not _ENDS.search(line) and _margin(after) == margin]
     full = sum(len(line) + 1 + len(word) > width - 1 for line, word in cut)
     return width if len(cut) >= max(10, 0.1 * len(told)) and full >= 0.85 * len(cut) else None
+
+
+def _margin(line: str) -> int:
+    return len(line) - len(line.lstrip())
 
 
 def _joined(line: str, after: str) -> str:
