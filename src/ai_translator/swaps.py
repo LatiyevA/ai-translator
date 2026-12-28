@@ -3,6 +3,8 @@
 import re
 from functools import cache
 
+from .things import THINGS
+
 # How a thing stands in the original so that it is really there, the characters that may speak of it at all,
 # its Russian names in the widest sense and the names that can mean nothing else.
 _COUNT = "(?<=[只头匹条那这个群几])"
@@ -270,12 +272,12 @@ _LIKENED = re.compile("[像如似般]|一样")
 # Every thing at once, so that a paragraph without any of them costs one look.
 @cache
 def _anything() -> re.Pattern[str]:
-    return re.compile("|".join(here for group in _KINDS for here, *_ in group))
+    return re.compile("|".join(here for group in (*_KINDS, *THINGS) for here, *_ in group))
 
 
 @cache
 def _groups() -> list[list[tuple[re.Pattern[str], ...]]]:
-    return [[(re.compile(here), re.compile(trace), _own(own), _name(name)) for here, trace, own, name in group] for group in _KINDS]
+    return [[(re.compile(here), re.compile(trace), _own(own), _name(name)) for here, trace, own, name in group] for group in (*_KINDS, *THINGS)]
 
 
 def swapped_thing(source: str, translation: str) -> tuple[int, int, str] | None:

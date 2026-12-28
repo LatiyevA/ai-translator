@@ -23,7 +23,6 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
 from .desktop_checking import BOOKS, CheckDialog
-from .ebook import writer as book_writer
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
 from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
@@ -44,7 +43,7 @@ from .pipeline import (
 )
 from .prices import PAID_PROVIDERS, Price
 from .publication import validate_job_paths, write_outputs
-from .uniting import in_order, united
+from .uniting import chapters_in, files_of, in_order, tidied, united
 from .windows_job import taskkill_command
 
 try:
@@ -105,11 +104,15 @@ READING_PLACES = 50
 # Fewer Chinese characters than this are a name rather than a text to translate.
 PASTED_LEAST = 20
 PASTED_NAME = 40
+# A few badly set paragraphs are not worth a question.
+UNTIDY = 5
+# A book that a reader opens slowly, and the chapters in a file of it.
+MANY_CHAPTERS, CHAPTERS_APART = 500, 200
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
 FIRST_STEPS = """С чего начать
 
-1. Выберите книгу или перетащите её в окно: TXT, EPUB, FB2 или папку с главами. Скопированный китайский текст вставьте прямо в поле «Исходная книга».
+1. Выберите книгу или перетащите её в окно: TXT, EPUB, FB2, Word, PDF, Kindle или папку с главами. Скопированный китайский текст вставьте прямо в поле «Исходная книга».
 2. Нажмите «Проверить вход», чтобы убедиться, что провайдер отвечает.
 3. Выберите действие «Перевести пробу» и посмотрите, нравится ли стиль. Ответы остаются в кеше, и перевод книги с теми же настройками берёт оттуда всё, что подходит.
 4. Нажмите «Оценить запросы», чтобы увидеть размер работы. Если запросов больше, чем в поле «Лимит запросов на запуск», увеличьте лимит.
@@ -170,7 +173,7 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.mhtml *.docx *.rtf *.odt *.md);;Книги PDF и Kindle (*.pdf *.mobi *.azw3 *.azw *.prc)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.mhtml *.docx *.doc *.rtf *.odt *.md);;Книги PDF и Kindle (*.pdf *.mobi *.azw3 *.azw *.prc)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
 
 
@@ -1725,7 +1728,7 @@ class Window(QMainWindow):
         """Show another translation, a book or a table of pairs, beside the one in the tab «Чтение»."""
         source = self.source.text().strip()
         filename, _ = QFileDialog.getOpenFileName(self, "Другой перевод этой книги", str(Path(source).parent),
-                                                  "Книга, архив с главами или таблица (*.txt *.epub *.fb2 *.zip *.docx *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.xlsx *.csv *.tmx)")
+                                                  "Книга, архив с главами или таблица (*.txt *.epub *.fb2 *.zip *.docx *.doc *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.xlsx *.csv *.tmx)")
         if not filename:
             return
         try:
@@ -1739,17 +1742,20 @@ class Window(QMainWindow):
 
     def _check_translation(self) -> None:
         """Hold a translation from elsewhere against the chosen book and show the doubtful places."""
-        source = Path(self.source.text().strip())
-        if not self.source.text().strip() or not source.is_file():
-            self.status.setText("Сначала выберите оригинал на китайском.")
+        chosen = self.source.text().strip()
+        source = Path(chosen) if chosen else None
+        if source is not None and not source.is_file():
+            self.status.setText("Файл оригинала не найден. Выберите его снова или очистите поле «Книга», чтобы проверить один перевод.")
             return
-        filename, _ = QFileDialog.getOpenFileName(self, "Готовый перевод этой книги", str(source.parent), BOOKS)
+        # Without the original the translation is looked over by itself.
+        filename, _ = QFileDialog.getOpenFileName(self, "Готовый перевод этой книги" if source else "Готовый перевод, у которого нет оригинала",
+                                                  str(source.parent) if source else self._browse_start(self.source), BOOKS)
         if not filename:
             return
         glossary = self.glossary.text().strip()
         try:
-            dialog = CheckDialog(source, Path(filename), self.encoding.text().strip() or None if source.suffix.lower() == ".txt" else None,
-                                 self._beside_book(glossary) if glossary else None, self)
+            dialog = CheckDialog(source, Path(filename), self.encoding.text().strip() or None if source is not None and source.suffix.lower() == ".txt" else None,
+                                 self._beside_book(glossary) if glossary and source is not None else None, self)
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось проверить перевод. {describe(exc)}")
             return
@@ -1796,13 +1802,26 @@ class Window(QMainWindow):
             target = Path(filename)
             if book_suffix(target) not in BOOK_FORMATS:
                 target = target.with_name(target.name + next((kind for kind in reversed(BOOK_FORMATS) if f"*{kind})" in chosen), suffix))
-            validate_job_paths(books, None, [target], force=True)
-            force = target.exists() or target.is_symlink()
-            if force and not dialogs._confirm_replace(self, "Заменить файл?", str(target)):
+            tidy, untidy = tidied(book)
+            if untidy >= UNTIDY and dialogs.confirm(
+                    self, "Привести книгу в порядок?", f"Абзацев, где тире, кавычки или пробелы набраны не по-русски либо фраза разорвана посередине: {untidy}. "
+                    "Исправить их в новом файле? Слова останутся прежними.", "Исправить", "Оставить как есть"):
+                book = tidy
+            amount = chapters_in(book)
+            apart = amount > MANY_CHAPTERS and book_suffix(target) in (".epub", ".fb2", ".fb2.zip") and dialogs.confirm(
+                self, "Разделить книгу?", f"В книге {amount} глав, и многие читалки открывают такую с трудом. Сохранить её файлами по {CHAPTERS_APART} глав?", "Разделить", "Одним файлом")
+            files = files_of(book, target, CHAPTERS_APART if apart else None)
+            paths = [path for path, _ in files]
+            validate_job_paths(books, None, paths, force=True)
+            force = any(path.exists() or path.is_symlink() for path in paths)
+            if force and not dialogs._confirm_replace(self, "Заменить файл?" if len(paths) == 1 else "Заменить файлы?", "\n".join(map(str, paths[:10]))):
                 return
-            write_outputs([(target, book_writer(target, lambda _: book))], force=force)
+            write_outputs(files, force=force)
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось соединить книги. {describe(exc)}")
+            return
+        if apart:
+            self.status.setText(f"Книга «{book.title}» сохранена файлами: {len(paths)}, от {paths[0].name} до {paths[-1].name}")
             return
         if len(books) == 1:
             self.status.setText(f"Книга сохранена · {target.name}")

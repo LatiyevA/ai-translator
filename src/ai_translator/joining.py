@@ -193,15 +193,31 @@ def number_of(path: Path) -> int | None:
     return int(found[1]) if found else None
 
 
+# What the program itself writes beside a book: книга.ru.epub, книга.1-20.zh-ru.fb2.
+_RESULT = re.compile(r"\.(?:zh-)?ru(?:\.fb2)?$", re.IGNORECASE)
+
+
+def shelf(folder: Path, encoding: str | None = None) -> list[Path]:
+    """The books of a folder, when its files are books of their own rather than chapters of one."""
+    found = [path for path in folder.iterdir() if path.is_file() and not path.name.startswith(".") and not _RESULT.search(path.stem)]
+    books = [path for path in found if path.suffix.lower() in {".epub", ".fb2", *EBOOKS} or path.name.lower().endswith(".fb2.zip")]
+    # The TXT of a PDF lies beside it.
+    texts = [path for path in found if path.suffix.lower() == ".txt" and path.stem not in {book.stem for book in books}]
+    if len(texts) > 1:
+        if not whole_books(texts, encoding):
+            return []
+        books += texts
+    return sorted(books, key=lambda path: (*_order(path.stem), path.name))
+
+
 def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] | None = None) -> Joined:
     """The TXT files of the folder and its subfolders, or some of them, in the order of their numbers.
 
     A folder without TXT may hold saved pages of a site.
     """
     found = chapter_files(folder) if only is None else _in_order(folder, list(only))
-    if not found and (books := sorted(path.name for path in folder.glob("*") if path.suffix.lower() in {".epub", ".fb2", *EBOOKS} and path.is_file())):
-        raise ValueError(f"В папке {folder.name} лежит готовая книга: {books[0]}. Укажите её саму." if len(books) == 1 else
-                         f"В папке {folder.name} лежат книги: {', '.join(books[:3])}{' и другие' if len(books) > 3 else ''}. Переводите их по одной.")
+    if not found and (books := [path.name for path in shelf(folder)]):
+        raise ValueError(f"В папке {folder.name} лежат готовые книги: {', '.join(books[:3])}{' и другие' if len(books) > 3 else ''}. Соединять в них нечего.")
     if not found:
         raise ValueError(f"В папке нет файлов TXT, страниц HTML или документов Word: {folder}")
 

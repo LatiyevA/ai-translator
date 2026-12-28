@@ -267,10 +267,10 @@ def _same_text_codec(first: object, second: str) -> bool:
 _USUAL = frozenset("оеаинтсрвлкмдпу")
 
 
-def russian_text(data: bytes) -> str | None:
+def russian_text(data: bytes, least: int = 20) -> str | None:
     """The text of an old Russian file, which names no encoding; a Chinese one has no spaces between words."""
     high = sum(byte >= 0x80 for byte in data)
-    if high < 20 or data.count(b" ") * 15 < high:
+    if high < least or data.count(b" ") * 15 < high:
         return None
     best, share = "", 0.0
     for codec in ("cp1251", "koi8_r", "cp866", "mac_cyrillic"):
@@ -278,6 +278,19 @@ def russian_text(data: bytes) -> str | None:
         if (usual := sum(char in _USUAL for char in text) / high) > share:
             best, share = text, usual
     return best if share >= 0.6 else None
+
+
+def typed_text(path: Path) -> str:
+    """What a person wrote in an editor: UTF-8, UTF-16 as Notepad calls Unicode, or its ANSI, which is Windows-1251 in Russia."""
+    data = path.read_bytes()
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        if (russian := russian_text(data, least=4)) is None:
+            raise
+        return russian
 
 
 def _codec_family(encoding: str) -> str:

@@ -47,7 +47,7 @@ STOP_GRACE = 10.0
 FINISHED_JOB_LIMIT = 50
 PASSAGE_DAYS = 30
 _FOLDERS = ("оригинал", "перевод", "готовый перевод")
-_BY_JOINING = (".docx", ".rtf", ".odt", ".md", ".markdown", ".pdf", ".mobi", ".azw3", ".azw", ".prc")
+_BY_JOINING = (".docx", ".doc", ".wps", ".rtf", ".odt", ".md", ".markdown", ".pdf", ".mobi", ".azw3", ".azw", ".prc")
 
 MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. Установите его командой uv sync --extra mcp "
                "или uv tool install \"ai-translator[mcp]\".")
@@ -551,22 +551,30 @@ class Translator:
             result["warning"] = found["chapter_gaps"]["message"]
         return result
 
-    def unite_books(self, books: list[str], output: str, title: str | None = None, author: str | None = None, overwrite: bool = False) -> dict[str, Any]:
+    def unite_books(self, books: list[str], output: str, title: str | None = None, author: str | None = None, overwrite: bool = False,
+                    chapters_per_file: int | None = None, tidy: bool = False, rename: dict[str, str] | None = None) -> dict[str, Any]:
         """One book of several finished ones, in the given order."""
         arguments = ["unite", "--json-events"]
         _optional_path(arguments, "-o", output, "выходной файл")
         for option, text in (("--title", title), ("--author", author)):
             if text:
                 arguments.append(f"{option}={text}")
+        if chapters_per_file is not None:
+            arguments.append(f"--chapters-per-file={chapters_per_file}")
+        if tidy:
+            arguments.append("--tidy")
+        arguments += [f"--rename={old}={new}" for old, new in (rename or {}).items()]
         if overwrite:
             arguments.append("--force")
-        code, events, stderr = self._quick([*arguments, "--", *(str(existing_file(book, "книга")) for book in books)])
+        code, events, stderr = self._quick([*arguments, "--", *(str(existing_file(book, "перевод")) for book in books)])
         if code != 0:
             raise ServerError(failure_message(code, events, stderr))
         found = {event["event"]: event for event in events}
-        return {"book": found["output"]["path"], **_fields(found["united"])}
+        saved = [event["path"] for event in events if event["event"] == "output"]
+        return {"book": saved[0], **({"saved": saved} if len(saved) > 1 else {}), **_fields(found["united"]),
+                **({"tidied": found["tidied"]["paragraphs"]} if "tidied" in found else {})}
 
-    def check_translation(self, original: str, translation: str, encoding: str | None = None, since: int = 0, glossary: str | None = None,
+    def check_translation(self, original: str | None, translation: str, encoding: str | None = None, since: int = 0, glossary: str | None = None,
                           save_glossary: str | None = None, save_pairs: str | None = None, save_places: str | None = None, overwrite: bool = False) -> dict[str, Any]:
         """The doubtful places of anyone's ready translation, a page at a time."""
         if since < 0:
@@ -580,7 +588,7 @@ class Translator:
         _optional_path(arguments, "-o", save_places, "список мест")
         if overwrite:
             arguments.append("--force")
-        books = [str(existing_file(original, "оригинал")), str(existing_file(translation, "перевод"))]
+        books = [*([str(existing_file(original, "оригинал"))] if original else []), str(existing_file(translation, "перевод"))]
         code, events, stderr = self._quick([*arguments, "--", *books])
         if code != 0:
             raise ServerError(failure_message(code, events, stderr))
@@ -1262,8 +1270,9 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.join_chapters(folder, output, encoding, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def check_translation(original: Annotated[str, Field(description="Абсолютный путь к китайской книге TXT, EPUB, FB2 или FB2.ZIP либо к папке с её главами.")],
-                          translation: Annotated[str, Field(description="Абсолютный путь к её русскому переводу в любом из этих форматов, в DOCX, PDF или HTML либо к папке с главами.")],
+    def check_translation(translation: Annotated[str, Field(description="Абсолютный путь к русскому переводу TXT, EPUB, FB2, FB2.ZIP, DOCX, PDF или HTML либо к папке с главами.")],
+                          original: Annotated[str | None, Field(description="Абсолютный путь к китайской книге в любом из этих форматов либо к папке с её главами. "
+                                                                            "Без неё проверяются согласование слов, имена, род героев и главы.")] = None,
                           encoding: str | None = None,
                           since: Annotated[int, Field(description="С какого места продолжить: next_since из прошлого ответа.")] = 0,
                           glossary: OptionalFile = None,
@@ -1280,14 +1289,17 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, save_places, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def unite_books(books: Annotated[list[str], Field(description="Абсолютные пути к готовым книгам по порядку.", min_length=1)],
+    def unite_books(books: Annotated[list[str], Field(description="Абсолютные пути к готовым книгам по порядку или к папке с главами.", min_length=1)],
                     output: Annotated[str, Field(description="Абсолютный путь к общей книге: .epub, .fb2, .docx, .html, .pdf или .txt.")],
                     title: str | None = None, author: str | None = None,
+                    chapters_per_file: Annotated[int | None, Field(description="Разделить книгу на файлы по столько глав.", ge=1)] = None,
+                    tidy: Annotated[bool, Field(description="Привести в порядок чужой перевод: тире, кавычки, пробелы и абзацы, разорванные посреди фразы.")] = False,
+                    rename: Annotated[dict[str, str] | None, Field(description="Имена, которые заменить во всей книге во всех падежах: {\"Чен Вей\": \"Чэнь Вэй\"}.")] = None,
                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди.
 
         Одна книга сохраняется в другом формате."""
-        return guarded(lambda: tools.unite_books(books, output, title, author, overwrite))
+        return guarded(lambda: tools.unite_books(books, output, title, author, overwrite, chapters_per_file, tidy, rename))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     def save_fixes(book: Book, output: Annotated[str, Field(description="Абсолютный путь к новому файлу .txt.")],

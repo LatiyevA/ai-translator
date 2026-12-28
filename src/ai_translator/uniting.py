@@ -1,18 +1,21 @@
 """Several finished books in one: the volumes of a series, or the parts of a novel that were translated apart."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from .checking import Paragraph, opened_chapter, read_paragraphs
-from .ebook import Novel, Original, Picture, Section
+from .ebook import Novel, Original, Picture, Section, writer
 from .footnotes import _CLOSE, _MARK, _OPEN
 from .joining import _order, chapter_files
 from .markup import HAN
 from .paths import BOOK_FORMATS, book_suffix
+from .pipeline import _tidy
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
+from .renaming import Renames
 from .webpage import PAGE_SUFFIXES
 
 # «Снежная ночь, главы 1–50», «Снежная ночь. Том 2», «Снежная ночь (часть 1)»: the name of a part ends with its place in the whole.
@@ -122,3 +125,97 @@ def united(paths: Sequence[Path], title: str = "", author: str = "") -> Novel:
         if not path.is_dir() and book_suffix(path) not in BOOK_FORMATS[:-1] and path.suffix.lower() not in PAGE_SUFFIXES:
             raise ValueError(f"Соединить можно книги TXT, EPUB, FB2, FB2.ZIP, DOCX, HTML, PDF и других читаемых форматов, а не {path.name}.")
     return unite([read_novel(path, moment) for path in paths], title, author)
+
+
+def divided(book: Novel, amount: int) -> list[tuple[int, int, Novel]]:
+    """The book in files of so many chapters, each with the numbers of its first and last one: a reader chokes on three thousand at once."""
+    parts: list[list[Section]] = [[]]
+    places: list[tuple[int, int]] = []
+    first = count = 0
+    for section in book.sections:
+        if section.title and section.paragraphs:
+            if count - first == amount:
+                # The heading of a volume goes with the chapter after it.
+                start = len(parts[-1])
+                while start and not parts[-1][start - 1].paragraphs:
+                    start -= 1
+                parts.append(parts[-1][start:])
+                del parts[-2][start:]
+                places.append((first + 1, count))
+                first = count
+            count += 1
+        parts[-1].append(section)
+    places.append((first + 1, count))
+    if len(parts) == 1:
+        return [(1, count, book)]
+    found = []
+    for (start, end), sections in zip(places, parts):
+        used = {int(mark[1]) for section in sections for line in (section.title, *section.paragraphs) for mark in _MARK.finditer(line)}
+        found.append((start, end, replace(book, title=f"{book.title}, {f'глава {start}' if start == end else f'главы {start}–{end}'}", sections=sections,
+                                          notes={number: note for number, note in book.notes.items() if number in used})))
+    return found
+
+
+def chapters_in(book: Novel) -> int:
+    return sum(bool(section.title and section.paragraphs) for section in book.sections)
+
+
+# «--Привет» and «-Привет» open a speech, and a quotation stands apart from the colon before it.
+_SPOKEN, _QUOTED = re.compile(r"^(?:--+|[–—-])\s*(?=[«\"“„]?[А-ЯЁ])"), re.compile(r"(?<=[а-яё][:,])(?=[«\"“„][А-ЯЁа-яё])")
+# A line this long that ends with a letter has been cut by a page or a site.
+_CUT = 60
+
+
+def _tidied(text: str) -> str:
+    if not _CYRILLIC.search(text):
+        return text
+    return _tidy(_QUOTED.sub(" ", _SPOKEN.sub("— ", text)), "", [])
+
+
+def _goes_on(text: str, after: str) -> bool:
+    ending = text.rstrip("»“”\"’)） ")[-1:]
+    return len(text) >= _CUT and (ending.isalpha() and ending.islower() or ending == ",") and after.lstrip("«„“\"(")[:1].islower()
+
+
+def tidied(book: Novel) -> tuple[Novel, int]:
+    """The book with the dashes, quotation marks and spaces that Russian has, and with its torn paragraphs whole; how many of them have changed."""
+    changed, sections = 0, []
+    for section in book.sections:
+        paragraphs: list[str] = []
+        for line in section.paragraphs:
+            if type(line) is not str or not line:
+                paragraphs.append(line)
+                continue
+            if paragraphs and type(paragraphs[-1]) is str and _goes_on(paragraphs[-1], line):
+                paragraphs[-1] = _tidied(f"{paragraphs[-1].rstrip()} {line.lstrip()}")
+                changed += 1
+                continue
+            paragraphs.append(_tidied(line))
+            changed += paragraphs[-1] != line
+        title = _tidied(section.title)
+        changed += title != section.title
+        sections.append(replace(section, title=title, paragraphs=paragraphs))
+    return replace(book, sections=sections, notes={number: _tidied(note) for number, note in book.notes.items()}), changed
+
+
+def renamed(book: Novel, renames: Renames) -> Novel:
+    """The book with the names that the reader wants, in the titles, the text and the notes."""
+    if not renames.pairs:
+        return book
+    sections = [replace(section, title=renames.apply(section.title), paragraphs=[renames.apply(line) if type(line) is str else line for line in section.paragraphs])
+                for section in book.sections]
+    return replace(book, title=renames.apply(book.title), sections=sections, notes={number: renames.apply(note) for number, note in book.notes.items()})
+
+
+def _the_same(book: Novel, name: str) -> Novel:
+    return book
+
+
+def files_of(book: Novel, output: Path, amount: int | None) -> list[tuple[Path, Callable[[Path], None]]]:
+    """What writes the book, whole or in files of ``amount`` chapters: книга.1-200.epub, книга.201-400.epub."""
+    parts = divided(book, amount) if amount else [(1, 0, book)]
+    if len(parts) == 1:
+        return [(output, writer(output, partial(_the_same, book)))]
+    suffix = output.name[-len(book_suffix(output)):]
+    paths = [output.with_name(f"{output.name[:-len(suffix)]}.{start}-{end}{suffix}") for start, end, _ in parts]
+    return [(path, writer(path, partial(_the_same, part))) for path, (_, _, part) in zip(paths, parts)]

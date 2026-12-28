@@ -504,17 +504,50 @@ header p, .note p { text-indent: 0; }
 .picture { text-align: center; text-indent: 0; margin: 1em 0; }
 .picture img { max-width: 100%; max-height: 95vh; }
 .original { opacity: 0.65; margin-bottom: 0.5em; }
+.plain .original { display: none; }
 .note { margin-top: 1em; font-size: 0.85em; }
+#view { position: sticky; top: 0; float: right; font: 0.9rem sans-serif; opacity: 0.35; }
+#view:hover, #view:focus-within { opacity: 1; }
+#view button { font: inherit; padding: 0.2em 0.6em; }
 sup { line-height: 0; }
 nav { margin: 2em 0; }
 nav ul { list-style: none; padding-left: 1.2em; }
 a { color: inherit; }
 @media (prefers-color-scheme: dark) { body { color: #ccc; background: #1b1b1b; } }
-@media print { body { max-width: none; padding: 0; color: #000; background: none; } nav { display: none; } section:has(> h1) { break-before: page; } }
+@media print { body { max-width: none; padding: 0; color: #000; background: none; } nav, #view { display: none; } section:has(> h1) { break-before: page; } }
 """
 
 # The page opens where it was left. A browser that keeps nothing for files simply opens it at the start.
 _PAGE_SCRIPT = """(function () {
+  var view = document.getElementById("view"), size = 1.15, original = view.querySelector("input"), kept = "ai-translator:view";
+  function show() {
+    document.body.style.fontSize = size + "rem";
+    if (original) document.body.classList.toggle("plain", !original.checked);
+  }
+  try {
+    var wishes = JSON.parse(localStorage.getItem(kept)) || {};
+    size = Math.min(2.5, Math.max(0.8, +wishes.size || size));
+    if (original) original.checked = wishes.original !== false;
+  } catch (error) {}
+  view.addEventListener("click", function (event) {
+    var step = +event.target.getAttribute("data-step");
+    if (!step && event.target !== original) return;
+    var line = [].find.call(document.querySelectorAll("section > :not(.original)"), function (item) { return item.getBoundingClientRect().bottom > 0; });
+    size = Math.min(2.5, Math.max(0.8, Math.round((size + step * 0.1) * 100) / 100));
+    show();
+    // The reader stays at the same line.
+    if (line && scrollY > 0) line.scrollIntoView();
+    try {
+      var wishes = JSON.parse(localStorage.getItem(kept)) || {};
+      wishes.size = size;
+      if (original) wishes.original = original.checked;
+      localStorage.setItem(kept, JSON.stringify(wishes));
+    } catch (error) {}
+  });
+  view.hidden = false;
+  show();
+})();
+(function () {
   var key = "ai-translator:" + document.documentElement.id, lines = document.querySelectorAll("section > *"), timer;
   try {
     var saved = localStorage.getItem(key);
@@ -552,6 +585,12 @@ def _html(book: Novel) -> bytes:
     add(head, "title", f"{book.title} — {book.author}" if book.author else book.title)
     add(head, "style", _PAGE_STYLE)
     body = add(page, "body")
+    view = add(body, "form", id="view")
+    view.set("hidden", "")
+    for step, sign, name in (("-1", "A−", "Мельче"), ("1", "A+", "Крупнее")):
+        add(view, "button", sign, type="button", title=name, **{"data-step": step})
+    if any(isinstance(line, Original) for section in book.sections for line in section.paragraphs):
+        add(add(view, "label"), "input", type="checkbox", checked="checked").tail = " оригинал"
     header = add(body, "header")
     if book.cover is not None:
         add(header, "img", src=_inside(book.cover), alt="Обложка")

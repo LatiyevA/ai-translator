@@ -21,6 +21,7 @@ from .pipeline import (
 from .pairs import book_paragraphs
 from .renaming import Renames
 from .seal import seal, sealed
+from .txt_reading import typed_text
 
 FIX_PROMPT = """Читатель недоволен русским переводом одного абзаца. Его китайский текст дан в blocks, нынешний перевод —
 в draft. Поле remark содержит замечание читателя: учти его. Пустое поле remark значит, что абзац нужно перевести
@@ -55,7 +56,7 @@ class Wish:
 def read_wishes(path: Path) -> list[Wish]:
     """One paragraph a line: «фраза», «фраза => замечание» or «фраза := свой текст». Lines with # are notes."""
     try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        lines = typed_text(path).splitlines()
     except UnicodeDecodeError:
         raise ValueError(f"Файл исправлений {path} должен быть в кодировке UTF-8.") from None
     wishes = []

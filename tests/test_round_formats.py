@@ -219,7 +219,7 @@ class EnglishLeftoverTests(TestCase):
             path.write_text("{", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, r"не является корректным JSON \(строка 1"):
                 _read_chapter_file(path)
-            path.write_bytes(b"\xff\xfe{}")
+            path.write_bytes(b"{\x81}")
             with self.assertRaisesRegex(ValueError, "должен быть в кодировке UTF-8"):
                 _read_chapter_file(path)
 

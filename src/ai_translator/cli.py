@@ -33,6 +33,7 @@ from dataclasses import replace
 from . import __version__
 from .awake import awake
 from .comparison import Earlier, side_by_side, tally
+from .alone import OwnCheck
 from .checking import PLACES, Check, place_text
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
@@ -63,12 +64,11 @@ from .renaming import Renames, parse_rename
 from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
 from .term_table import GLOSSARY_FILES, write_glossary
-from .txt_reading import read_txt_document
+from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
-from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
+from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
 from .ebook import read_cover
-from .ebook import writer as book_writer
-from .uniting import books_in, holds_chapters, united
+from .uniting import books_in, files_of, holds_chapters, renamed, tidied, united
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
 from .proofreading import Proofreading
@@ -178,7 +178,7 @@ def _positive(value: str) -> int:
 
 def _read_chapter_file(path: Path) -> tuple[list[int], str]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(typed_text(path))
     except UnicodeDecodeError:
         raise ValueError(f"Файл выбора глав {path} должен быть в кодировке UTF-8.") from None
     except json.JSONDecodeError as exc:
@@ -212,7 +212,8 @@ def _parser() -> argparse.ArgumentParser:
                                 description="Сверить любой готовый перевод с китайским оригиналом: числа, имена вещей, отрицания, потерянные абзацы. "
                                             "Модель не нужна, поэтому проверка бесплатна.")
     check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, MD, HTML, PDF, MOBI, AZW3 либо папка с главами.")
-    check.add_argument("translation", type=Path, metavar="ПЕРЕВОД", help="Её русский перевод в любом из этих форматов.")
+    check.add_argument("translation", type=Path, nargs="?", metavar="ПЕРЕВОД",
+                       help="Её русский перевод в любом из этих форматов. Если оригинала нет, укажите один перевод: проверятся согласование слов, имена, род героев и главы.")
     check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, HTML, XLSX или CSV.")
     check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
     check.add_argument("--glossary", type=Path, metavar="ФАЙЛ", help="Глоссарий, по которому сверить имена и термины.")
@@ -227,6 +228,10 @@ def _parser() -> argparse.ArgumentParser:
     unite.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", required=True, help=f"Итоговая книга: {', '.join(BOOK_FORMATS)}.")
     unite.add_argument("--title", metavar="НАЗВАНИЕ", help="Название общей книги.")
     unite.add_argument("--author", metavar="АВТОР", help="Автор общей книги.")
+    unite.add_argument("--chapters-per-file", type=_positive, metavar="ЧИСЛО", help="Разделить книгу на файлы по столько глав: книга.1-200.epub, книга.201-400.epub.")
+    unite.add_argument("--rename", action="append", default=[], metavar="ИМЯ=ИМЯ",
+                       help="Заменить имя во всей книге, во всех падежах: \"Чен Вей=Чэнь Вэй\". Так тома разных переводчиков называют героя одинаково. Параметр можно повторять.")
+    unite.add_argument("--tidy", action="store_true", help="Привести в порядок чужой перевод: тире в репликах, кавычки «ёлочки», пробелы, многоточия и абзацы, разорванные посреди фразы.")
     unite.add_argument("--force", action="store_true", help="Разрешить замену существующего файла.")
     unite.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
@@ -901,8 +906,11 @@ def _run(args: argparse.Namespace) -> None:
             report("language", "В тексте много японских или корейских знаков. Переводчик рассчитан на китайский: "
                    "перевод с другого языка будет ненадёжным.", error_stream=True)
         amount = f" Иероглифов{' в пробе' if preview else ''}: {characters:,}.".replace(",", " ")
+        # A character becomes about three letters, and a printed page holds 1800 signs.
+        pages = round(characters * 3.2 / 1800, -1 if characters < 560_000 else -2) if characters >= 5000 and not preview else 0
+        amount += f" В переводе примерно {pages:,.0f} страниц.".replace(",", " ") if pages else ""
         report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(book_groups)}.{encoding_note}",
-               units=units, characters=characters, batches=len(book_groups), operation=operation, selected_batches=initial_count,
+               units=units, characters=characters, pages=int(pages), batches=len(book_groups), operation=operation, selected_batches=initial_count,
                chapters=list(numbers), encoding=book.encoding)
         if preview and initial_count:
             start, stop = offset + 1, offset + initial_count
@@ -1200,15 +1208,6 @@ def _run(args: argparse.Namespace) -> None:
         report("footnotes", f"Сносок добавлено: {len(notes)}." if notes else "Слов, которые стоит пояснить сноской, в книге не нашлось.",
                error_stream=True, notes=list(notes.values()))
 
-    def report_renames(renames: Renames, undone: tuple[str, ...] | list[str] = ()) -> None:
-        if undone:
-            report("renames", f"Прежнее написание возвращено: {', '.join(f'«{old}»' for old in undone)}.", error_stream=True, names=[])
-        if names := [(old, renames.pairs[old], renames.found[old]) for old in renames.pairs if renames.found[old]]:
-            shown = ", ".join(f"«{old}» → «{new}» ({amount})" for old, new, amount in names[:NAME_DOUBTS_SHOWN])
-            more = f" и ещё {len(names) - NAME_DOUBTS_SHOWN}" if len(names) > NAME_DOUBTS_SHOWN else ""
-            report("renames", f"Заменены имена: {shown}{more}.", error_stream=True,
-                   names=[{"old": old, "new": new, "places": amount} for old, new, amount in names])
-
     fix_requests = {"calls": 0}
     fix_cost = {"dollars": 0.0}
 
@@ -1375,7 +1374,7 @@ def _run(args: argparse.Namespace) -> None:
             else:
                 fix_paragraphs(writable, fixes, terms)
         if fixes is not None:
-            report_renames(fixes.renames, [old for old, new in renaming if not new])
+            _report_renames(report, fixes.renames, [old for old, new in renaming if not new])
         if args.name_list and terms is not None:
             add_name_list(terms, fixes)
         add_footnotes(terms, fixes)
@@ -1481,7 +1480,7 @@ def _run(args: argparse.Namespace) -> None:
             report("kept_drafts", f"Пакетов, где редактура или сверка не удалась: {requests.kept_drafts}. "
                    f"Для них сохранён черновой перевод. {stage_note}", error_stream=True, batches=requests.kept_drafts)
         if not preview:
-            report_renames(fixes.renames)
+            _report_renames(report, fixes.renames)
         if fixes.applied:
             report("fixes", f"Абзацев с исправлениями: {len(fixes.applied)}.", error_stream=True,
                    paragraphs=len(fixes.applied))
@@ -1736,6 +1735,32 @@ def _supervise(arguments: list[str]) -> int:
     return 2
 
 
+def _run_all(args: argparse.Namespace) -> None:
+    """The command; for a folder with several books, the command for each of them in turn."""
+    folder: Path | None = getattr(args, "input", None)
+    books = shelf(folder, args.encoding) if args.command in ("translate", "inspect") and folder is not None and folder.is_dir() and book_suffix(folder) not in BOOK_FORMATS else []
+    if folder is None or not books:
+        _run(args)
+        return
+    given = [option for option in ("output", "state", "txt_map", "ready", "fix", "fix_file", "unfix", "cover", "title", "author", "save_pairs", "save_doubts", "save_glossary", "save_fixes", "chapter", "chapter_file")
+             if getattr(args, option, None)]
+    if given:
+        raise UsageError(f"--{given[0].replace('_', '-')} применяется к одной книге, а в папке «{folder.name}» их {len(books)}.")
+    settings = dict(vars(args))
+    for number, book in enumerate(books, 1):
+        vars(args).update(settings, input=book)
+        ready = default_output(joined_name(book) if book.suffix.lower() in PAGE_SUFFIXES else book, "translate", bilingual=getattr(args, "bilingual", False),
+                               until=getattr(args, "until_chapter", None), first=getattr(args, "from_chapter", None) or 1)
+        done = args.command == "translate" and not args.force and not getattr(args, "partial", False) and ready.exists()
+        message = f"Книга {number} из {len(books)}: {book.name}" + (". Перевод уже есть, пропущена." if done else "")
+        if args.json_events:
+            print(json.dumps({"event": "book", "message": message, "number": number, "total": len(books), "path": str(book), "ready": done}, ensure_ascii=False), flush=True)
+        else:
+            _say(message, sys.stderr)
+        if not done:
+            _run(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else list(argv)
     if arguments[:1] == [SUPERVISOR_FLAG]:
@@ -1770,7 +1795,7 @@ def main(argv: list[str] | None = None) -> int:
 
     previous_handlers = _install_termination_handlers()
     try:
-        _run(args)
+        _run_all(args)
     except KeyboardInterrupt:
         failure("cancelled", "Прервано. Полученные ответы сохранены в кеше: следующий запуск продолжит с места остановки."
                 if getattr(args, "command", None) in ("translate", "sample", "glossary") else "Прервано.")
@@ -1886,6 +1911,16 @@ def _part_name(titles: Sequence[str], first: int, last: int) -> str:
     return f"глава {start}" if start == end else f"главы {start}–{end}"
 
 
+def _report_renames(report: Callable[..., None], renames: Renames, undone: Sequence[str] = ()) -> None:
+    if undone:
+        report("renames", f"Прежнее написание возвращено: {', '.join(f'«{old}»' for old in undone)}.", error_stream=True, names=[])
+    if names := [(old, renames.pairs[old], renames.found[old]) for old in renames.pairs if renames.found[old]]:
+        shown = ", ".join(f"«{old}» → «{new}» ({amount})" for old, new, amount in names[:NAME_DOUBTS_SHOWN])
+        more = f" и ещё {len(names) - NAME_DOUBTS_SHOWN}" if len(names) > NAME_DOUBTS_SHOWN else ""
+        report("renames", f"Заменены имена: {shown}{more}.", error_stream=True,
+               names=[{"old": old, "new": new, "places": amount} for old, new, amount in names])
+
+
 def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
     books: list[Path] = []
     for path in args.books:
@@ -1900,19 +1935,37 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
         raise UsageError(NEEDS_QT)
     if book_suffix(output) not in BOOK_FORMATS or output.is_dir():
         raise UsageError(f"Общая книга сохраняется в одном из форматов: {', '.join(BOOK_FORMATS)}.")
-    validate_job_paths(books, None, [output], args.force)
     title, author = (" ".join(INVALID_TEXT.sub(" ", text or "").split()) for text in (args.title, args.author))
-    book = united(books, title, author)
-    write_outputs([(output, book_writer(output, lambda name: book))], args.force)
+    try:
+        wanted = [parse_rename(text) for text in args.rename]
+        if empty := next((old for old, new in wanted if not new), None):
+            raise ValueError(f"не сказано, как писать «{empty}».")
+    except ValueError as exc:
+        raise UsageError(f"--rename: {exc}") from None
+    renames = Renames({old: new for old, new in wanted if new})
+    book = renamed(united(books, title, author), renames)
+    if missing := renames.missing(wanted):
+        raise ValueError(f"В книге нет имени: {', '.join(f'«{old}»' for old in missing)}. Укажите его так, как оно написано в переводе, в именительном падеже.")
+    if args.tidy:
+        book, changed = tidied(book)
+    files = files_of(book, output, args.chapters_per_file)
+    paths = [path for path, _ in files]
+    validate_job_paths(books, None, paths, args.force)
+    write_outputs(files, args.force)
     chapters = sum(bool(section.title) for section in book.sections)
     report("united", f"{f'Собрано книг: {len(books)}' if len(books) > 1 else 'Книга собрана из глав папки' if books[0].is_dir() else 'Книга сохранена в другом формате'}, заголовков: {chapters}. Название: «{book.title}».", error_stream=True, books=[path.name for path in books],
            chapters=chapters, title=book.title)
-    report("output", str(output), path=str(output.resolve()), role="book")
+    _report_renames(report, renames)
+    if args.tidy:
+        report("tidied", f"Приведено в порядок абзацев: {changed}." if changed else "Тире, кавычки и абзацы уже в порядке.", error_stream=True, paragraphs=changed)
+    for path in paths:
+        report("output", str(path), path=str(path.resolve()), role="book")
 
 
 def _check_translation(args: argparse.Namespace, report: Callable[..., None]) -> None:
     """The places of a ready translation that say something else than the original, and the paragraphs that it has lost."""
-    for book in (args.original, args.translation):
+    books = [args.original, *([args.translation] if args.translation is not None else [])]
+    for book in books:
         if not book.exists():
             raise UsageError(f"Файл книги не найден: {book}")
     save_pairs, save_glossary = args.save_pairs, args.save_glossary
@@ -1922,9 +1975,11 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         raise UsageError(f"--save-pairs сохраняет таблицу {', '.join(TABLES)}.")
     if save_glossary is not None and save_glossary.suffix.lower() not in GLOSSARY_FILES:
         raise UsageError(f"--save-glossary сохраняет глоссарий {', '.join(GLOSSARY_FILES)}.")
+    if args.translation is None and (save_pairs, save_glossary, args.glossary) != (None, None, None):
+        raise UsageError("--glossary, --save-glossary и --save-pairs нужен оригинал: check ОРИГИНАЛ ПЕРЕВОД.")
     if targets := [path for path in (args.output, save_pairs, save_glossary) if path is not None]:
-        validate_job_paths([args.original, args.translation, *([args.glossary] if args.glossary else [])], None, targets, args.force)
-    check = Check(args.original, args.translation, args.encoding, args.glossary)
+        validate_job_paths([*books, *([args.glossary] if args.glossary else [])], None, targets, args.force)
+    check = Check(args.original, args.translation, args.encoding, args.glossary) if args.translation is not None else OwnCheck(args.original)
     if args.output is None or args.json_events:
         for pair, kind, reason in check.found:
             message = place_text(pair, reason)
@@ -1938,6 +1993,11 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         write_outputs([(path, partial(writer, kind=path.suffix.lower())) for path, writer, _ in outputs], args.force)
     report("checked", check.summary(), error_stream=True, paragraphs=check.paragraphs, translated=check.translated, doubts=len(check.found),
            kinds=dict(check.kinds.most_common()), matched=round(check.matched, 3))
+    if isinstance(check, OwnCheck) and check.renames:
+        options = " ".join(f'--rename "{written}={usual}"' for written, usual in check.renames.items())
+        target = args.original.stem.removesuffix(".ru") + ".new.epub"
+        report("rename_advice", f"Имена во всём переводе исправит команда: ai-translator unite \"{args.original}\" -o \"{target}\" {options}.", error_stream=True,
+               pairs=[{"old": written, "new": usual} for written, usual in check.renames.items()])
     if check.unfinished is not None:
         number, total, heading = check.unfinished
         glossary = f' --glossary "{save_glossary}"' if save_glossary is not None else ""

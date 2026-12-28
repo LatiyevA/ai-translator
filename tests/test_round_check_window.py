@@ -39,8 +39,9 @@ class CheckWindowTests(TestCase):
         with patch("ai_translator.desktop.QSettings", lambda *_: QSettings(str(self.folder / "settings.ini"), QSettings.Format.IniFormat)):
             window = Window()
         self.addCleanup(window.close)
+        window.source.setText(str(self.folder / "нет.txt"))
         window.reading.check.click()
-        self.assertEqual(window.status.text(), "Сначала выберите оригинал на китайском.")
+        self.assertTrue(window.status.text().startswith("Файл оригинала не найден."), window.status.text())
         window.source.setText(str(self.original))
         self.assertFalse(window.reading.check.isHidden())
         with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(self.translation), "")), patch.object(CheckDialog, "exec") as shown:
@@ -76,6 +77,25 @@ class CheckWindowTests(TestCase):
             save(dialog.save_places, self.folder / "места.txt")
         asked.assert_called_once()
         self.assertEqual(self.translation.read_text(encoding="utf-8"), "\n".join(TRANSLATION))
+
+    def test_a_translation_without_its_original(self):
+        self.translation.write_text("Глава 1. Снег\nОн сказала это тихо.\n- Привет, - сказал он...\n", encoding="utf-8")
+        with patch("ai_translator.desktop.QSettings", lambda *_: QSettings(str(self.folder / "settings.ini"), QSettings.Format.IniFormat)):
+            window = Window()
+        self.addCleanup(window.close)
+        window.source.clear()
+
+        def look(dialog):
+            with patch("ai_translator.desktop_checking.QFileDialog.getSaveFileName", return_value=(str(self.folder / "новый.txt"), "")):
+                dialog.put_right.click()
+            self.assertEqual(dialog.saved.text(), "Сохранено · новый.txt. Приведено в порядок абзацев: 1.")
+            self.assertIn("— Привет, — сказал он…", (self.folder / "новый.txt").read_text(encoding="utf-8"))
+            self.assertEqual((dialog.table.item(0, 1).text(), dialog.table.isColumnHidden(3), dialog.save_names.isHidden(), dialog.save_table.isHidden()),
+                             ("Слова не согласуются: «Он сказала».", True, True, True))
+
+        with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(self.translation), "")), patch.object(CheckDialog, "exec", look):
+            window.reading.check.click()
+        self.assertIn("оригинала нет", window.status.text())
 
     def test_the_list_shows_one_kind(self):
         self.translation.write_text("\n".join([*TRANSLATION, "Эту строку вставил сайт с пиратскими книгами."]), encoding="utf-8")

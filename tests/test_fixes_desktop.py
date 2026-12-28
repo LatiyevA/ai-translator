@@ -374,11 +374,11 @@ class DesktopFixTests(TestCase):
         self.assertIn("Очередь ждёт", window.status.text())
 
     def test_dropping_an_unsupported_file_explains_why(self):
-        other = self.directory / "notes.doc"
+        other = self.directory / "notes.djvu"
         other.write_bytes(b"%PDF")
         self._drop(self.window.source, self._file_mime(other))
         self.assertEqual(self.window.source.text(), str(self.source))
-        self.assertIn("Преобразуйте DOC в EPUB", self.window.status.text())
+        self.assertIn("Преобразуйте DJVU в EPUB", self.window.status.text())
 
     # D-4, DI-4
     def test_browse_starts_in_the_book_folder_instead_of_the_placeholder_text(self):

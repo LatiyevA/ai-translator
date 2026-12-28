@@ -13,6 +13,7 @@ from .familiarity import Familiarity
 from .formats import Unit
 from .markup import HAN
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
+from .grammar import disagreement
 from .known_names import is_known, known_names
 from .names import LearnedNames, Strangers, misspelled
 from .phrases import Phrases
@@ -63,7 +64,7 @@ class _Wishes:
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
     ATTENTION: dict[str, str] = {
-        "meaning_changed": "смысл изменился", "number_changed": "числа и единицы", "speech_lost": "речь и вопросы", "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
+        "meaning_changed": "смысл изменился", "number_changed": "числа и единицы", "speech_lost": "речь и вопросы", "grammar": "согласование слов", "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
         "gender_changes": "род героя", "name_misspelled": "написание имени", "name_unexpected": "чужое имя", "latin_left": "латиница",
         "title_varies": "разные названия", "address_varies": "«ты» и «вы»",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
@@ -148,9 +149,11 @@ class Proofreading:
                 self.wish(piece, WHOLE)
                 self.decision(piece, stage, "unverified", reason, WHOLE, place, sure=True)
             else:
-                if doubt_kind(reason) in self.mended_kinds:
+                # Russian alone shows a slip of grammar, so it needs no look at the original.
+                sure = doubt_kind(reason) == "grammar"
+                if sure or doubt_kind(reason) in self.mended_kinds:
                     self.wish(piece, reason)
-                self.decision(piece, stage, doubt_kind(reason), reason, reason, place)
+                self.decision(piece, stage, doubt_kind(reason), reason, reason, place, sure=sure)
         for key, piece in enumerate(group, 1):
             choice = record.choices.get(key)
             edited_changed = record.edited is not None and record.draft[key - 1] != record.edited[key - 1]
@@ -449,7 +452,7 @@ class Proofreading:
         check.spellings([piece], source, [text], {**self.learned, **glossary})
         check.latin_words([piece], source, [text], glossary)
         check.left_latin()
-        if broken_off(source[0], piece.unit.visible_text(text)):
+        if broken_off(source[0], piece.unit.visible_text(text)) or disagreement(piece.unit.visible_text(text)) is not None:
             return True
         if self.mended_kinds and any(doubt_kind(reason) in self.mended_kinds for reason in paragraph_doubts(source[0], piece.unit.visible_text(text))):
             # The model says the same again, so it may be the check that is wrong.

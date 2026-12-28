@@ -7,12 +7,16 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from . import desktop_dialogs as dialogs
-from .checking import KIND_NAMES, Check
+from .alone import OwnCheck
+from .checking import Check
 from .desktop_panels import EnterSafeDialog
+from .ebook import writer
 from .errors import describe
 from .publication import validate_job_paths, write_outputs
+from .renaming import Renames
+from .uniting import renamed, tidied, united
 
-BOOKS = "Книги и архивы с главами (*.txt *.epub *.fb2 *.fb2.zip *.docx *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.zip)"
+BOOKS = "Книги и архивы с главами (*.txt *.epub *.fb2 *.fb2.zip *.docx *.doc *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.zip)"
 # A longer list is read in the file.
 ROWS_SHOWN = 1000
 
@@ -20,14 +24,14 @@ ROWS_SHOWN = 1000
 class CheckDialog(EnterSafeDialog):
     """The places where a ready translation and its original part ways, and what can be saved of the two."""
 
-    def __init__(self, original: Path, translation: Path, encoding: str | None, glossary: Path | None, parent=None):
+    def __init__(self, original: Path | None, translation: Path, encoding: str | None, glossary: Path | None, parent=None):
         super().__init__(parent)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            self.check = Check(original, translation, encoding, glossary)
+            self.check = Check(original, translation, encoding, glossary) if original is not None else OwnCheck(translation)
         finally:
             QApplication.restoreOverrideCursor()
-        self.protected = [original, translation, *([glossary] if glossary else [])]
+        self.protected = [*([original] if original else []), translation, *([glossary] if glossary else [])]
         self.translation = translation
         self.setWindowTitle(f"Проверка перевода · {translation.name}")
         self.resize(1000, 560)
@@ -39,7 +43,7 @@ class CheckDialog(EnterSafeDialog):
         self.kind.setAccessibleName("Вид замечаний")
         self.kind.addItem(f"Все замечания: {len(found)}", None)
         for kind, count in self.check.kinds.most_common():
-            self.kind.addItem(f"{KIND_NAMES.get(kind, kind).capitalize()}: {count}", kind)
+            self.kind.addItem(f"{self.check.kind_names.get(kind, kind).capitalize()}: {count}", kind)
         self.kind.setVisible(len(self.check.kinds) > 1)
         self.kind.currentIndexChanged.connect(self._show_kind)
         self.table = QTableWidget(0, 4)
@@ -50,9 +54,12 @@ class CheckDialog(EnterSafeDialog):
         self.table.setWordWrap(True)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnHidden(3, original is None)
         self._show_kind()
         self.save_places, self.save_names, self.save_table = QPushButton("Сохранить список…"), QPushButton("Сохранить имена…"), QPushButton("Сохранить таблицей…")
         self.save_places.setEnabled(bool(found))
+        for button in (self.save_names, self.save_table):
+            button.setVisible(original is not None)
         self.save_names.setToolTip("Глоссарий с именами, как их пишет этот перевод. С ним следующий том назовёт героев так же.")
         self.save_table.setToolTip("Оригинал и перевод по абзацам, для Excel или программы переводчика")
         self.save_places.clicked.connect(lambda: self._save("Сохранить список мест", ".check.txt", "Текст (*.txt);;Страница для браузера (*.html);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_places))
@@ -67,6 +74,10 @@ class CheckDialog(EnterSafeDialog):
         self.mend.setToolTip("Модель переведёт заново абзацы, где изменился смысл или число. Остальной перевод останется как есть.")
         self.mend.setVisible(self.check.mendable > 0)
         self.mend.clicked.connect(self._mend)
+        self.put_right = QPushButton("Сохранить исправленным…")
+        self.put_right.setToolTip("Новый файл, где тире, кавычки и пробелы набраны по-русски, разорванные абзацы целы, а имена написаны как в остальной книге. Слова останутся прежними.")
+        self.put_right.setVisible(original is None)
+        self.put_right.clicked.connect(self._put_right)
         self.go_on = QPushButton()
         self.go_on.setVisible(self.check.unfinished is not None)
         if self.check.unfinished is not None:
@@ -81,7 +92,7 @@ class CheckDialog(EnterSafeDialog):
         self.saved.setTextFormat(Qt.TextFormat.PlainText)
         self.saved.setWordWrap(True)
         bottom = QHBoxLayout()
-        for button in (self.save_places, self.save_names, self.save_table, self.mend, self.go_on):
+        for button in (self.save_places, self.save_names, self.save_table, self.mend, self.go_on, self.put_right):
             bottom.addWidget(button)
         bottom.addStretch()
         bottom.addWidget(close)
@@ -106,6 +117,19 @@ class CheckDialog(EnterSafeDialog):
             self.saved.setText("Имён, которые повторяются в переводе и которых нет в глоссарии, не нашлось.")
             return
         self._save("Сохранить имена из перевода", ".names.json", "Глоссарий (*.json);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_names)
+
+    def _put_right(self) -> None:
+        assert isinstance(self.check, OwnCheck)
+        renames, changed = Renames(self.check.renames), 0
+
+        def write(target: Path, kind: str) -> None:
+            nonlocal changed
+            book, changed = tidied(renamed(united([self.translation]), renames))
+            writer(Path(f"{book.title or 'book'}{kind}"), lambda _: book)(target)
+
+        if (path := self._save("Сохранить исправленный перевод", ".new.epub", "EPUB (*.epub);;FB2 (*.fb2);;Word (*.docx);;Текст (*.txt)", write)) is not None:
+            names = ", ".join(f"«{old}» → «{new}»" for old, new in renames.pairs.items())
+            self.saved.setText(f"Сохранено · {path.name}. Приведено в порядок абзацев: {changed}.{f' Заменены имена: {names}.' if names else ''}")
 
     def _mend(self) -> None:
         self.mend_places = True

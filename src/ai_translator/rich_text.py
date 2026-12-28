@@ -7,6 +7,8 @@ from pathlib import Path
 
 from lxml import etree
 
+from .markup import raised_note
+
 _MAX_FILE = 256 * 1024 * 1024
 _CODE = re.compile(rb"\\([a-zA-Z]{1,32})(-?[0-9]{1,10})? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|[\r\n]+|([^\\{}\r\n]+)", re.DOTALL)
 # What is no text of the story: tables of the document, pictures, the head and the foot of a page.
@@ -40,7 +42,9 @@ def rtf_lines(path: Path) -> list[str]:
     fonts: dict[int, str] = {}
     # Whether the group is text, the font, how many characters stand for a \u in old programs, whether it is hidden, whether it is the list of fonts.
     text, font, after, hidden, listed = True, -1, 1, False, False
-    kept: list[tuple[bool, int, int, bool, bool]] = []
+    # And where the raised text began that is still going on.
+    raised: int | None = None
+    kept: list[tuple[bool, int, int, bool, bool, int | None]] = []
     opened, skip = False, 0
 
     def flush() -> None:
@@ -48,15 +52,21 @@ def rtf_lines(path: Path) -> list[str]:
             parts.append(bytes(waiting).decode(fonts.get(font) or page, "replace"))
             waiting.clear()
 
+    def lower() -> None:
+        if raised is not None and raised_note("".join(parts[max(0, raised - 6):raised]), "".join(parts[raised:])):
+            del parts[raised:]
+
     for match in _CODE.finditer(data):
         word, number, byte, sign, brace, plain = match.groups()
         if brace is not None:
             flush()
             if brace == b"{":
-                kept.append((text, font, after, hidden, listed))
+                kept.append((text, font, after, hidden, listed, raised))
                 opened = True
             elif kept:
-                text, font, after, hidden, listed = kept.pop()
+                if kept[-1][-1] is None:
+                    lower()
+                text, font, after, hidden, listed, raised = kept.pop()
             skip = 0
             continue
         first, opened = opened, False
@@ -76,9 +86,13 @@ def rtf_lines(path: Path) -> list[str]:
             elif word in (b"v", b"deleted"):
                 flush()
                 hidden = value != 0
-            elif word == b"plain":
+            elif word == b"super" and value != 0:
                 flush()
-                hidden = False
+                raised = len(parts) if raised is None else raised
+            elif word in (b"plain", b"nosupersub", b"super", b"pard"):
+                flush()
+                lower()
+                raised, hidden = None, hidden and word != b"plain"
             elif text and not hidden:
                 if word == b"u" and value is not None:
                     flush()
@@ -108,6 +122,7 @@ def rtf_lines(path: Path) -> list[str]:
 
 
 _TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+_STYLE = "{urn:oasis:names:tc:opendocument:xmlns:style:1.0}"
 _LEFT_OUT = frozenset(f"{_TEXT}{name}" for name in ("note", "tracked-changes", "table-of-content", "sequence-decls", "bookmark-ref")) | {
     "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}annotation"}
 
@@ -124,11 +139,15 @@ def odt_lines(path: Path) -> list[str]:
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError) as exc:
         raise ValueError(f"Документ {path.name} повреждён или закрыт паролем.") from exc
     parts: list[str] = []
+    raised = {style.get(f"{_STYLE}name") for style in root.iter(f"{_STYLE}style")
+              if any(re.match(r"super|[1-9]", kind.get(f"{_STYLE}text-position", "")) for kind in style.iter(f"{_STYLE}text-properties"))}
     ahead: list[etree._Element | str] = [root]
     while ahead:
         node = ahead.pop()
         if isinstance(node, str):
             parts.append(node)
+            continue
+        if node.tag == f"{_TEXT}span" and node.get(f"{_TEXT}style-name") in raised and raised_note("".join(parts[-6:]), "".join(node.itertext())):
             continue
         block = node.tag in (f"{_TEXT}p", f"{_TEXT}h")
         if node.tag == f"{_TEXT}line-break":

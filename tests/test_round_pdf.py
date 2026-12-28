@@ -140,6 +140,28 @@ class PdfTests(TestCase):
         path.write_bytes(data)
         self.assertEqual(pdf_lines(path), [LONG[:WIDTH] + "[1]" + LONG[WIDTH:]])
 
+    def test_a_little_room_parts_paragraphs(self):
+        # LibreOffice and Word: no indent, and a third of a line between paragraphs whose last line may be full.
+        full = LONG[:WIDTH]
+        page, height, expected = [], 560, []
+        for number in range(8):
+            lines = [full] * (number % 3 + 1)
+            expected.append("".join(lines))
+            for text in lines:
+                page.append((50, height, text))
+                height -= 16
+            height -= 6
+        self.assertEqual(pdf_lines(self.write([page])), expected)
+
+    def test_a_book_printed_in_columns(self):
+        """From the top to the bottom and from the right to the left, as in Taiwan."""
+        columns = [[(400 - 20 * row, 540 - 10 * round((x - 50) / 10), text) for row, (x, _, text) in enumerate(page[:-1])] for page in typeset(BOOK, height=14)]
+        whole = [[*page, (200, 20, f"- {number} -")] for number, page in enumerate(columns, 1)]
+        self.assertEqual(BOOK, pdf_lines(self.write([page[:-1] for page in whole], encoding="UniGB-UTF16-V", box="[0 0 500 595]")))
+        # Other programs draw every character by itself, a little higher or lower.
+        apart = [[(x, y - 10 * place - (ord(character) % 3) / 2, character) for x, y, text in page[:-1] for place, character in enumerate(text)] + page[-1:] for page in whole]
+        self.assertEqual(BOOK, pdf_lines(self.write(apart, box="[0 0 500 595]")))
+
     def test_the_contents_are_left_out(self):
         pages = [[(120, 560, "目录"), (50, 540, "第一章 雪…………3"), (50, 524, "第二章 夜 . . . . . . 15")], [(50, 500, "第一章 雪"), (70, 484, "他说：“一……二……3。”")]]
         self.assertEqual(pdf_lines(self.write(pages)), ["第一章 雪", "他说：“一……二……3。”"])

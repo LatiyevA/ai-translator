@@ -11,7 +11,8 @@ from lxml import etree
 
 from .kindle import KINDLE, kindle_page
 from .markdown import MARKDOWN, markdown_lines
-from .markup import HAN, LEGACY_XML_ENCODINGS, _name
+from .markup import HAN, LEGACY_XML_ENCODINGS, _name, raised_note
+from .old_word import OLD_WORD, SIGNATURE, old_word_lines
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page, russian_text
@@ -19,7 +20,7 @@ from .txt_structure import site_line, txt_auto_title
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
-DOCUMENTS = EBOOKS | MARKDOWN | {".docx", ".rtf", ".odt"}
+DOCUMENTS = EBOOKS | MARKDOWN | OLD_WORD | {".docx", ".rtf", ".odt"}
 # A page with its pictures in one file, as browsers of phones save it.
 _WHOLE_PAGES = frozenset({".mhtml", ".mht"})
 PAGE_SUFFIXES = DOCUMENTS | _WHOLE_PAGES | {".html", ".htm", ".xhtml", ".shtml"}
@@ -27,7 +28,7 @@ _TITLE_PAGE = 12
 _MAX_PAGE = 32 * 1024 * 1024
 _RUSSIAN = re.compile("[А-Яа-яЁё]")
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
-_NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head".split())
+_NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head rt rp rtc".split())
 # «ad», «ad-top», «comments»: blocks that a site names for what they are.
 _ASIDE = re.compile(r"(?:^|[\s_-])(?:ads?|adv|advert\w*|adsbygoogle|banner|recommend\w*|related|comments?|breadcrumbs?|share|toolbar|pagination|pager|copyright)(?=$|[\s_-])", re.IGNORECASE)
 _LINES = frozenset("p div br h1 h2 h3 h4 h5 h6 li ul ol dl dd dt tr table section article main blockquote header hr center pre".split())
@@ -93,6 +94,8 @@ def _lines(node: etree._Element) -> list[str]:
         if isinstance(element, str):
             parts.append(element)
             continue
+        if _name(element) == "sup" and raised_note("".join(parts[-6:]), "".join(element.itertext())):
+            continue
         end = "\n" if _name(element) in _LINES else ""
         parts += [end, re.sub(r"[ \t\r\n]+", " ", element.text or "")]
         ahead.append(end)
@@ -133,6 +136,9 @@ def word_lines(path: Path) -> list[str]:
                 parts.append(" " if node.tag.endswith("tab") else "\n")
             elif node.tag == f"{_WORD}r" and (hidden := node.find(f"{_WORD}rPr/{_WORD}vanish")) is not None and hidden.get(f"{_WORD}val") not in ("0", "false"):
                 continue
+            elif node.tag == f"{_WORD}r" and (raised := node.find(f"{_WORD}rPr/{_WORD}vertAlign")) is not None and raised.get(f"{_WORD}val") == "superscript" \
+                    and raised_note("".join(parts[-6:]), "".join(text.text or "" for text in node.iter(f"{_WORD}t"))):
+                continue
             else:
                 visit(node)
                 if node.tag == f"{_WORD}p":
@@ -144,8 +150,18 @@ def word_lines(path: Path) -> list[str]:
 
 def every_line(path: Path) -> list[str]:
     """The lines of a page in any language, of a document, a PDF or a Kindle book: a translation has no Chinese to tell the story by."""
-    if path.suffix.lower() == ".docx":
-        return word_lines(path)
+    if path.suffix.lower() in OLD_WORD | {".docx"}:
+        # The name often says one kind of Word and the file is of another.
+        with path.open("rb") as stream:
+            start = stream.read(512).lstrip()
+        if start.startswith(b"{\\rtf"):
+            return rtf_lines(path)
+        if start.startswith(SIGNATURE):
+            return old_word_lines(path)
+        if path.suffix.lower() == ".docx" or start.startswith(b"PK"):
+            return word_lines(path)
+        if not start.startswith(b"<"):
+            return old_word_lines(path)
     if path.suffix.lower() == ".pdf":
         return pdf_lines(path)
     if path.suffix.lower() == ".rtf":

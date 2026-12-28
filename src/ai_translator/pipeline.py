@@ -28,6 +28,7 @@ from .config import Settings
 from .errors import describe, json_error
 from .formats import ANCHOR, Book, Chapter, Unit
 from .markup import HAN
+from .grammar import disagreement
 from .headings import parse_heading, uniform_headings
 from .names import wrong_surname
 from .numerals import _simplified, looks_numeric, numeric_contradiction, numeric_source, numeric_verdict, plain_words
@@ -47,6 +48,7 @@ from .limits import changed_limit
 from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
 from .opposites import opposite_doubt
+from .sayings import literal_saying
 from .sentence_numbers import number_doubt
 from . import seal as seal_key
 from .seal import seal, sealed
@@ -1548,7 +1550,7 @@ _SENTENCES = re.compile(r"[^.!?…\n]+")
 _HAN_CLAUSES = re.compile("[^。！？!?…；，,\n]+")
 
 
-def _said_twice(translation: str, source: str) -> str | None:
+def said_twice(translation: str, source: str) -> str | None:
     """A sentence that the model wrote twice in a row; an original that repeats itself may do so for effect."""
     sentences = [" ".join(re.findall(r"\w+", sentence)) for sentence in _SENTENCES.findall(translation)]
     clauses = [clause.strip("“”「」『』\"’ ") for clause in _HAN_CLAUSES.findall(source)]
@@ -1606,8 +1608,16 @@ _STATES = re.compile("[谁誰](?:不|会|會|能|敢|还|還|知道|[让讓叫])
                      "|还用|還用|有什[么麼](?:好|可)|(?:不是|不就|不都|没|沒).*[吗嗎][？?]")
 
 
+def double_word(translation: str) -> str | None:
+    """A word that stands twice in a row. «Цао Цао» is a name: 曹操."""
+    return next((found[0] for found in _DOUBLE_WORD.finditer(translation)
+                 if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
+
+
 def _doubts(source: str, translation: str) -> Iterator[str]:
     """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
+    # The tables are written in simplified characters.
+    plain = plain_words(_simplified(source))
     if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation) and not _RETOLD_SPEECH.search(translation):
         yield Doubt("В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит.", "speech_lost")
     if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation \
@@ -1623,13 +1633,13 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if translation.count("«") != translation.count("»") \
             and all(source.count(first) == source.count(last) for first, last in (("“", "”"), ("「", "」"), ("『", "』"))):
         yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
-    if (measured := measure_doubt(source, translation)) is not None:
+    if (measured := measure_doubt(source, translation) or measure_doubt(plain, translation)) is not None:
         yield Doubt(measured, "number_changed")
-    elif (limit := changed_limit(_simplified(source), translation)) is not None:
+    elif (limit := changed_limit(plain, translation)) is not None:
         yield Doubt(f"В оригинале {limit[0]}, а в переводе «{limit[1]}».", "number_changed")
-    elif (changed := unit_doubt(source, translation)) is not None:
+    elif (changed := unit_doubt(source, translation) or unit_doubt(plain, translation)) is not None:
         yield Doubt(changed, "number_changed")
-    elif (amount := amount_doubt(plain_words(_simplified(source)), translation)) is not None:
+    elif (amount := amount_doubt(plain, translation)) is not None:
         yield Doubt(f"В оригинале {amount[0]}, а в переводе «{amount[1]}».", "number_changed")
     if (opposite := opposite_doubt(source, translation)) is not None:
         yield Doubt(opposite, "meaning_changed")
@@ -1637,13 +1647,18 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(lost, "meaning_changed")
     if (another := pronoun_doubt(source, translation)) is not None:
         yield Doubt(another, "meaning_changed")
-    if (person := wrong_surname(_simplified(source), translation)) is not None:
+    if (literal := literal_saying(plain, translation)) is not None:
+        start, end, meaning, written = literal
+        saying = unicodedata.normalize("NFKC", source)[start:end]
+        yield Doubt(f"В оригинале выражение {saying}, оно говорит про {meaning}, а в переводе дословно «{written}».", "meaning_changed")
+    if (person := wrong_surname(plain, translation)) is not None:
         yield Doubt(f"В оригинале {person[0]}, то есть «{person[1]}», а в переводе «{person[2]}».", "name_unexpected")
-    # «Цао Цао» is a name: 曹操.
-    double = next((found for found in _DOUBLE_WORD.finditer(translation) if not (found[1][:1].isupper() and transcription(found[1].lower()) == found[1].lower())), None)
+    if (slip := disagreement(translation)) is not None:
+        yield Doubt(f"Слова не согласуются: «{slip}».", "grammar")
+    double = double_word(translation)
     if double is not None and _DOUBLE_HAN.search(source) is None:
-        yield f"В переводе слово написано дважды: «{double[0]}»."
-    if (repeated := _said_twice(translation, source)) is not None:
+        yield f"В переводе слово написано дважды: «{double}»."
+    if (repeated := said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
 
 
