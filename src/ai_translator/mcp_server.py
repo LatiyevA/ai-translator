@@ -53,7 +53,7 @@ MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. �
 _FAILURE_EVENTS = ("error", "usage_error", "authentication", "budget", "cancelled")
 # Events whose latest copy is enough to tell the client where a job stands.
 _LATEST_EVENTS = ("progress", "usage", "projection", "request_budget", "request_budget_update", "requests", "parallel", "settings",
-                  "plan", "inspection", "cache_replay", "new_requests", "expected_cost", "kept_drafts", "fix", "fixes", "renames", "left_untranslated", "mending", "proofreading", "sample_range",
+                  "plan", "inspection", "comparison", "cache_replay", "new_requests", "expected_cost", "kept_drafts", "fix", "fixes", "renames", "left_untranslated", "mending", "proofreading", "sample_range",
                   "limit_wait", "chapters_taken", "worn_phrases", "footnotes")
 
 

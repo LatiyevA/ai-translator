@@ -31,7 +31,7 @@ from dataclasses import replace
 
 from . import __version__
 from .awake import awake
-from .comparison import Earlier, side_by_side
+from .comparison import Earlier, side_by_side, tally
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -1371,8 +1371,14 @@ def _run(args: argparse.Namespace) -> None:
         elif sample is not None:
             others = [[line for other in beside for line in other.of(pair.original)] for pair in sample]
             label = settings.models["translate"].name + (" с редактурой" if args.edit else "")
-            comparison = (side_by_side(((pair.original, _sample_line(pair)) for pair in sample), label, others) if beside else
+            lines = [(pair.original, _sample_line(pair)) for pair in sample]
+            comparison = (side_by_side(lines, label, others) if beside else
                           "\n\n".join(f"{pair.original}\n{_sample_line(pair)}" for pair in sample))
+            if beside:
+                counts = tally(lines, label, others)
+                report("comparison", "Абзацев, которые стоит проверить: "
+                       + "; ".join(f"{name} — {doubtful} из {amount}" for name, doubtful, amount in counts) + ".", error_stream=True,
+                       samples=[{"name": name, "doubtful": doubtful, "paragraphs": amount} for name, doubtful, amount in counts])
             for other in beside:
                 if other.found < len(sample):
                     report("notice", f"В «{other.name}» нет {len(sample) - other.found} из {len(sample)} абзацев этой пробы. "
