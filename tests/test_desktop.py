@@ -768,6 +768,17 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.window.preferences.setValue("prices", "[broken")
         self.assertEqual(self.window._stored_prices(), {})
 
+    def test_a_limit_in_dollars_is_for_providers_that_bill(self):
+        window, output = self.window, self.directory / "out.txt"
+        window.max_cost.setValue(7)
+        def arguments():
+            return window._arguments("translate", self.directory / "p.toml", self.source, output, [])
+        self.assertNotIn("--max-cost", arguments())
+        self.assertFalse(window.form.isRowVisible(window.max_cost))
+        window.provider.setCurrentIndex(window.provider.findData("openai-api"))
+        self.assertIn("7", arguments()[arguments().index("--max-cost") + 1])
+        self.assertTrue(window.form.isRowVisible(window.max_cost))
+
     def test_inspects_resumes_and_restores_cli_job_with_custom_cache(self):
         config = self.directory / "profile.toml"
         config.write_text(self.window._profile_text(), encoding="utf-8")

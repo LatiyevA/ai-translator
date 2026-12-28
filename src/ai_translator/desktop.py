@@ -38,7 +38,7 @@ from .pipeline import (
     SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
     read_request_budget, state_for_reading,
 )
-from .prices import Price
+from .prices import PAID_PROVIDERS, Price
 from .publication import validate_job_paths, write_outputs
 from .windows_job import taskkill_command
 
@@ -127,13 +127,14 @@ WINDOW_WORDS = (
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
     ("первых глав, --until-chapter ", "первых глав, поле «Первые главы»: "),
+    (": таблица [prices] в docs/providers.md", " и загрузите его, или уберите предел цены"),
     ("положите в папку: в одну книгу их соберёт команда ai-translator join", "перетащите в окно: из них соберётся одна книга"),
     ("Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join", "Архив с главами TXT или HTML перетащите в окно: из него соберётся одна книга"),
     ("соберёт в одну книгу команда ai-translator join", "соберутся в одну книгу, если перетащить папку в окно"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
-BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-total-calls": "Общий лимит запросов"}
+BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-cost": "Предел цены запуска, $", "--max-total-calls": "Общий лимит запросов"}
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -555,6 +556,10 @@ class Window(QMainWindow):
         self.budget = self._spin(form, "Лимит запросов на запуск", -1, 100000, 20)
         self.budget.setSpecialValueText("Без лимита")
         self.budget.setToolTip("0 позволяет использовать только кеш. Лимит учитывает исправления.")
+        self.max_cost = self._spin(form, "Предел цены запуска, $", 0, 10000, 0)
+        self.max_cost.setSpecialValueText("Без предела")
+        self.max_cost.setToolTip("Запуск остановится, когда его запросы обойдутся примерно в столько долларов. Готовое останется в кеше. "
+                                 "Сколько стоит вся книга, скажет проба.")
         self.wait_for_limit = QCheckBox("Ждать сброса лимита подписки и продолжать")
         self.wait_for_limit.setToolTip("Codex, Claude Code и Antigravity сообщают, когда сбросится лимит. Сбой сети такой запуск тоже "
                                        "пережидает дольше, до двух часов. Отметьте, чтобы "
@@ -760,6 +765,7 @@ class Window(QMainWindow):
         self._set_style(self._stored_text("style"))
         # A hand-edited or damaged value falls back to the default rather than to 0, which would forbid requests.
         self.budget.setValue(self._stored_int("budget", 20, self.budget.minimum(), self.budget.maximum()))
+        self.max_cost.setValue(self._stored_int("maxCost", 0, 0, self.max_cost.maximum()))
         self.batch_size.setValue(self._stored_int("batchSize", 2400, self.batch_size.minimum(),
                                                   self.batch_size.maximum()))
         self.parallel.setValue(self._stored_int("parallel", 1, self.parallel.minimum(), self.parallel.maximum()))
@@ -792,7 +798,7 @@ class Window(QMainWindow):
             self.glossary.textChanged, self.series.textChanged,
             self.auto_glossary.toggled, self.character_notes.toggled, self.skip_site_lines.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.retry_kept_drafts.toggled, self.leave_failed.toggled,
-            self.budget.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
+            self.budget.valueChanged, self.max_cost.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
             *(editor.currentTextChanged for models in self.models for editor in models),
         ):
             signal_.connect(self._invalidate_plan)
@@ -1027,6 +1033,7 @@ class Window(QMainWindow):
         if self.provider_key is not None:
             self._store_models()
         self.provider_key = self.provider.currentData()
+        self.form.setRowVisible(self.max_cost, self.provider_key in PAID_PROVIDERS)
         if self.checked_provider is not None and self.checked_provider != self.provider_key and self.process is None:
             # The confirmed sign-in was for the provider chosen before.
             self.status.setText(f"Вход для «{PROVIDERS[self.provider_key]}» ещё не проверялся.")
@@ -1181,7 +1188,7 @@ class Window(QMainWindow):
             ("skipSiteLines", self.skip_site_lines.isChecked()),
             ("characterNotes", self.character_notes.isChecked()), ("waitForLimit", self.wait_for_limit.isChecked()),
             ("fandom", self.fandom.text()), ("style", self._style_text()),
-            ("budget", self.budget.value()), ("batchSize", self.batch_size.value()),
+            ("budget", self.budget.value()), ("maxCost", self.max_cost.value()), ("batchSize", self.batch_size.value()),
             ("parallel", self.parallel.value()),
             ("timeout", int(self.timeout.value())),
             ("precedingChars", self.context_chars[0]), ("followingChars", self.context_chars[1]),
@@ -1196,7 +1203,7 @@ class Window(QMainWindow):
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
             "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "mend": self.mend,
-            "cover": self.cover, "spread": self.spread, "until": self.until,
+            "cover": self.cover, "spread": self.spread, "until": self.until, "max_cost": self.max_cost,
         }
 
     def _history(self):
@@ -1394,7 +1401,7 @@ class Window(QMainWindow):
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
                         "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "mend": False, "cover": "",
-                        "spread": False, "series": "", "until": 0}
+                        "spread": False, "series": "", "until": 0, "max_cost": 0}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -2520,6 +2527,8 @@ class Window(QMainWindow):
                 args.append("--wait-for-limit")
             if self.budget.value() >= 0:
                 args += ["--max-calls", str(self.budget.value())]
+            if self.max_cost.value() and self.provider_key in PAID_PROVIDERS:
+                args += ["--max-cost", str(self.max_cost.value())]
             args += [f"--output={output}", *(f"--replace-existing={path}" for path in replacements)]
         elif command != "inspect":
             args.append(f"--output={output}")
@@ -2531,6 +2540,8 @@ class Window(QMainWindow):
                 args.append("--wait-for-limit")
             if self.budget.value() >= 0:
                 args += ["--max-calls", str(self.budget.value())]
+            if self.max_cost.value() and self.provider_key in PAID_PROVIDERS:
+                args += ["--max-cost", str(self.max_cost.value())]
             mode = self.total_budget_mode.currentIndex()
             if mode:
                 flag = "--tighten-total-calls" if self.limit_tighten_only else "--max-total-calls"
