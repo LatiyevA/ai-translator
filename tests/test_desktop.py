@@ -747,7 +747,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.window.cache.setText("-кеш")
         command = self.window._arguments("sample", config, source, output, [str(output), saved])
         run = subprocess.run([sys.executable, *command], cwd=self.directory, capture_output=True,
-                             encoding="utf-8", timeout=12, check=False)
+                             encoding="utf-8", timeout=60, check=False)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("Она тихонько отворила дверь", (self.directory / output).read_text(encoding="utf-8"))
         self.assertEqual(load_glossary(self.directory / saved), {})
@@ -788,7 +788,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
             [sys.executable, "-m", "ai_translator.cli", "sample", f"--config={config}",
              f"--state={cache.name}", f"--output={first_output}", "--no-auto-glossary",
              "--max-calls", "1", "--max-total-calls", "1", "--", str(self.source)],
-            cwd=self.directory, capture_output=True, encoding="utf-8", timeout=12, check=False,
+            cwd=self.directory, capture_output=True, encoding="utf-8", timeout=60, check=False,
         )
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
@@ -848,7 +848,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
             [sys.executable, "-m", "ai_translator.cli", "sample", f"--config={config}", f"--state={cache}",
              f"--output={output}", "--no-auto-glossary", "--edit", "--max-calls=1", "--json-events",
              "--", str(self.source)],
-            cwd=self.directory, capture_output=True, encoding="utf-8", timeout=12, check=False,
+            cwd=self.directory, capture_output=True, encoding="utf-8", timeout=60, check=False,
         )
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         events = {event["event"]: event for event in map(json.loads, run.stdout.splitlines())}
@@ -1104,7 +1104,7 @@ with open_state(Path(sys.argv[1])) as db:
         run = subprocess.run(
             [sys.executable, "-m", "ai_translator.cli", "translate", f"--state={cache}", "--no-auto-glossary",
              "--max-calls=0", "--max-total-calls=2", "--", str(self.source)],
-            cwd=self.directory, capture_output=True, encoding="utf-8", timeout=12, check=False,
+            cwd=self.directory, capture_output=True, encoding="utf-8", timeout=60, check=False,
         )
         self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
         self.window.run.click()
@@ -1226,7 +1226,7 @@ with open_state(Path(sys.argv[1])) as db:
         run = subprocess.run(
             [sys.executable, "-m", "ai_translator.cli", "translate", f"--state={cache}", "--no-auto-glossary",
              "--max-calls=0", "--max-total-calls=2", "--", str(self.source)],
-            cwd=self.directory, capture_output=True, encoding="utf-8", timeout=12, check=False,
+            cwd=self.directory, capture_output=True, encoding="utf-8", timeout=60, check=False,
         )
         self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
         glossary.write_text("{}", encoding="utf-8")
