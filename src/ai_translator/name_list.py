@@ -20,7 +20,7 @@ def name_lines(glossary: dict, texts: Iterable[str], written: Iterable[tuple[str
     listed: dict[str, tuple[list[str], str]] = {}
     for term, entry in glossary.items():
         russian, note, spellings = (entry, "", [term]) if isinstance(entry, str) else (
-            entry["ru"], entry.get("note", ""), [term, *entry.get("aliases", [])])
+            entry["ru"], entry.get("footnote") or entry.get("note", ""), [term, *entry.get("aliases", [])])
         if not note and russian == russian.lower() or sum(text.count(spelling) for spelling in set(spellings)) < MENTIONS:
             continue
         originals, earlier = listed.get(russian, ([], ""))

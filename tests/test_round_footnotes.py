@@ -15,7 +15,7 @@ from lxml import etree
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.provider import Usage
-from ai_translator.realia import explained
+from ai_translator.realia import Mentions, explained, term_of_user
 
 ANSWERS = {"他等了一个时辰。": "Он ждал целый шичэнь.", "两个时辰后，一个秀才走了十里路。": "Через два шичэня один сюцай прошёл десять ли.",
            "第1章 衙门": "Глава 1. Ямэнь", "他来到衙门。": "Он пришёл в ямэнь.", "衙门": "Ямэнь", "雪": "Снег"}
@@ -120,6 +120,27 @@ class FootnoteTests(TestCase):
         self.translate(source, "out.txt")
         self.translate(source, "out.txt", "--fix", "целый шичэнь", "--fix-text", "Прошёл шичэнь.")
         self.assertIn("Прошёл шичэнь.\n* " + WATCH, (self.folder / "out.txt").read_text(encoding="utf-8"))
+
+    def test_the_glossary_explains_words_of_its_own(self):
+        source, glossary = self.text_book(), self.folder / "glossary.json"
+        plain = {"秀才": {"ru": "сюцай", "strict": False}, "衙门": "ямэнь"}
+        glossary.write_text(json.dumps(plain, ensure_ascii=False), encoding="utf-8")
+        self.translate(source, "plain.txt", "--glossary", str(glossary))
+        plain["秀才"]["footnote"] = "учёный  из бедных."
+        glossary.write_text(json.dumps(plain, ensure_ascii=False), encoding="utf-8")
+        with patch.object(Backend, "complete", side_effect=AssertionError("Новых запросов быть не должно.")):
+            self.translate(source, "own.txt", "--glossary", str(glossary))
+        text = (self.folder / "own.txt").read_text(encoding="utf-8")
+        self.assertIn("Сюцай — учёный из бедных.", text)
+        self.assertEqual(text.count("Сюцай —"), 1)
+        self.assertIn(WATCH, text)
+
+    def test_a_word_of_the_glossary_is_found_in_any_case(self):
+        for russian, text, end in (("духовный корень", "Нет духовного корня!", 19), ("ци", "Цифры и ци.", 10), ("Небесный Двор", "у Небесного Двора", 17),
+                                   ("даньтянь", "в даньтяне", 10), ("ци", "Цифры.", None), ("—", "— Да.", None)):
+            with self.subTest(russian, text=text):
+                found = Mentions([term_of_user(russian, ["某词"], "нечто.")]).take("某词。", text)
+                self.assertEqual([(place, note) for place, _, note, _ in found], [] if end is None else [(end, "нечто")])
 
 
 class TermTests(TestCase):

@@ -197,10 +197,12 @@ class GlossaryEntry(TypedDict):
     strict: NotRequired[bool]
     # Who or what the term is: the sex, age or manner of speech of a character. The model sees it, no check uses it.
     note: NotRequired[str]
+    # What the reader of the book is told in a footnote. The model does not see it.
+    footnote: NotRequired[str]
 
 
 MAX_NOTE = 300
-GLOSSARY_FIELDS = {"ru", "forms", "aliases", "strict", "note"}
+GLOSSARY_FIELDS = {"ru", "forms", "aliases", "strict", "note", "footnote"}
 Glossary = dict[str, str | GlossaryEntry]
 
 
@@ -292,12 +294,9 @@ def parse_glossary(content: str) -> Glossary:
                 raise ValueError(f"Для {key!r} задайте strict значением true или false.")
             if forms and not strict:
                 raise ValueError(f"Формы для {key!r} требуют проверки strict.")
-            note = value.get("note", "")
-            if not isinstance(note, str) or INVALID_TEXT.search(note) or len(note) > MAX_NOTE:
-                raise ValueError(f"Для {key!r} поле note должно быть строкой до {MAX_NOTE} знаков.")
-            note = " ".join(note.split())
+            note, footnote = (_glossary_note(key, field, value.get(field, "")) for field in ("note", "footnote"))
             entry = value["ru"].strip()
-            if strict or aliases or note:
+            if strict or aliases or note or footnote:
                 entry = {"ru": entry, "forms": forms}
                 if aliases:
                     entry["aliases"] = aliases
@@ -305,9 +304,11 @@ def parse_glossary(content: str) -> Glossary:
                     entry["strict"] = False
                 if note:
                     entry["note"] = note
+                if footnote:
+                    entry["footnote"] = footnote
         elif isinstance(value, dict) and (unknown := sorted(set(value) - GLOSSARY_FIELDS)):
             raise ValueError(f"Неизвестное поле {unknown[0]!r} у {key!r} в глоссарии. Допустимы поля ru, forms, "
-                             "aliases, strict и note.")
+                             "aliases, strict, note и footnote.")
         elif isinstance(value, dict):
             raise ValueError(f"Для {key!r} укажите в поле ru непустую строку перевода.")
         else:
@@ -327,6 +328,12 @@ def parse_glossary(content: str) -> Glossary:
 
 def _valid_term(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and not INVALID_TEXT.search(value)
+
+
+def _glossary_note(term: str, field: str, value: object) -> str:
+    if not isinstance(value, str) or INVALID_TEXT.search(value) or len(value) > MAX_NOTE:
+        raise ValueError(f"Для {term!r} поле {field} должно быть строкой до {MAX_NOTE} знаков.")
+    return " ".join(value.split())
 
 
 def _glossary_list(term: str, field: str, value: object) -> list[str]:

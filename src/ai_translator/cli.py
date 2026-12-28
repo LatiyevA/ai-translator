@@ -46,10 +46,11 @@ from .phrases import SHOWN as WORN_SHOWN
 from .posix_job import SUPERVISOR_FLAG
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars, expected_cost, price_note, price_of
 from .pipeline import (
-    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
+    INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     opening_chapters,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
+from .realia import term_of_user
 from .renaming import Renames, parse_rename
 from .series import add_names, begin, begun_with, load_series, rename_names, with_names
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
@@ -995,10 +996,13 @@ def _run(args: argparse.Namespace) -> None:
         else:
             report("notice", "В книге не нашлось имён из глоссария и слов, которые стоит пояснить: глава «Имена и термины» не добавлена.", error_stream=True)
 
-    def add_footnotes() -> None:
+    def add_footnotes(terms: Glossary | None, fixes: Fixes | None) -> None:
         if footnotes is None or book.annotate is None:
             return
-        if notes := footnotes.place():
+        renames = fixes.renames if fixes is not None else Renames()
+        own = [term_of_user(renames.apply(entry["ru"], count=False), (term, *entry.get("aliases", [])), entry["footnote"])
+               for term, entry in (terms or {}).items() if isinstance(entry, dict) and "footnote" in entry]
+        if notes := footnotes.place(own):
             book.annotate(notes)
         report("footnotes", f"Сносок добавлено: {len(notes)}." if notes else "Слов, которые стоит пояснить сноской, в книге не нашлось.",
                error_stream=True, notes=list(notes.values()))
@@ -1174,7 +1178,7 @@ def _run(args: argparse.Namespace) -> None:
             report_renames(fixes.renames, [old for old, new in renaming if not new])
         if args.name_list and terms is not None:
             add_name_list(terms, fixes)
-        add_footnotes()
+        add_footnotes(terms, fixes)
         table = [(save_pairs, table_writer(fixes))] if save_pairs is not None else []
         write_outputs([(output, book.writer(output, args.input)), *table], overwrite)
         printing["saved"] = True
@@ -1316,7 +1320,7 @@ def _run(args: argparse.Namespace) -> None:
         elif not collect:
             if args.name_list:
                 add_name_list(glossary, fixes)
-            add_footnotes()
+            add_footnotes(glossary, fixes)
             writers.append((output, book.writer(output, args.input)))
             if save_pairs is not None:
                 writers.append((save_pairs, table_writer(fixes)))

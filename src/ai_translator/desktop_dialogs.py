@@ -335,7 +335,7 @@ class SamplePreview(QWidget):
 
 
 # The column after the check box, so the columns before it keep their places.
-NOTE = 5
+NOTE, FOOTNOTE = 5, 6
 # Under the table: how many places of a term are quoted and how much text around each.
 PLACES_SHOWN = 2
 # Names that the button «Исправить имена» and its result list.
@@ -483,11 +483,11 @@ class GlossaryDialog(EnterSafeDialog):
             wanted = {spelling} | self._spellings(term, published)
             edit_term = next((key for key, entry in data.items() if self._spellings(key, entry) & wanted), term)
             data.setdefault(edit_term, published)
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Оригинал", "Варианты оригинала", "Перевод", "Допустимые формы", "Проверять",
-                                              "Пояснение для модели"])
+                                              "Пояснение для модели", "Сноска для читателя"])
         header = self.table.horizontalHeader()
-        for column in (*range(4), NOTE):
+        for column in (*range(4), NOTE, FOOTNOTE):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setAccessibleName("Термины глоссария")
@@ -580,7 +580,8 @@ class GlossaryDialog(EnterSafeDialog):
     def _add_entry(self, key, entry):
         if isinstance(entry, dict):
             self._add_row(key, entry["ru"], self._format_list(entry.get("forms", [])), entry.get("strict", True),
-                          aliases=self._format_list(entry.get("aliases", [])), note=str(entry.get("note", "")))
+                          aliases=self._format_list(entry.get("aliases", [])), note=str(entry.get("note", "")),
+                          footnote=str(entry.get("footnote", "")))
         else:
             self._add_row(key, entry)
 
@@ -659,7 +660,7 @@ class GlossaryDialog(EnterSafeDialog):
     def _snapshot(self):
         return tuple(
             (*(self._cell(row, column).text() for column in range(4)), self._cell(row, 4).checkState() == Qt.CheckState.Checked,
-             self._cell(row, NOTE).text())
+             self._cell(row, NOTE).text(), self._cell(row, FOOTNOTE).text())
             for row in range(self.table.rowCount())
         )
 
@@ -701,7 +702,7 @@ class GlossaryDialog(EnterSafeDialog):
         # A semicolon at the end, or two in a row, leaves an empty variant that only the separator made.
         return [item for item in rows[0] if item.strip()]
 
-    def _add_row(self, term="", translation="", forms="", strict=False, *, aliases="", note=""):
+    def _add_row(self, term="", translation="", forms="", strict=False, *, aliases="", note="", footnote=""):
         row = self.table.rowCount()
         self.table.insertRow(row)
         for column, value in enumerate((term, aliases, translation, forms)):
@@ -711,6 +712,7 @@ class GlossaryDialog(EnterSafeDialog):
         item.setCheckState(Qt.CheckState.Checked if strict else Qt.CheckState.Unchecked)
         self.table.setItem(row, 4, item)
         self.table.setItem(row, NOTE, QTableWidgetItem(note))
+        self.table.setItem(row, FOOTNOTE, QTableWidgetItem(footnote))
         self.table.setCurrentCell(row, 0)
 
     def _delete_rows(self):
@@ -726,7 +728,7 @@ class GlossaryDialog(EnterSafeDialog):
         query = query.strip().casefold()
         self.table.clearSelection()
         for row in range(self.table.rowCount()):
-            visible = any(query in self._cell(row, column).text().casefold() for column in (*range(4), NOTE))
+            visible = any(query in self._cell(row, column).text().casefold() for column in (*range(4), NOTE, FOOTNOTE))
             self.table.setRowHidden(row, not visible)
 
     def _cell(self, row: int, column: int) -> "QTableWidgetItem":
@@ -752,8 +754,8 @@ class GlossaryDialog(EnterSafeDialog):
         for row in range(self.table.rowCount()):
             term, aliases, translation, forms = (self._cell(row, column).text().strip() for column in range(4))
             strict = self._cell(row, 4).checkState() == Qt.CheckState.Checked
-            note = self._cell(row, NOTE).text().strip()
-            if not (term or aliases or translation or forms or strict or note):
+            note, footnote = self._cell(row, NOTE).text().strip(), self._cell(row, FOOTNOTE).text().strip()
+            if not (term or aliases or translation or forms or strict or note or footnote):
                 continue
             if not term or not translation:
                 fail(row, f"Укажите оригинал и перевод в строке {row + 1}.")
@@ -762,7 +764,7 @@ class GlossaryDialog(EnterSafeDialog):
             if forms and not strict:
                 fail(row, f"Включите проверку форм в строке {row + 1}.")
             rows[term] = row
-            if aliases or strict or note:
+            if aliases or strict or note or footnote:
                 entry: dict[str, object] = {"ru": translation, "forms": self._parse_list(forms, "Допустимые формы", term)}
                 if variants := self._parse_list(aliases, "Варианты оригинала", term):
                     entry["aliases"] = variants
@@ -770,6 +772,8 @@ class GlossaryDialog(EnterSafeDialog):
                     entry["strict"] = False
                 if note:
                     entry["note"] = note
+                if footnote:
+                    entry["footnote"] = footnote
                 data[term] = entry
             else:
                 data[term] = translation

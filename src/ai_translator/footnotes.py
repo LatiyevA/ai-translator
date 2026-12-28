@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from lxml import etree
 
 from .markup import EPUB_TYPE, XLINK_HREF, _name
-from .realia import Mentions
+from .realia import Mentions, Term
 
 if TYPE_CHECKING:
     from .formats import Unit
@@ -46,9 +46,9 @@ class Footnotes:
         last[:] = [text]
         write(text)
 
-    def place(self) -> Notes:
-        """Mark the first mention of every term. The notes by number."""
-        mentions = Mentions()
+    def place(self, own: Iterable[Term] = ()) -> Notes:
+        """Mark the first mention of every term, those of the user's glossary too. The notes by number."""
+        mentions = Mentions(own)
         notes: Notes = {}
         for unit, write, last in self.texts:
             if not last or last[0] == unit.source:

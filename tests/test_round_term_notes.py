@@ -87,7 +87,7 @@ class GlossaryEditorTests(TestCase):
     _close_window = base.DesktopFixTests._close_window
 
     def test_the_editor_shows_and_keeps_the_note(self):
-        from ai_translator.desktop_dialogs import NOTE as COLUMN, GlossaryDialog
+        from ai_translator.desktop_dialogs import FOOTNOTE, NOTE as COLUMN, GlossaryDialog
         path = self.directory / "terms.json"
         path.write_text(json.dumps({"林黛玉": ENTRY, "天": "небо"}, ensure_ascii=False), encoding="utf-8")
         dialog = GlossaryDialog(path, self.window)
@@ -99,6 +99,9 @@ class GlossaryEditorTests(TestCase):
         self.assertEqual(saved["林黛玉"]["note"], NOTE)
         self.assertEqual(saved["天"], {"ru": "небо", "forms": [], "strict": False, "note": "здесь имя собаки"})
         dialog.table.item(1, COLUMN).setText("")
+        dialog.table.item(1, FOOTNOTE).setText("верховное божество")
+        self.assertEqual(json.loads(dialog._content())["天"], {"ru": "небо", "forms": [], "strict": False, "footnote": "верховное божество"})
+        dialog.table.item(1, FOOTNOTE).setText("")
         self.assertEqual(json.loads(dialog._content())["天"], "небо")
 
 

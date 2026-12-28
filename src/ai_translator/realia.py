@@ -94,11 +94,36 @@ _REALIA = (
 _KNOWN = tuple((term, re.compile(han), re.compile(rf"(?<![\w-])(?:{written})(?![\w-])"), note) for term, han, written, note in _REALIA)
 
 
+# The term in Russian, how the original and the translation write it, the explanation.
+Term = tuple[str, re.Pattern[str], re.Pattern[str], str]
+
+
+def _any_case(word: str) -> str:
+    """The word in all its cases; a short one only as it stands: «ци» is not in «цифра»."""
+    stem = re.sub("[аеёиоуыэюяйь]{1,2}$", "", word) if len(word) > 4 else word
+    ending = "[а-яё]{0,3}" if len(word) > 4 else "" if word[-1] in "аеёиоуыэюя" else "(?:а|у|ом|е|ы|ов|ам|ами|ах|я|ю|ем|и)?"
+    pattern = re.sub("[её]", "[её]", re.escape(stem))
+    if fleeting := re.search("(?<=[^аеёиоуыэюя])[еёо]([^аеёиоуыэюя])$", stem):
+        # «Корень» is «корня», «боец» is «бойца».
+        pattern = re.sub("[её]", "[её]", re.escape(stem[:fleeting.start()])) + "[еёоьй]?" + fleeting[1]
+    return pattern + ending
+
+
+def term_of_user(russian: str, spellings: Iterable[str], note: str) -> Term:
+    """An explanation from the glossary. Spaces and hyphens in the term may be any."""
+    written = r"[\s\u00a0-]+".join(_any_case(word) for word in re.findall(r"[^\W_]+", russian)) or "(?!)"
+    return (russian, re.compile("|".join(map(re.escape, sorted(spellings, key=len, reverse=True)))),
+            re.compile(rf"(?<![\w-])(?:{written})(?![\w-])", re.IGNORECASE), note.rstrip("."))
+
+
 class Mentions:
     """The terms that the translation keeps, each at its first mention."""
 
-    def __init__(self) -> None:
-        self.left = list(_KNOWN)
+    def __init__(self, own: Iterable[Term] = ()) -> None:
+        # The explanation of the user goes before the one that the program knows.
+        own = list(own)
+        self.left = [*own, *(known for known in _KNOWN if not any(known[1].search(han.pattern) or known[0].casefold() == term.casefold()
+                                                                 for term, han, *_ in own))]
 
     def take(self, source: str, translation: str) -> list[tuple[int, str, str, str]]:
         """Where the first mentions in this paragraph end, each with the term, the explanation and the characters of the original."""
