@@ -18,7 +18,7 @@ from .numerals import DIGITS, UNITS, _integer, _simplified
 from .webpage import PAGE_SUFFIXES, story_lines
 
 _PARTS = re.compile(rf"([0-9]+|[{TXT_NUMBER}]+)")
-_OPENING = re.compile(r"(?:序|楔子|引子|引言|前言|简介|簡介|内容简介|內容簡介|作品简介|作品相关|封面)")
+_OPENING = re.compile(r"(?:序|楔子|引子|引言|前言|简介|簡介|内容简介|內容簡介|作品[简簡]介|作品相[关關]|封面)")
 # The end of the story, the extra chapters, the words of the author.
 _CLOSING = tuple(map(re.compile, ("尾声|尾聲|终章|終章|大结局|大結局", "番外", "后记|後記|后序|後序|完本")))
 # 0001_第一章 雪 and 12. 雪: the number that a downloader puts before the name of a chapter.

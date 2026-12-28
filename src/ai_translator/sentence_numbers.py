@@ -232,7 +232,7 @@ _DAY_PARTS = {"凌晨": "ночи утра", "半夜": "ночи утра", "夜
 _RUSSIAN_HOUR = re.compile(r"([0-9]{1,2}(?::[0-9]{2})?|[а-яё]+)(?:\s+час(?:а|ов|у)?)?\s+(утра|дня|вечера|ночи)(?![а-яё])",
                            re.IGNORECASE)
 _MONTH = re.compile(rf"(?<![个個])({NUMBER})月(?!初)")
-_LUNAR = re.compile("初|正月|腊月|臘月|农历|農曆|阴历|陰曆")
+_LUNAR = re.compile("初|正月|腊月|臘月|[农農阴陰][历曆歷]")
 _BELOW_ZERO = re.compile(rf"零下({NUMBER})")
 _COLD = re.compile(r"[-−–—] ?[0-9]|минус|мороз|ниже нуля|холод|стуж", re.IGNORECASE)
 
