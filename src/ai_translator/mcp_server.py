@@ -47,7 +47,7 @@ STOP_GRACE = 10.0
 FINISHED_JOB_LIMIT = 50
 PASSAGE_DAYS = 30
 _FOLDERS = ("оригинал", "перевод", "готовый перевод")
-_BY_JOINING = (".docx", ".rtf", ".odt", ".md", ".markdown", ".pdf", ".mobi", ".azw3", ".azw", ".prc")
+_BY_JOINING = (".docx", ".doc", ".wps", ".rtf", ".odt", ".md", ".markdown", ".pdf", ".mobi", ".azw3", ".azw", ".prc")
 
 MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. Установите его командой uv sync --extra mcp "
                "или uv tool install \"ai-translator[mcp]\".")

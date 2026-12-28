@@ -14,6 +14,7 @@ from lxml import etree
 from .kindle import KINDLE, kindle_page
 from .markdown import MARKDOWN, markdown_lines
 from .markup import HAN, LEGACY_XML_ENCODINGS, _name
+from .old_word import OLD_WORD, SIGNATURE, old_word_lines
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page, russian_text
@@ -21,7 +22,7 @@ from .txt_structure import site_line, txt_auto_title
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
-DOCUMENTS = EBOOKS | MARKDOWN | {".docx", ".rtf", ".odt"}
+DOCUMENTS = EBOOKS | MARKDOWN | OLD_WORD | {".docx", ".rtf", ".odt"}
 # A page with its pictures in one file, as browsers of phones save it.
 _WHOLE_PAGES = frozenset({".mhtml", ".mht"})
 PAGE_SUFFIXES = DOCUMENTS | _WHOLE_PAGES | {".html", ".htm", ".xhtml", ".shtml"}
@@ -146,8 +147,18 @@ def word_lines(path: Path) -> list[str]:
 
 def every_line(path: Path) -> list[str]:
     """The lines of a page in any language, of a document, a PDF or a Kindle book: a translation has no Chinese to tell the story by."""
-    if path.suffix.lower() == ".docx":
-        return word_lines(path)
+    if path.suffix.lower() in OLD_WORD | {".docx"}:
+        # The name often says one kind of Word and the file is of another.
+        with path.open("rb") as stream:
+            start = stream.read(512).lstrip()
+        if start.startswith(b"{\\rtf"):
+            return rtf_lines(path)
+        if start.startswith(SIGNATURE):
+            return old_word_lines(path)
+        if path.suffix.lower() == ".docx" or start.startswith(b"PK"):
+            return word_lines(path)
+        if not start.startswith(b"<"):
+            return old_word_lines(path)
     if path.suffix.lower() == ".pdf":
         return pdf_lines(path)
     if path.suffix.lower() == ".rtf":
