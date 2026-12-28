@@ -31,6 +31,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from lxml import etree
 
+from .amends import _xhtml_numeric_entities, open_preformatted, read_as_html, respelled, without_stray_signs
 from .drawn import Drawn, placed
 from .ebook import Cover, Line, Novel, Section, credit_lines, novel, typeset
 from .ebook import writer as ebook_writer
@@ -386,8 +387,6 @@ XML_DECLARATION_ENCODING = re.compile(r"(\A\s*<\?xml[^>]*?\bencoding\s*=\s*[\"']
 HTML_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?([A-Za-z0-9._:-]+)", re.IGNORECASE)
 CDATA_STYLE = re.compile(rb"(<(?:[\w.-]+:)?style\b[^>]*>)<!\[CDATA\[(\s*)/\*\*/(.*?)/\*\*/(\s*)\]\]>(</(?:[\w.-]+:)?style>)",
                          re.DOTALL)
-XHTML_NAMED_ENTITY = re.compile(r"<!\[CDATA\[.*?\]\]>|<!--.*?-->|&([A-Za-z][A-Za-z0-9]*);", re.DOTALL)
-XHTML_NAMED_ENTITY_BYTES = re.compile(XHTML_NAMED_ENTITY.pattern.encode("ascii"), re.DOTALL)
 
 
 def _is_utf8(data: bytes) -> bool:
@@ -445,28 +444,6 @@ def _undeclared_gb(data: bytes) -> bytes:
     return data
 
 
-def _entity_reference(name: str | None) -> str | None:
-    if name is None or name in ("amp", "lt", "gt", "quot", "apos") or name not in name2codepoint:
-        # CDATA sections and comments hold literal text, such as "&copy;" in a script.
-        return None
-    return f"&#{name2codepoint[name]};"
-
-
-def _xhtml_numeric_entities(data: bytes) -> bytes:
-    """Turn HTML named entities into character references for documents without an XHTML DTD."""
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        text = data.decode("utf-16")
-        return XHTML_NAMED_ENTITY.sub(lambda match: _entity_reference(match[1]) or match[0], text).encode("utf-16")
-
-    # Entity names and references are ASCII, and "&" is never part of a multibyte character in an
-    # ASCII-compatible encoding, so a Latin-1, windows-1251 or Shift_JIS page is converted without decoding it.
-    def numeric(match: re.Match) -> bytes:
-        reference = _entity_reference(match[1].decode("ascii") if match[1] is not None else None)
-        return reference.encode("ascii") if reference is not None else match[0]
-
-    return XHTML_NAMED_ENTITY_BYTES.sub(numeric, data)
-
-
 UNDEFINED_PREFIX = etree.ErrorTypes.NS_ERR_UNDEFINED_NAMESPACE
 UNDECLARED_ENTITY = etree.ErrorTypes.ERR_UNDECLARED_ENTITY
 KNOWN_PREFIXES = {b"epub": b"http://www.idpf.org/2007/ops", b"mbp": b"urn:x-ai-translator:mbp",
@@ -522,7 +499,13 @@ def _xml(data: bytes, *, xhtml: bool = False, large_fb2: bool = False, name: str
                     except UnicodeDecodeError:
                         raise exc from None
                 if converted == data:
-                    raise
+                    # A bare & or an open <br> says nothing about the text; any other fault is told as it was.
+                    converted = without_stray_signs(data)
+                    try:
+                        tree = parse(converted)
+                    except etree.XMLSyntaxError:
+                        if not xhtml or (tree := read_as_html(converted)) is None:
+                            raise exc from None
                 data = converted
     except etree.XMLSyntaxError as exc:
         if name is None:
@@ -1936,6 +1919,8 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         package_name = unicodedata.normalize("NFC", rootfile.get("full-path"))
         package = documents[package_name] = parse_markup(package_name, referrer="META-INF/container.xml")
         rewritten.add(package_name)
+        files = frozenset(archive.NameToInfo)
+        respelled(package, package_name, files)
         _language(package.getroot(), whole_book=True)
         manifest = {}
         for item in package.findall("./{*}manifest/{*}item"):
@@ -2044,11 +2029,13 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 continue
             xhtml = media_type in EPUB_XHTML_TYPES
             tree = documents[name] = parse_markup(name, xhtml=xhtml, referrer=package_name)
+            if respelled(tree, name, files):
+                rewritten.add(name)
             if xhtml:
                 xhtml_documents.add(name)
                 _strip_ruby_annotations(tree.getroot())
                 read_drawn_characters(tree.getroot())
-                if drop_unseen(tree.getroot()) | join_same_letters(tree.getroot(), laid) | _ensure_body(tree) | _join_cut_paragraphs(tree.getroot()):
+                if open_preformatted(tree.getroot()) | drop_unseen(tree.getroot()) | join_same_letters(tree.getroot(), laid) | _ensure_body(tree) | _join_cut_paragraphs(tree.getroot()):
                     rewritten.add(name)
             if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot(), faces):
                 rewritten.add(name)

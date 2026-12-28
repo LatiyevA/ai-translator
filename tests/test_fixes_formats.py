@@ -315,7 +315,7 @@ class FormatFixTests(TestCase):
         with self.assertRaisesRegex(ValueError, "OEBPS/c0.xhtml.*DRM"):
             read_book(protected)
         broken = self.directory / "broken.epub"
-        write_epub(broken, [("c0.xhtml", "<html><body><p>雨</body></html>")])
+        write_epub(broken, [("c0.xhtml", "<html><p>雨</html>")])
         with self.assertRaisesRegex(ValueError, "Не удалось разобрать файл OEBPS/c0.xhtml"):
             read_book(broken)
         for name, mimetype in (("newline", b"application/epub+zip\r\n"), ("absent", None)):

@@ -15,6 +15,7 @@ from urllib.parse import unquote
 
 from lxml import etree
 
+from .amends import _xhtml_numeric_entities, open_preformatted, respelled, without_stray_signs
 from .ebook import LARGEST_COVER, Cover, Novel, Original, Picture, Section, cover_of, picture_size
 from .emphasis import Kinds, classes_of, kinds_of, plain, sparing, whole
 from .footnotes import _CLOSE, _MARK, _OPEN
@@ -300,7 +301,11 @@ def _without_title_page(novel: Novel) -> Novel:
 
 
 def _parsed(data: bytes) -> etree._Element | None:
-    return etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True, recover=True))
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True, recover=True)
+    root = etree.fromstring(data, parser)
+    if parser.error_log and (mended := without_stray_signs(_xhtml_numeric_entities(data))) != data:
+        root = etree.fromstring(mended, etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True, recover=True))
+    return root
 
 
 def _title(lines: list[str]) -> str:
@@ -414,8 +419,14 @@ def novel_from_epub(path: Path, name: str, moment: datetime) -> Novel:
     with zipfile.ZipFile(path) as archive:
         files = {info.filename: info for info in archive.infolist()}
 
+        names = frozenset(files)
+
         def read(entry: str) -> etree._Element | None:
-            return _parsed(archive.read(files[entry])) if entry in files else None
+            if entry not in files or (root := _parsed(archive.read(files[entry]))) is None:
+                return None
+            respelled(root.getroottree(), entry, names)
+            open_preformatted(root)
+            return root
 
         container = read("META-INF/container.xml")
         rootfile = container.find(".//{*}rootfile") if container is not None else None

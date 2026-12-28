@@ -427,7 +427,7 @@ _SPACED = re.compile(r"(?<=[\u4e00-\u9fff，。、；：！？“”])[ \u00a0](
 _ALONE = re.compile(r"(?<=[ \u00a0])[\u4e00-\u9fff](?=[ \u00a0])")
 
 
-def _without_scripts(page: str) -> str:
+def without_scripts(page: str) -> str:
     """A page without its head, scripts and remarks; one that is never closed stays."""
     small, kept, place, endless = page.lower(), [], 0, set()
     for found in _NOT_TEXT.finditer(small):
@@ -461,7 +461,7 @@ def _from_page(content: str) -> str:
     if "\\u" in content and sum(map(len, _CODED.findall(content))) // 6 > max(_CODED_LEFT, len(HAN.findall(content))):
         content = _CODED.sub(lambda match: _decoded(match[0]), content).replace('\\"', '"').replace("\\/", "/")
     if _WHOLE_PAGE.match(content):
-        content = _without_scripts(content)
+        content = without_scripts(content)
     if "[/" in content and sum(1 for _ in zip(range(_LEFT), _FORUM_CLOSES.finditer(content))) == _LEFT:
         content = _FORUM_TAG.sub("", _FORUM_PICTURE.sub("", content))
     if (alone := len(_ALONE.findall(content))) > 20 and alone * 2 > len(HAN.findall(content)):
