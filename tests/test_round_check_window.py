@@ -87,6 +87,25 @@ class CheckWindowTests(TestCase):
         dialog.kind.setCurrentIndex(2)
         self.assertEqual((dialog.table.rowCount(), dialog.table.item(0, 2).text()), (1, "Эту строку вставил сайт с пиратскими книгами."))
 
+    def test_the_doubtful_places_are_translated_again(self):
+        with patch("ai_translator.desktop.QSettings", lambda *_: QSettings(str(self.folder / "settings.ini"), QSettings.Format.IniFormat)):
+            window = Window()
+        self.addCleanup(window.close)
+        window.source.setText(str(self.original))
+        window.operation.setCurrentIndex(window.operation.findData("sample"))
+
+        def mend(dialog):
+            self.assertEqual((dialog.mend.text(), dialog.mend.isHidden(), dialog.go_on.isHidden()), ("Исправить места: 1…", False, True))
+            dialog.mend.click()
+
+        with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(self.translation), "")), patch.object(CheckDialog, "exec", mend):
+            window.reading.check.click()
+        self.assertTrue(window.status.text().startswith("Мест, которые модель переведёт заново: 1, по одному запросу на абзац."))
+        arguments = window._arguments("translate", self.folder / "c.toml", self.original, self.folder / "book.ru.txt", [])
+        self.assertIn(f"--ready={self.translation}", arguments)
+        self.assertTrue(any(argument.startswith("--mend-of=") for argument in arguments), arguments)
+        self.assertEqual(window.operation.currentData(), "translate")
+
     def test_the_translation_goes_on_from_where_it_stopped(self):
         # Two volumes with the same headings: the translation has the first of them.
         volume = [line for number in ("一", "二", "三") for line in (f"第{number}章", *ORIGINAL[1:], *ORIGINAL[2:])]

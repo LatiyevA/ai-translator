@@ -1903,6 +1903,9 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         glossary = f' --glossary "{save_glossary}"' if save_glossary is not None else ""
         report("check_unfinished", f"Перевод кончается перед главой «{heading[:80]}», это {number} из {total}. Готовые главы возьмёт, а остальное переведёт "
                f'translate "{args.original}" --ready "{args.translation}"{glossary}.', error_stream=True, chapter=number, total=total, title=heading)
+    if check.mendable:
+        report("check_mendable", f"Мест, где изменился смысл или число: {check.mendable}. Модель переведёт заново только их, а остальное оставит как есть: "
+               f'translate "{args.original}" --ready "{args.translation}" --mend-of {",".join(MENDABLE)}.', error_stream=True, paragraphs=check.mendable)
     if save_glossary is not None:
         names = ", ".join(f"{term} «{name}»" for term, name in list(check.names.items())[:NAME_DOUBTS_SHOWN])
         more = f" и ещё {len(check.names) - NAME_DOUBTS_SHOWN}" if len(check.names) > NAME_DOUBTS_SHOWN else ""

@@ -119,6 +119,24 @@ class ReadyTests(TestCase):
         self.assertEqual(self.run_cli("--ready", self.ready, "--edit", "--fix", "пять старых фотографий", "--fix-text", "Три снимка.", "--force")[0], 0)
         self.assertIn("Три снимка.", self.read())
 
+    def test_only_the_doubtful_places_are_translated_again(self):
+        self.write([*LINES[:6], ("", "В письмо были вложены пять старых фотографий и слова: «Не приходи сюда»."), *LINES[7:]])
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            self.assertEqual(main(["check", str(self.book), str(self.ready)]), 0)
+        self.assertIn(f'Мест, где изменился смысл или число: 1. Модель переведёт заново только их, а остальное оставит как есть: translate "{self.book}" --ready "{self.ready}" '
+                      "--mend-of meaning_changed,number_changed,speech_lost,unverified.", output.getvalue())
+        status, text = self.run_cli("--ready", self.ready, "--mend-of", "meaning_changed,number_changed,speech_lost,unverified")
+        self.assertEqual(status, 0, text)
+        self.assertEqual(self.backend.asked, [LINES[6][0]])
+        self.assertEqual(self.backend.payloads[0]["draft"][:32], "В письмо были вложены пять стары")
+        lines = [line for line in self.read() if line]
+        self.assertEqual(lines[:6] + lines[7:], [russian for number, (_, russian) in enumerate(LINES) if number != 6])
+        self.assertEqual(lines[6], "Модель. " + LINES[6][1] + " Редактура.")
+        # The new text is remembered, and nothing is asked again.
+        self.assertEqual(self.run_cli("--ready", self.ready, "--force")[0], 0)
+        self.assertEqual((self.backend.asked, [line for line in self.read() if line]), ([], lines))
+
     def test_the_marks_of_an_epub_are_kept(self):
         source = self.directory / "zh.epub"
         read_book(self.book, with_chapters=True).writer(source, self.book)(source)

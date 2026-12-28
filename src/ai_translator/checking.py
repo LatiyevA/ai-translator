@@ -15,6 +15,7 @@ from .footnotes import without_marks
 from .formats import Unit, read_book
 from .gender import GenderUse
 from .markup import HAN
+from .mending import MENDABLE
 from .numerals import NUMBER, _integer, _simplified
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs, write_pairs, write_text_table, write_workbook
@@ -384,14 +385,24 @@ class Check:
         if not runs or any(pair.source for pair in self.pairs[runs[-1].stop:]):
             return None
         first = next((place for place in runs[-1] if self.pairs[place].opens), None)
-        if first is None or self.original.suffix.lower() in PAGE_SUFFIXES:
+        if first is None or self.original.suffix.lower() in PAGE_SUFFIXES - DOCUMENTS:
             return None
         heading = " ".join(self.pairs[first].source.split())
+        if self.original.suffix.lower() in DOCUMENTS:
+            # The list of chapters is made for the TXT that is translated in its place.
+            return sum(pair.opens for pair in self.pairs[:first]) + 1, sum(pair.opens for pair in self.pairs), heading
         # Every volume may have a chapter with the same heading.
         before = sum(pair.opens and " ".join(pair.source.split()) == heading for pair in self.pairs[:first])
         chapters = read_book(self.original, self.encoding, with_chapters=True).chapters
         numbers = [number for number, chapter in enumerate(chapters, 1) if " ".join(chapter.title.split()) == heading]
         return (numbers[before], len(chapters), heading) if before < len(numbers) else None
+
+    @property
+    def mendable(self) -> int:
+        """How many paragraphs of a whole translation a model can put right by the remark alone."""
+        if self.matched < _POOR_MATCH or self.unfinished is not None:
+            return 0
+        return len({id(pair) for pair, kind, _ in self.found if kind in MENDABLE and pair.source and pair.translation})
 
     def crowded(self) -> list[tuple[str, int]]:
         """The chapters with the most remarks of a long list, when a few stand out."""

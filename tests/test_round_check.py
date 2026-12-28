@@ -40,7 +40,7 @@ class _Checked(TestCase):
 class CheckTests(_Checked):
     def events(self, translation):
         events = [json.loads(line) for line in self.check(translation, "--json-events").splitlines()]
-        return [event for event in events if event["event"] == "check_item"], events[-1]
+        return [event for event in events if event["event"] == "check_item"], next(event for event in events if event["event"] == "checked")
 
     def test_a_good_translation_has_nothing_to_show(self):
         items, summary = self.events(RIGHT)

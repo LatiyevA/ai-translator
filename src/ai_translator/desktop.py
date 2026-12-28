@@ -1758,10 +1758,17 @@ class Window(QMainWindow):
         finally:
             dialog.deleteLater()
         self.status.setText(dialog.check.summary())
-        if dialog.go_on_from:
+        if dialog.go_on_from or dialog.mend_places:
+            self.operation.setCurrentIndex(self.operation.findData("translate"))
             self.first.setValue(1)
             self.until.setValue(0)
             self.ready.setText(filename)
+            if dialog.mend_places:
+                for mark in (self.proofreading, self.mend, self.mend_doubts):
+                    mark.setChecked(True)
+                self.status.setText(f"Мест, которые модель переведёт заново: {dialog.check.mendable}, по одному запросу на абзац. Остальной перевод войдёт в книгу как есть. "
+                                    "Проверьте параметры и запустите перевод.")
+                return
             self.status.setText(f"Готовые главы войдут в книгу как есть, с главы {dialog.go_on_from} её переведёт модель. Проверьте параметры и запустите перевод.")
 
     def _unite_books(self) -> None:

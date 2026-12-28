@@ -594,6 +594,8 @@ class Translator:
             elif event["event"] == "check_unfinished":
                 # What start_job takes as from_chapter to go on from here.
                 result["from_chapter"] = event["chapter"]
+            elif event["event"] == "check_mendable":
+                result["mendable"] = event["paragraphs"]
         return result
 
     def save_fixes(self, book: str, output: str, state: str | None = None, encoding: str | None = None,
@@ -1269,7 +1271,8 @@ def build_server(translator: Translator | None = None):
 
         Абзацы сопоставляются по главам и длине. В items места, где в переводе другое число, вещь, лицо или отрицание, и абзацы без перевода.
         С save_glossary имена из перевода становятся глоссарием, например для следующего тома. Если перевод оборвался, from_chapter
-        называет главу, с которой его продолжит start_job, а с этим же переводом в ready готовые главы войдут в книгу."""
+        называет главу, с которой его продолжит start_job, а с этим же переводом в ready готовые главы войдут в книгу. Из целого перевода start_job
+        с ready и mend_of переведёт заново только сомнительные места, mendable говорит, сколько их."""
         return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))

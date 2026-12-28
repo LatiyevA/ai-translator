@@ -61,6 +61,12 @@ class CheckDialog(EnterSafeDialog):
                                                           "Excel (*.xlsx);;CSV (*.csv);;Память переводов (*.tmx)", self.check.write_table))
         # The chapter from which the reader chose to go on.
         self.go_on_from = 0
+        # Whether the doubtful places are to be translated again.
+        self.mend_places = False
+        self.mend = QPushButton(f"Исправить места: {self.check.mendable}…")
+        self.mend.setToolTip("Модель переведёт заново абзацы, где изменился смысл или число. Остальной перевод останется как есть.")
+        self.mend.setVisible(self.check.mendable > 0)
+        self.mend.clicked.connect(self._mend)
         self.go_on = QPushButton()
         self.go_on.setVisible(self.check.unfinished is not None)
         if self.check.unfinished is not None:
@@ -75,7 +81,7 @@ class CheckDialog(EnterSafeDialog):
         self.saved.setTextFormat(Qt.TextFormat.PlainText)
         self.saved.setWordWrap(True)
         bottom = QHBoxLayout()
-        for button in (self.save_places, self.save_names, self.save_table, self.go_on):
+        for button in (self.save_places, self.save_names, self.save_table, self.mend, self.go_on):
             bottom.addWidget(button)
         bottom.addStretch()
         bottom.addWidget(close)
@@ -100,6 +106,10 @@ class CheckDialog(EnterSafeDialog):
             self.saved.setText("Имён, которые повторяются в переводе и которых нет в глоссарии, не нашлось.")
             return
         self._save("Сохранить имена из перевода", ".names.json", "Глоссарий (*.json);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_names)
+
+    def _mend(self) -> None:
+        self.mend_places = True
+        self.accept()
 
     def _go_on(self) -> None:
         assert self.check.unfinished is not None

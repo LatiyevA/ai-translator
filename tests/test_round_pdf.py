@@ -150,6 +150,14 @@ class PdfTests(TestCase):
         self.assertIn("Текст взят из файла «雪夜.pdf»", self.run_cli("join", self.write(typeset(BOOK))))
         self.assertEqual((self.folder / "雪夜.txt").read_text(encoding="utf-8").split(), " ".join(BOOK).split())
 
+    def test_a_translation_that_stopped_goes_on(self):
+        ready = self.folder / "перевод.txt"
+        ready.write_text("Глава 1. Снег\n" + "Он толкнул дверь, и снег упал ему на плечи. Она подняла голову и увидела вдалеке огни; на сердце вдруг стало спокойно, и она молчала. " * 2
+                         + "\n— Идём!\nСтарик сказал: «Холодно, заходите, посидите».\nОн толкнул дверь, и снег упал ему на плечи. Она подняла голову, увидела вдалеке огни и молчала. Он ушёл.\n", encoding="utf-8")
+        path = self.write(typeset([*BOOK, *[line.replace("雪", "风") for line in BOOK[1:]]]))
+        printed = self.run_cli("check", path, ready)
+        self.assertIn(f'Перевод кончается перед главой «第二章 夜», это 2 из 3. Готовые главы возьмёт, а остальное переведёт translate "{path}" --ready "{ready}".', printed)
+
     def test_the_book_is_translated_at_once(self):
         path, text = self.write(typeset(BOOK)), self.folder / "雪夜.txt"
         printed = self.run_cli("inspect", path)
