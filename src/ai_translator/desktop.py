@@ -170,7 +170,7 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.docx *.rtf *.odt);;Книги PDF и Kindle (*.pdf *.mobi *.azw3 *.azw *.prc)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.mhtml *.docx *.rtf *.odt *.md);;Книги PDF и Kindle (*.pdf *.mobi *.azw3 *.azw *.prc)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
 
 
@@ -482,9 +482,9 @@ class Window(QMainWindow):
         self.book_format.setAccessibleName("Формат перевода")
         # The format of the book that the choice belongs to.
         self.format_of = ".txt"
-        self.book_format.setToolTip("Перевод можно сохранить в другом формате: собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера или архив, где каждая глава — свой файл TXT.")
+        self.book_format.setToolTip("Перевод можно сохранить в другом формате: собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера, PDF для печати или архив, где каждая глава — свой файл TXT.")
         for extension in output_suffixes(Path("book.txt")):
-            self.book_format.addItem({".zip": "Главы отдельными файлами, ZIP", ".docx": "Документ Word, DOCX", ".html": "Страница для браузера, HTML"}.get(extension, extension[1:].upper()), extension)
+            self.book_format.addItem({".zip": "Главы отдельными файлами, ZIP", ".docx": "Документ Word, DOCX", ".html": "Страница для браузера, HTML", ".pdf": "PDF для печати"}.get(extension, extension[1:].upper()), extension)
         form.addRow("Формат", self.book_format)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.cover = self._path_field(form, "Обложка", "Картинки (*.jpg *.jpeg *.png)")
@@ -1725,7 +1725,7 @@ class Window(QMainWindow):
         """Show another translation, a book or a table of pairs, beside the one in the tab «Чтение»."""
         source = self.source.text().strip()
         filename, _ = QFileDialog.getOpenFileName(self, "Другой перевод этой книги", str(Path(source).parent),
-                                                  "Книга или таблица (*.txt *.epub *.fb2 *.fb2.zip *.docx *.rtf *.odt *.html *.htm *.pdf *.mobi *.azw3 *.xlsx *.csv *.tmx)")
+                                                  "Книга, архив с главами или таблица (*.txt *.epub *.fb2 *.zip *.docx *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.xlsx *.csv *.tmx)")
         if not filename:
             return
         try:
@@ -2586,9 +2586,12 @@ class Window(QMainWindow):
                 raise ValueError("Собранная книга сохраняется с расширением .txt.")
             validate_job_paths(only or [], None, [target], force=True)
             force = target.exists() or target.is_symlink()
-            if force and not dialogs._confirm_replace(self, "Собрать книгу заново?", str(target)):
+            # New chapters at the end change nothing of the book, and nothing is written when there are none.
+            added = joined.growth(target) if force else None
+            if force and added is None and not dialogs._confirm_replace(self, "Собрать книгу заново?", str(target)):
                 return
-            write_outputs([(target, joined.write)], force=force)
+            if added != "":
+                write_outputs([(target, joined.write)], force=force)
         except (ValueError, OSError) as exc:
             self.status.setText(window_words(f"Не удалось собрать книгу из {source}. {describe(exc)}"))
             return
@@ -2598,6 +2601,9 @@ class Window(QMainWindow):
         copies = f", повторов пропущено {len(joined.copies)}" if joined.copies else ""
         if only and len(only) == 1:
             self.status.setText(f"Книга сохранена в TXT и выбрана: {target.name}")
+            return
+        if added is not None:
+            self.status.setText(f"{'Новые главы добавлены' if added else 'Новых глав нет'}: файлов {len(joined.files)}{copies} · {target.name}")
             return
         self.status.setText(f"Книга собрана{'' if only else f' из {source}'}: файлов {len(joined.files)}{copies} · {target.name}")
 

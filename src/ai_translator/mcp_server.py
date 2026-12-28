@@ -46,7 +46,8 @@ TEXT_LIMIT = 20_000
 STOP_GRACE = 10.0
 FINISHED_JOB_LIMIT = 50
 PASSAGE_DAYS = 30
-_BY_JOINING = (".docx", ".rtf", ".odt", ".pdf", ".mobi", ".azw3", ".azw", ".prc")
+_FOLDERS = ("оригинал", "перевод", "готовый перевод")
+_BY_JOINING = (".docx", ".rtf", ".odt", ".md", ".markdown", ".pdf", ".mobi", ".azw3", ".azw", ".prc")
 
 MCP_MISSING = ("Для MCP-сервера нужно дополнение mcp. Установите его командой uv sync --extra mcp "
                "или uv tool install \"ai-translator[mcp]\".")
@@ -191,7 +192,8 @@ def existing_file(value: str, what: str) -> Path:
     path = _absolute(value, what)
     if what == "книга" and path.is_dir():
         raise ServerError(f"{path} — папка. Если в ней главы TXT, соберите их в одну книгу: join_chapters.")
-    if not path.is_file():
+    # A translation or its original may be a folder where every chapter is a file.
+    if not path.is_file() and not (what in _FOLDERS and path.is_dir()):
         raise ServerError(f"Файл не найден ({what}): {path}")
     if what == "книга" and path.suffix.lower() in _BY_JOINING:
         # The command makes a TXT of it by itself; an estimate promises to write nothing, so an agent asks for the TXT.
@@ -529,10 +531,10 @@ class Translator:
     def join_chapters(self, folder: str, output: str | None = None, encoding: str | None = None,
                       overwrite: bool = False) -> dict[str, Any]:
         """One TXT from a folder where every chapter is a file."""
-        from .webpage import DOCUMENTS
+        from .webpage import PAGE_SUFFIXES
 
         source = _absolute(folder, "папка")
-        if not source.is_dir() and not (source.suffix.lower() in {".zip", *DOCUMENTS} and source.is_file()):
+        if not source.is_dir() and not (source.suffix.lower() in {".zip", *PAGE_SUFFIXES} and source.is_file()):
             raise ServerError(f"Папка с главами не найдена: {source}")
         arguments = ["join", "--json-events"]
         _optional_path(arguments, "-o", output, "выходной файл")
@@ -565,7 +567,7 @@ class Translator:
         return {"book": found["output"]["path"], **_fields(found["united"])}
 
     def check_translation(self, original: str, translation: str, encoding: str | None = None, since: int = 0, glossary: str | None = None,
-                          save_glossary: str | None = None, save_pairs: str | None = None, overwrite: bool = False) -> dict[str, Any]:
+                          save_glossary: str | None = None, save_pairs: str | None = None, save_places: str | None = None, overwrite: bool = False) -> dict[str, Any]:
         """The doubtful places of anyone's ready translation, a page at a time."""
         if since < 0:
             raise ServerError("since не может быть отрицательным.")
@@ -575,6 +577,7 @@ class Translator:
         _optional_file(arguments, "--glossary", glossary, "глоссарий")
         _optional_path(arguments, "--save-glossary", save_glossary, "глоссарий")
         _optional_path(arguments, "--save-pairs", save_pairs, "таблица")
+        _optional_path(arguments, "-o", save_places, "список мест")
         if overwrite:
             arguments.append("--force")
         books = [str(existing_file(original, "оригинал")), str(existing_file(translation, "перевод"))]
@@ -1259,13 +1262,14 @@ def build_server(translator: Translator | None = None):
         return guarded(lambda: tools.join_chapters(folder, output, encoding, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def check_translation(original: Annotated[str, Field(description="Абсолютный путь к китайской книге TXT, EPUB, FB2 или FB2.ZIP.")],
-                          translation: Annotated[str, Field(description="Абсолютный путь к её русскому переводу в любом из этих форматов.")],
+    def check_translation(original: Annotated[str, Field(description="Абсолютный путь к китайской книге TXT, EPUB, FB2 или FB2.ZIP либо к папке с её главами.")],
+                          translation: Annotated[str, Field(description="Абсолютный путь к её русскому переводу в любом из этих форматов, в DOCX, PDF или HTML либо к папке с главами.")],
                           encoding: str | None = None,
                           since: Annotated[int, Field(description="С какого места продолжить: next_since из прошлого ответа.")] = 0,
                           glossary: OptionalFile = None,
                           save_glossary: Annotated[str | None, Field(description="Куда сохранить глоссарий с именами, найденными в переводе: .json, .xlsx или .csv.")] = None,
                           save_pairs: Annotated[str | None, Field(description="Куда сохранить таблицу «оригинал и перевод»: .xlsx, .csv или .tmx.")] = None,
+                          save_places: Annotated[str | None, Field(description="Куда сохранить список сомнительных мест: .html для браузера, .txt, .xlsx или .csv.")] = None,
                           overwrite: Annotated[bool, Field(description="Разрешить замену существующих файлов.")] = False) -> dict[str, Any]:
         """Сверить любой готовый перевод с оригиналом без обращения к модели, в том числе сделанный другой программой или человеком.
 
@@ -1273,11 +1277,11 @@ def build_server(translator: Translator | None = None):
         С save_glossary имена из перевода становятся глоссарием, например для следующего тома. Если перевод оборвался, from_chapter
         называет главу, с которой его продолжит start_job, а с этим же переводом в ready готовые главы войдут в книгу. Из целого перевода start_job
         с ready и mend_of переведёт заново только сомнительные места, mendable говорит, сколько их."""
-        return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, overwrite))
+        return guarded(lambda: tools.check_translation(original, translation, encoding, since, glossary, save_glossary, save_pairs, save_places, overwrite))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def unite_books(books: Annotated[list[str], Field(description="Абсолютные пути к готовым книгам по порядку.", min_length=1)],
-                    output: Annotated[str, Field(description="Абсолютный путь к общей книге: .epub, .fb2, .docx, .html или .txt.")],
+                    output: Annotated[str, Field(description="Абсолютный путь к общей книге: .epub, .fb2, .docx, .html, .pdf или .txt.")],
                     title: str | None = None, author: str | None = None,
                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди.
@@ -1309,7 +1313,7 @@ def build_server(translator: Translator | None = None):
                       description="Максимум новых запросов за запуск. Для openai-api и anthropic-api обязателен он или max_cost.")] = None,
                   output: Annotated[str | None, Field(description="Абсолютный путь результата. По умолчанию рядом с "
                                                                   "книгой: книга.ru.epub, книга.sample.ru.txt. "
-                                                                  "Перевод можно сохранить и в другом формате: .txt, .epub, .fb2, .fb2.zip, .docx, .html (одна страница для браузера) или .zip, где каждая глава — свой TXT.")] = None,
+                                                                  "Перевод можно сохранить и в другом формате: .txt, .epub, .fb2, .fb2.zip, .docx, .html (одна страница для браузера), .pdf (для печати) или .zip, где каждая глава — свой TXT.")] = None,
                   edit: bool = False, review: Review = "off", parallel: int | None = None, chapters: Chapters = None,
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: OptionalFile = None, save_glossary: OptionalFile = None, config: OptionalFile = None,

@@ -12,7 +12,7 @@ from .desktop_panels import EnterSafeDialog
 from .errors import describe
 from .publication import validate_job_paths, write_outputs
 
-BOOKS = "Книги (*.txt *.epub *.fb2 *.fb2.zip *.docx *.rtf *.odt *.html *.htm *.pdf *.mobi *.azw3)"
+BOOKS = "Книги и архивы с главами (*.txt *.epub *.fb2 *.fb2.zip *.docx *.rtf *.odt *.md *.html *.htm *.mhtml *.pdf *.mobi *.azw3 *.zip)"
 # A longer list is read in the file.
 ROWS_SHOWN = 1000
 
@@ -55,7 +55,7 @@ class CheckDialog(EnterSafeDialog):
         self.save_places.setEnabled(bool(found))
         self.save_names.setToolTip("Глоссарий с именами, как их пишет этот перевод. С ним следующий том назовёт героев так же.")
         self.save_table.setToolTip("Оригинал и перевод по абзацам, для Excel или программы переводчика")
-        self.save_places.clicked.connect(lambda: self._save("Сохранить список мест", ".check.txt", "Текст (*.txt);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_places))
+        self.save_places.clicked.connect(lambda: self._save("Сохранить список мест", ".check.txt", "Текст (*.txt);;Страница для браузера (*.html);;Excel (*.xlsx);;CSV (*.csv)", self.check.write_places))
         self.save_names.clicked.connect(self._save_names)
         self.save_table.clicked.connect(lambda: self._save("Сохранить таблицу «оригинал и перевод»", ".table.xlsx",
                                                           "Excel (*.xlsx);;CSV (*.csv);;Память переводов (*.tmx)", self.check.write_table))

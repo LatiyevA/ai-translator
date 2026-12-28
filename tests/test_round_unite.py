@@ -66,6 +66,22 @@ class UniteTests(TestCase):
         self.assertIsInstance(picture, Picture)
         self.assertEqual(picture.image, LAKE)
 
+    def test_the_original_of_a_bilingual_text_stays_apart(self):
+        path = self.folder / "книга.zh-ru.txt"
+        path.write_text("Глава 1. Снег\nОн ушёл.\n他走了。\n", encoding="utf-8")
+        self.run_cli(path, "-o", self.folder / "книга.fb2")
+        self.assertIn('<p>Он ушёл.</p><p xml:lang="zh">他走了。</p>', (self.folder / "книга.fb2").read_text(encoding="utf-8"))
+
+    def test_the_chapters_of_a_folder_become_a_book(self):
+        folder = self.folder / "Снежная ночь"
+        folder.mkdir()
+        for number in (1, 2, 10):
+            (folder / f"Глава {number}.html").write_text(f"<h1>Снег</h1><div><p>Он ушёл далеко, глава {number}.</p><p>Она ждала его дома.</p></div>", encoding="utf-8")
+        self.assertIn("Книга собрана из глав папки, заголовков: 3. Название: «Снежная ночь».", self.run_cli(folder, "-o", self.folder / "книга.epub"))
+        book = read_novel(self.folder / "книга.epub", MOMENT)
+        self.assertEqual([section.title for section in book.sections if section.title], ["Глава 1", "Глава 2", "Глава 10"])
+        self.assertEqual(book.sections[-1].paragraphs, ["Он ушёл далеко, глава 10.", "Она ждала его дома."])
+
     def test_parts_of_a_novel_go_on(self):
         first, second = volume("Снежная ночь, главы 1–3", 1), volume("Снежная ночь, главы 3–5", 3)
         second.sections[0] = Section(first.sections[-1].title, 1, list(first.sections[-1].paragraphs))
@@ -105,7 +121,7 @@ class UniteTests(TestCase):
         (self.folder / "empty").mkdir()
         self.assertIn("книг не нашлось", self.run_cli(self.folder / "empty", "-o", self.folder / "a.epub", code=1))
         self.assertIn("не найден", self.run_cli(one, self.folder / "2.epub", "-o", self.folder / "a.epub", code=2))
-        self.assertIn("в одном из форматов", self.run_cli(one, one, "-o", self.folder / "a.pdf", code=2))
+        self.assertIn("в одном из форматов", self.run_cli(one, one, "-o", self.folder / "a.rtf", code=2))
         (self.folder / "a.mp3").write_bytes(b"")
         self.assertIn("а не a.mp3", self.run_cli(one, self.folder / "a.mp3", "-o", self.folder / "a.epub", code=1))
         two = self.save(volume("Том 2"), "2.epub")

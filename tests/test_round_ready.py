@@ -161,6 +161,15 @@ class ReadyTests(TestCase):
         self.assertEqual(status, 0, text)
         self.assertEqual([line for line in self.read() if line][2:4], [LINES[2][1], LINES[3][1]])
 
+    def test_a_bilingual_book_and_an_unfinished_one(self):
+        both = "\n".join(f"{russian}\n{source}" for source, russian in LINES[:7])
+        for text in (both, both + "\n" + "\n".join(source for source, _ in LINES[7:]), "\n".join([*(russian for _, russian in LINES[:7]), *(source for source, _ in LINES[7:])])):
+            self.ready.write_text(text + "\n", encoding="utf-8")
+            status, printed = self.run_cli("--ready", self.ready, "--force")
+            self.assertEqual(status, 0, printed)
+            self.assertIn("взято: 7 из 10", printed)
+            self.assertEqual([line for line in self.read() if line][:7], [russian for _, russian in LINES[:7]])
+
     def test_another_book_is_refused(self):
         self.ready.write_text("\n".join(f"Совсем другая книга, строка {number}, где говорится о море, рыбах и старом маяке на берегу залива. " * 6 for number in range(40)), encoding="utf-8")
         status, text = self.run_cli("--ready", self.ready)

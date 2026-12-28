@@ -140,6 +140,10 @@ class PdfTests(TestCase):
         path.write_bytes(data)
         self.assertEqual(pdf_lines(path), [LONG[:WIDTH] + "[1]" + LONG[WIDTH:]])
 
+    def test_the_contents_are_left_out(self):
+        pages = [[(120, 560, "目录"), (50, 540, "第一章 雪…………3"), (50, 524, "第二章 夜 . . . . . . 15")], [(50, 500, "第一章 雪"), (70, 484, "他说：“一……二……3。”")]]
+        self.assertEqual(pdf_lines(self.write(pages)), ["第一章 雪", "他说：“一……二……3。”"])
+
     def test_a_translation_in_russian(self):
         pages = [[(50, 500, "Глава 1. Снег"), (70, 480, "Он толкнул дверь, и снег упал ему на пле-"), (50, 464, "чи. Она подняла голову и увидела вдалеке"),
                   (50, 448, "огни."), (70, 432, "— Идём, — сказал старик.")]]

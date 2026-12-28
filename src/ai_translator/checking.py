@@ -17,17 +17,19 @@ from .gender import GenderUse
 from .markup import HAN
 from .mending import MENDABLE
 from .numerals import NUMBER, _integer, _simplified
+from .joining import chapters_of, is_archive, number_of
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs, write_pairs, write_text_table, write_workbook
 from .paths import book_suffix
+from .places_page import Doubt, write_page
 from .pipeline import Glossary, Piece, _GroupResult, expand_glossary, glossary_notes, load_glossary, paragraph_doubts
 from .proofreading import Proofreading, same_title
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .sentence_numbers import russian_numbers
 from .term_table import write_glossary
 from .titles import Titles
-from .txt_reading import read_txt_document
-from .txt_structure import txt_auto_titles
+from .txt_reading import MAX_TXT_BYTES, read_txt_document, russian_text
+from .txt_structure import txt_auto_title, txt_auto_titles
 from .webpage import DOCUMENTS, PAGE_SUFFIXES, every_line, story_lines
 
 _SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回節节話话]")
@@ -68,7 +70,7 @@ _BATCH = 8
 # So many remarks in one chapter say something about the chapter itself.
 _CROWD = 5
 KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}
-PLACES = (".txt", ".xlsx", ".csv")
+PLACES = (".txt", ".html", ".xlsx", ".csv")
 PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
 
@@ -93,9 +95,11 @@ class Pair:
 
 def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     """Every paragraph of a book in either language; a line that opens a chapter knows its number."""
+    if path.is_dir() or is_archive(path):
+        return _of_chapters(path, encoding)
     suffix = book_suffix(path)
     if suffix == ".txt":
-        return [item for item in _numbered([line.strip() for line in read_txt_document(path, encoding, fingerprint=False).lines]) if item.text]
+        return [item for item in _numbered([line.strip() for line in _chapter_lines(path, encoding)]) if item.text]
     if path.suffix.lower() in PAGE_SUFFIXES:
         # Chinese pages carry a menu of the site, and a page or a document in Russian is taken whole.
         lines = every_line(path)
@@ -110,13 +114,60 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     elif suffix == ".fb2.zip":
         novel = novel_from_fb2_zip(path, "", moment)
     else:
-        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, HTML, PDF, MOBI или AZW3.")
+        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, MD, HTML, PDF, MOBI или AZW3.")
     found = []
     for section in novel.sections:
         if section.title:
             found.append(Paragraph(without_marks(section.title), _opens(section.title, True)))
         found += [Paragraph(without_marks(line)) for line in section.paragraphs if line and not isinstance(line, (Original, Picture))]
     return found
+
+
+def _of_chapters(source: Path, encoding: str | None) -> list[Paragraph]:
+    """The same for a folder or an archive where every chapter is a file, in the original or as a team of translators puts them on its site."""
+    lines: list[str] = []
+    with chapters_of(source) as files:
+        for path in files:
+            chapter = [line.strip() for line in _chapter_lines(path, encoding)]
+            opening = [line for line in chapter if line][:5]
+            if not any(txt_auto_title(line) is not None or _opens(line, False) is not None for line in opening) and (number := number_of(path)) is not None:
+                # The file names the chapter that its text does not.
+                chapter.insert(0, f"第{number}章" if any(HAN.search(line) for line in opening) and not any(_CYRILLIC.search(line) for line in opening) else f"Глава {number}")
+            lines += chapter
+    if not lines:
+        raise ValueError(f"В папке нет файлов TXT, страниц HTML или документов Word: {source}")
+    return [item for item in _numbered(lines) if item.text]
+
+
+def _chapter_lines(path: Path, encoding: str | None) -> list[str]:
+    if path.suffix.lower() == ".txt":
+        # A translation of twenty years ago is seldom in UTF-8.
+        russian = _old_russian(path) if encoding is None else None
+        return russian.splitlines() if russian is not None else list(read_txt_document(path, encoding, fingerprint=False).lines)
+    if path.suffix.lower() in DOCUMENTS:
+        return every_line(path)
+    return story_lines(path) or story_lines(path, lambda line: _opens(line, False) is not None)
+
+
+def _old_russian(path: Path) -> str | None:
+    if path.stat().st_size > MAX_TXT_BYTES:
+        return None
+    data = path.read_bytes()
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None if data.startswith((b"\xff\xfe", b"\xfe\xff")) else russian_text(data)
+    return None
+
+
+def read_translation(path: Path) -> list[Paragraph]:
+    """The paragraphs of a book in Russian. A bilingual one has the original under every paragraph, and an unfinished one after the last: they are left out."""
+    found = read_paragraphs(path)
+    russian = [item for item in found if _CYRILLIC.search(item.text) or not HAN.search(item.text)]
+    if not any(_CYRILLIC.search(item.text) for item in russian):
+        return found
+    # A paragraph that stayed in Chinese among the others is told of as such.
+    return russian if (len(found) - len(russian)) * 5 >= len(found) else found
 
 
 def _numbered(lines: list[str]) -> list[Paragraph]:
@@ -293,7 +344,7 @@ def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, s
     """Another translation of these paragraphs, from a table of pairs or from a book in Russian of any format."""
     if path.suffix.lower() in TABLES:
         return read_pairs(path)
-    source, translation = _numbered([" ".join(text.split()) for text in originals]), read_paragraphs(path)
+    source, translation = _numbered([" ".join(text.split()) for text in originals]), read_translation(path)
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
     found = []
@@ -390,11 +441,12 @@ class Check:
     """A ready translation beside its original, with everything that can be told and saved about the two."""
 
     def __init__(self, original: Path, translation: Path, encoding: str | None = None, glossary: Path | None = None):
+        self.translation = translation
         self.original, self.encoding = original, encoding
         self.entries = load_glossary(glossary)
         # Nobody held this translation to the required forms, so every term is looked for in the finished text.
         self.terms: Glossary = {term: entry if isinstance(entry, str) else entry["ru"] for term, entry in expand_glossary(self.entries).items()}
-        source, target = read_paragraphs(original, encoding), read_paragraphs(translation)
+        source, target = read_paragraphs(original, encoding), read_translation(translation)
         if not any(HAN.search(item.text) for item in source):
             raise ValueError(f"В книге {original.name} нет китайского текста. Первым укажите оригинал, вторым перевод.")
         if not any(_CYRILLIC.search(item.text) for item in target):
@@ -423,10 +475,10 @@ class Check:
         if not runs or any(pair.source for pair in self.pairs[runs[-1].stop:]):
             return None
         first = next((place for place in runs[-1] if self.pairs[place].opens), None)
-        if first is None or self.original.suffix.lower() in PAGE_SUFFIXES - DOCUMENTS:
+        if first is None:
             return None
         heading = " ".join(self.pairs[first].source.split())
-        if self.original.suffix.lower() in DOCUMENTS:
+        if self.original.suffix.lower() in PAGE_SUFFIXES or self.original.is_dir() or is_archive(self.original):
             # The list of chapters is made for the TXT that is translated in its place.
             return sum(pair.opens for pair in self.pairs[:first]) + 1, sum(pair.opens for pair in self.pairs), heading
         # Every volume may have a chapter with the same heading.
@@ -459,7 +511,13 @@ class Check:
         return text
 
     def write_places(self, path: Path, kind: str = ".txt") -> None:
-        """A list to read, or a table to sort by the kind of the remark and to tick off."""
+        """A list to read, a page to tick off, or a table to sort by the kind of the remark and to tick off."""
+        if kind == ".html":
+            write_page(path, f"Что проверить: {self.translation.name}", self.summary(), (
+                Doubt(kind, f"{pair.chapter or 'Начало книги'} · абзац {pair.place}", reason, pair.translation, pair.source,
+                      reason if pair.translation else "")
+                for pair, kind, reason in self.found), KIND_NAMES)
+            return
         if kind != ".txt":
             rows = [(pair.chapter, str(pair.place), reason, pair.translation, pair.source) for pair, _, reason in self.found]
             if kind == ".xlsx":

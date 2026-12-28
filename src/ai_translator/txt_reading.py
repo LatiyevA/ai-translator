@@ -263,6 +263,23 @@ def _same_text_codec(first: object, second: str) -> bool:
     return isinstance(first, str) and _CODEC_FAMILIES.get(first, first) == _CODEC_FAMILIES.get(second, second)
 
 
+# The letters that make four fifths of any Russian text.
+_USUAL = frozenset("оеаинтсрвлкмдпу")
+
+
+def russian_text(data: bytes) -> str | None:
+    """The text of an old Russian file, which names no encoding; a Chinese one has no spaces between words."""
+    high = sum(byte >= 0x80 for byte in data)
+    if high < 20 or data.count(b" ") * 15 < high:
+        return None
+    best, share = "", 0.0
+    for codec in ("cp1251", "koi8_r", "cp866", "mac_cyrillic"):
+        text = data.decode(codec, "replace")
+        if (usual := sum(char in _USUAL for char in text) / high) > share:
+            best, share = text, usual
+    return best if share >= 0.6 else None
+
+
 def _codec_family(encoding: str) -> str:
     """One name for every spelling of an encoding that reads a book the same way, such as GBK and gbk."""
     try:
@@ -279,7 +296,7 @@ def _cut_short(error: UnicodeDecodeError, data: bytes) -> bool:
 
 
 def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: bool = True) -> TxtDocument:
-    if path.suffix.lower() != ".txt" or not path.is_file():
+    if path.suffix.lower() not in (".txt", ".md", ".markdown") or not path.is_file():
         raise ValueError("Для карты нужен обычный файл TXT.")
     data = _read_limited(path, MAX_TXT_BYTES)
     if encoding:

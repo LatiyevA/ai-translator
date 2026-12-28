@@ -31,6 +31,9 @@ _WIDE = re.compile(r"[\u2e80-\uffef“”‘’…—]")
 # Spaces between nearly all the characters of a line only set them apart on the paper.
 _APART = re.compile(r"(?<=[\u2e80-\uffef]) +(?=[\u2e80-\uffef])")
 _NOTE_MARK = re.compile(r"\s*[\[【〔(（]?[0-9*†①-⑳]{1,3}[\]】〕)）]?\s*")
+# «Глава 5. Снег ........ 48» and 第五章 雪…………48.
+_LEADER = re.compile(r"(?:[.·•…⋯_]\s*){4,}\s*[0-9]{1,5}\s*$|(?:…\s*){2,}[0-9]{1,5}\s*$")
+_CONTENTS = re.compile(r"\W*(?:目\s*[录錄次]|содержание|оглавление|contents)\W*", re.IGNORECASE)
 _BROKEN = (IndexError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, zlib.error)
 
 
@@ -429,7 +432,7 @@ def _page_lines(pieces: Iterator[tuple[float, float, float, str]]) -> list[_Line
     for line in lines:
         opening = len(line.text) - len(line.text.lstrip(" \u3000\u00a0"))
         line.x += line.size * sum(0.5 if character == " " else 1.0 for character in line.text[:opening])
-        line.text = line.text.strip(" \u3000\u00a0\r\n\t").replace("\x00", "")
+        line.text = line.text.strip(" \u3000\u00a0\r\n\t").replace("\x00", "").replace("\t", " ")
         if len(_APART.findall(line.text)) * 3 >= len(HAN.findall(line.text)) > 4:
             line.text = _APART.sub("", line.text)
     # A bold line may be drawn twice as well.
@@ -462,6 +465,12 @@ def _without_heads(pages: list[list[_Line]]) -> list[list[_Line]]:
             kept.append(line)
         result.append(kept)
     return result
+
+
+def _without_contents(page: list[_Line]) -> list[_Line]:
+    """The page without the lines that lead to other pages: a book of another format makes a list of its own."""
+    left = [line for line in page if _LEADER.search(line.text) is None]
+    return left if len(left) == len(page) else [line for line in left if _CONTENTS.fullmatch(line.text) is None]
 
 
 def _usual(values: list[float]) -> float:
@@ -497,7 +506,7 @@ def pdf_lines(path: Path) -> list[str]:
         raise ValueError(f"Текст файла {path.name} не прочитать: его шрифт не говорит, какие это иероглифы. Поищите книгу в TXT или EPUB.")
     if not any(pages):
         raise ValueError(f"В файле {path.name} нет текста: похоже, это картинки страниц. Распознайте его программой с OCR или поищите книгу в TXT либо EPUB.")
-    pages = _without_heads(pages)
+    pages = [_without_contents(page) for page in _without_heads(pages)]
     lines = [line for page in pages for line in page]
     left, size = _usual([line.x for line in lines]), _usual([line.size for line in lines]) or 1.0
     widths = sorted(line.width for line in lines if HAN.search(line.text)) or [line.width for line in lines] or [0.0]

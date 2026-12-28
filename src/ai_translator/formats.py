@@ -2277,9 +2277,9 @@ def repeated_passages(book: Book) -> list[tuple[str, int]]:
 
 
 # What to do with a book in another format; the names are those of the files readers actually have.
-_PAGES = {".html", ".htm", ".xhtml", ".shtml"}
+_PAGES = {".html", ".htm", ".xhtml", ".shtml", ".mhtml", ".mht"}
 _EBOOKS = {".doc", ".djvu", ".lit", ".chm", ".umd"}
-_PLAIN_TEXT = {".md", ".text", ".log", ".srt", ""}
+_PLAIN_TEXT = {".text", ".log", ".srt", ""}
 
 
 def unsupported_format(path: Path) -> str:
@@ -2293,8 +2293,9 @@ def unsupported_format(path: Path) -> str:
         return f"{message} Книгу Kindle превратит в TXT команда ai-translator join."
     if suffix == ".pdf":
         return f"{message} PDF с текстом превратит в TXT команда ai-translator join. Если в нём только картинки страниц, поищите книгу в другом формате."
-    if suffix in (".docx", ".rtf", ".odt"):
-        return f"{message} Документ {'Word' if suffix == '.docx' else suffix[1:].upper()} превратит в книгу TXT команда ai-translator join."
+    if suffix in (".docx", ".rtf", ".odt", ".md", ".markdown"):
+        kind = {".docx": "Word", ".md": "Markdown", ".markdown": "Markdown"}.get(suffix, suffix[1:].upper())
+        return f"{message} Документ {kind} превратит в книгу TXT команда ai-translator join."
     if suffix in _PAGES:
         return f"{message} Сохранённые страницы сайта положите в папку: в одну книгу их соберёт команда ai-translator join."
     if suffix in _PLAIN_TEXT:
@@ -2320,7 +2321,7 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
         raise ValueError("--encoding применяется только к TXT.")
     reader = {".fb2": _fb2, ".fb2.zip": _fb2_zip, ".epub": _epub}.get(suffix)
     if reader is None:
-        raise ValueError(unsupported_format(path))
+        raise ValueError(unsupported_format(path) if path.exists() else f"Файл книги не найден: {path}")
     book = _marked_site_lines(reader(path, with_chapters=with_chapters), skip_site_lines)
     for unit in (unit for section in book.sections for unit in section):
         if unit.show_original is not None:
