@@ -28,7 +28,7 @@ from .errors import describe, json_error
 from .formats import ANCHOR, Book, Chapter, Unit
 from .markup import HAN
 from .headings import parse_heading, uniform_headings
-from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
+from .numerals import _simplified, looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
 from .palladius import transcription
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
@@ -41,6 +41,7 @@ from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .excerpts import Doubt
 from .gender import pronoun_doubt
+from .limits import changed_limit
 from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
 from .opposites import opposite_doubt
@@ -1619,6 +1620,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
     if (measured := measure_doubt(source, translation)) is not None:
         yield Doubt(measured, "number_changed")
+    elif (limit := changed_limit(_simplified(source), translation)) is not None:
+        yield Doubt(f"В оригинале {limit[0]}, а в переводе «{limit[1]}».", "number_changed")
     elif (changed := unit_doubt(source, translation)) is not None:
         yield Doubt(changed, "number_changed")
     if (opposite := opposite_doubt(source, translation)) is not None:
