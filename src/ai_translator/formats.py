@@ -2,6 +2,7 @@ import codecs
 import contextlib
 import copy
 import hashlib
+import html
 import json
 import lzma
 import os
@@ -71,7 +72,7 @@ TXT_SENTENCE_END = re.compile(r"[。！？!?；;…]")
 TXT_SHORT_HEADING = 30
 FB2_AUXILIARY_BODIES = frozenset(("notes", "footnotes", "endnotes", "comments"))
 # Saved chapter numbers are meaningful only for the rules that produced them.
-CHAPTER_CATALOG_VERSION = 9
+CHAPTER_CATALOG_VERSION = 10
 FORMAT_CATALOG_VERSIONS = {".fb2": 12, ".zip": 12, ".epub": 14}
 CHAPTER_KINDS = frozenset("章回")
 SECTION_KINDS = frozenset("节節")
@@ -670,7 +671,7 @@ def _xml_units(roots: Iterable[etree._Element], *, xhtml: bool = False,
     blocks = XHTML_BLOCKS if xhtml else FB2_BLOCKS
 
     def flush() -> None:
-        texts = [getattr(node, field) or "" for node, field in slots]
+        texts = [_NO_WIDTH.sub("", getattr(node, field) or "") for node, field in slots]
         natural_text = "".join(texts)
         if HAN.search(natural_text):
             # A place with no text needs no mark: a paragraph that stands in a <span> of its own is sent as plain words,
@@ -1133,13 +1134,40 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                 encoding, content = _decode_legacy_chinese(data, utf8_error)
     # Files joined with cat keep the byte order mark of each part at the start of its first line, where it
     # would hide a chapter heading.
-    lines = [part for line in TXT_LINE.findall(content) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
+    lines = [part for line in TXT_LINE.findall(_from_page(content)) for part in _paragraphs_of(line.removeprefix("\ufeff"))]
     return TxtDocument(lines, encoding, hashlib.sha256(data).hexdigest() if fingerprint else None, alias)
 
 
 # Lines end only at CR and LF. str.splitlines would also break at form feeds, U+2028 and other separators
 # that some files carry inside a paragraph.
 TXT_LINE = re.compile(r"[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+\Z")
+
+
+# Characters that take no place. A site strews them over its text, so that 林\u200b凡 is no longer found as 林凡.
+_NO_WIDTH = re.compile("[\u200b\u2060\ufeff\u00ad]|(?<=[\u3000-\u9fff])[\u200c\u200d]+|[\u200c\u200d]+(?=[\u3000-\u9fff])")
+# What is left of a web page in a text saved from it.
+_PAGE_TAG = re.compile(r"</?(?:br|p|div|h[1-6]|li|ul|span|font|strong|em|b|i|u|a|center)(?:\s[^<>\n]{0,300})?/?>", re.IGNORECASE)
+_LINE_ENDS = re.compile(r"[ \t]{0,40}<(?:br\s*/?|/(?:p|div|h[1-6]|li|ul))\s*>[ \t]*(?:\r\n|[\r\n])?", re.IGNORECASE)
+_LINE_OPENS = re.compile(r"(^|[\r\n])?([ \t]{0,40})<(?:p|div|h[1-6]|li|ul)(?:\s[^<>\n]{0,300})?>", re.IGNORECASE)
+_PAGE_SIGN = re.compile(r"&(?:nbsp|[lr][ds]quo|hellip|mdash|ndash|middot|quot|amp|[lg]t|emsp|ensp|#[0-9]{2,6}|#x[0-9a-fA-F]{2,5});")
+# Not the folder C:\\new.
+_WRITTEN_BREAK = re.compile(r"(?:\\r)?\\n(?![A-Za-z])")
+_LEFT = 3
+
+
+def _from_page(content: str) -> str:
+    """The text without the invisible characters, tags and &nbsp; that it keeps from a page or a program."""
+    content = _NO_WIDTH.sub("", content)
+    ending = "\r\n" if "\r\n" in content else "\n"
+    if "\\n" in content and (breaks := len(_WRITTEN_BREAK.findall(content))) >= _LEFT and breaks > content.count("\n") + content.count("\r"):
+        content = _WRITTEN_BREAK.sub(lambda _: ending, content)
+    if "<" in content and sum(1 for _ in zip(range(_LEFT), _PAGE_TAG.finditer(content))) == _LEFT:
+        content = _LINE_ENDS.sub(ending, content)
+        content = _LINE_OPENS.sub(lambda match: (ending if match[1] is None else match[1]) + match[2], content)
+        content = _PAGE_TAG.sub("", content)
+    if "&" in content and sum(1 for _ in zip(range(_LEFT), _PAGE_SIGN.finditer(content))) == _LEFT:
+        content = _PAGE_SIGN.sub(lambda match: html.unescape(match[0]), content)
+    return content
 
 
 # A text copied from a page may have all its paragraphs in one line, each still with the indent it had: 他走了。　　她来了。
