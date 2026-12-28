@@ -42,6 +42,9 @@ def omitted_sentence(source: str, translation: str) -> str | None:
             said, known = said + sum(map(bool, places[number])), known + len(words)
     if len(silent) != 1 or known < 2 or said < 0.5 * known:
         return None
+    # Every sentence has one of its own, so this one is only told in other words.
+    if len(pairs := paired_sentences(source, translation)) == len(parts) == len(russian_sentences(translation)) and all(one.strip() for one, _ in pairs):
+        return None
     lost = silent[0].strip()
     # Without the sentence the lengths have to agree better than with it.
     here, there = len(_HAN.findall(source)), len(_LETTER.findall(translation))

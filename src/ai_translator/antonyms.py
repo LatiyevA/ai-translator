@@ -4,12 +4,14 @@ import re
 from functools import cache
 
 from .acts import ACTS
+from .before import BEFORE
 from .body import BODY
+from .cases import CASES
 from .claims import CLAIMS
+from .cultivation import CULTIVATION
+from .daily import DAILY
 from .dealings import DEALINGS
 from .deeds import DEEDS
-from .before import BEFORE
-from .daily import DAILY
 from .degrees import DEGREES
 from .events import EVENTS
 from .fates import FATES
@@ -21,21 +23,28 @@ from .jianghu import JIANGHU
 from .logic import LOGIC
 from .looks import LOOKS
 from .manners import MANNERS
+from .meals import MEALS
 from .minds import MINDS
 from .modes import MODES
 from .moments import MOMENTS
-from .outcomes import OUTCOMES
+from .motions import MOTIONS
+from .narrated import NARRATED
 from .nature import NATURE
 from .numerals import Rows
+from .outcomes import OUTCOMES
+from .promises import PROMISES
+from .raising import RAISING
 from .realm import REALM
 from .relations import RELATIONS
 from .scenes import SCENES
+from .sentences import said_near
 from .spans import SPANS
 from .stances import STANCES
 from .standing import STANDING
 from .things import MISTAKEN
 from .turns import TURNS
 from .voices import VOICES
+from .worlds import WORLDS
 
 # A quality is meant only where the original speaks of it by itself: 很重。 and not 很重要 or 很长时间.
 _VERY = "(?<![不没])(?:很|真|太|好|挺|非常|十分|特别|极其|极|格外|相当)"
@@ -392,11 +401,13 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD))
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD, *CULTIVATION, *PROMISES, *WORLDS, *MOTIONS, *CASES, *MEALS, *RAISING, *NARRATED))
 
 
 @cache
 def _signs(unclear: str, trace: str, wrong: str) -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
+    # «Мне» ends in «не» too.
+    trace, wrong = (words.replace(r"(?<!не\s)", r"(?<!\bне\s)").replace("(?<!не )", r"(?<!\bне )") for words in (trace, wrong))
     return (re.compile(unclear or "(?!)"), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE),
             re.compile(rf"(?<!\bне )(?<!\bни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?<=никому)|(?<=нигде)|(?<=никуда)|(?<=ничего)|(?!\s+не(?!\w)))", re.IGNORECASE))
 
@@ -425,7 +436,8 @@ def antonym(source: str, translation: str) -> tuple[int, int, str] | None:
         if (found := here.search(source)) is None:
             continue
         doubtful, said, contrary = _signs(unclear, trace, wrong)
-        if not doubtful.search(_told_beside(source, found.start(), found.end())) and not said.search(translation) and (written := contrary.search(translation)):
+        if not doubtful.search(_told_beside(source, found.start(), found.end())) and not said.search(translation) and (written := contrary.search(translation)) \
+                and said_near(source, translation, found.start(), contrary):
             return found.start(), found.end(), written[0].lower()
     return None
 

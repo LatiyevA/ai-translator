@@ -73,7 +73,8 @@ def other_of_its_kind(source: str, translation: str) -> tuple[str, str] | None:
             kinds.append((there, strange))
     if not kinds:
         return None
-    for ours, theirs in dict.fromkeys(((plain, translation), *((_simplified(one), other) for one, other in paired_sentences(source, translation)))):
+    # The next sentence may well speak of another beast.
+    for ours, theirs in [(_simplified(one), other) for one, other in paired_sentences(source, translation)] or [(plain, translation)]:
         words = _WORD.findall(theirs.lower())
         for there, strange in kinds:
             if swap := next((word for word in words if word in strange), None):
