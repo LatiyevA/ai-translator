@@ -347,7 +347,7 @@ def _from_page(content: str) -> str:
 
 
 # A text copied from a page may have all its paragraphs in one line, each still with the indent it had: 他走了。　　她来了。
-_INDENT_INSIDE = re.compile(r"(?<=\S)[ \t]*(?=(?:\u3000{2,}|[ \u00a0]{4,})[^\s\u3000])")
+_INDENT_INSIDE = re.compile(r"(?<=\S)[ \t]{0,40}(?=(?:\u3000{2,}|[ \u00a0]{4,})[^\s\u3000])")
 _RUN_TOGETHER, _INDENTS = 200, 3
 _ONLY_NUMBER = re.compile(rf"\s*第[ \t\u3000]*[{TXT_NUMBER}]+[ \t\u3000]*[章节節回卷部篇集]\s*")
 

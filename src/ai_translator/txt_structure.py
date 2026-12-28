@@ -443,8 +443,8 @@ def paged_headings(lines: list[str]) -> dict[int, str]:
         if "第" not in line or txt_auto_title(line) is None:
             continue
         core = line.rstrip()
-        counter = _PAGE_OF.search(core)
-        base = core[:counter.start()] if counter else core
+        counter = _PAGE_OF.search(core, max(0, len(core) - 30))
+        base = core[:counter.start()].rstrip() if counter else core
         if counter and int(counter[1]) <= int(counter[2]) and int(counter[2]) > 1:
             if int(counter[1]) == 1:
                 found[index] = base + line[len(core):]
