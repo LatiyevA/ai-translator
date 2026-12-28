@@ -6,6 +6,7 @@ translation states another one.
 """
 
 import re
+from functools import lru_cache
 
 from .numerals import DIGITS, MONTH_NAME, MONTH_STEMS, NUMBER, UNITS, _estimate, _integer, _simplified
 
@@ -72,10 +73,17 @@ def _inside(word: str) -> int | None:
     return None
 
 
+# A book repeats its words, and every word is held against each numeral.
+@lru_cache(maxsize=65536)
 def _word(word: str) -> int | None:
     if (value := _inside(word)) is not None:
         return value
     return next((value for pattern, value in _WORD_VALUES if pattern.fullmatch(word)), None)
+
+
+@lru_cache(maxsize=65536)
+def _scale(word: str) -> int | None:
+    return next((value for pattern, value in _SCALE_VALUES if pattern.fullmatch(word)), None)
 
 
 def russian_numbers(text: str) -> list[tuple[float, bool]]:
@@ -106,7 +114,7 @@ def russian_numbers(text: str) -> list[tuple[float, bool]]:
             value = float(re.sub(r"[ \u00a0\u202f]", "", word).replace(",", ".")) if len(word) <= 15 else 0.0
             group, last, digits, open_number, stop = value, value, True, True, end
             continue
-        scale = next((value for pattern, value in _SCALE_VALUES if pattern.fullmatch(word)), None)
+        scale = _scale(word)
         if scale is not None:
             if open_number:
                 total, group, last = total + (group or 1) * scale, 0.0, float(scale)
@@ -288,10 +296,12 @@ def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
     if _LOOSE.search(source) or _NO_COUNT.search(source):
         return None
     for counted, noun in _COUNTED_SOURCE:
-        originals = list(counted.finditer(source))
-        written = [(stated, found[0]) for found in noun.finditer(translation) if (stated := _russian_count(translation[:found.start()])) is not None]
         # With several counts of one kind it is not known which is which.
-        if len(originals) != 1 or len(written) != 1:
+        if len(originals := list(counted.finditer(source))) != 1:
+            continue
+        written = [(stated, found[0]) for found in noun.finditer(translation)
+                   if (stated := _russian_count(translation[max(0, found.start() - 120):found.start()])) is not None]
+        if len(written) != 1:
             continue
         numeral, ((value, words), name) = originals[0][1], written[0]
         if len(numeral) > 12 or _estimate(numeral) or len(numeral) > 1 and all(character in DIGITS for character in numeral):
