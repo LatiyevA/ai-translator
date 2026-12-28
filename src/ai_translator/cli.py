@@ -55,6 +55,7 @@ from .pipeline import (
     opening_chapters,
     open_state_readonly, read_request_budget, state_for_reading, translate,
 )
+from .printing import NEEDS_QT, can_print
 from .realia import term_of_user
 from .ready import read_ready
 from .renaming import Renames, parse_rename
@@ -493,7 +494,8 @@ def _run(args: argparse.Namespace) -> None:
         report("output", str(output), path=str(output.resolve()), role="book")
         return
 
-    if args.input.suffix.lower() in DOCUMENTS and args.input.is_file():
+    document = args.input if args.input.suffix.lower() in DOCUMENTS and args.input.is_file() else None
+    if document is not None:
         args.input = _text_of(args.input, report)
     if args.input.suffix.lower() != ".txt":
         if getattr(args, "txt_map", None) is not None:
@@ -1040,6 +1042,8 @@ def _run(args: argparse.Namespace) -> None:
     if not collect and not preview and book_suffix(output) not in formats:
         raise UsageError(f"Выходной файл должен иметь тот же формат, что и исходный: {formats[0]}." if len(formats) == 1
                          else f"Перевод сохраняется в одном из форматов: {', '.join(formats)}.")
+    if book_suffix(output) == ".pdf" and not can_print():
+        raise UsageError(NEEDS_QT)
     cover = getattr(args, "cover", None)
     for option in ("cover", "title", "author"):
         same = book_suffix(output) == book_suffix(args.input)
@@ -1055,7 +1059,7 @@ def _run(args: argparse.Namespace) -> None:
     if glossary_output is not None and glossary_output.suffix.lower() not in GLOSSARY_FILES:
         raise UsageError("Выходной глоссарий должен иметь расширение .json, .xlsx или .csv.")
 
-    reads = [path for path in (args.input, args.config, args.glossary, args.series, args.txt_map, chapter_file, fix_file, cover, ready_path, *beside_paths) if path is not None]
+    reads = [path for path in (args.input, args.config, args.glossary, args.series, args.txt_map, chapter_file, fix_file, cover, ready_path, document, *beside_paths) if path is not None]
     outputs = [output]
     if not collect and glossary_output is not None:
         outputs.append(glossary_output)
@@ -1858,6 +1862,8 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
         else:
             raise UsageError(f"Файл книги не найден: {path}")
     output: Path = args.output
+    if book_suffix(output) == ".pdf" and not can_print():
+        raise UsageError(NEEDS_QT)
     if book_suffix(output) not in BOOK_FORMATS or output.is_dir():
         raise UsageError(f"Общая книга сохраняется в одном из форматов: {', '.join(BOOK_FORMATS)}.")
     validate_job_paths(books, None, [output], args.force)

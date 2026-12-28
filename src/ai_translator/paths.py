@@ -28,7 +28,7 @@ def book_suffix(path: Path) -> str:
 
 
 # What a finished book can be saved as; the first four are translated as well.
-BOOK_FORMATS = (".txt", ".epub", ".fb2", ".fb2.zip", ".docx", ".html", ".zip")
+BOOK_FORMATS = (".txt", ".epub", ".fb2", ".fb2.zip", ".docx", ".html", ".pdf", ".zip")
 
 
 def output_suffixes(source: Path) -> tuple[str, ...]:

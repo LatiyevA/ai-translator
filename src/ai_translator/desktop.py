@@ -482,9 +482,9 @@ class Window(QMainWindow):
         self.book_format.setAccessibleName("Формат перевода")
         # The format of the book that the choice belongs to.
         self.format_of = ".txt"
-        self.book_format.setToolTip("Перевод можно сохранить в другом формате: собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера или архив, где каждая глава — свой файл TXT.")
+        self.book_format.setToolTip("Перевод можно сохранить в другом формате: собрать книгу EPUB или FB2 с главами и оглавлением, документ Word, страницу для браузера, PDF для печати или архив, где каждая глава — свой файл TXT.")
         for extension in output_suffixes(Path("book.txt")):
-            self.book_format.addItem({".zip": "Главы отдельными файлами, ZIP", ".docx": "Документ Word, DOCX", ".html": "Страница для браузера, HTML"}.get(extension, extension[1:].upper()), extension)
+            self.book_format.addItem({".zip": "Главы отдельными файлами, ZIP", ".docx": "Документ Word, DOCX", ".html": "Страница для браузера, HTML", ".pdf": "PDF для печати"}.get(extension, extension[1:].upper()), extension)
         form.addRow("Формат", self.book_format)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.cover = self._path_field(form, "Обложка", "Картинки (*.jpg *.jpeg *.png)")

@@ -1277,7 +1277,7 @@ def build_server(translator: Translator | None = None):
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def unite_books(books: Annotated[list[str], Field(description="Абсолютные пути к готовым книгам по порядку.", min_length=1)],
-                    output: Annotated[str, Field(description="Абсолютный путь к общей книге: .epub, .fb2, .docx, .html или .txt.")],
+                    output: Annotated[str, Field(description="Абсолютный путь к общей книге: .epub, .fb2, .docx, .html, .pdf или .txt.")],
                     title: str | None = None, author: str | None = None,
                     overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Соединить готовые книги в одну без обращения к модели: переведённые тома серии или части романа, переведённые по очереди.
@@ -1309,7 +1309,7 @@ def build_server(translator: Translator | None = None):
                       description="Максимум новых запросов за запуск. Для openai-api и anthropic-api обязателен он или max_cost.")] = None,
                   output: Annotated[str | None, Field(description="Абсолютный путь результата. По умолчанию рядом с "
                                                                   "книгой: книга.ru.epub, книга.sample.ru.txt. "
-                                                                  "Перевод можно сохранить и в другом формате: .txt, .epub, .fb2, .fb2.zip, .docx, .html (одна страница для браузера) или .zip, где каждая глава — свой TXT.")] = None,
+                                                                  "Перевод можно сохранить и в другом формате: .txt, .epub, .fb2, .fb2.zip, .docx, .html (одна страница для браузера), .pdf (для печати) или .zip, где каждая глава — свой TXT.")] = None,
                   edit: bool = False, review: Review = "off", parallel: int | None = None, chapters: Chapters = None,
                   batches: int | None = None, start_batch: int | None = None, auto_glossary: bool = True,
                   glossary: OptionalFile = None, save_glossary: OptionalFile = None, config: OptionalFile = None,

@@ -603,7 +603,7 @@ def _html(book: Novel) -> bytes:
 
 
 def write_html(book: Novel, output: Path) -> None:
-    """The whole book as one page that needs nothing beside it: for a browser, for printing and for saving as a PDF."""
+    """The whole book as one page that needs nothing beside it: for a browser and for printing."""
     output.write_bytes(_html(book))
 
 
@@ -654,7 +654,7 @@ def write_txt(book: Novel, output: Path) -> None:
 def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], None]:
     """What writes the book for ``target``. The file itself is first prepared under a temporary name."""
     lowered = target.name.lower()
-    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".html", ".docx", ".txt", ".zip") if lowered.endswith(ending))
+    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".html", ".docx", ".pdf", ".txt", ".zip") if lowered.endswith(ending))
     stem = target.name[:-len(suffix)]
     name = re.sub(r"(?<=.)\.(?:zh-)?ru$", "", stem, flags=re.IGNORECASE)
     if suffix == ".epub":
@@ -668,6 +668,9 @@ def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], No
     if suffix == ".docx":
         from .word import write_docx
         return lambda output: write_docx(arrange(name), output)
+    if suffix == ".pdf":
+        from .printing import write_pdf
+        return lambda output: write_pdf(arrange(name), output)
     if suffix == ".zip":
         return lambda output: write_chapters(arrange(name), output)
     return lambda output: write_fb2_zip(arrange(name), output, stem + ".fb2")
