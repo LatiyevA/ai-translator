@@ -75,6 +75,17 @@ def _statements() -> list[tuple[frozenset[str], re.Pattern[str], re.Pattern[str]
             for stated, verb in _STATED]
 
 
+_NEVER = re.compile(r"(?<!\w)(?:так\s+(?:\w+\s+){0,2}и\s+не|ни\s+разу\s+(?:\w+\s+){0,2}не)\s+\w+", re.IGNORECASE)
+_NOTHING_CAME = re.compile("[不没沒无無未非别別莫勿难難忘失空缺绝絕拒禁瞒瞞只仍还還白徒休免欠丢丟默黄败敗否甭？?吗]")
+
+
+def never_after_all(source: str, translation: str) -> str | None:
+    """他终于来了 as «он так и не пришёл»: a denial that no word of the original explains."""
+    if len(source) > 60 or _NOTHING_CAME.search(source) or (written := _NEVER.search(translation)) is None:
+        return None
+    return written[0].lower()
+
+
 def added_negation(source: str, translation: str) -> tuple[int, int, str] | None:
     """Where the simplified ``source`` states what the translation denies, and the words of the denial."""
     if len(source) > 40 or len(translation) > 200 or len(re.findall(r"(?<!\w)не(?!\w)", translation, re.IGNORECASE)) != 1 or _TURNS.search(source) or _TURNED.search(translation):
