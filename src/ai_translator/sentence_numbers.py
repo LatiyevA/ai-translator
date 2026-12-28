@@ -246,7 +246,8 @@ _DAY_PARTS = {"凌晨": "ночи утра", "半夜": "ночи утра", "夜
 _RUSSIAN_HOUR = re.compile(r"([0-9]{1,2}(?::[0-9]{2})?|[а-яё]+)(?:\s+час(?:а|ов|у)?)?\s+(утра|дня|вечера|ночи)(?![а-яё])",
                            re.IGNORECASE)
 _MONTH = re.compile(rf"(?<![个個])({NUMBER})月(?!初)")
-_LUNAR = re.compile("初|正月|腊月|臘月|[农農阴陰][历曆歷]")
+_MONTH_OF_OLD = re.compile(rf"(?<![个個{''.join((*DIGITS, *UNITS))}])({NUMBER})月(?:初[{''.join(DIGITS)}十]|十五)")
+_LUNAR = re.compile("八月十五(?![日号])|中秋|端午|重阳|重陽|初|正月|腊月|臘月|[农農阴陰][历曆歷]")
 _BELOW_ZERO = re.compile(rf"零下({NUMBER})")
 _COLD = re.compile(r"[-−–—] ?[0-9]|минус|мороз|ниже нуля|холод|стуж", re.IGNORECASE)
 
@@ -267,6 +268,11 @@ def _changed_day_part(source: str, translation: str) -> tuple[str, str] | None:
 
 def _changed_month(source: str, translation: str) -> tuple[str, str] | None:
     if _LUNAR.search(source):
+        # 八月十五 of the old calendar is the middle of autumn and never «пятнадцатое августа».
+        own = [match for match in _MONTH_OF_OLD.finditer(source)]
+        written = [match[0] for match in MONTH_NAME.finditer(translation)]
+        if len(own) == len(written) == 1 and MONTH_STEMS.index(stem if (stem := written[0].casefold()) in MONTH_STEMS else "ма") + 1 == _integer(own[0][1]):
+            return own[0][0], written[0].casefold() + "…"
         return None
     months = {_integer(numeral) for numeral in _MONTH.findall(source)}
     if not months or not all(1 <= month <= 12 for month in months):
@@ -298,6 +304,10 @@ _COUNTS = (
     ("[间間]", r"(?:комнат|палат|лав[ок]|зал|камер|помещени)\w*"), ("扇", r"(?:двер|окн|окон|створ[ок]|ворот)\w*"), ("座", r"(?:гор|город|дом|баш[ен]|мост|храм|могил|остров|дворц|пик|вершин)\w*"),
     ("艘", r"(?:корабл|лодок|лодк|суд|катер|джон[ок])\w*"), ("[种種]", r"(?:вид|сорт|способ|вариант|рода?)\w*"), ("箱", r"(?:ящик|сундук|короб[ок]|чемодан)\w*"), ("滴", r"кап(?:л|ель)\w*"),
     ("[支枝]", r"(?:стрел|кист|сигарет|ручк|ручек|карандаш|роз|свеч|цвет)\w*"), ("[只隻条條](?:狗|小狗)", r"(?:собак|пс|щен)\w*"), ("[只隻](?:猫|貓)", r"(?:кош[ек]|кот)\w*"), ("匹", r"(?:кон|лошад|скакун)\w*"),
+    ("公里|千米", r"километр(?:а|ов|ам|ами)?|км"), ("平米|平方米|平方", r"квадратн\w*\s+метр\w*|кв\.?\s?м|квадрат(?:а|ов)"), ("米(?![饭粥粒线粉缸汤一二三四五六七八九0-9])", r"метр(?:а|ов|ам|ами|е|ах)?"),
+    ("公斤|千克", r"кило(?:грамм\w*)?|кг"), ("吨|噸", r"тонн(?:а|ы|у|ами)?"), ("厘米|公分", r"сантиметр(?:а|ов|ам|ами|ах)?|см"), ("度(?![假过])", r"градус(?:а|ов|ам|ами)?"),
+    ("局(?!长)", r"парт(?:ия|ии|ий|ию|иями)|раунд(?:а|ов|ы)?"), ("夜(?![里晚])", r"ноч(?:ь|и|ей|ам|ами|ах)"), ("页|頁", r"страниц(?:а|ы|у|ам|ами)?"), ("集(?!团|市|合)", r"сери(?:я|и|й|ю|ям)"),
+    ("圈", r"круг(?:а|ов|и)?|кр[её]г"), ("朵", r"цвет(?:ка|ков|ок|ов|ы)"), ("分(?![钟鐘之一二三四五六七八九十0-9])", r"балл(?:а|ов|ы)?|очк(?:о|а|ов)|очков"), ("级台阶|個台阶|个台阶", r"ступен(?:ь|и|ек|ей|ьки)"),
     ("[只隻](?:鸟|鳥|鸡|雞)", r"(?:птиц|птах|кур|петух)\w*"), ("[条條]鱼|[条條]魚|尾", r"(?:рыб)\w*"), ("[个個](?:男孩|少年)", r"(?:мальчи|юнош|парн)\w*"), ("[个個](?:女孩|少女|姑娘)", r"(?:девоч|девуш|девиц)\w*"),
 )
 _TWICE = {"дважды": "два раза", "трижды": "три раза", "четырежды": "четыре раза"}
@@ -372,7 +382,8 @@ _ORDER_PHRASES = re.compile(r"перв\w+\s+(?:делом|время|очере�
 # «На второй год» may be said of 第三年.
 _ORDERED = re.compile(rf"第({NUMBER})(?![{''.join((*DIGITS, *UNITS))}年])|({NUMBER})(?:层?楼(?![梯房])|世纪|年级)")
 _PARTS = ((re.compile("三分之一"), "трет|33", "четверт(?:ь|и|ью)|половин"), (re.compile("四分之一"), "четверт|25", "трет(?:ь|и|ью)|половин"),
-          (re.compile("三分之二"), "трет|66|67", "четверт(?:ь|и|ью)|половин"), (re.compile("(?<![一两三四五六七八九])一半|半数"), "пол|50|пят\\w*\\s+на", "трет(?:ь|и|ью)|четверт(?:ь|и|ью)"),
+          (re.compile("三分之二"), "трет|66|67", "четверт(?:ь|и|ью)|половин"), (re.compile("五分之一"), "пят|20", "четверт(?:ь|и|ью)|трет(?:ь|и|ью)|половин"), (re.compile("十分之一"), "десят|10", "четверт(?:ь|и|ью)|трет(?:ь|и|ью)|половин|пят(?:ая|ой|ую)"),
+          (re.compile("(?<![一两三四五六七八九])一半|半数"), "пол|50|пят\\w*\\s+на", "трет(?:ь|и|ью)|четверт(?:ь|и|ью)"),
           (re.compile("(?<![了出])两倍"), "вдвое|дв|удв", "втрое|вчетверо|впятеро|тройн|утро"), (re.compile("(?<![了出])三倍"), "втрое|тр|утр", "вдвое|вчетверо|впятеро|двойн|удво"),
           (re.compile("翻了?一番|翻了?一倍"), "вдвое|дв|удв", "втрое|вчетверо|утро|пол"),
           (re.compile("几十(?![万亿])|数十(?![万亿])"), "десят|дцат|пол", "сотн|тысяч"), (re.compile("几百(?![万亿])|数百(?![万亿])|上百"), "сот|сто|ст[аоу]", "десятк|тысяч"),
@@ -391,7 +402,33 @@ _JUST_OVER = re.compile("([二三四五六七八九])十(?:多岁|出头|开外)
 _NOT_YET = re.compile("(?:快|年近|将近|不到|未满)([二三四五六七八九])十(?=岁|了|的人|[，。！])")
 
 
+# The slip that 万 brings most often: ten of them are not «десять тысяч». 十万火急 and 十万大山 count nothing.
+_TEN_WAN = re.compile("(?<![一二两三四五六七八九十百千万几数第])十万(?![火个大八万亿]|[一二三四五六七八九])")
+_TEN_THOUSAND = re.compile(r"(?<!\w)(?:десят(?:ь|и|ью)\s+тысяч\w*|10\s?000)(?!\w)", re.IGNORECASE)
+
+
+_ANNIVERSARY = re.compile(f"({NUMBER})周年")
+_SILVER = re.compile(rf"(?<![{''.join((*DIGITS, *UNITS))}第几数0-9])({NUMBER})两(?:银|白银|黄金|纹银|金子)")
+_LIANGS = re.compile(r"(?<!\w)лян(?:а|ов|ы)?(?!\w)", re.IGNORECASE)
+# «Ему исполнилось восемь» names no years, so the number has nothing beside it to be paired by.
+_AGE = re.compile(f"({NUMBER})岁")
+_REACHED = re.compile(r"(?<!\w)(?:исполнил[оа]сь|стукнуло|минуло|сравнялось)\s+((?:\w+\s?){1,2})", re.IGNORECASE)
+
+
 def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
+    if (many := _TEN_WAN.search(source)) and (few := _TEN_THOUSAND.search(translation)) and not re.search(r"(?<!\w)(?:ст[оа]|сот\w*|100)(?!\w)", translation, re.IGNORECASE) \
+            and not re.search("(?<!十)万", source):
+        return many[0], few[0]
+    if len(told := _ANNIVERSARY.findall(source)) == 1 and re.search(r"(?<!\w)(?:годовщин|юбиле|\w+лети)", translation, re.IGNORECASE) \
+            and len(years_written := russian_numbers(translation)) == 1 and years_written[0][0] != _integer(told[0]) and len(re.findall(NUMBER, source)) == 1:
+        return f"{told[0]}周年", f"{years_written[0][0]:g}"
+    if len(told := _SILVER.findall(source)) == 1 and len(liangs := list(_LIANGS.finditer(translation))) == 1 and source.count("两") == 1 \
+            and (paid := _russian_count(translation[max(0, liangs[0].start() - 120):liangs[0].start()])) is not None and paid[0] != _integer(told[0]):
+        return f"{told[0]}两", f"{paid[1]} {liangs[0][0]}"
+    ages, reached = _AGE.findall(source), _REACHED.findall(translation)
+    if len(ages) == len(reached) == 1 and not _estimate(ages[0]) and (stated := russian_numbers(reached[0])) and stated[0][0] == int(stated[0][0]) \
+            and (years := _integer(ages[0])) and stated[0][0] not in (years, years - 1) and len(re.findall(NUMBER, source)) == 1:
+        return f"{ages[0]}岁", reached[0].strip()
     plain = _ORDER_PHRASES.sub(" ", translation)
     if re.search("[天日年月]之?后", source):
         # 三天后 is also «на четвёртый день».

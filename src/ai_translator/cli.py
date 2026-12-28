@@ -67,6 +67,7 @@ from .term_table import GLOSSARY_FILES, write_glossary
 from .txt_reading import read_txt_document, typed_text
 from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
+from .drawn import book_cover, own_pictures
 from .ebook import read_cover
 from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, untidy, volumes, without_site_lines
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
@@ -428,6 +429,7 @@ def _text_of(source: Path, report: Callable[..., None], encoding: str | None = N
     if many and whole_books(joined.files, encoding):
         raise ValueError(f"В папке «{document.name}» лежат отдельные книги: в каждой свои главы с первой. Переводите их по одной.")
     again = book.exists()
+    joined = joined.like(book)
     added = joined.growth(book) if again else None
     if added == "":
         return book
@@ -1103,6 +1105,12 @@ def _run(args: argparse.Namespace) -> None:
                              if formats[0] == ".txt" or not same else f"--{option} нужен только книге другого формата: у EPUB и FB2 {own}.")
     if cover is not None:
         book.cover = read_cover(cover)
+    elif document is not None and document.is_file() and book_suffix(output) not in (".txt", ".zip"):
+        book.cover = book_cover(document)
+    if document is not None and document.is_file() and book.illustrate is not None and book_suffix(output) not in (".txt", ".zip"):
+        book.illustrate(own_pictures(document, book.cover))
+    elif document is not None and document.is_file() and args.command == "translate" and not partial and not fixing and (drawn := len(own_pictures(document))):
+        report("notice", f"Картинок в «{document.name}»: {drawn}. В TXT им нет места, а в книгу другого формата они войдут, например с -o {document.stem}.epub.", error_stream=True, outputs=[])
     book.named, book.written_by = (" ".join(INVALID_TEXT.sub(" ", getattr(args, option, None) or "").split()) for option in ("title", "author"))
     beside_paths: list[Path] = getattr(args, "beside", [])
     beside = [Earlier(path, lambda: [unit.visible_text(unit.source).strip() for _, _, unit, _ in book_paragraphs(book)]) for path in beside_paths]

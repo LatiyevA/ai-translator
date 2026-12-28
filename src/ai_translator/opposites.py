@@ -13,6 +13,8 @@ from .swaps import swapped_thing
 _PARTS = (("[手掌臂拳](?![边邊])", r"(?:рук|ладон|кула[кч]|запяст)\w*"), ("[脚腳腿]", r"(?:ног|нож|ступн|колен)\w*"), ("眼", r"глаз\w*"), ("肩", r"плеч\w*"),
           ("耳", r"(?:ух|уш)\w*"), ("[脸臉]", r"щ[её]к\w*"))
 _SIDE = "手?[边邊侧側]|面"
+# What a ship, a street and a goal have on two sides.
+_TWOFOLD = "[翼舷门門腿轮輪]|侧?(?:发动机|引擎|机翼|车门|后卫|前锋|口袋|车道)"
 _LEFT_WORD, _RIGHT_WORD = r"лев(?:ый|ая|ое|ые|ого|ой|ую|ым|ом|ых|ыми?)", r"прав(?:ый|ая|ое|ые|ого|ой|ую|ым|ом|ых|ыми?)"
 # What 白衣, 白马 and 白发 speak of; other things in the scene have colours of their own.
 _WORN = r"(?:одежд|одеян|плать|плащ|халат|рубаш|рубах|юбк|кон|лошад|скакун|волос)\w*"
@@ -33,6 +35,33 @@ _COLOURED = [
     for here, stem in _COLOURS if here not in ("黑", "白")]
 
 
+# A colour of anything at all, where the paragraph has one: 红色按钮 as «синяя кнопка», 黑烟 as «белый дым».
+_COLOUR_OF = re.compile("([红紅蓝藍绿綠黄黃紫灰黑白])(?:色|(?=[烟煙光布纸紙旗灯燈袋盒]))(?!情|恐|幽)")
+_MIXED = re.compile("[青橙粉棕褐彩花金银銀]|颜色|顏色|变色|變色|黑白")
+_PAINTED = {"красн": "红紅", "син": "蓝藍", "голуб": "蓝藍", "зел[её]н": "绿綠", "ж[её]лт": "黄黃", "фиолетов": "紫", "ч[её]рн": "黑", "бел": "白"}
+_PAINT = re.compile(rf"(?<!\w)(?:{'|'.join(f'({stem})' for stem in _PAINTED)})(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ую|юю|ым|им|ом|ем|ых|их|ыми|ими|ей)(?!\w)", re.IGNORECASE)
+_TURNED = re.compile("[由从從]([红紅蓝藍绿綠黄黃紫灰黑白])色?(?:渐渐|慢慢|突然)?(?:变|變|转|轉)(?:成|为|為)?了?([红紅蓝藍绿綠黄黃紫灰黑白])")
+_FROM_TO = re.compile(r"(?<!\w)из\s+(\w+)\s+(?:\w+\s+){0,2}(?:в\s+)?(\w+)", re.IGNORECASE)
+
+
+def _colour(word: str) -> str | None:
+    return next((signs for stem, signs in _PAINTED.items() if re.match(stem, word, re.IGNORECASE)), None)
+
+
+def _changed_colour(source: str, translation: str) -> str | None:
+    if (turned := _TURNED.search(source)) is not None:
+        if (said := _FROM_TO.search(translation)) and turned[1] in (_colour(said[2]) or "") and turned[2] in (_colour(said[1]) or ""):
+            return f"В оригинале {turned[0]}, а в переводе наоборот: «{said[0].lower()}»."
+        return None
+    found, painted = list(_COLOUR_OF.finditer(source)), list(_PAINT.finditer(translation))
+    if len(found) != 1 or not painted or _MIXED.search(source) or len(re.findall("[红紅蓝藍绿綠黄黃紫灰黑白赤朱碧翠苍乌]", source)) != 1:
+        return None
+    own = next(stem for here, stem in _COLOURS if re.match(here, found[0][1]))
+    if re.search(rf"(?<!\w)\w*(?:{own})", translation, re.IGNORECASE) or found[0][1] in "灰紫" or any(found[0][1] in (_colour(one[0]) or "") for one in painted):
+        return None
+    return f"В оригинале {source[found[0].start():found[0].start() + 2]}, а в переводе «{painted[0][0].lower()}»."
+
+
 def _words(pattern: str) -> re.Pattern[str]:
     return re.compile(rf"(?<!\w)(?:{pattern})(?!\w)", re.IGNORECASE)
 
@@ -41,6 +70,8 @@ def _words(pattern: str) -> re.Pattern[str]:
 _ROWS = (
     *((f"左{part}", "右", _ANY_LEFT, rf"{_RIGHT_WORD}\s+{noun}") for part, noun in _PARTS),
     *((f"右{part}", "左", _ANY_RIGHT, rf"{_LEFT_WORD}\s+{noun}") for part, noun in _PARTS),
+    (f"左(?:{_TWOFOLD})", "右", _ANY_LEFT, rf"{_RIGHT_WORD}\s+\w+"),
+    (f"右(?:{_TWOFOLD})", "左", _ANY_RIGHT, rf"{_LEFT_WORD}\s+\w+"),
     (f"左(?:{_SIDE})", "右", _ANY_LEFT, rf"{_TO_RIGHT}|{_RIGHT_WORD}\s+сторон\w*"),
     (f"右(?:{_SIDE})", "左", _ANY_RIGHT, rf"{_TO_LEFT}|{_LEFT_WORD}\s+сторон\w*"),
     ("(?<!房)[东東][边邊方面侧側南北]", "西", r"\w*восто[кч]\w*", r"\w*запад\w*"),
@@ -250,6 +281,8 @@ def opposite_doubt(source: str, translation: str) -> str | None:
         if (found := here.search(source)) and not there.search(source) and not right.search(translation) \
                 and (written := wrong.search(translation)):
             return f"В оригинале {printed[found.start():found.end()]}, а в переводе «{written[0].lower()}»."
+    if (painted := _changed_colour(source, translation)) is not None:
+        return painted
     if (compared := _changed_comparison(source, translation)) is not None:
         return compared
     if (nearly := happened_after_all(source, translation)) is not None:

@@ -9,6 +9,8 @@ from pathlib import Path
 
 from .alone import two_spellings
 from .checking import Paragraph, opened_chapter, read_paragraphs
+from .commas import russian_commas
+from .drawn import book_cover, own_pictures, placed
 from .ebook import Novel, Original, Picture, Section, writer
 from .footnotes import _CLOSE, _MARK, _OPEN, without_marks
 from .joining import _order, chapter_files
@@ -18,7 +20,8 @@ from .pipeline import _tidy
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .renaming import Renames
 from .site_words import russian_site_line
-from .webpage import PAGE_SUFFIXES
+from .together import for_each
+from .webpage import PAGE_SUFFIXES, word_credits
 
 # «Снежная ночь, главы 1–50», «Снежная ночь. Том 2», «Снежная ночь (часть 1)»: the name of a part ends with its place in the whole.
 _PLACE = re.compile(r"[\s,.:;—–-]*[(\[]?\s*(?:том|часть|книга|глав[аы]|т\.|ч\.|кн\.)\s*(?:№\s*)?(?:[0-9]+|[IVXLC]+)(?:\s*[–—-]\s*[0-9]+)?\s*[)\]]?\s*$", re.IGNORECASE)
@@ -44,13 +47,22 @@ def read_novel(path: Path, moment: datetime) -> Novel:
         return novel_from_fb2_zip(path, _named(path), moment)
     sections = [Section()]
     paragraphs: list[Paragraph] = read_paragraphs(path)
-    for item in paragraphs:
-        if item.opens is not None:
-            sections.append(Section(item.text, 1))
+    title, author = word_credits(path) if suffix == ".docx" else ("", "")
+    # The title page of a DOCX: its lines are the credits of the book and no part of its text.
+    named = bool(title and paragraphs and paragraphs[0].text == title and not paragraphs[0].begins)
+    signed = bool(named and author and len(paragraphs) > 1 and paragraphs[1].text == author and not paragraphs[1].begins)
+    paragraphs = paragraphs[named + signed:]
+    cover = book_cover(path)
+    pictures = placed(own_pictures(path, cover), ((number, item.text) for number, item in enumerate(paragraphs)))
+    for number, item in enumerate(paragraphs):
+        sections[-1].paragraphs += [Picture("", image) for image in pictures.pop(number - 1, ())]
+        if item.begins:
+            sections.append(Section(item.text, max(1, item.heading)))
         else:
             # A bilingual book keeps the original under its translation, set apart from it.
             sections[-1].paragraphs.append(Original(item.text) if HAN.search(item.text) and not _CYRILLIC.search(item.text) else item.text)
-    return Novel(_named(path), "", [section for section in sections if section.title or section.paragraphs], moment)
+    sections[-1].paragraphs += [Picture("", image) for images in pictures.values() for image in images]
+    return Novel(title if named else _named(path), author if signed else "", [section for section in sections if section.title or section.paragraphs], moment, cover)
 
 
 def _numbers(book: Novel) -> list[int]:
@@ -67,7 +79,7 @@ def holds_chapters(folder: Path) -> bool:
     files = chapter_files(folder)
     if len(files) < 2 or any(book_suffix(path) in (".epub", ".fb2", ".fb2.zip") for path in folder.iterdir() if path.is_file()):
         return False
-    return all(sum(item.opens is not None for item in read_paragraphs(path)) <= 1 for path in files)
+    return all(sum(item.begins for item in read_paragraphs(path)) <= 1 for path in files)
 
 
 def in_order(paths: list[Path]) -> list[Path]:
@@ -177,11 +189,36 @@ _SPOKEN, _QUOTED = re.compile(r"^([\uf8f2-\uf8f5]*)(?:--+|[–—-])\s*(?=[«\"�
 _CUT = 60
 
 
-def _tidied(text: str) -> str:
+# «сло- во» of a scan and «кто- то», but not «одно- и двухэтажный».
+_BROKEN_WORD = re.compile(r"(?<![а-яёА-ЯЁ-])([а-яёА-ЯЁ]{2,})- ([а-яё]{2,})(?![а-яё-])")
+_APART, _FIRST, _LAST = frozenset("и или либо да а но".split()), frozenset("кое по во в из еле чуть давным точь".split()), frozenset("то нибудь либо ка таки за под".split())
+_COLOURED = re.compile(r".+(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ую|юю|ым|им|ых|их)")
+# Slips of typing that have one right form.
+_TYPED = [(re.compile(pattern), right) for pattern, right in (
+    (r"(?<=[а-яё]) ([.!?…])(?=[А-ЯЁ])", r"\1 "),
+    (r"(?<![а-яёА-ЯЁ.])((?:[Оо]н|[Яя]|[Дд]а|[Тт]ы|[Мм]ы|[Вв]ы|[Её]ё|[Ии]х|[Ии]м|[Ее]й|[Нн]у)[.!?…])(?=[А-ЯЁ][а-яё])", r"\1 "),
+    (r"(?<=[а-яё]{2}…)(?=[а-яё]{2})", " "), (r"(?<=[а-яё]:)\s?[-–—]\s?(?=[А-ЯЁ])", " — "),
+    (r"(?<=[0-9])(?=(?:км/ч|км|кг|см|мм|мин|сек|руб|юаней|юаня|лет|года?|раз|человек|метр(?:ов|а)?|минут|час(?:ов|а)?|дней|дня)(?![а-яё]))", " "),
+    (r"^((?:Глава|Том|Часть|Книга))(?=[0-9])", r"\1 "), (r"(?<![\w’'])'(?=[^'\n]*[а-яё])([^'\n]+)'(?![\w’'])", r"«\1»"),
+    (r"(?<=[:,] )«([^«»]+[^«»?!….])\.»$", r"«\1»."))]
+
+
+def _whole_word(match: re.Match[str]) -> str:
+    first, second = match[1].lower(), match[2].lower()
+    if second in _APART and first != second:
+        return match[0]
+    hyphened = second in _LAST or first in _FIRST or first == second or first.endswith("о") and len(first) > 3 and _COLOURED.fullmatch(second) is not None
+    return f"{match[1]}{'-' if hyphened else ''}{match[2]}"
+
+
+def _tidied(text: str, _: str = "") -> str:
     if not _CYRILLIC.search(text):
         return text
+    text = _BROKEN_WORD.sub(_whole_word, text)
+    for pattern, right in _TYPED:
+        text = pattern.sub(right, text)
     # Nobody knows whether «не смотря на него» is about the eyes, so the original is taken to have a look in it.
-    return _tidy(_QUOTED.sub(" ", _SPOKEN.sub(r"\1— ", text)), "看", [])
+    return russian_commas(_tidy(_QUOTED.sub(" ", _SPOKEN.sub(r"\1— ", text)), "看", []))
 
 
 def _goes_on(text: str, after: str) -> bool:
@@ -193,6 +230,8 @@ def _goes_on(text: str, after: str) -> bool:
 def tidied(book: Novel) -> tuple[Novel, int]:
     """The book with the dashes, quotation marks and spaces that Russian has, and with its torn paragraphs whole; how many of them have changed."""
     changed, sections = 0, []
+    lines = [line for section in book.sections for line in section.paragraphs if type(line) is str and line]
+    ready = dict(zip(lines, for_each(_tidied, [(line, "") for line in lines])))
     for section in book.sections:
         paragraphs: list[str] = []
         for line in section.paragraphs:
@@ -203,7 +242,7 @@ def tidied(book: Novel) -> tuple[Novel, int]:
                 paragraphs[-1] = _tidied(f"{paragraphs[-1].rstrip()} {line.lstrip()}")
                 changed += 1
                 continue
-            paragraphs.append(_tidied(line))
+            paragraphs.append(ready[line])
             changed += paragraphs[-1] != line
         title = _tidied(section.title)
         changed += title != section.title

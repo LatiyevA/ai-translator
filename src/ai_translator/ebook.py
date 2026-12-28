@@ -5,7 +5,7 @@ import hashlib
 import re
 import struct
 import zipfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -105,14 +105,21 @@ class Picture(str):
         return picture
 
 
+def cover_of(data: bytes) -> Cover | None:
+    """The picture as a cover, told by its content, if books can show it."""
+    if len(data) <= LARGEST_COVER:
+        for start, media_type in ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png")):
+            if data.startswith(start):
+                return Cover(data, media_type)
+    return None
+
+
 def read_cover(path: Path) -> Cover:
     """The picture for the cover, told by its content: a PNG is often saved under the name of a JPEG."""
     if path.stat().st_size > LARGEST_COVER:
         raise ValueError(f"Обложка {path.name} больше {LARGEST_COVER // (1024 * 1024)} МиБ. Уменьшите картинку.")
-    data = path.read_bytes()
-    for start, media_type in ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png")):
-        if data.startswith(start):
-            return Cover(data, media_type)
+    if (cover := cover_of(path.read_bytes())) is not None:
+        return cover
     raise ValueError(f"Обложка {path.name} должна быть картинкой JPEG или PNG.")
 
 
@@ -213,8 +220,8 @@ def _credits(lines: Iterable[Line]) -> tuple[str, str, set[int]]:
 _SIGNS = re.compile(r"^#{1,6}\s+|\s+#+$")
 
 
-def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, moment: datetime) -> Novel:
-    """Arrange the translated lines; ``headings`` maps a line to its level and the title the user gave it, if any."""
+def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, moment: datetime, pictures: Mapping[int, Sequence[Cover]] | None = None) -> Novel:
+    """Arrange the translated lines; ``headings`` maps a line to its level and the title the user gave it, if any, and ``pictures`` a line to what is drawn after it."""
     filled: list[int] = []
     # The paragraphs with an empty line above them.
     apart: set[int] = set()
@@ -247,9 +254,12 @@ def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, mo
     scenes = len(apart) * 3 < len(filled)
     first = min(headings, default=len(lines))
     title, author, credits = _credits(lines[:min(first, 40)])
-    sections = [Section()]
+    drawn = dict(pictures or {})
+    sections = [Section(paragraphs=[Picture("", image) for image in drawn.pop(-1, ())])]
     previous: int | None = None
     for index in filled:
+        for place in [place for place in drawn if place < index]:
+            sections[-1].paragraphs += [Picture("", image) for image in drawn.pop(place)]
         source, text = lines[index]  # type: ignore[misc]
         text, _, original = text.strip().partition("\n")
         text = _clean(text)
@@ -270,12 +280,14 @@ def novel(lines: list[Line], headings: dict[int, tuple[int, str]], name: str, mo
                 sections[-1].paragraphs.append(text)
         else:
             paragraphs = sections[-1].paragraphs
-            if scenes and paragraphs and index in apart:
+            # The line of a picture was empty in the TXT.
+            if scenes and paragraphs and index in apart and not isinstance(paragraphs[-1], Picture):
                 paragraphs.append("")
             paragraphs.append(text)
             if original := _clean(original):
                 paragraphs.append(Original(original))
         previous = index
+    sections[-1].paragraphs += [Picture("", image) for images in drawn.values() for image in images]
     sections = [section for section in sections if section.title or section.paragraphs]
     return Novel(title or _clean(name) or "Книга", author, sections, moment)
 

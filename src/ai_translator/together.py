@@ -3,6 +3,7 @@
 import multiprocessing
 import os
 import signal
+import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -39,7 +40,11 @@ def _in_processes(work: Callable[[str, str], Result], texts: Sequence[Texts], pr
 def for_each(work: Callable[[str, str], Result], texts: Sequence[Texts]) -> list[Result]:
     """What ``work``, a function of a module, says of every pair of texts, in their order."""
     processes = min(_MOST_PROCESSES, os.cpu_count() or 1)
-    if len(texts) < LEAST or processes < 2:
+    main = sys.modules.get("__main__")
+    # Another process begins with the file of this one, which a program given on the standard input does not have.
+    # The launcher of Windows has no such file either, but it is found by its name.
+    typed = getattr(main, "__spec__", None) is None and not os.path.exists(getattr(main, "__file__", None) or os.devnull)
+    if len(texts) < LEAST or processes < 2 or typed:
         return _of_part(work, texts)
     try:
         return _in_processes(work, texts, processes)

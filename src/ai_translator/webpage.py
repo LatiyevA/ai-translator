@@ -10,7 +10,7 @@ from pathlib import Path
 from lxml import etree
 
 from .contents import disguised
-from .kindle import KINDLE, kindle_page
+from .kindle import KINDLE, kindle_cover, kindle_page
 from .markdown import MARKDOWN, markdown_lines
 from .markup import HAN, HEADING, LEGACY_XML_ENCODINGS, _name, note_lines, read_drawn_characters, shifted
 from .old_word import OLD_WORD, SIGNATURE, old_word_lines
@@ -30,6 +30,7 @@ PAGE_SUFFIXES = DOCUMENTS | _WHOLE_PAGES | {".html", ".htm", ".xhtml", ".shtml"}
 _TITLE_PAGE = 12
 _MAX_PAGE = 32 * 1024 * 1024
 _RUSSIAN = re.compile("[А-Яа-яЁё]")
+_LETTER = re.compile("[А-Яа-яЁё\u3400-\u9fff]")
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
 _NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head rt rp rtc".split())
 # «ad», «ad-top», «comments»: blocks that a site names for what they are.
@@ -144,6 +145,37 @@ def _shift(run: etree._Element) -> int:
     return 0 if place is None or int(place[2]) == 0 else -1 if place[1] else 1
 
 
+def word_cover(path: Path) -> bytes | None:
+    """The picture that stands before all the text of a DOCX."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = {info.filename.lower(): info for info in archive.infolist() if info.file_size <= _MAX_PAGE}
+            root, links = (_word_part(archive, names[name]) for name in ("word/document.xml", "word/_rels/document.xml.rels"))
+            for node in root.iter():
+                if node.tag == f"{_WORD}t" and (node.text or "").strip():
+                    return None
+                if isinstance(node.tag, str) and node.tag.endswith("}blip"):
+                    named = next((value for name, value in node.attrib.items() if name.endswith("}embed")), None)
+                    target = next((link.get("Target", "") for link in links if link.get("Id") == named), "")
+                    entry = names.get(target.lower().removeprefix("/") if target.startswith("/") else f"word/{target.lower()}")
+                    return archive.read(entry) if entry is not None else None
+    except (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError):
+        pass
+    return None
+
+
+def word_credits(path: Path) -> tuple[str, str]:
+    """The title and the author that the properties of a DOCX name. Word fills them in by itself, so the text has to say the same."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entry = next((info for info in archive.infolist() if info.filename.lower() == "docprops/core.xml" and info.file_size <= _MAX_PAGE), None)
+            root = _word_part(archive, entry) if entry is not None else None
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError):
+        root = None
+    title, author = (" ".join((root.findtext(f"{{http://purl.org/dc/elements/1.1/}}{name}") or "").split()) if root is not None else "" for name in ("title", "creator"))
+    return title, author
+
+
 def word_lines(path: Path) -> list[str]:
     """The paragraphs of a DOCX as they are printed; an empty one stays, since it may part two scenes."""
     try:
@@ -210,6 +242,11 @@ def word_lines(path: Path) -> list[str]:
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).rstrip("\n").split("\n")]
 
 
+def own_cover(path: Path) -> bytes | None:
+    """The cover that a book of Kindle or a DOCX has inside."""
+    return kindle_cover(path) if path.suffix.lower() in KINDLE else word_cover(path) if path.suffix.lower() == ".docx" else None
+
+
 def _unmarked(line: str) -> str:
     return line.lstrip(_BEFORE_HEADING) if line.startswith(HEADING) else line
 
@@ -219,13 +256,18 @@ def every_line(path: Path) -> list[str]:
     return [_unmarked(line) for line in _marked_lines(path)]
 
 
-def _signed(lines: list[str], least: int = 2) -> list[str]:
+def signed_lines(path: Path) -> list[str]:
+    """``every_line`` with the signs of headings, in either language."""
+    return _signed(_marked_lines(path), letters=_LETTER)
+
+
+def _signed(lines: list[str], least: int = 2, letters: re.Pattern[str] = HAN) -> list[str]:
     """The marked lines without their marks. Chapters that have a name and no number get the sign of a heading: «# 雪夜» is one for a TXT too."""
-    headings = [_unmarked(line) for line in lines if line.startswith(HEADING) and HAN.search(line)]
+    headings = [_unmarked(line) for line in lines if line.startswith(HEADING) and letters.search(line)]
     named = [line for line in headings if txt_auto_title(line) is None and len(line) <= _LONGEST_NAME]
     if len(named) < least or len(named) * 2 <= len(headings):
         return [_unmarked(line) for line in lines]
-    return [f"{'#' * min(3, len(line) - len(line.lstrip(HEADING)))} {text}" if line.startswith(HEADING) and HAN.search(text := _unmarked(line)) else _unmarked(line)
+    return [f"{'#' * min(3, len(line) - len(line.lstrip(HEADING)))} {text}" if line.startswith(HEADING) and letters.search(text := _unmarked(line)) else _unmarked(line)
             for line in lines]
 
 

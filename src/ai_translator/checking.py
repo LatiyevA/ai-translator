@@ -3,10 +3,11 @@
 import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from functools import cached_property
+from itertools import count
 from math import sqrt
 from pathlib import Path
 
@@ -31,8 +32,8 @@ from .term_table import write_glossary
 from .titles import Titles
 from .together import for_each
 from .txt_reading import MAX_TXT_BYTES, read_txt_document, russian_text
-from .txt_structure import txt_auto_title, txt_auto_titles
-from .webpage import DOCUMENTS, PAGE_SUFFIXES, every_line, story_lines
+from .txt_structure import SIGNED_HEADING, txt_auto_title, txt_auto_titles
+from .webpage import DOCUMENTS, PAGE_SUFFIXES, signed_lines, story_lines
 
 _SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回節节話话]")
 _VOLUME = r"(?:(?:том|книга|часть|volume|vol\.?|book)\s+№?\s*(?:[0-9]{1,3}|[ivxlc]{1,7}|[а-яё]+)\s*[.,:;—–-]?\s+)?"
@@ -44,6 +45,7 @@ _NUMBERED = re.compile(r"\W*(?:0*([0-9]{1,5})\s*(?=[.、:：)）—–-]|$)|0+([
 _ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100}
 _LONGEST_HEADING, _SHORT_HEADING = 160, 80
 _CYRILLIC = re.compile("[А-Яа-яЁё]")
+_LETTER = re.compile("[А-Яа-яЁё\u3400-\u9fff]")
 # How far from the straight line between two chapters the pairs may go.
 _BAND = 40
 # What it costs to leave a paragraph alone, to join two, and what a sign that only one side has adds.
@@ -81,6 +83,12 @@ class Paragraph:
     text: str
     # The number of the chapter for a line that opens one.
     opens: int | None = None
+    # How deep a heading it is, also of a chapter without a number: 1 for the outermost ones and 0 for the text.
+    heading: int = 0
+
+    @property
+    def begins(self) -> bool:
+        return self.opens is not None or self.heading > 0
 
 
 @dataclass(frozen=True)
@@ -104,7 +112,7 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
         return [item for item in _numbered([line.strip() for line in _chapter_lines(path, encoding)]) if item.text]
     if path.suffix.lower() in PAGE_SUFFIXES:
         # Chinese pages carry a menu of the site, and a page or a document in Russian is taken whole.
-        lines = every_line(path)
+        lines = signed_lines(path)
         if any(HAN.search(line) for line in lines) and path.suffix.lower() not in DOCUMENTS and not any(_CYRILLIC.search(line) for line in lines):
             lines = story_lines(path)
         return [item for item in _numbered(lines) if item.text]
@@ -120,7 +128,7 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     found = []
     for section in novel.sections:
         if section.title:
-            found.append(Paragraph(without_marks(section.title), _opens(section.title, True)))
+            found.append(Paragraph(without_marks(section.title), _opens(section.title, True), max(1, section.level)))
         found += [Paragraph(without_marks(line)) for line in section.paragraphs if line and not isinstance(line, (Original, Picture))]
     return found
 
@@ -147,7 +155,7 @@ def _chapter_lines(path: Path, encoding: str | None) -> list[str]:
         russian = _old_russian(path) if encoding is None else None
         return russian.splitlines() if russian is not None else list(read_txt_document(path, encoding, fingerprint=False).lines)
     if path.suffix.lower() in DOCUMENTS:
-        return every_line(path)
+        return signed_lines(path)
     return story_lines(path) or story_lines(path, lambda line: _opens(line, False) is not None)
 
 
@@ -173,6 +181,12 @@ def read_translation(path: Path) -> list[Paragraph]:
 
 
 def _numbered(lines: list[str]) -> list[Paragraph]:
+    signed = {place: match for place, line in enumerate(lines) if (match := SIGNED_HEADING.fullmatch(line)) is not None and _LETTER.search(match[2])}
+    if len(signed) >= 2:
+        # «# Первый снег»: the sign says that it is a heading and is no part of it.
+        found = _numbered([signed[place][2] if place in signed else line for place, line in enumerate(lines)])
+        ranks = {depth: rank for rank, depth in enumerate(sorted({len(match[1]) for match in signed.values()}), 1)}
+        return [replace(item, heading=ranks[len(signed[place][1])]) if place in signed else item for place, item in enumerate(found)]
     titles = set(txt_auto_titles(lines))
     found = [Paragraph(line, _opens(line, index in titles)) for index, line in enumerate(lines, 1)]
     if any(item.opens is not None for item in found):
@@ -288,6 +302,15 @@ def _ratio(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> flo
     return min(_MOST_RATIO, max(_LEAST_RATIO, sum(len(_CYRILLIC.findall(item.text)) for item in translation) / whole)) if whole else _USUAL_RATIO
 
 
+def _by_order(source: list[Paragraph], translation: list[Paragraph]) -> tuple[list[Paragraph], list[Paragraph]]:
+    """Chapters that have names and no numbers stand for each other in their order, if both books have as many."""
+    amounts = [sum(item.heading > 0 for item in side) for side in (source, translation)]
+    if amounts[0] != amounts[1] or amounts[0] < 2 or any(item.opens is not None for side in (source, translation) for item in side):
+        return source, translation
+    first, second = ([replace(item, opens=next(counter)) if item.heading else item for item in side] for side, counter in ((source, count(1)), (translation, count(1))))
+    return first, second
+
+
 def _segments(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[range, range]]:
     """The parts of both books between chapters with the same number."""
     ours, theirs = ([(place, item.opens) for place, item in enumerate(side) if item.opens is not None] for side in (source, translation))
@@ -341,10 +364,10 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
     for first, take, second, give in _steps(source, translation):
         while give and added and added[0] < places[second]:
             pairs.append(Pair("", whole[added[0]].text, chapter, added.pop(0) + 1))
-        if take and source[first].opens is not None or give and translation[second].opens is not None:
+        if take and source[first].begins or give and translation[second].begins:
             chapter = (translation[second] if give else source[first]).text[:80]
         pairs.append(Pair(" ".join(item.text for item in source[first:first + take]), " ".join(item.text for item in translation[second:second + give]),
-                          chapter, (places[second] if second < len(places) else len(whole)) + 1, bool(take) and source[first].opens is not None))
+                          chapter, (places[second] if second < len(places) else len(whole)) + 1, bool(take) and source[first].begins))
     return pairs + [Pair("", whole[place].text, chapter, place + 1) for place in added]
 
 
@@ -490,7 +513,7 @@ class Check:
         if not any(_CYRILLIC.search(item.text) for item in target):
             raise ValueError(f"В книге {translation.name} нет русского текста. Первым укажите оригинал, вторым перевод.")
         self.paragraphs, self.translated = len(source), len(target)
-        self.pairs = pair_up(source, target)
+        self.pairs = pair_up(*_by_order(source, target))
         self.matched = matched(self.pairs)
         self.found = look_over(self.pairs, self.terms, glossary_notes(self.entries))
         self.kinds = Counter(kind for _, kind, _ in self.found)

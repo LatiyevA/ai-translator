@@ -3,6 +3,8 @@
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 import copy
 import pickle
+import sys
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -29,3 +31,11 @@ class TogetherTests(TestCase):
         doubt = Doubt("Не так.", "opposite")
         for other in (pickle.loads(pickle.dumps(doubt)), copy.copy(doubt)):
             self.assertEqual((other, other.kind, type(other)), ("Не так.", "opposite", Doubt))
+
+    def test_a_program_without_a_file(self):
+        # What is typed on the standard input cannot begin anew in another process; the launcher of Windows can, by its name.
+        for main, processes in ((SimpleNamespace(__file__="<stdin>", __spec__=None), 0), (SimpleNamespace(__file__="C:/tool.exe/__main__.py", __spec__=object()), 1)):
+            with self.subTest(main.__file__), patch.dict(sys.modules, {"__main__": main}), patch.object(together, "LEAST", 10), \
+                    patch.object(together.os, "cpu_count", lambda: 4), patch.object(together, "_in_processes", return_value=["ready"]) as started:
+                together.for_each(paragraph_doubts, TEXTS[:12])
+                self.assertEqual(started.call_count, processes)
