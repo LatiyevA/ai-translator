@@ -61,8 +61,8 @@ def _records(data: bytes) -> list[bytes]:
     return [data[first:last] for first, last in zip(starts, [*starts[1:], len(data)])]
 
 
-def _credits(head: bytes, encoding: str) -> tuple[str, str]:
-    """The title and the author by the records after the head of the book."""
+def _told(head: bytes) -> dict[int, bytes]:
+    """The records after the head of the book, by their kinds."""
     found: dict[int, bytes] = {}
     place = 16 + int(unpack_from(">L", head, 20)[0])
     if unpack_from(">L", head, 128)[0] & 0x40 and head[place:place + 4] == b"EXTH":
@@ -74,6 +74,26 @@ def _credits(head: bytes, encoding: str) -> tuple[str, str]:
                 break
             found.setdefault(kind, head[place + 8:place + size])
             place += size
+    return found
+
+
+def kindle_cover(path: Path) -> bytes | None:
+    """The picture that the book calls its cover."""
+    if path.stat().st_size > _MAX_FILE:
+        return None
+    data = path.read_bytes()
+    try:
+        records = _records(data)
+        if records[0][16:20] != b"MOBI" or (named := _told(records[0]).get(201)) is None:
+            return None
+        return records[unpack_from(">L", records[0], 108)[0] + unpack_from(">L", named, 0)[0]]
+    except (OutOfData, IndexError, ValueError):
+        return None
+
+
+def _credits(head: bytes, encoding: str) -> tuple[str, str]:
+    """The title and the author."""
+    found = _told(head)
     start, size = unpack_from(">LL", head, 84)
     title, author = (" ".join(data.decode(encoding, "replace").split()) for data in (found.get(503) or head[start:start + size], found.get(100, b"")))
     return title, author

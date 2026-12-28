@@ -10,7 +10,7 @@ from pathlib import Path
 from lxml import etree
 
 from .contents import disguised
-from .kindle import KINDLE, kindle_page
+from .kindle import KINDLE, kindle_cover, kindle_page
 from .markdown import MARKDOWN, markdown_lines
 from .markup import HAN, HEADING, LEGACY_XML_ENCODINGS, _name, note_lines, read_drawn_characters, shifted
 from .old_word import OLD_WORD, SIGNATURE, old_word_lines
@@ -144,6 +144,25 @@ def _shift(run: etree._Element) -> int:
     return 0 if place is None or int(place[2]) == 0 else -1 if place[1] else 1
 
 
+def word_cover(path: Path) -> bytes | None:
+    """The picture that stands before all the text of a DOCX."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = {info.filename.lower(): info for info in archive.infolist() if info.file_size <= _MAX_PAGE}
+            root, links = (_word_part(archive, names[name]) for name in ("word/document.xml", "word/_rels/document.xml.rels"))
+            for node in root.iter():
+                if node.tag == f"{_WORD}t" and (node.text or "").strip():
+                    return None
+                if isinstance(node.tag, str) and node.tag.endswith("}blip"):
+                    named = next((value for name, value in node.attrib.items() if name.endswith("}embed")), None)
+                    target = next((link.get("Target", "") for link in links if link.get("Id") == named), "")
+                    entry = names.get(target.lower().removeprefix("/") if target.startswith("/") else f"word/{target.lower()}")
+                    return archive.read(entry) if entry is not None else None
+    except (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError):
+        pass
+    return None
+
+
 def word_lines(path: Path) -> list[str]:
     """The paragraphs of a DOCX as they are printed; an empty one stays, since it may part two scenes."""
     try:
@@ -208,6 +227,11 @@ def word_lines(path: Path) -> list[str]:
 
     visit(root)
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).rstrip("\n").split("\n")]
+
+
+def own_cover(path: Path) -> bytes | None:
+    """The cover that a book of Kindle or a DOCX has inside."""
+    return kindle_cover(path) if path.suffix.lower() in KINDLE else word_cover(path) if path.suffix.lower() == ".docx" else None
 
 
 def _unmarked(line: str) -> str:

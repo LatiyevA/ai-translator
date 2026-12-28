@@ -15,7 +15,7 @@ from urllib.parse import unquote
 
 from lxml import etree
 
-from .ebook import LARGEST_COVER, Cover, Novel, Original, Picture, Section, picture_size
+from .ebook import LARGEST_COVER, Cover, Novel, Original, Picture, Section, cover_of, picture_size
 from .emphasis import Kinds, classes_of, kinds_of, plain, sparing, whole
 from .footnotes import _CLOSE, _MARK, _OPEN
 from .markup import EPUB_TYPE, HAN, XLINK_HREF, _chinese_language, _name, shifted
@@ -270,13 +270,6 @@ def _sections(pieces: list[_Piece]) -> list[Section]:
     return [section for section in sections if section.title or section.paragraphs]
 
 
-def _cover(data: bytes | None) -> Cover | None:
-    for start, media_type in ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png")):
-        if data is not None and data.startswith(start) and len(data) <= LARGEST_COVER:
-            return Cover(data, media_type)
-    return None
-
-
 def _illustrations(pieces: list[_Piece]) -> list[_Piece]:
     """The pieces without the small pictures and those that repeat, which only adorn the page."""
     amounts = Counter(piece.image for piece in pieces if piece.image is not None)
@@ -352,7 +345,7 @@ def novel_from_fb2(data: bytes, name: str, moment: datetime) -> Novel:
         if (binary := binaries.get(link.removeprefix("#"))) is None:
             return None
         try:
-            return _cover(base64.b64decode("".join((binary.text or "").split())))
+            return cover_of(base64.b64decode("".join((binary.text or "").split())))
         except (binascii.Error, ValueError):
             return None
 
@@ -459,7 +452,7 @@ def novel_from_epub(path: Path, name: str, moment: datetime) -> Novel:
         @cache
         def image(page: str, link: str) -> Cover | None:
             entry = posixpath.normpath(posixpath.join(posixpath.dirname(page), unquote(link.partition("#")[0])))
-            return _cover(archive.read(files[entry])) if ":" not in link and entry in files and files[entry].file_size <= LARGEST_COVER else None
+            return cover_of(archive.read(files[entry])) if ":" not in link and entry in files and files[entry].file_size <= LARGEST_COVER else None
 
         sheets = [archive.read(files[sheet]).decode("utf-8", "replace") for item in manifest.values()
                   if item.get("media-type") == "text/css" and (sheet := place(item.get("href", ""))) in files and files[sheet].file_size <= _LARGEST_SHEET]

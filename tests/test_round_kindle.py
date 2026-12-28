@@ -46,7 +46,7 @@ def squeezed(data):
     return bytes(out)
 
 
-def kindle(text=PAGES, packing=2, version=6, tails=0, locked=0, styles="", encoding="utf-8", page=65001, title="", author=""):
+def kindle(text=PAGES, packing=2, version=6, tails=0, locked=0, styles="", encoding="utf-8", page=65001, title="", author="", cover=b""):
     data = (text + styles).encode(encoding)
     parts = [data[start:start + 100] for start in range(0, len(data), 100)]
     end = []
@@ -67,10 +67,12 @@ def kindle(text=PAGES, packing=2, version=6, tails=0, locked=0, styles="", encod
     struct.pack_into(">LL", head, 192, len(parts) + 1 if styles else 0xFFFFFFFF, 2 if styles else 1)
     if title:
         struct.pack_into(">L", head, 128, 0x40)
-        named = [struct.pack(">LL", kind, 8 + len(text)) + text for kind, text in ((100, author.encode(encoding)), (503, title.encode(encoding)))]
+        named = [struct.pack(">LL", kind, 8 + len(text)) + text for kind, text in ((100, author.encode(encoding)), (503, title.encode(encoding)), *([(201, bytes(4))] if cover else []))]
         # The record stands right after the head, which tells its own length.
         head[248:] = b"EXTH" + struct.pack(">LL", 12 + sum(map(len, named)), len(named)) + b"".join(named)
-    records = [bytes(head), *end]
+    if cover:
+        struct.pack_into(">L", head, 108, len(end) + 1)
+    records = [bytes(head), *end, *([cover] if cover else [])]
     if styles:
         whole = len(text.encode(encoding))
         records.append(b"FDST" + struct.pack(">LLLLLL", 12, 2, 0, whole, whole, len(data)))

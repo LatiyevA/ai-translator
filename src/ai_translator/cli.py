@@ -65,9 +65,9 @@ from .series import add_names, begin, begun_with, load_series, rename_names, wit
 from .fixes import UNFIXED, Fixes, Wish, read_wishes, saved_fixes, saved_renames, write_doubts, write_wishes
 from .term_table import GLOSSARY_FILES, write_glossary
 from .txt_reading import read_txt_document, typed_text
-from .webpage import PAGE_SUFFIXES
+from .webpage import PAGE_SUFFIXES, own_cover
 from .joining import is_archive, join_archive, join_folder, joined_name, shelf, whole_books
-from .ebook import read_cover
+from .ebook import cover_of, read_cover
 from .uniting import books_in, files_of, holds_chapters, names_apart, renamed, tidied, unite, untidy, volumes, without_site_lines
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
 from .excerpts import snippet
@@ -1103,6 +1103,9 @@ def _run(args: argparse.Namespace) -> None:
                              if formats[0] == ".txt" or not same else f"--{option} нужен только книге другого формата: у EPUB и FB2 {own}.")
     if cover is not None:
         book.cover = read_cover(cover)
+    elif document is not None and document.is_file() and book_suffix(output) not in (".txt", ".zip") and (drawn := own_cover(document)) is not None:
+        # One in a format of its own, such as GIF, stays behind.
+        book.cover = cover_of(drawn)
     book.named, book.written_by = (" ".join(INVALID_TEXT.sub(" ", getattr(args, option, None) or "").split()) for option in ("title", "author"))
     beside_paths: list[Path] = getattr(args, "beside", [])
     beside = [Earlier(path, lambda: [unit.visible_text(unit.source).strip() for _, _, unit, _ in book_paragraphs(book)]) for path in beside_paths]

@@ -105,14 +105,21 @@ class Picture(str):
         return picture
 
 
+def cover_of(data: bytes) -> Cover | None:
+    """The picture as a cover, told by its content, if books can show it."""
+    if len(data) <= LARGEST_COVER:
+        for start, media_type in ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png")):
+            if data.startswith(start):
+                return Cover(data, media_type)
+    return None
+
+
 def read_cover(path: Path) -> Cover:
     """The picture for the cover, told by its content: a PNG is often saved under the name of a JPEG."""
     if path.stat().st_size > LARGEST_COVER:
         raise ValueError(f"Обложка {path.name} больше {LARGEST_COVER // (1024 * 1024)} МиБ. Уменьшите картинку.")
-    data = path.read_bytes()
-    for start, media_type in ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png")):
-        if data.startswith(start):
-            return Cover(data, media_type)
+    if (cover := cover_of(path.read_bytes())) is not None:
+        return cover
     raise ValueError(f"Обложка {path.name} должна быть картинкой JPEG или PNG.")
 
 
