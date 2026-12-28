@@ -13,6 +13,7 @@ from .footnotes import without_marks
 from .formats import Unit
 from .markup import HAN
 from .numerals import NUMBER, _integer, _simplified
+from .pairs import TABLES, read_pairs
 from .paths import book_suffix
 from .pipeline import Glossary, Piece, _GroupResult, paragraph_doubts
 from .proofreading import Proofreading
@@ -33,6 +34,8 @@ _ALONE, _JOINED, _SIGN = 3.5, 3.0, 1.6
 _LEAST_RATIO, _USUAL_RATIO, _MOST_RATIO = 1.5, 3.2, 6.0
 # A paragraph of so many characters whose translation has less than this share of the usual letters has lost something.
 _LONG, _SHORT_SHARE, _ENOUGH = 20, 0.4, 5
+# Another translation of the same book leaves few paragraphs without a pair.
+_SAME_BOOK = 0.5
 # What a paragraph speaks of may be named in the paragraphs of the same batch.
 _BATCH = 8
 
@@ -58,9 +61,7 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
     """Every paragraph of a book in either language; a line that opens a chapter knows its number."""
     suffix = book_suffix(path)
     if suffix == ".txt":
-        lines = [line.strip() for line in read_txt_document(path, encoding, fingerprint=False).lines]
-        titles = set(txt_auto_titles(lines))
-        return [Paragraph(line, _opens(line, index in titles)) for index, line in enumerate(lines, 1) if line]
+        return [item for item in _numbered([line.strip() for line in read_txt_document(path, encoding, fingerprint=False).lines]) if item.text]
     moment = datetime(2000, 1, 1, tzinfo=timezone.utc)
     if suffix == ".epub":
         novel: Novel = novel_from_epub(path, "", moment)
@@ -76,6 +77,11 @@ def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
             found.append(Paragraph(without_marks(section.title), _opens(section.title, True)))
         found += [Paragraph(without_marks(line)) for line in section.paragraphs if line and not isinstance(line, Original)]
     return found
+
+
+def _numbered(lines: list[str]) -> list[Paragraph]:
+    titles = set(txt_auto_titles(lines))
+    return [Paragraph(line, _opens(line, index in titles)) for index, line in enumerate(lines, 1)]
 
 
 def _opens(line: str, heading: bool) -> int | None:
@@ -149,8 +155,8 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float) -> Iter
     yield from reversed(steps)
 
 
-def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> list[Pair]:
-    """The paragraphs of both books side by side. Chapters with the same number hold the two together."""
+def _steps(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[int, int, int, int]]:
+    """The places and amounts of the paragraphs that stand for each other. Chapters with the same number hold the two books together."""
     ours, theirs = ([(place, item.opens) for place, item in enumerate(side) if item.opens is not None] for side in (source, translation))
     borders = [(0, 0)]
     for block in SequenceMatcher(None, [number for _, number in ours], [number for _, number in theirs], autojunk=False).get_matching_blocks():
@@ -159,15 +165,39 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
     whole = sum(_size(item.text) for item in source)
     ratio = sum(len(_CYRILLIC.findall(item.text)) for item in translation) / whole if whole else _USUAL_RATIO
     ratio = min(_MOST_RATIO, max(_LEAST_RATIO, ratio))
-    pairs = []
-    chapter = ""
     for (first, second), (last, end) in zip(borders, [*borders[1:], (len(source), len(translation))]):
         left, right = [item.text for item in source[first:last]], [item.text for item in translation[second:end]]
         for place, take, other, give in _aligned(left, right, ratio):
-            if take and source[first + place].opens is not None or give and translation[second + other].opens is not None:
-                chapter = (right[other] if give else left[place])[:80]
-            pairs.append(Pair("".join(left[place:place + take]), " ".join(right[other:other + give]), chapter, second + other + 1))
+            yield first + place, take, second + other, give
+
+
+def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> list[Pair]:
+    """The paragraphs of both books side by side."""
+    pairs = []
+    chapter = ""
+    for first, take, second, give in _steps(source, translation):
+        if take and source[first].opens is not None or give and translation[second].opens is not None:
+            chapter = (translation[second] if give else source[first]).text[:80]
+        pairs.append(Pair(" ".join(item.text for item in source[first:first + take]), " ".join(item.text for item in translation[second:second + give]),
+                          chapter, second + 1))
     return pairs
+
+
+def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, str, str]]:
+    """Another translation of these paragraphs, from a table of pairs or from a book in Russian of any format."""
+    if path.suffix.lower() in TABLES:
+        return read_pairs(path)
+    source, translation = _numbered([" ".join(text.split()) for text in originals]), read_paragraphs(path)
+    if not any(_CYRILLIC.search(item.text) for item in translation):
+        raise ValueError(f"В книге {path.name} нет русского текста.")
+    found = []
+    for first, take, second, give in _steps(source, translation):
+        if take and give:
+            # The translation of two paragraphs in one stands beside the first of them.
+            found.append(("", originals[first], "\n".join(item.text for item in translation[second:second + give])))
+    if sum(_size(original) for _, original, _ in found) < sum(map(_size, originals)) * _SAME_BOOK:
+        raise ValueError(f"{path.name} не похож на перевод этой книги: большинству абзацев не нашлось пары.")
+    return found
 
 
 def shortened(pairs: Sequence[Pair]) -> set[int]:

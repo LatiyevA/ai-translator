@@ -955,7 +955,8 @@ class Translator:
     def read_pairs(path: str, find: str | None = None, since: int = 0, other: str | None = None) -> dict[str, Any]:
         """A page of the table that --save-pairs made: all of it, the paragraphs with the words or those that differ in ``other``."""
         from .fixes import _searched, equal_numbers, other_texts
-        from .pairs import read_pairs
+        from .checking import other_translation
+        from .pairs import TABLES, read_pairs
 
         def table(name: str) -> list[tuple[str, str, str]]:
             file = existing_file(name, "таблица")
@@ -967,11 +968,20 @@ class Translator:
                 from .errors import os_error
                 raise ServerError(f"Не удалось прочитать таблицу: {os_error(exc)}") from None
 
+        def rival(name: str) -> list[tuple[str, str, str]]:
+            file = existing_file(name, "другой перевод")
+            if file.suffix.lower() in TABLES:
+                return table(name)
+            try:
+                return other_translation(file, [original for _, original, _ in pairs])
+            except (ValueError, OSError) as exc:
+                raise ServerError(client_words(str(exc))) from None
+
         pairs = table(path)
         rows = list(enumerate(pairs, 1))
         # Equal paragraphs are told apart by their number, as a fix names them.
         same = equal_numbers([_searched(original) for _, original, _ in pairs])
-        differing = other_texts(pairs, table(other)) if other is not None else {}
+        differing = other_texts(pairs, rival(other)) if other is not None else {}
         if other is not None:
             rows = [row for row in rows if row[0] - 1 in differing]
         if find is not None:
@@ -1297,7 +1307,7 @@ def build_server(translator: Translator | None = None):
                   title: Annotated[str | None, Field(description="Название книги по-русски. Только для книги другого формата, например EPUB из TXT.")] = None,
                   author: Annotated[str | None, Field(description="Автор книги. Только для книги другого формата, например EPUB из TXT.")] = None,
                   beside: Annotated[list[str] | None, Field(description=(
-                      "Другие пробы этой книги, TXT или таблицы save_pairs, абсолютные пути: их перевод встанет под каждым "
+                      "Другие пробы этой книги TXT, таблицы save_pairs или готовые переводы в TXT, EPUB, FB2, абсолютные пути: их перевод встанет под каждым "
                       "абзацем пробы, чтобы сравнить модели или настройки. Только для action=sample."))] = None,
                   from_chapter: FromChapter = None,
                   ) -> dict[str, Any]:
@@ -1348,7 +1358,7 @@ def build_server(translator: Translator | None = None):
                    find: Annotated[str | None, Field(description="Только абзацы с этими словами, русскими или китайскими.")] = None,
                    since: Annotated[int, Field(description="С какой строки продолжить (next_since прошлого ответа).")] = 0,
                    other: Annotated[str | None, Field(description=(
-                       "Таблица с другим переводом той же книги: останутся абзацы, которые звучат иначе, с полем other."))] = None,
+                       "Другой перевод той же книги, таблица или сама книга в TXT, EPUB, FB2: останутся абзацы, которые звучат иначе, с полем other."))] = None,
                    ) -> dict[str, Any]:
         """Прочитать готовый перевод рядом с оригиналом, по абзацам: глава, оригинал, перевод.
 

@@ -339,7 +339,7 @@ class ReadingTests(TestCase):
                          (["Ли Мэй вышла."], "Другой перевод показан рядом, отличий: 1."))
         with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(book), "")):
             window.reading.compare_table.trigger()
-        self.assertIn("Не удалось открыть таблицу. В таблице book.txt нет столбцов", window.status.text())
+        self.assertIn("Не удалось открыть другой перевод. В книге book.txt нет русского текста.", window.status.text())
         window.style_edit.setPlainText("")
         run("translate")
         # Another book has nothing to read yet.

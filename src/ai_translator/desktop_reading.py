@@ -197,7 +197,7 @@ class ReadingView(QWidget):
         self.compare.setToolTip("Показать рядом другой перевод этой книги и взять из него лучшие абзацы")
         choices = QMenu(self.compare)
         self.compare_earlier = choices.addAction("С прежним переводом", lambda: self.compare_with(self.earlier))
-        self.compare_table = choices.addAction("С таблицей…", self.choose_table.emit)
+        self.compare_table = choices.addAction("С другой книгой или таблицей…", self.choose_table.emit)
         self.compare_end = choices.addAction("Убрать сравнение", lambda: self.compare_with([]))
         self.compare.setMenu(choices)
         choices.aboutToShow.connect(self._compare_choices)

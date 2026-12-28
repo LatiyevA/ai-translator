@@ -18,6 +18,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
+from .checking import other_translation
 from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
@@ -1705,19 +1706,20 @@ class Window(QMainWindow):
         self.status.setText(f"Таблица сохранена · {path.name}. Исправленную таблицу примет поле «Или список исправлений».")
 
     def _compare_table(self) -> None:
-        """Show another translation of the book, saved as a table, beside the one in the tab «Чтение»."""
+        """Show another translation, a book or a table of pairs, beside the one in the tab «Чтение»."""
         source = self.source.text().strip()
-        filename, _ = QFileDialog.getOpenFileName(self, "Таблица с другим переводом", str(Path(source).parent), "Таблица (*.xlsx *.csv *.tmx)")
+        filename, _ = QFileDialog.getOpenFileName(self, "Другой перевод этой книги", str(Path(source).parent),
+                                                  "Книга или таблица (*.txt *.epub *.fb2 *.fb2.zip *.xlsx *.csv *.tmx)")
         if not filename:
             return
         try:
-            pairs = read_pairs(Path(filename))
+            pairs = other_translation(Path(filename), [original for _, original, _ in self.reading.pairs])
         except (OSError, ValueError, csv.Error) as exc:
-            self.status.setText(f"Не удалось открыть таблицу. {describe(exc)}")
+            self.status.setText(f"Не удалось открыть другой перевод. {describe(exc)}")
             return
         count = self.reading.compare_with(pairs)
         self.status.setText(f"Другой перевод показан рядом, отличий: {count}." if count else
-                            "Этот перевод не отличается, или таблица сделана для другой книги.")
+                            "Этот перевод не отличается, или он сделан для другой книги.")
 
     def _map_path(self):
         value = self.txt_map.text().strip()

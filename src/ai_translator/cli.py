@@ -44,7 +44,7 @@ from .mending import MENDABLE, mend
 from .numerals import NUMBER, _integer
 from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
-from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
+from .pairs import TABLES, book_pairs, book_paragraphs, read_pairs, translated_title, write_pairs
 from .paths import book_suffix, default_output, output_suffixes
 from .phrases import SHOWN as WORN_SHOWN
 from .posix_job import SUPERVISOR_FLAG
@@ -284,8 +284,8 @@ def _parser() -> argparse.ArgumentParser:
                              f"начала, середины и конца (по умолчанию {SPREAD_BATCHES}).")
         if command == "sample":
             output.add_argument("--beside", type=Path, action="append", default=[], metavar="ФАЙЛ",
-                                  help="Поставить под каждым абзацем и его перевод из другой пробы TXT или таблицы --save-pairs, чтобы сравнить "
-                                       "модели или настройки. Параметр можно повторять.")
+                                  help="Поставить под каждым абзацем и его перевод из другой пробы TXT, таблицы --save-pairs или готового "
+                                       "перевода книги в TXT, EPUB, FB2, чтобы сравнить модели или настройки. Параметр можно повторять.")
         if command == "inspect":
             place.add_argument("--for", dest="operation", choices=("translate", "sample", "glossary"),
                              default="translate", help="Действие для расчёта запросов (по умолчанию translate).")
@@ -991,7 +991,7 @@ def _run(args: argparse.Namespace) -> None:
         book.cover = read_cover(cover)
     book.named, book.written_by = (" ".join(INVALID_TEXT.sub(" ", getattr(args, option, None) or "").split()) for option in ("title", "author"))
     beside_paths: list[Path] = getattr(args, "beside", [])
-    beside = [Earlier(path) for path in beside_paths]
+    beside = [Earlier(path, lambda: [unit.visible_text(unit.source).strip() for _, _, unit, _ in book_paragraphs(book)]) for path in beside_paths]
     if glossary_output is not None and glossary_output.suffix.lower() not in GLOSSARY_FILES:
         raise UsageError("Выходной глоссарий должен иметь расширение .json, .xlsx или .csv.")
 

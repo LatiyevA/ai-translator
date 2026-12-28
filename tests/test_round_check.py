@@ -10,11 +10,12 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from ai_translator import ebook
-from ai_translator.checking import Paragraph, matched, pair_up, read_paragraphs
+from ai_translator.checking import Paragraph, matched, other_translation, pair_up, read_paragraphs
 from ai_translator.cli import main as cli
+from ai_translator.comparison import Earlier
 from ai_translator.learning import learned_glossary
 from ai_translator.mcp_server import ServerError, Translator
-from ai_translator.pairs import read_pairs
+from ai_translator.pairs import read_pairs, write_pairs
 
 ORIGINAL = ["《雪夜》", "第一章 雪", "他推开了门，外面下着大雪，院子里一个人也没有。", "“谁？”他问道。", "他三十多岁，身材很高。", "第二章 夜", "她左手拿着一盏灯，慢慢走下楼来。", "屋里很冷。", "两个人谁也没有说话，只听见风在窗外呼呼地吹。"]
 RIGHT = ["«Снежная ночь»", "Глава 1. Снег", "Он распахнул дверь: снаружи валил густой снег, и во дворе не было ни души.", "— Кто там? — спросил он.", "Ему было за тридцать, и роста он был высокого.",
@@ -153,3 +154,44 @@ class LearnedGlossaryTests(_Checked):
 
     def test_ordinary_words_are_no_names(self):
         self.assertEqual(learned_glossary([("天亮了。", "На рассвете."), ("天亮了。", "Но утро. На"), ("天亮了。", "На Лу")] * 3, {}), {})
+
+
+class OtherTranslationTests(_Checked):
+    """Another translation of the whole book stands beside this one, wherever a table of pairs does."""
+
+    def rival(self, suffix, lines=RIGHT):
+        path = self.folder.resolve() / f"другой{suffix}"
+        if suffix == ".txt":
+            path.write_text("\n".join(lines), encoding="utf-8")
+        else:
+            book = ebook.Novel(lines[0], "", [ebook.Section(lines[1], 1, lines[2:5]), ebook.Section(lines[5], 1, lines[6:])],
+                               datetime(2026, 1, 2, tzinfo=timezone.utc))
+            ebook.writer(path, lambda name: book)(path)
+        return path
+
+    def test_paragraphs_find_their_translation_in_a_book(self):
+        for suffix in (".txt", ".epub", ".fb2", ".fb2.zip"):
+            found = other_translation(self.rival(suffix), ORIGINAL[1:])
+            self.assertEqual([(original, text.replace("\u00a0", " ")) for _, original, text in found], list(zip(ORIGINAL, RIGHT))[1:], suffix)
+        joined = [*RIGHT[:3], " ".join(RIGHT[3:5]), *RIGHT[5:]]
+        self.assertEqual([original for _, original, _ in other_translation(self.rival(".txt", joined), ORIGINAL)], [*ORIGINAL[:4], *ORIGINAL[5:]])
+        with self.assertRaisesRegex(ValueError, "не похож на перевод этой книги"):
+            other_translation(self.rival(".txt", ["Глава 1. Снег", "Конец."]), ORIGINAL)
+        with self.assertRaisesRegex(ValueError, "нет русского текста"):
+            other_translation(self.rival(".txt", ORIGINAL), ORIGINAL)
+
+    def test_a_sample_is_compared_with_a_book(self):
+        sample = self.folder / "проба.txt"
+        sample.write_text("他走了。\nОн ушёл.\n", encoding="utf-8")
+        self.assertEqual(Earlier(sample, lambda: ORIGINAL).of("他走了。"), ["[проба] Он ушёл."])
+        for suffix in (".txt", ".epub"):
+            self.assertEqual(Earlier(self.rival(suffix), lambda: ORIGINAL).of(ORIGINAL[7]), [f"[другой] {RIGHT[7]}"])
+
+    def test_an_agent_sees_what_differs(self):
+        table = self.folder.resolve() / "пары.csv"
+        mine = [*RIGHT[:7], "Комнату давно не топили.", RIGHT[8]]
+        write_pairs(table, iter(("", original, text) for original, text in zip(ORIGINAL, mine)), ".csv")
+        result = Translator().read_pairs(str(table), other=str(self.rival(".txt")))
+        self.assertEqual([(row["translation"], row["other"]) for row in result["pairs"]], [(mine[7], RIGHT[7])])
+        with self.assertRaisesRegex(ServerError, "не похож на перевод"):
+            Translator().read_pairs(str(table), other=str(self.rival(".txt", ["Глава 1", "Да."])))
