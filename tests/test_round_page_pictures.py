@@ -8,7 +8,7 @@ from unittest import TestCase
 
 import test_round_illustrated as illustrated
 from test_round_own_cover import W
-from test_round_pictures import LAKE, MAP, png
+from test_round_pictures import COVER, LAKE, MAP, png
 
 from ai_translator.drawn import own_pictures
 from ai_translator.webpage import every_line
@@ -106,6 +106,12 @@ class MarkdownTests(Borrowed):
                 self.assertEqual(self.CHAPTERS, self.translated(path)[1])
                 path.with_suffix(".txt").unlink()
 
+    def test_a_picture_before_all_the_text_is_the_cover(self) -> None:
+        (self.folder / "cover.png").write_bytes(COVER.data)
+        path = self.folder / "湖.md"
+        path.write_text("![](cover.png)\n\n# 第一章 湖\n\n他来到湖边。\n", encoding="utf-8")
+        self.assertEqual((COVER, [("Глава 1. Озеро", ["Он вышел к озеру."])]), self.translated(path))
+
     def test_the_title_in_the_head_of_the_file(self) -> None:
         path = self.folder / "湖.md"
         head = "---\ntitle: '湖'\nauthor: 林木\ntags: [x]\n---\n\n"
@@ -114,3 +120,21 @@ class MarkdownTests(Borrowed):
         for text in (head + "# 湖\n\n他打开地图。\n", head.replace("湖", "Lake") + "他打开地图。\n"):
             path.write_text(text, encoding="utf-8")
             self.assertNotIn("作者：林木", every_line(path))
+
+
+class RichTextTests(Borrowed):
+    def test_the_pictures_of_an_rtf(self) -> None:
+        def said(text: str) -> str:
+            return "".join(f"\\u{ord(char)} ?" for char in text)
+
+        def drawn(data: bytes, kind: str = "pngblip") -> str:
+            return f"{{\\pict{{\\*\\picprop{{\\sp x}}}}\\picw90\\pich90\\{kind}\n{data.hex()[:80]}\r\n{data.hex()[80:]}}}"
+
+        for lake, map_ in ((drawn(LAKE.data), drawn(MAP.data)),
+                           (f"{{\\*\\shppict{drawn(LAKE.data)}}}{{\\nonshppict{drawn(b'abc', 'wmetafile8')}}}", f"{{\\*\\shppict {drawn(MAP.data)}}}")):
+            path = self.folder / "湖.rtf"
+            path.write_text(f"{{\\rtf1\\ansi\\uc1 {said('第一章 湖')}\\par {said('他来到')}{lake}{said('湖边。')}\\par {said('水面很平静。')}\\par "
+                            f"{said('第二章 路')}\\par {map_}\\par {said('他打开地图。')}\\par}}", encoding="ascii")
+            with self.subTest(lake[:12]):
+                self.assertEqual(self.CHAPTERS, self.translated(path)[1])
+                path.with_suffix(".txt").unlink()

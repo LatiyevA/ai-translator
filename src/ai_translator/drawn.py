@@ -21,6 +21,7 @@ from .ebook import Cover, cover_of, picture_size
 from .kindle import KINDLE, kindle_page, kindle_pictures
 from .markdown import MARKDOWN, markdown_pictures
 from .markup import HAN
+from .rich_text import rtf_pictures
 from .webpage import PAGES, kept_pictures, main_part, own_cover, story_parts
 
 # The last letters of the paragraphs before a picture, the nearest last, and the picture.
@@ -170,6 +171,21 @@ def _markdown(path: Path) -> list[Drawn]:
     return _walk(root, lambda node: True, lambda node, kind: _attribute(node, "src"), beside.read)
 
 
+def _rich(path: Path) -> list[Drawn]:
+    root = etree.Element("body")
+    pictures: list[bytes] = []
+    paragraph = etree.SubElement(root, "p")
+    for said, picture in rtf_pictures(path):
+        if picture:
+            etree.SubElement(paragraph, "img", src=str(len(pictures)))
+            pictures.append(picture)
+        elif said:
+            etree.SubElement(paragraph, "span").text = "".join(_LETTERS.findall(said))
+        else:
+            paragraph = etree.SubElement(root, "p")
+    return _walk(root, lambda node: True, lambda node, kind: _attribute(node, "src"), lambda number: pictures[int(number)])
+
+
 def _page(path: Path) -> list[Drawn]:
     beside = _Beside(path)
 
@@ -184,7 +200,8 @@ def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
     suffix = path.suffix.lower()
     try:
         found = _kindle(path) if suffix in KINDLE else _packed(path, None) if suffix == ".docx" \
-            else _packed(path, "content.xml") if suffix == ".odt" else _page(path) if suffix in PAGES else _markdown(path) if suffix in MARKDOWN else []
+            else _packed(path, "content.xml") if suffix == ".odt" else _page(path) if suffix in PAGES else _markdown(path) if suffix in MARKDOWN \
+            else _rich(path) if suffix == ".rtf" else []
     except _BROKEN:
         # The text was read, and a book without its pictures is still a book.
         return []
@@ -193,7 +210,7 @@ def own_pictures(path: Path, cover: Cover | None = None) -> list[Drawn]:
 
 def book_cover(path: Path) -> Cover | None:
     """The cover of the book: what a Kindle book calls so, or the picture before all the text of a document. One in a format of its own, such as GIF, stays behind."""
-    if path.suffix.lower() == ".odt":
+    if path.suffix.lower() in {".odt", ".rtf"} | MARKDOWN:
         return next((picture for said, picture in own_pictures(path) if not said), None)
     return cover_of(data) if (data := own_cover(path)) is not None else None
 

@@ -35,12 +35,70 @@ def _codec(page: int) -> str:
     return f"cp{page}"
 
 
-def rtf_lines(path: Path) -> list[str]:
+# A picture. Newer programs put it in a group of its own and an older copy after it.
+_PICTURE = re.compile(rb"(\{\\\*\\shppict\s*)?+\{\\pict(?![a-zA-Z])")
+_BRACE = re.compile(rb"[{}]")
+_WORDS = re.compile(rb"\\\*|\\[a-zA-Z]+-?[0-9]* ?|\s+")
+# These two stand around the number of a picture in the text while the places are told.
+_OPENS, _CLOSES = "\ue0f0", "\ue0f1"
+
+
+def _picture(data: bytes, start: int) -> tuple[bytes | None, int]:
+    """The picture whose group is open at this place, if readers know its format, and the place after the group."""
+    parts, depth, last = [], 1, start
+    for brace in _BRACE.finditer(data, start):
+        if depth == 1:
+            parts.append(data[last:brace.start()])
+        depth, last = depth + (1 if brace[0] == b"{" else -1), brace.end()
+        if not depth:
+            break
+    whole = b"".join(parts)
+    digits = _WORDS.sub(b"", whole) if (b"\\pngblip" in whole or b"\\jpegblip" in whole) and b"\\bin" not in whole else b""
+    try:
+        return bytes.fromhex(digits.decode("ascii")) or None, last
+    except ValueError:
+        return None, last
+
+
+def rtf_pictures(path: Path) -> list[tuple[str, bytes]]:
+    """What the lines say and the pictures among them, in the order of the file; an empty pair ends a line."""
+    data = _rtf(path)
+    kept: list[bytes] = []
+    pictures: list[bytes] = []
+    end = 0
+    for match in _PICTURE.finditer(data):
+        if match.start() < end:
+            continue
+        picture, after = _picture(data, match.end())
+        # A starred group has no text of its own, so the number opens another one.
+        kept += [data[end:match.start()], b"{" if match[1] else b""]
+        end = after
+        if picture is not None:
+            kept.append(b"\\uc0\\u%d %d\\u%d " % (ord(_OPENS) - 65536, len(pictures), ord(_CLOSES) - 65536))
+            pictures.append(picture)
+    found: list[tuple[str, bytes]] = []
+    for line in _rtf_lines(b"".join((*kept, data[end:]))):
+        for said, number in re.findall(f"([^{_OPENS}]*)(?:{_OPENS}([0-9]+){_CLOSES})?", line):
+            found += [(said, b"")] if said else []
+            found += [("", pictures[int(number)])] if number else []
+        found.append(("", b""))
+    return found
+
+
+def _rtf(path: Path) -> bytes:
     if path.stat().st_size > _MAX_FILE:
         raise ValueError("Документ RTF больше 256 МиБ.")
     data = path.read_bytes()
     if not data.lstrip().startswith(b"{\\rtf"):
         raise ValueError(f"{path.name} не похож на документ RTF.")
+    return data
+
+
+def rtf_lines(path: Path) -> list[str]:
+    return _rtf_lines(_rtf(path))
+
+
+def _rtf_lines(data: bytes) -> list[str]:
     parts: list[str] = []
     waiting = bytearray()
     page = "cp1252"
