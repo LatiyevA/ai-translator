@@ -19,6 +19,7 @@ from .lexicon import things_here, things_there
 from .markup import HAN
 from .mending import MENDABLE
 from .numerals import NUMBER, _integer, _simplified
+from .own_words import slips_beside
 from .joining import chapters_of, is_archive, number_of
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs, table_cells, write_pairs, write_text_table, write_workbook
@@ -76,7 +77,7 @@ _LEAST_ADDED = 10
 _BATCH = 8
 # So many remarks in one chapter say something about the chapter itself.
 _CROWD = 5
-KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала", "chapters": "номера глав", "site_lines": "строки сайта"}
+KIND_NAMES = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала", "chapters": "номера глав", "site_lines": "строки сайта", "spelling": "опечатки"}
 PLACES = (".txt", ".html", ".xlsx", ".csv")
 PLACE_COLUMNS = ("Глава", "Абзац", "Замечание", "Перевод", "Оригинал")
 
@@ -450,6 +451,11 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
         doubts = [(key, "translate", doubt) for key, found in enumerate(told_alone[start:start + _BATCH], 1) for doubt in found]
         proofreading.batch(group, _GroupResult(source, texts, None, texts, {}, set(), [], doubts), [None] * len(group), glossary, notes)
     proofreading.finish(glossary)
+    told_of = {(number, reason) for number, _, reason in rows}
+    places = [number for number, pair in enumerate(pairs) if pair.translation]
+    for place, kind, reason in slips_beside([" ".join(pairs[number].translation.split()) for number in places]):
+        if (places[place], reason) not in told_of:
+            rows.append((places[place], kind, reason))
     # A long paragraph is judged by the length once, also in a short book.
     short = shortened(pairs) - {number for number, kind, _ in rows if kind == "length_unusual"}
     rows += [(number, "length_unusual", "Перевод намного короче оригинала: возможно, часть пропущена.") for number in short]

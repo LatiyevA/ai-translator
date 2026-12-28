@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
-from .alone import two_spellings
+from .own_words import two_spellings
 from .checking import Paragraph, opened_chapter, read_paragraphs
 from .commas import russian_commas
 from .drawn import book_cover, own_pictures, placed

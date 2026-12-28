@@ -87,17 +87,17 @@ class CheckTests(_Checked):
 
     def test_the_list_is_a_page_to_tick_off(self):
         target = self.folder / "места.html"
-        self.check([line.replace("левой", "правой") + (" <b>&" if "левой" in line else "") for line in RIGHT], "-o", target)
+        self.check([line.replace("левой", "правой") + (" <…>&" if "левой" in line else "") for line in RIGHT], "-o", target)
         page = lxml.html.fromstring(target.read_bytes())
         [place] = page.findall(".//article")
         where, reason, translation, original = [item.text_content().strip() for item in place.findall("p")]
         self.assertEqual((where, reason), ("Глава вторая. Ночь · абзац 7", "В оригинале 左手, а в переводе «правой руке»."))
-        self.assertIn(" <b>&", translation)
+        self.assertIn(" <…>&", translation)
         self.assertTrue(original.startswith("她左手拿着"))
         self.assertEqual([box.get("data-kind") for box in page.findall(".//form//input")], [place.get("data-of"), None])
         # A list made again keeps the ticks.
         before = place.get("id")
-        self.check([line.replace("левой", "правой") + (" <b>&" if "левой" in line else "") for line in RIGHT], "-o", target, "--force")
+        self.check([line.replace("левой", "правой") + (" <…>&" if "левой" in line else "") for line in RIGHT], "-o", target, "--force")
         self.assertEqual(lxml.html.fromstring(target.read_bytes()).find(".//article").get("id"), before)
 
     def test_what_does_not_fit_is_said(self):

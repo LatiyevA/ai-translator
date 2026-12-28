@@ -44,6 +44,7 @@ from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .excerpts import Doubt
 from .gender import pronoun_doubt
+from .leftovers import is_note, not_the_book
 from .limits import changed_limit
 from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
@@ -1547,10 +1548,6 @@ def _normalize_form(text: str) -> str:
     return _cased_form(text).casefold()
 
 
-# «(прим. перев.: игра слов)»: an explanation of the model's own, which the reader would take for the author's edition.
-TRANSLATOR_NOTE = re.compile(r"(?<!\w)прим(?:\.|ечани[ея])\s*(?:пер(?:\.|ев)|ред(?:\.|ак))", re.IGNORECASE)
-
-
 # Speech in the original, “走吧。” or 「走吧。」, and the marks that show it in Russian.
 _SPEECH = re.compile(r"^[“「『\"]|[：:]\s*[“「『]")
 _SPEECH_MARKS = re.compile("[«„“”\"—–]|(?:^|\n)\\s*-")
@@ -1652,6 +1649,9 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield f"В одной реплике и «{familiar[0].lower()}», и «{polite[0].lower()}», а в оригинале обращаются к одному человеку."
     if broken_off(source, translation):
         yield BROKEN_OFF
+    if (aside := not_the_book(source, translation)) is not None:
+        yield f"В переводе «{aside}»: это примечание, которого нет в оригинале. Решите, нужно ли оно." if is_note(aside) \
+            else f"В переводе «{aside}»: похоже, это слова о самом переводе, а не текст книги."
     if translation.count("«") != translation.count("»") \
             and all(source.count(first) == source.count(last) for first, last in (("“", "”"), ("「", "」"), ("『", "』"))):
         yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
@@ -1882,8 +1882,6 @@ def _translations(
             unchecked.append((identifier, Doubt(doubt, "number_changed")))
         if check_numbers and han_source:
             unchecked.extend((identifier, reason) for reason in _doubts(src, raw))
-        if check_numbers and "注" not in src and TRANSLATOR_NOTE.search(raw):
-            unchecked.append((identifier, "Модель добавила примечание, которого нет в оригинале. Решите, нужно ли оно."))
         if len(han_source) >= 8 and letters >= 20:
             prose[identifier] = (sources.canonical(src), " ".join(raw.casefold().split()))
         result[identifier] = text.strip()

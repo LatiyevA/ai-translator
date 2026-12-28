@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from ai_translator.alone import _slips
+from ai_translator.own_words import slips as _slips
 
 WRONG = """Прошло пять день.|У него было много враг.|Несколько человека ушли.|Он увидел красивый девушку.|Он говорил с старый человек.
 Он сделал решение уйти.|Ты не прав, сказала он.|Она посмотрела на его.|Он подошёл к её.|Он думал о ним.|Он боялся своего отец.|Он жил в город.
