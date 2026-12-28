@@ -37,6 +37,11 @@ _NOT_IN_NAMES = re.compile(r'[<>:"|?*\x00-\x1f]')
 _SIGN = re.compile(r"^#{1,3} (?=\S)", re.MULTILINE)
 
 
+def _written(book: Path) -> str:
+    """The text of a joined book. An editor of Windows that has saved it again changes only the ends of its lines."""
+    return book.read_bytes().decode("utf-8-sig", "replace").replace("\r\n", "\n").rstrip()
+
+
 @dataclass(frozen=True)
 class Joined:
     text: str
@@ -54,12 +59,12 @@ class Joined:
         plain = _SIGN.sub("", self.text)
         if plain == self.text or not book.is_file():
             return self
-        before = book.read_bytes().decode("utf-8", "replace").rstrip()
+        before = _written(book)
         return replace(self, text=plain) if before and (plain.rstrip() == before or plain.startswith(before + "\n")) else self
 
     def growth(self, book: Path) -> str | None:
         """What was added since the book was joined: "" for nothing, None when it differs in the middle or was corrected by hand."""
-        before = book.read_bytes().decode("utf-8", "replace").rstrip() if book.is_file() else ""
+        before = _written(book) if book.is_file() else ""
         if before == self.text.rstrip():
             return ""
         return self.text[len(before):] if before and self.text.startswith(before + "\n") else None
