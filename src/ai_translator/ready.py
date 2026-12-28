@@ -1,0 +1,90 @@
+"""A translation that somebody has made already, of the whole book or of its beginning, taken as it is: the model is asked only for the rest."""
+
+import re
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Sequence
+from pathlib import Path
+from typing import NamedTuple
+
+from .checking import _CYRILLIC, Paragraph, _numbered, _size, _steps, read_paragraphs
+from .formats import ANCHOR, Unit
+from .markup import HAN
+from .learning import learned_glossary
+from .pairs import TABLES, read_pairs
+from .pipeline import INVALID_TEXT, Glossary, Piece, _with_marks
+
+_SENTENCE = re.compile(r"(?<=[.!?…])[»”\"]?\s+(?=\W*[А-ЯЁ])")
+# A translation has so many Russian letters for a Chinese character. Another book, paired by force, has far less or far more.
+_LETTERS = 1.2, 9.0
+# The translator's own lines and the text of a site have no original, but most of a translation has.
+_PAIRED = 0.6
+
+
+class Ready(NamedTuple):
+    # The place of the paragraph in the book → its translation with the marks of the markup.
+    texts: dict[int, str]
+    names: dict[str, str]
+
+
+def _key(text: str) -> str:
+    return "".join(text.split())
+
+
+def _halves(text: str, share: float) -> tuple[str, str] | None:
+    """The translation of two paragraphs that stands in one, parted at the end of a sentence."""
+    ends = [match.end() for match in _SENTENCE.finditer(text)]
+    if not ends:
+        return None
+    end = min(ends, key=lambda place: abs(place - share * len(text)))
+    return text[:end].strip(), text[end:].strip()
+
+
+def _of_book(path: Path, source: Sequence[Paragraph]) -> Iterator[tuple[str, str]]:
+    translation = read_paragraphs(path)
+    if not any(_CYRILLIC.search(item.text) for item in translation):
+        raise ValueError(f"В книге {path.name} нет русского текста.")
+    paired = characters = 0
+    found: list[tuple[str, str]] = []
+    for first, take, second, give in _steps(source, translation):
+        if not take or not give:
+            continue
+        text = " ".join(item.text for item in translation[second:second + give])
+        paired += len(_CYRILLIC.findall(text))
+        characters += sum(_size(item.text) for item in source[first:first + take])
+        if take == 1:
+            found.append((source[first].text, text))
+        elif (halves := _halves(text, _size(source[first].text) / (_size(source[first].text) + _size(source[first + 1].text)))) is not None:
+            found += zip((source[first].text, source[first + 1].text), halves)
+    whole = sum(len(_CYRILLIC.findall(item.text)) for item in translation)
+    if not characters or paired < whole * _PAIRED or not _LETTERS[0] <= paired / characters <= _LETTERS[1]:
+        raise ValueError(f"{path.name} не похож на перевод этой книги: большинству его абзацев не нашлось пары.")
+    yield from found
+
+
+def read_ready(path: Path, original: Path, units: Iterable[Unit], encoding: str | None, known: Glossary) -> Ready:
+    """The translation of the paragraphs of the book from another book in Russian or a table of pairs, and the names in it that ``known`` lacks."""
+    units = list(units)
+    if path.suffix.lower() in TABLES:
+        rows = [(source, translation) for _, source, translation in read_pairs(path)]
+    else:
+        source = read_paragraphs(original, encoding)
+        rows = list(_of_book(path, source if any(HAN.search(item.text) for item in source) else
+                             _numbered([" ".join(unit.visible_text(unit.source).split()) for unit in units])))
+    rows = [(source, " ".join(translation.split())) for source, translation in rows if _CYRILLIC.search(translation) and not INVALID_TEXT.search(translation)]
+    waiting: dict[str, list[str]] = defaultdict(list)
+    for source_text, translation in rows:
+        waiting[_key(source_text)].append(translation)
+    for queue in waiting.values():
+        queue.reverse()
+    taken = {}
+    for place, unit in enumerate(units):
+        # The same heading stands in the table of contents and over its chapter: the last translation serves the rest of its places.
+        if not (texts := waiting.get(_key(unit.visible_text(unit.source)))):
+            continue
+        text = texts.pop() if len(texts) > 1 else texts[0]
+        if unit.markup_markers:
+            piece = Piece(unit, unit.source, True, True, 0, 0, unit.link_labels, unit.positioned_labels)
+            text = _with_marks(piece, {"translations": [{"id": 1, "text": text}]})["translations"][0]["text"]
+        if ANCHOR.findall(text) == ANCHOR.findall(unit.source):
+            taken[place] = text
+    return Ready(taken, learned_glossary(rows, known))

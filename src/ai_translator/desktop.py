@@ -395,6 +395,11 @@ class Window(QMainWindow):
         self.until.setSpecialValueText("Последнюю")
         self.until.setToolTip("Последняя глава, которую взять. Остальное можно перевести потом: увеличьте число и запустите ещё раз, "
                               "готовые главы возьмутся из кеша. Предисловие в оглавлении считается главой.")
+        self.ready = self._path_field(form, "Готовый перевод", BOOKS + ";;Таблица (*.xlsx *.csv *.tmx)")
+        self.ready.setPlaceholderText("Если начало уже перевели")
+        self.ready.setToolTip("Чужой или прежний перевод этой книги, хотя бы и неполный. Его абзацы войдут в книгу как есть, имена станут "
+                              "глоссарием, а модель переведёт только остальное.")
+        self.ready_row = self.last_browse_row
         self.chapter = QComboBox()
         self.chapter_revision = None
         self.chapter_model = ChapterListModel(self.chapter)
@@ -521,6 +526,9 @@ class Window(QMainWindow):
         self.quality_heading = self._heading(form, "Качество")
         self.edit = QCheckBox("Включить литературную редактуру")
         form.addRow(self.edit)
+        self.edit_ready = QCheckBox("Редактировать и готовый перевод")
+        self.edit_ready.setToolTip("Без этой отметки абзацы из поля «Готовый перевод» остаются как есть.")
+        form.addRow(self.edit_ready)
         self.review_edits = QCheckBox("Сверять редактуру с оригиналом")
         self.edit.toggled.connect(self._update_form)
         self.auto_glossary.toggled.connect(self._update_form)
@@ -829,7 +837,7 @@ class Window(QMainWindow):
             self.until.valueChanged, self.first.valueChanged, self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
             self.context_before.valueChanged, self.context_after.valueChanged,
-            self.glossary.textChanged, self.series.textChanged,
+            self.glossary.textChanged, self.series.textChanged, self.ready.textChanged, self.edit_ready.toggled,
             self.auto_glossary.toggled, self.character_notes.toggled, self.skip_site_lines.toggled, self.edit.toggled, self.review_edits.toggled, self.repair_review.toggled,
             self.retry_kept_drafts.toggled, self.leave_failed.toggled,
             self.budget.valueChanged, self.max_cost.valueChanged, self.total_budget_mode.currentIndexChanged, self.total_budget.valueChanged,
@@ -1240,6 +1248,7 @@ class Window(QMainWindow):
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
             "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "footnotes": self.footnotes, "mend": self.mend, "mend_doubts": self.mend_doubts,
             "cover": self.cover, "title": self.title, "author": self.author, "spread": self.spread, "until": self.until, "first": self.first, "max_cost": self.max_cost,
+            "ready": self.ready, "edit_ready": self.edit_ready,
         }
 
     def _history(self):
@@ -1750,12 +1759,10 @@ class Window(QMainWindow):
             dialog.deleteLater()
         self.status.setText(dialog.check.summary())
         if dialog.go_on_from:
-            self.first.setValue(dialog.go_on_from)
+            self.first.setValue(1)
             self.until.setValue(0)
-            if dialog.names_path is not None:
-                self.glossary.setText(str(dialog.names_path))
-            self.status.setText(f"Перевод продолжится с главы {dialog.go_on_from}" + (", имена взяты из готового перевода." if dialog.names_path else ".")
-                                + " Проверьте параметры и запустите перевод.")
+            self.ready.setText(filename)
+            self.status.setText(f"Готовые главы войдут в книгу как есть, с главы {dialog.go_on_from} её переведёт модель. Проверьте параметры и запустите перевод.")
 
     def _unite_books(self) -> None:
         """Make one book of several finished ones, in the order of the numbers in their names."""
@@ -2232,12 +2239,12 @@ class Window(QMainWindow):
             # The TXT map and the cache file belong to one book too: fixing a typo in the path keeps them.
             if previous_source:
                 self.encodings[previous_source] = self.encoding.text()
-                self.book_files[previous_source] = (self.txt_map.text(), self.cache.text())
+                self.book_files[previous_source] = (self.txt_map.text(), self.cache.text(), self.ready.text())
             # Paths typed before the first book was chosen are kept for it, as the glossary is.
             if previous_source or source in self.book_files:
-                txt_map, cache = self.book_files.get(source, ("", ""))
+                txt_map, cache, ready = self.book_files.get(source, ("", "", ""))
             else:
-                txt_map, cache = self.txt_map.text(), self.cache.text()
+                txt_map, cache, ready = self.txt_map.text(), self.cache.text(), self.ready.text()
             encoding = (self.encodings.get(source, "") if previous_source or source in self.encodings
                         else self.encoding.text())
             for field, value in ((self.txt_map, txt_map), (self.encoding, encoding)):
@@ -2247,6 +2254,7 @@ class Window(QMainWindow):
             self.chapter_search.clear()
             self._set_chapters(())
             self.cache.setText(cache)
+            self.ready.setText(ready)
             # The next book has another cover.
             for described in (self.cover, self.title, self.author):
                 described.clear()
@@ -2273,6 +2281,8 @@ class Window(QMainWindow):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         for control in (self.first, self.until):
             self.form.setRowVisible(control, operation != "sample")
+        self.form.setRowVisible(self.ready_row, operation in BOOK_ACTIONS)
+        self.form.setRowVisible(self.edit_ready, operation in BOOK_ACTIONS and self.edit.isChecked() and bool(self.ready.text().strip()))
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
             self.form.setRowVisible(control, operation == "fix")
         for control in (self.old_name, self.new_name):
@@ -2614,6 +2624,10 @@ class Window(QMainWindow):
                     args.append("--repair-review" if self.repair_review.isChecked() else "--review-edits")
                 if self.retry_kept_drafts.isChecked() and selection not in (*CACHED_ACTIONS, "read"):
                     args.append("--retry-kept-drafts")
+        if self.ready.text().strip() and selection in (*BOOK_ACTIONS, "read"):
+            args.append(f"--ready={self.ready.text().strip()}")
+            if self.edit.isChecked() and self.edit_ready.isChecked():
+                args.append("--edit-ready")
         if self.first.value() > 1 and selection != "sample":
             args.append(f"--from-chapter={self.first.value()}")
         if self.until.value() and selection != "sample":
@@ -2721,7 +2735,7 @@ class Window(QMainWindow):
         if action != "doctor":
             # A bare name means a file beside the book, as the placeholders suggest, not in the app's own folder.
             base = source.absolute().parent
-            for field in (self.output, self.cache, self.glossary, self.save_glossary, self.series, self.txt_map, self.fix_file):
+            for field in (self.output, self.cache, self.glossary, self.save_glossary, self.series, self.txt_map, self.fix_file, self.ready):
                 typed = field.text().strip()
                 if not typed:
                     continue
@@ -2790,6 +2804,8 @@ class Window(QMainWindow):
                 reads.append(Path(glossary))
             if series := self.series.text().strip():
                 reads.append(Path(series))
+            if (ready := self.ready.text().strip()) and action in BOOK_ACTIONS:
+                reads.append(Path(ready))
             if action == "fix" and (listed := self.fix_file.text().strip()):
                 reads.append(Path(listed))
             try:
@@ -3109,7 +3125,7 @@ class Window(QMainWindow):
     def _plan_file_versions(self):
         source = Path(self.source.text().strip())
         files = [source]
-        for control in (self.glossary, self.series, self.txt_map):
+        for control in (self.glossary, self.series, self.txt_map, self.ready):
             if value := control.text().strip():
                 files.append(Path(value))
         try:

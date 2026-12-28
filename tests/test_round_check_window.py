@@ -97,16 +97,32 @@ class CheckWindowTests(TestCase):
             window = Window()
         self.addCleanup(window.close)
         window.source.setText(str(self.original))
-        names = self.folder / "имена.json"
 
         def go_on(dialog):
             self.assertEqual(dialog.go_on.text(), "Перевести дальше с главы 4…")
-            for chosen in ("", str(names)):
-                self.assertEqual(dialog.go_on_from, 0)
-                with patch("ai_translator.desktop_checking.QFileDialog.getSaveFileName", return_value=(chosen, "")):
-                    dialog.go_on.click()
+            dialog.go_on.click()
 
         with patch("ai_translator.desktop.QFileDialog.getOpenFileName", return_value=(str(self.translation), "")), patch.object(CheckDialog, "exec", go_on):
             window.reading.check.click()
-        self.assertEqual((window.first.value(), window.until.value(), window.glossary.text()), (4, 0, str(names)))
-        self.assertEqual(window.status.text(), "Перевод продолжится с главы 4, имена взяты из готового перевода. Проверьте параметры и запустите перевод.")
+        self.assertEqual((window.first.value(), window.until.value(), window.ready.text()), (1, 0, str(self.translation)))
+        self.assertEqual(window.status.text(), "Готовые главы войдут в книгу как есть, с главы 4 её переведёт модель. Проверьте параметры и запустите перевод.")
+        output = self.folder / "book.ru.txt"
+        ready = f"--ready={self.translation}"
+        self.assertIn(ready, window._arguments("translate", self.folder / "c.toml", self.original, output, []))
+        self.assertIn(ready, window._arguments("inspect", self.folder / "c.toml", self.original, output, []))
+        self.assertTrue(window.edit_ready.isHidden())
+        window.edit.setChecked(True)
+        self.assertNotIn("--edit-ready", window._arguments("translate", self.folder / "c.toml", self.original, output, []))
+        self.assertFalse(window.edit_ready.isHidden())
+        window.edit_ready.setChecked(True)
+        self.assertIn("--edit-ready", window._arguments("translate", self.folder / "c.toml", self.original, output, []))
+        window.operation.setCurrentIndex(window.operation.findData("sample"))
+        self.assertTrue(window.ready.isHidden())
+        self.assertNotIn(ready, window._arguments("sample", self.folder / "c.toml", self.original, output, []))
+        # The ready translation belongs to its book, as its cache does.
+        other = self.folder / "другая.txt"
+        other.write_text("第一章\n雪。\n", encoding="utf-8")
+        window.source.setText(str(other))
+        self.assertEqual(window.ready.text(), "")
+        window.source.setText(str(self.original))
+        self.assertEqual(window.ready.text(), str(self.translation))
