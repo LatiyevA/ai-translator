@@ -71,8 +71,8 @@ def picture_size(cover: Cover) -> tuple[int, int]:
     """The width and the height in pixels; a page of a book when the picture does not tell."""
     data = cover.data
     if cover.media_type == "image/png" and data[12:16] == b"IHDR" and len(data) >= 24:
-        size = struct.unpack(">II", data[16:24])
-        return size if all(size) else (2, 3)
+        width, height = struct.unpack(">II", data[16:24])
+        return (width, height) if width and height else (2, 3)
     place = 2
     while cover.media_type == "image/jpeg" and place + 9 <= len(data) and data[place] == 0xFF:
         marker = data[place + 1]

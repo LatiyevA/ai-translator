@@ -20,7 +20,7 @@ _NEGLIGIBLE = re.compile(r"(?<!\w)(?:примерно|около|приблиз�
 
 def _said(translation: str, value: int) -> set[tuple[str, str]]:
     """How the translation limits this number: («more» or «less», the words)."""
-    found = set()
+    found: set[tuple[str, str]] = set()
     for match in _WORDS.finditer(translation):
         words = match["number"].split()
         # The longest run of words that is one number: «больше ста двадцати человек».
