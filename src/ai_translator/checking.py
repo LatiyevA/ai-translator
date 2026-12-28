@@ -11,7 +11,7 @@ from itertools import count
 from math import sqrt
 from pathlib import Path
 
-from .added_lines import added_lines, told_once
+from .added_lines import added_lines, left_out, told_once
 from .chapter_order import as_translated
 from .contents import disguised
 from .ebook import Novel, Original, Picture
@@ -113,6 +113,8 @@ class Pair:
     place: int
     # Whether a chapter of the original begins here.
     opens: bool = False
+    # A line of one side that the other has no need of: a plea for votes there or a note of the translator here.
+    aside: bool = False
 
 
 def read_paragraphs(path: Path, encoding: str | None = None, *, originals: bool = False) -> list[Paragraph]:
@@ -440,18 +442,27 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
     pairs = []
     chapter = ""
     # A line that a site has added would take the place of a paragraph.
-    strange = added_lines([item.text for item in source], [item.text for item in translation])
+    strange = added_lines([item.text for item in source], [item.text for item in translation], sum(item.begins for item in source))
     places = [place for place in range(len(translation)) if place not in strange]
     whole, translation = translation, [translation[place] for place in places]
     added = sorted(strange)
+    asides = left_out([item.text for item in source], [item.begins for item in source], [item.text for item in translation])
+    lines = [place for place in range(len(source)) if place not in asides]
+    unread, original, source = sorted(asides), source, [source[place] for place in lines]
     for first, take, second, give in _steps(source, translation):
+        while take and unread and unread[0] < lines[first]:
+            pairs.append(Pair(original[unread.pop(0)].text, "", chapter, (places[second] if second < len(places) else len(whole)) + 1, aside=True))
         while give and added and added[0] < places[second]:
-            pairs.append(Pair("", whole[added[0]].text, chapter, added.pop(0) + 1))
+            pairs.append(_added(whole, added.pop(0), chapter, strange))
         if take and source[first].begins or give and translation[second].begins:
             chapter = (translation[second] if give else source[first]).text[:80]
         pairs.append(Pair(" ".join(item.text for item in source[first:first + take]), " ".join(item.text for item in translation[second:second + give]),
                           chapter, (places[second] if second < len(places) else len(whole)) + 1, bool(take) and source[first].begins))
-    return pairs + [Pair("", whole[place].text, chapter, place + 1) for place in added]
+    return [*pairs, *(Pair(original[place].text, "", chapter, len(whole) + 1, aside=True) for place in unread), *(_added(whole, place, chapter, strange) for place in added)]
+
+
+def _added(translation: Sequence[Paragraph], place: int, chapter: str, strange: dict[int, bool]) -> Pair:
+    return Pair("", translation[place].text, chapter, place + 1, aside=not strange[place])
 
 
 def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, str, str]]:
@@ -459,7 +470,7 @@ def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, s
     if path.suffix.lower() in TABLES:
         return read_pairs(path)
     source, translation = _numbered([" ".join(text.split()) for text in originals]), read_translation(path)
-    strange = added_lines(originals, [item.text for item in translation])
+    strange = added_lines(originals, [item.text for item in translation], sum(item.begins for item in source))
     translation = [item for place, item in enumerate(translation) if place not in strange]
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
@@ -496,7 +507,7 @@ def untranslated(pairs: Sequence[Pair]) -> list[range]:
     runs = []
     start = 0
     for place in range(len(pairs) + 1):
-        if place == len(pairs) or pairs[place].translation or not pairs[place].source:
+        if place == len(pairs) or pairs[place].translation or not pairs[place].source or pairs[place].aside:
             if place - start >= _MISSING:
                 runs.append(range(start, place))
             start = place + 1
@@ -515,15 +526,15 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
     pieces: list[Piece] = []
     runs = {run.start: run for run in untranslated(pairs)}
     told = {place for run in runs.values() for place in run}
-    strange = added_lines([pair.source for pair in pairs if pair.source], [pair.translation for pair in pairs])
+    strange = added_lines([pair.source for pair in pairs if pair.source], [pair.translation for pair in pairs], sum(pair.opens for pair in pairs))
     for number, pair in enumerate(pairs):
+        if pair.aside:
+            continue
         if not pair.translation or not pair.source:
             if number in runs:
                 rows.append((number, "not_translated", f"Отсюда подряд {len(runs[number])} {_paragraphs(len(runs[number]))} без перевода."))
             elif len(HAN.findall(pair.source)) > 1 and number not in told:
                 rows.append((number, "not_translated", _NO_HEADING if pair.opens and len(pair.source) <= _HEADING_LENGTH else "Этому абзацу не нашлось перевода."))
-            elif not pair.source and not strange.get(number, True):
-                continue
             elif not pair.source and (russian_site_line(pair.translation) or number in strange):
                 rows.append((number, "site_lines", "Строка сайта или переводчика, не часть книги."))
             elif not pair.source and len(_CYRILLIC.findall(pair.translation)) >= _LEAST_ADDED:
@@ -580,7 +591,7 @@ def _once(rows: list[tuple[int, str, str]]) -> list[tuple[int, str, str]]:
 
 def matched(pairs: Sequence[Pair]) -> float:
     """The share of the original that has a translation beside it."""
-    whole = sum(len(HAN.findall(pair.source)) for pair in pairs)
+    whole = sum(len(HAN.findall(pair.source)) for pair in pairs if not pair.aside)
     return sum(len(HAN.findall(pair.source)) for pair in pairs if pair.translation) / whole if whole else 0.0
 
 

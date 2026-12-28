@@ -1,11 +1,12 @@
 """Notes, advertisements and headings of a translator's own custom do not drown the real remarks on a translation."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from ai_translator.added_lines import added_lines
+from ai_translator.added_lines import added_lines, left_out
 from ai_translator.alone import OwnCheck
 from ai_translator.checking import Check
 from ai_translator.formats import read_book
@@ -48,6 +49,23 @@ class AddedLinesTests(TestCase):
                 found = self.check(last=[line])
                 self.assertEqual([kind for kind, _ in found], ["site_lines"] * amount)
                 self.assertIn(f"Таких строк {CHAPTERS}", found[0][1])
+
+    def test_what_a_translator_leaves_out(self):
+        story = self.source.read_text(encoding="utf-8")
+        self.check()
+        for line in ("作者有话说：\n今天加班，更新晚了。\n谢谢大家的支持，明天继续。", "（求月票，求推荐票！）", "PS：推荐一本好书《剑道》。", "（本章完）", "正文 VIP章节", "上一章 目录 下一章"):
+            with self.subTest(line):
+                self.source.write_text(re.sub("\n(?=第)|$", f"\n{line}\n", story, count=6).strip(), encoding="utf-8")
+                check = Check(self.source, self.translation)
+                self.assertEqual((check.found, check.matched), ([], 1.0))
+
+    def test_the_author_speaks_in_both(self):
+        story = self.source.read_text(encoding="utf-8")
+        self.source.write_text(story.replace("他买了三匹马。", "他买了三匹马。\n作者有话说：今天两更。"), encoding="utf-8")
+        self.translation.write_text("\n".join(f"Глава {number + 1}. Дорога\n{STORY[2 * number][1]}\n{STORY[2 * number + 1][1]}" + "\nОт автора: сегодня две главы." * (not number) for number in range(CHAPTERS)), encoding="utf-8")
+        self.assertIn(("作者有话说：今天两更。", "От автора: сегодня две главы."), [(pair.source, pair.translation) for pair in Check(self.source, self.translation).pairs])
+        # A few words of the story repeat, and as many paragraphs stand on both sides.
+        self.assertEqual(left_out(["他点了点头。"] * 6, [False] * 6, ["Он кивнул.", "Кивок."] * 3), set())
 
     def test_a_custom_of_the_translator(self):
         self.assertEqual(self.check("Часть {}. Дорога"), [("number_changed", "В оригинале 第1章, а в переводе «часть». Так названо мест: 6.")])
