@@ -23,7 +23,7 @@ from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelS
 from .console import configure_output
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
-from .formats import ANCHOR, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_titles, unsupported_format
+from .formats import ANCHOR, HAN, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_titles, unsupported_format
 from .joining import join_folder, joined_name
 from .pace import Pace
 from .pairs import TABLES, read_pairs, write_pairs
@@ -91,11 +91,14 @@ QUEUE_SHOWN = 3
 SETTLED_LIMIT = 10_000
 # The books whose page in the tab «Чтение» is remembered.
 READING_PLACES = 50
+# Fewer Chinese characters than this are a name rather than a text to translate.
+PASTED_LEAST = 20
+PASTED_NAME = 40
 PLAN_EMPTY = "Нажмите «Оценить запросы»."
 # Shown in the empty log until the first run writes into it.
 FIRST_STEPS = """С чего начать
 
-1. Выберите книгу или перетащите её в окно: TXT, EPUB, FB2 или папку с главами.
+1. Выберите книгу или перетащите её в окно: TXT, EPUB, FB2 или папку с главами. Скопированный китайский текст вставьте прямо в поле «Исходная книга».
 2. Нажмите «Проверить вход», чтобы убедиться, что провайдер отвечает.
 3. Выберите действие «Перевести пробу» и посмотрите, нравится ли стиль. Ответы остаются в кеше, и перевод книги с теми же настройками берёт оттуда всё, что подходит.
 4. Нажмите «Оценить запросы», чтобы увидеть размер работы. Если запросов больше, чем в поле «Лимит запросов на запуск», увеличьте лимит.
@@ -109,7 +112,7 @@ WINDOW_WORDS = (
     ("Запустите команду снова", "Запустите снова"),
     ("Уменьшите batch_chars в профиле", "Уменьшите «Символов в пакете»"),
     ("параметром --state", "в поле «Файл кеша»"),
-    ("добавьте --skip-site-lines", "отметьте «Убрать из TXT вставки сайта»"),
+    ("добавьте --skip-site-lines", "отметьте «Убрать вставки сайта»"),
     ("Исправить их можно в файле --save-glossary и передать его через --glossary",
      "Чтобы исправить их, укажите файл в поле «Сохранить глоссарий», а после запуска откройте его кнопкой «Редактировать глоссарий…»"),
     ("В готовой книге имя без новых запросов меняет --rename ", "В готовой книге имя без новых запросов меняет действие «Заменить имя»: "),
@@ -121,6 +124,10 @@ WINDOW_WORDS = (
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
 BUDGET_FIELDS = {"--max-calls": "Лимит запросов на запуск", "--max-total-calls": "Общий лимит запросов"}
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def window_words(message: str) -> str:
@@ -324,6 +331,7 @@ class Window(QMainWindow):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
         self.source = self._path_field(form, "Исходная книга", FORMATS, choose=self._browse_books)
+        self.source.textEdited.connect(self._paste_text)
         self.source_browse = self.last_browse_button
         self.source_browse.setToolTip("Выбрать книгу · Ctrl+O. Можно выбрать или перетащить сразу несколько книг EPUB и FB2: они переведутся по очереди")
         # The books that wait for this one, with the settings that the window has now.
@@ -2327,6 +2335,43 @@ class Window(QMainWindow):
             return
         target = Path(filename)
         self._join_folder(folder, chapters, target if target.suffix else target.with_suffix(".txt"))
+
+    def _paste_text(self, shown: str) -> None:
+        """Chinese text pasted into the field of the book becomes a TXT book. A path to a book stays what it is."""
+        text = QGuiApplication.clipboard().text().replace("\r\n", "\n").replace("\r", "\n").strip()
+        if len(HAN.findall(text)) < PASTED_LEAST or "\n" not in text and Path(text).suffix.lower() in (".txt", ".epub", ".fb2", ".zip") \
+                or text.split("\n", 1)[0].strip() not in shown:
+            return
+        self.source.undo()
+        if self.process is None:
+            # The dialog must not run inside the signal of the field.
+            QTimer.singleShot(0, self, lambda: self._save_pasted(text))
+
+    def _save_pasted(self, text: str) -> None:
+        name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", text.split("\n", 1)[0]).strip(" .\u3000")[:PASTED_NAME] or "Текст"
+        folder = Path(self._browse_start(self.source) or Path.home())
+        if not folder.is_dir():
+            folder = folder.parent
+        filename, _ = QFileDialog.getSaveFileName(self, "Сохранить вставленный текст как книгу", str(folder / f"{name}.txt"), "Текст (*.txt)",
+                                                  options=QFileDialog.Option.DontConfirmOverwrite)
+        if not filename:
+            return
+        target = Path(filename)
+        if target.suffix.lower() != ".txt":
+            target = target.with_name(f"{target.name}.txt")
+        try:
+            validate_job_paths([], None, [target], force=True)
+            force = target.exists() or target.is_symlink()
+            if force and not dialogs._confirm_replace(self, "Заменить файл?", str(target)):
+                return
+            write_outputs([(target, lambda path: _write_text(path, f"{text}\n"))], force=force)
+        except (ValueError, OSError) as exc:
+            self.status.setText(window_words(f"Не удалось сохранить текст. {describe(exc)}"))
+            return
+        self.preferences.setValue("lastDirectory", str(target.parent))
+        self.options.setCurrentIndex(0)
+        self.source.setText(str(target))
+        self.status.setText(f"Текст сохранён и выбран: {target.name}")
 
     def _join_folder(self, folder: Path, only: list[Path] | None = None, target: Path | None = None) -> None:
         """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""

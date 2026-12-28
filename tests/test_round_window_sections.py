@@ -1,6 +1,7 @@
 """Round 228: the window shows only the settings that the chosen action and book have."""
 
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
+import re
 from unittest import TestCase, skipIf
 
 import test_fixes_desktop as base
@@ -39,3 +40,17 @@ class SectionTests(TestCase):
         self.assertEqual(self.shown(*names), list(names))
         self.window.source.setText(str(self.directory / "book.epub"))
         self.assertEqual(self.shown(*names), [])
+
+    def test_messages_name_the_fields_as_the_window_does(self):
+        from PySide6.QtWidgets import QAbstractButton, QLabel, QWidget
+
+        from ai_translator.desktop import BUDGET_FIELDS, OPERATIONS, WINDOW_WORDS
+
+        shown = set(OPERATIONS.values())
+        for widget in self.window.findChildren(QWidget):
+            shown.add(widget.accessibleName())
+            if isinstance(widget, (QAbstractButton, QLabel)):
+                shown.add(widget.text())
+        named = [name for _, words in WINDOW_WORDS for name in re.findall("«([^»]+)»", words)] + list(BUDGET_FIELDS.values())
+        # A column of another window.
+        self.assertEqual(sorted(set(named) - shown), ["Пояснение для модели"])
