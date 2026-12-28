@@ -20,6 +20,10 @@ _SIGNS = {b"tab": " ", b"cell": " ", b"emdash": "—", b"endash": "–", b"lquot
 _CHARSETS = {134: "gb18030", 136: "cp950", 204: "cp1251", 128: "cp932", 0: "cp1252"}
 
 
+_HEADING_STYLE = re.compile(rb"\{\\s([0-9]{1,5})(?![0-9])(?:[^{};]|\{[^{}]{0,300}\}){0,2000}?[ \r\n]heading ([1-6]);", re.IGNORECASE)
+_MAX_STYLES = 1024 * 1024
+
+
 def _codec(page: int) -> str:
     if page == 936:
         return "gb18030"
@@ -50,8 +54,9 @@ def rtf_lines(path: Path) -> list[str]:
     # The same for the code of a field.
     field: tuple[int, int] | None = None
     starred = False
-    # How deep a heading the paragraph is, and where it begins.
+    # How deep a heading the paragraph is, and where it begins. The style of a heading has the same name in every language.
     depth = begun = 0
+    styles = {int(number): int(level) for number, level in _HEADING_STYLE.findall(data[:_MAX_STYLES])}
     notes: list[str] = []
     opened, skip = False, 0
 
@@ -111,6 +116,8 @@ def rtf_lines(path: Path) -> list[str]:
                 fonts[font] = _CHARSETS[value]
             elif word == b"outlinelevel" and value is not None and note is None and text:
                 depth = value + 1 if value < 6 else 0
+            elif word == b"s" and value in styles and note is None and text:
+                depth = styles[value]
             elif word == b"uc" and value is not None:
                 after = max(0, value)
             elif word in (b"v", b"deleted"):
