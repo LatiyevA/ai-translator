@@ -538,6 +538,25 @@ class Translator:
             result["warning"] = found["chapter_gaps"]["message"]
         return result
 
+    def check_translation(self, original: str, translation: str, encoding: str | None = None, since: int = 0) -> dict[str, Any]:
+        """The doubtful places of anyone's ready translation, a page at a time."""
+        if since < 0:
+            raise ServerError("since не может быть отрицательным.")
+        arguments = ["check", "--json-events"]
+        if encoding:
+            arguments += ["--encoding", encoding]
+        books = [str(existing_file(original, "оригинал")), str(existing_file(translation, "перевод"))]
+        code, events, stderr = self._quick([*arguments, "--", *books])
+        if code != 0:
+            raise ServerError(failure_message(code, events, stderr))
+        rows = [_fields(event) for event in events if event["event"] == "check_item"]
+        summary = next(event for event in events if event["event"] == "checked")
+        shown = rows[since:since + ROW_PAGE]
+        result = {**_fields(summary), "summary": summary["message"], "items_total": len(rows), "items": shown}
+        if since + len(shown) < len(rows):
+            result["next_since"] = since + len(shown)
+        return result
+
     def save_fixes(self, book: str, output: str, state: str | None = None, encoding: str | None = None,
                    txt_map: str | None = None, skip_site_lines: bool = False) -> dict[str, Any]:
         """The fixed paragraphs of a book as a list for fix_file."""
@@ -1180,6 +1199,16 @@ def build_server(translator: Translator | None = None):
                       overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Собрать папку с главами TXT, страницами HTML или документами Word в одну книгу TXT по порядку номеров. Без output книга ложится рядом с папкой."""
         return guarded(lambda: tools.join_chapters(folder, output, encoding, overwrite))
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    def check_translation(original: Annotated[str, Field(description="Абсолютный путь к китайской книге TXT, EPUB, FB2 или FB2.ZIP.")],
+                          translation: Annotated[str, Field(description="Абсолютный путь к её русскому переводу в любом из этих форматов.")],
+                          encoding: str | None = None,
+                          since: Annotated[int, Field(description="С какого места продолжить: next_since из прошлого ответа.")] = 0) -> dict[str, Any]:
+        """Сверить любой готовый перевод с оригиналом без обращения к модели, в том числе сделанный другой программой или человеком.
+
+        Абзацы сопоставляются по главам и длине. В items места, где в переводе другое число, вещь, лицо или отрицание, и абзацы без перевода."""
+        return guarded(lambda: tools.check_translation(original, translation, encoding, since))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     def save_fixes(book: Book, output: Annotated[str, Field(description="Абсолютный путь к новому файлу .txt.")],

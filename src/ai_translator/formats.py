@@ -32,7 +32,7 @@ from lxml import etree
 
 from .ebook import Cover, Line, Novel, Section, credit_lines, novel, typeset
 from .ebook import writer as ebook_writer
-from .rearrange import novel_from_epub, novel_from_fb2, only_translated
+from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip, only_translated
 from .errors import os_error, xml_error
 from .fonts import spaced_cyrillic
 from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
@@ -214,8 +214,7 @@ class Book:
             elif suffix == ".fb2":
                 novel = novel_from_fb2(finished.read_bytes(), name, moment)
             else:
-                with zipfile.ZipFile(finished) as archive:
-                    novel = novel_from_fb2(archive.read(next(entry for entry in archive.namelist() if entry.lower().endswith(".fb2"))), name, moment)
+                novel = novel_from_fb2_zip(finished, name, moment)
         return only_translated(novel) if self.part else novel
 
 

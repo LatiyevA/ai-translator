@@ -1,0 +1,181 @@
+"""Checks a translation made by anyone against its original: the paragraphs are paired by chapters, lengths and signs, no model is asked."""
+
+import re
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+from math import sqrt
+from pathlib import Path
+
+from .ebook import Novel, Original
+from .footnotes import without_marks
+from .markup import HAN
+from .numerals import NUMBER, _integer, _simplified
+from .paths import book_suffix
+from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
+from .sentence_numbers import russian_numbers
+from .txt_reading import read_txt_document
+from .txt_structure import txt_auto_titles
+
+_SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回节節话話]")
+_HEADING = re.compile(r"\W*(?:глава|chapter|часть|раздел)\s+№?\s*([0-9]{1,5}|[а-яё]+(?:\s+[а-яё]+){0,3})", re.IGNORECASE)
+_LONGEST_HEADING = 160
+_CYRILLIC = re.compile("[А-Яа-яЁё]")
+# How far from the straight line between two chapters the pairs may go.
+_BAND = 40
+# What it costs to leave a paragraph alone, to join two, and what a sign that only one side has adds.
+_ALONE, _JOINED, _SIGN = 3.5, 3.0, 1.6
+# Russian letters for a Chinese character: from a terse translation to a wordy one.
+_LEAST_RATIO, _USUAL_RATIO, _MOST_RATIO = 1.5, 3.2, 6.0
+# A paragraph of so many characters whose translation has less than this share of the usual letters has lost something.
+_LONG, _SHORT_SHARE, _ENOUGH = 20, 0.4, 5
+
+
+@dataclass(frozen=True)
+class Paragraph:
+    text: str
+    # The number of the chapter for a line that opens one.
+    opens: int | None = None
+
+
+@dataclass(frozen=True)
+class Pair:
+    """Paragraphs that stand for each other; one side is empty when the other has nothing to match."""
+    source: str
+    translation: str
+    # The last heading above, as the translation or the original has it, and the number of the paragraph of the translation.
+    chapter: str
+    place: int
+
+
+def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
+    """Every paragraph of a book in either language; a line that opens a chapter knows its number."""
+    suffix = book_suffix(path)
+    if suffix == ".txt":
+        lines = [line.strip() for line in read_txt_document(path, encoding, fingerprint=False).lines]
+        titles = set(txt_auto_titles(lines))
+        return [Paragraph(line, _opens(line, index in titles)) for index, line in enumerate(lines, 1) if line]
+    moment = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    if suffix == ".epub":
+        novel: Novel = novel_from_epub(path, "", moment)
+    elif suffix == ".fb2":
+        novel = novel_from_fb2(path.read_bytes(), "", moment)
+    elif suffix == ".fb2.zip":
+        novel = novel_from_fb2_zip(path, "", moment)
+    else:
+        raise ValueError("Для проверки нужны книги TXT, EPUB, FB2 или FB2.ZIP.")
+    found = []
+    for section in novel.sections:
+        if section.title:
+            found.append(Paragraph(without_marks(section.title), _opens(section.title, True)))
+        found += [Paragraph(without_marks(line)) for line in section.paragraphs if line and not isinstance(line, Original)]
+    return found
+
+
+def _opens(line: str, heading: bool) -> int | None:
+    if len(line) > _LONGEST_HEADING:
+        return None
+    if heading and (numbers := _SOURCE_HEADING.findall(_simplified(line))):
+        return _integer(numbers[-1])
+    if (match := _HEADING.match(line)) is not None:
+        for amount in range(len(words := match[1].split()), 0, -1):
+            if len(numbers := russian_numbers(" ".join(words[:amount]))) == 1 and russian_numbers(words[0]):
+                return int(numbers[0][0])
+    return None
+
+
+def _size(text: str) -> int:
+    return len(HAN.findall(text)) or len(re.findall(r"\w", text)) // 3 or 1
+
+
+def _signs(text: str, source: bool) -> tuple[bool, bool, frozenset[str]]:
+    spoken = text.lstrip().startswith(("“", "「", "『", '"') if source else ("—", "–", "- ", "«", "“", '"'))
+    return "？" in text or "?" in text, spoken, frozenset(re.findall(r"[0-9]+", text))
+
+
+def _aligned(source: Sequence[str], target: Sequence[str], ratio: float) -> Iterator[tuple[int, int, int, int]]:
+    """The cheapest way to pair two runs of paragraphs, one to one or two to one: places and amounts on both sides."""
+    rows, columns = len(source), len(target)
+    if not rows or not columns:
+        yield from ((place, 1, 0, 0) for place in range(rows))
+        yield from ((rows, 0, place, 1) for place in range(columns))
+        return
+    ours, theirs = [_size(text) * ratio for text in source], [float(len(_CYRILLIC.findall(text)) or len(text)) for text in target]
+    our_signs, their_signs = [_signs(text, True) for text in source], [_signs(text, False) for text in target]
+    band = max(_BAND, abs(rows - columns) + _BAND // 2)
+
+    def cost(first: int, take: int, second: int, give: int) -> float:
+        wanted = ours[first] if take == 1 else ours[first] + ours[first + 1]
+        got = theirs[second] if give == 1 else theirs[second] + theirs[second + 1]
+        price = abs(got - wanted) / sqrt(2.5 * (wanted + 6))
+        if price > 6.0:
+            price = 6.0
+        if take == give == 1 and (left := our_signs[first]) != (right := their_signs[second]):
+            price += _SIGN * ((left[0] != right[0]) + (left[1] != right[1]))
+            if left[2] and right[2]:
+                price += -1.5 if left[2] & right[2] else 1.0
+        elif take == give == 1 and our_signs[first][2]:
+            price -= 1.5
+        return price
+
+    best: list[dict[int, tuple[float, int, int]]] = [{} for _ in range(rows + 1)]
+    best[0][0] = 0.0, 0, 0
+    moves = ((1, 1, 0.0), (1, 0, _ALONE), (0, 1, _ALONE), (1, 2, _JOINED), (2, 1, _JOINED))
+    for row in range(rows + 1):
+        middle = row * columns // rows
+        for column in range(max(0, middle - band), min(columns, middle + band) + 1):
+            chosen = None
+            for take, give, extra in moves:
+                before = best[row - take].get(column - give) if row >= take and column >= give else None
+                if before is None or chosen is not None and before[0] + extra - 1.5 >= chosen[0]:
+                    continue
+                price = before[0] + extra + (cost(row - take, take, column - give, give) if take and give else 0.0)
+                if chosen is None or price < chosen[0]:
+                    chosen = price, take, give
+            if chosen is not None and (row or column):
+                best[row][column] = chosen
+    steps = []
+    row, column = rows, columns
+    while row or column:
+        _, take, give = best[row][column]
+        row, column = row - take, column - give
+        steps.append((row, take, column, give))
+    yield from reversed(steps)
+
+
+def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> list[Pair]:
+    """The paragraphs of both books side by side. Chapters with the same number hold the two together."""
+    ours, theirs = ([(place, item.opens) for place, item in enumerate(side) if item.opens is not None] for side in (source, translation))
+    borders = [(0, 0)]
+    for block in SequenceMatcher(None, [number for _, number in ours], [number for _, number in theirs], autojunk=False).get_matching_blocks():
+        borders += [(ours[block.a + step][0], theirs[block.b + step][0]) for step in range(block.size)]
+    borders = sorted(set(borders))
+    whole = sum(_size(item.text) for item in source)
+    ratio = sum(len(_CYRILLIC.findall(item.text)) for item in translation) / whole if whole else _USUAL_RATIO
+    ratio = min(_MOST_RATIO, max(_LEAST_RATIO, ratio))
+    pairs = []
+    chapter = ""
+    for (first, second), (last, end) in zip(borders, [*borders[1:], (len(source), len(translation))]):
+        left, right = [item.text for item in source[first:last]], [item.text for item in translation[second:end]]
+        for place, take, other, give in _aligned(left, right, ratio):
+            if take and source[first + place].opens is not None or give and translation[second + other].opens is not None:
+                chapter = (right[other] if give else left[place])[:80]
+            pairs.append(Pair("".join(left[place:place + take]), " ".join(right[other:other + give]), chapter, second + other + 1))
+    return pairs
+
+
+def shortened(pairs: Sequence[Pair]) -> set[int]:
+    """The places in the list of the long paragraphs whose translation is far shorter than this translation usually is."""
+    sizes = [(len(HAN.findall(pair.source)), len(_CYRILLIC.findall(pair.translation))) for pair in pairs]
+    usual = sorted(letters / characters for characters, letters in sizes if characters >= _LONG and letters)
+    if len(usual) < _ENOUGH:
+        return set()
+    least = usual[len(usual) // 2] * _SHORT_SHARE
+    return {place for place, (characters, letters) in enumerate(sizes) if characters >= _LONG and 0 < letters < characters * least}
+
+
+def matched(pairs: Sequence[Pair]) -> float:
+    """The share of the original that has a translation beside it."""
+    whole = sum(len(HAN.findall(pair.source)) for pair in pairs)
+    return sum(len(HAN.findall(pair.source)) for pair in pairs if pair.translation) / whole if whole else 0.0

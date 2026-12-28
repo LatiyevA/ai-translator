@@ -292,6 +292,14 @@ def novel_from_fb2(data: bytes, name: str, moment: datetime) -> Novel:
     return _without_title_page(novel)
 
 
+def novel_from_fb2_zip(path: Path, name: str, moment: datetime) -> Novel:
+    with zipfile.ZipFile(path) as archive:
+        inner = next((entry for entry in archive.namelist() if entry.lower().endswith(".fb2") and not entry.startswith("__MACOSX/")), None)
+        if inner is None:
+            raise ValueError("В архиве нет книги FB2.")
+        return novel_from_fb2(archive.read(inner), name, moment)
+
+
 def _contents(archive: zipfile.ZipFile, page: str, root: etree._Element) -> list[tuple[str, str, int, str]]:
     """The entries of a table of contents: the page, the place on it, the depth and the label."""
     entries = []

@@ -32,6 +32,7 @@ from dataclasses import replace
 from . import __version__
 from .awake import awake
 from .comparison import Earlier, side_by_side, tally
+from .checking import matched, pair_up, read_paragraphs, shortened
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
@@ -49,6 +50,7 @@ from .phrases import SHOWN as WORN_SHOWN
 from .posix_job import SUPERVISOR_FLAG
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars, expected_cost, price_note, price_of
 from .pipeline import (
+    paragraph_doubts,
     INVALID_TEXT, KANA_HANGUL, STAGE_NAMES, BudgetExceeded, CacheMiss, Glossary, Group, ParagraphFailed, RejectedAnswer, Requests, SamplePair, batches, billed_tokens, book_positions, cached_answers, chapter_breaks, chapter_lane_count, default_state_path, lane_count, expand_glossary, extract, glossary_notes, load_glossary, open_state,
     opening_chapters,
     open_state_readonly, read_request_budget, state_for_reading, translate,
@@ -62,7 +64,7 @@ from .webpage import PAGE_SUFFIXES
 from .joining import is_archive, join_archive, join_folder, joined_name, whole_books
 from .ebook import read_cover
 from .errors import archive_error, decode_error, json_error, os_error, sqlite_error, xml_error
-from .excerpts import snippet
+from .excerpts import Doubt, doubt_kind, snippet
 from .proofreading import Proofreading
 from .provider import AuthenticationError, ProviderError, ProviderRefusal, TransientProviderError, UsageLimit
 from .publication import check_publication, output_path, recover_outputs, validate_job_paths, write_outputs
@@ -89,6 +91,8 @@ LONG_BOOK, FIRST_BATCHES = 200, 40
 # Openings of paragraphs left in Chinese that one message lists; the proofreading report has them all.
 LEFT_SHOWN = 10
 SITE_LINES_SHOWN = 3
+# With less of the original paired, the two books hardly belong together.
+POOR_MATCH = 0.6
 # The chapters with the most doubts that the report names.
 WORST_CHAPTERS = 3
 # Places of the book in a sample with --spread.
@@ -200,6 +204,15 @@ def _parser() -> argparse.ArgumentParser:
     join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
     join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")
     join.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
+    check = commands.add_parser("check", help="Сверить готовый перевод с оригиналом без обращения к модели.",
+                                description="Сверить любой готовый перевод с китайским оригиналом: числа, имена вещей, отрицания, потерянные абзацы. "
+                                            "Модель не нужна, поэтому проверка бесплатна.")
+    check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2 или FB2.ZIP.")
+    check.add_argument("translation", type=Path, metavar="ПЕРЕВОД", help="Её русский перевод в любом из этих форматов.")
+    check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест в TXT, а не печатать его.")
+    check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
+    check.add_argument("--force", action="store_true", help="Разрешить замену файла со списком.")
+    check.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     for command, help_text in (
         ("translate", "Перевести TXT, EPUB, FB2 или FB2.ZIP."),
         ("sample", "Перевести начало книги и сохранить двуязычный TXT для оценки."),
@@ -406,6 +419,10 @@ def _run(args: argparse.Namespace) -> None:
             more = f" и ещё {len(places) - SITE_LINES_SHOWN}" if len(places) > SITE_LINES_SHOWN else ""
             report("chapter_gaps", ("Похоже, в книге не хватает глав: " if missing else "Главы стоят не по порядку: ")
                    + f"{shown}{more}. Проверьте файл до перевода.", error_stream=True, places=len(places), missing=missing)
+
+    if args.command == "check":
+        _check_translation(args, report)
+        return
 
     if args.command == "join":
         archive = is_archive(args.folder)
@@ -1766,6 +1783,50 @@ def _part_name(titles: Sequence[str], first: int, last: int) -> str:
         numbers[0] = 1
     start, end = numbers if None not in numbers else (first, last)
     return f"глава {start}" if start == end else f"главы {start}–{end}"
+
+
+def _check_translation(args: argparse.Namespace, report: Callable[..., None]) -> None:
+    """The places of a ready translation that say something else than the original, and the paragraphs that it has lost."""
+    for book in (args.original, args.translation):
+        if not book.is_file():
+            raise UsageError(f"Файл книги не найден: {book}")
+    if args.output is not None and args.output.suffix.lower() != ".txt":
+        raise UsageError("Список мест сохраняется в файл с расширением .txt.")
+    if args.output is not None:
+        validate_job_paths([args.original, args.translation], None, [args.output], args.force)
+    original, translation = read_paragraphs(args.original, args.encoding), read_paragraphs(args.translation)
+    if not any(HAN.search(item.text) for item in original):
+        raise ValueError(f"В книге {args.original.name} нет китайского текста. Первым укажите оригинал, вторым перевод.")
+    if not any(re.search("[А-Яа-яЁё]", item.text) for item in translation):
+        raise ValueError(f"В книге {args.translation.name} нет русского текста. Первым укажите оригинал, вторым перевод.")
+    pairs = pair_up(original, translation)
+    share = matched(pairs)
+    kinds: Counter[str] = Counter()
+    rows: list[str] = []
+    short = shortened(pairs)
+    for index, pair in enumerate(pairs):
+        if not pair.source or len(HAN.findall(pair.source)) < 2 and not pair.translation:
+            continue
+        doubts = paragraph_doubts(pair.source, pair.translation) if pair.translation else [Doubt("Этому абзацу не нашлось перевода.", "not_translated")]
+        if index in short:
+            doubts = [*doubts, Doubt("Перевод намного короче оригинала: возможно, часть пропущена.", "length_unusual")]
+        for doubt in doubts:
+            kinds[doubt_kind(doubt)] += 1
+            where = f"{pair.chapter or 'Начало книги'} · абзац {pair.place}"
+            message = "\n    ".join(filter(None, (where, str(doubt), " ".join(pair.translation.split())[:200], " ".join(pair.source.split())[:100])))
+            rows.append(message)
+            if args.output is None or args.json_events:
+                report("check_item", message if args.json_events else f"\n{message}", chapter=pair.chapter, paragraph=pair.place, status=doubt_kind(doubt), reason=str(doubt),
+                       translation=pair.translation[:1000], original=pair.source[:500])
+    listed = ", ".join(f"{(Proofreading.ATTENTION | {'not_translated': 'абзацы без перевода'}).get(kind, kind)} {count}" for kind, count in kinds.most_common())
+    summary = f"Абзацев в оригинале {len(original)}, в переводе {len(translation)}. Стоит проверить мест: {sum(kinds.values())}{f' ({listed})' if listed else ''}."
+    if share < POOR_MATCH:
+        summary += f" Перевод нашёлся только для {share:.0%} оригинала: похоже, это другая книга, её часть или пересказ."
+    if args.output is not None:
+        write_outputs([(args.output, _text_writer("\n\n".join([summary, *rows]) + "\n"))], args.force)
+    report("checked", summary, error_stream=True, paragraphs=len(original), translated=len(translation), doubts=sum(kinds.values()), kinds=dict(kinds), matched=round(share, 3))
+    if args.output is not None:
+        report("output", str(args.output), path=str(args.output.resolve()), role="check")
 
 
 def _text_writer(text: str) -> Callable[[Path], None]:
