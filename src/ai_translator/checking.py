@@ -43,6 +43,8 @@ _LONG, _SHORT_SHARE, _ENOUGH = 20, 0.4, 5
 _SAME_BOOK = 0.5
 # With less of the original paired, the two books hardly belong together.
 _POOR_MATCH = 0.6
+# So many paragraphs in a row are told of once.
+_MISSING = 8
 # A shorter line without an original, «***» or «12», says nothing.
 _LEAST_ADDED = 10
 # What a paragraph speaks of may be named in the paragraphs of the same batch.
@@ -64,6 +66,8 @@ class Pair:
     # The last heading above, as the translation or the original has it, and the number of the paragraph of the translation.
     chapter: str
     place: int
+    # Whether a chapter of the original begins here.
+    opens: bool = False
 
 
 def read_paragraphs(path: Path, encoding: str | None = None) -> list[Paragraph]:
@@ -170,20 +174,45 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float) -> Iter
     yield from reversed(steps)
 
 
-def _steps(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[int, int, int, int]]:
-    """The places and amounts of the paragraphs that stand for each other. Chapters with the same number hold the two books together."""
+def _ratio(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> float:
+    """How many Russian letters stand for a Chinese character in these paragraphs."""
+    whole = sum(_size(item.text) for item in source)
+    return min(_MOST_RATIO, max(_LEAST_RATIO, sum(len(_CYRILLIC.findall(item.text)) for item in translation) / whole)) if whole else _USUAL_RATIO
+
+
+def _segments(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[range, range]]:
+    """The parts of both books between chapters with the same number."""
     ours, theirs = ([(place, item.opens) for place, item in enumerate(side) if item.opens is not None] for side in (source, translation))
     borders = [(0, 0)]
     for block in SequenceMatcher(None, [number for _, number in ours], [number for _, number in theirs], autojunk=False).get_matching_blocks():
         borders += [(ours[block.a + step][0], theirs[block.b + step][0]) for step in range(block.size)]
     borders = sorted(set(borders))
-    whole = sum(_size(item.text) for item in source)
-    ratio = sum(len(_CYRILLIC.findall(item.text)) for item in translation) / whole if whole else _USUAL_RATIO
-    ratio = min(_MOST_RATIO, max(_LEAST_RATIO, ratio))
-    for (first, second), (last, end) in zip(borders, [*borders[1:], (len(source), len(translation))]):
-        left, right = [item.text for item in source[first:last]], [item.text for item in translation[second:end]]
-        for place, take, other, give in _aligned(left, right, ratio):
-            yield first + place, take, second + other, give
+    parts = [(range(first, last), range(second, end)) for (first, second), (last, end) in zip(borders, [*borders[1:], (len(source), len(translation))])]
+    headings = [place for place, _ in ours]
+    # Where a chapter of one book stands for a chapter of the other, the length of the translation can be trusted.
+    even = [(left, right) for left, right in parts if right and not any(place in left and place != left.start for place in headings)]
+    ratio = _ratio([source[place] for left, _ in even for place in left], [translation[place] for _, right in even for place in right])
+    for left, right in parts:
+        later = next((place for place in headings if place in left and place != left.start), None)
+        if later is not None and right:
+            letters = sum(len(_CYRILLIC.findall(translation[place].text)) for place in right)
+            one, all_of_them = (sum(_size(source[place].text) for place in range(left.start, stop)) * ratio for stop in (later, left.stop))
+            if abs(letters - one) < abs(letters - all_of_them):
+                # The translation has no other chapter here: those after the first are not translated.
+                yield range(left.start, later), right
+                yield range(later, left.stop), range(right.stop, right.stop)
+                continue
+        yield left, right
+
+
+def _steps(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[int, int, int, int]]:
+    """The places and amounts of the paragraphs that stand for each other. Chapters with the same number hold the two books together."""
+    parts = list(_segments(source, translation))
+    paired = [(left, right) for left, right in parts if right]
+    ratio = _ratio([source[place] for left, _ in paired for place in left], [translation[place] for _, right in paired for place in right])
+    for left, right in parts:
+        for place, take, other, give in _aligned([source[place].text for place in left], [translation[place].text for place in right], ratio):
+            yield left.start + place, take, right.start + other, give
 
 
 def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> list[Pair]:
@@ -194,7 +223,7 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
         if take and source[first].opens is not None or give and translation[second].opens is not None:
             chapter = (translation[second] if give else source[first]).text[:80]
         pairs.append(Pair(" ".join(item.text for item in source[first:first + take]), " ".join(item.text for item in translation[second:second + give]),
-                          chapter, second + 1))
+                          chapter, second + 1, bool(take) and source[first].opens is not None))
     return pairs
 
 
@@ -225,14 +254,36 @@ def shortened(pairs: Sequence[Pair]) -> set[int]:
     return {place for place, (characters, letters) in enumerate(sizes) if characters >= _LONG and 0 < letters < characters * least}
 
 
+def _paragraphs(amount: int) -> str:
+    if amount % 10 == 1 and amount % 100 != 11:
+        return "абзац"
+    return "абзаца" if amount % 10 in (2, 3, 4) and amount % 100 not in (12, 13, 14) else "абзацев"
+
+
+def untranslated(pairs: Sequence[Pair]) -> list[range]:
+    """The long runs of paragraphs without a translation: a chapter or more is missing there."""
+    runs = []
+    start = 0
+    for place in range(len(pairs) + 1):
+        if place == len(pairs) or pairs[place].translation or not pairs[place].source:
+            if place - start >= _MISSING:
+                runs.append(range(start, place))
+            start = place + 1
+    return runs
+
+
 def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) -> list[tuple[Pair, str, str]]:
     """Everything that proofreading tells about these paragraphs: the pair, the kind and the words of every doubt, in the order of the book."""
     rows: list[tuple[int, str, str]] = []
     proofreading = Proofreading(lambda row: rows.append((row["block"], row["status"], row["reason"])) if row["attention"] else None)
     pieces: list[Piece] = []
+    runs = {run.start: run for run in untranslated(pairs)}
+    told = {place for run in runs.values() for place in run}
     for number, pair in enumerate(pairs):
         if not pair.translation or not pair.source:
-            if len(HAN.findall(pair.source)) > 1:
+            if number in runs:
+                rows.append((number, "not_translated", f"Отсюда подряд {len(runs[number])} {_paragraphs(len(runs[number]))} без перевода."))
+            elif len(HAN.findall(pair.source)) > 1 and number not in told:
                 rows.append((number, "not_translated", "Этому абзацу не нашлось перевода."))
             elif not pair.source and len(_CYRILLIC.findall(pair.translation)) >= _LEAST_ADDED:
                 rows.append((number, "not_in_original", "Этому абзацу не нашлось оригинала: возможно, это вставка сайта или примечание."))
@@ -286,6 +337,15 @@ class Check:
     def names(self) -> dict[str, str]:
         """The names that the glossary lacks, as this translation writes them."""
         return learned_glossary(((pair.source, pair.translation) for pair in self.pairs if pair.source and pair.translation), self.terms)
+
+    @property
+    def unfinished(self) -> str | None:
+        """The heading of the first chapter after which nothing more is translated."""
+        runs = untranslated(self.pairs)
+        # Lines of the translator may follow the last chapter.
+        if not runs or any(pair.source for pair in self.pairs[runs[-1].stop:]):
+            return None
+        return next((self.pairs[place].source for place in runs[-1] if self.pairs[place].opens), None)
 
     def summary(self) -> str:
         words = Proofreading.ATTENTION | {"not_translated": "абзацы без перевода", "not_in_original": "абзацы без оригинала"}

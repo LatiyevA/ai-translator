@@ -94,6 +94,22 @@ class CheckTests(_Checked):
                 self.assertEqual([item.text.replace("\u00a0", " ") for item in found], lines[1:])
                 self.assertEqual([item.opens for item in found if item.opens is not None], [1, 2])
 
+    def test_a_translation_that_stopped_halfway(self):
+        original = [line for number in range(1, 7) for line in (f"第{number}章 雪", *ORIGINAL[2:5], *ORIGINAL[6:])]
+        translation = [line for number in range(1, 4) for line in (f"Глава {number}. Снег", *RIGHT[2:5], *RIGHT[6:])]
+        names = self.folder / "имена.json"
+        printed = self.check([*translation, "Продолжение следует, подписывайтесь на канал."], "--save-glossary", names, original=original)
+        self.assertIn("Отсюда подряд 21 абзац без перевода.", printed)
+        self.assertEqual(printed.count("без перевода"), 2)
+        self.assertIn(f'Перевод кончается перед главой «第4章 雪», это 4 из 6. Остальное переведёт translate "{self.original}" --from-chapter 4 --glossary "{names}".', printed)
+        books = [str(path.resolve()) for path in (self.original, self.translation)]
+        self.assertEqual(Translator().check_translation(*books)["from_chapter"], 4)
+        # A chapter lost in the middle is named, and the book goes on.
+        printed = self.check([*translation[:7], *translation[14:]], original=original[:21])
+        self.assertIn("абзацы без перевода 7", printed)
+        self.assertNotIn("Перевод кончается", printed)
+        self.assertNotIn("Перевод кончается", self.check(translation, original=original[:21]))
+
     def test_an_agent_asks_for_the_same(self):
         self.check([line.replace("левой", "правой") for line in RIGHT])
         original, translation = str(self.original.resolve()), str(self.translation.resolve())
