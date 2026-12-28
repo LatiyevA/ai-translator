@@ -63,6 +63,9 @@ _WITH = "".join(rf"(?<!\b{word} )" for word in ("от", "из-за", "у", "к",
 # «Он просил за меня»: such a deed is done for somebody.
 _FOR_WHOM = ("求情", "说情", "报仇", "出头", "撑腰")
 _FOR = _WITH.replace(r"(?<!\bза )", "")
+# «Свалил вину на него».
+_ON_WHOM = ("嫁祸给",)
+_ON = _WITH.replace(r"(?<!\bна )", "")
 _PASSIVE = re.compile(r"(?<!\w)(?:был[аои]?|быть|стал[аио]?|оказал\w+)\s+(?:\w+\s+){0,2}\w+(?:т|та|ты|н|на|ны|но)(?!\w)|(?<!\w)позвол\w*|(?<!\w)да(?:л|ла|ли)\s+себя", re.IGNORECASE)
 
 
@@ -72,7 +75,7 @@ def _patterns() -> tuple[re.Pattern[str], ...]:
     deed = "|".join(sorted((word for words, _ in _DEEDS for word in words.split("|")), key=len, reverse=True))
     return (re.compile(f"{_ALONE}(?P<one>{person}){_HOW}(?P<deed>{deed}){_AFTER}(?P<two>{person})(?![们的俩自])"),
             re.compile(f"{_ALONE}(?P<two>{person}){_HOW}被(?P<one>{person}){_HOW}(?:给)?(?P<deed>{deed})(?!给)"),
-            re.compile(f"{_ALONE}(?P<one>{person}){_HOW}把[^，。！？；：“”、]{{1,8}}?(?P<deed>递给|交给|送给|还给|借给|卖给|赐给|赏给|赠给|献给|传给|留给|寄给|给)了?(?P<two>{person})(?![们的俩])"),
+            re.compile(f"{_ALONE}(?P<one>{person}){_HOW}把[^，。！？；：“”、]{{1,8}}?(?P<deed>递给|交给|送给|还给|借给|卖给|赐给|赏给|赠给|献给|传给|留给|寄给|嫁祸给|给)了?(?P<two>{person})(?![们的俩])"),
             re.compile(f"{_ALONE}(?P<one>{person}){_HOW}把(?P<two>{person})(?![们的俩])(?:给)?(?P<deed>打败|击败|打|揍|骂|救|杀|推倒|推开|推|拉住|抱住|抱|绑架|绑|叫醒|赶走|撵走|轰走|赶出|养大|开除|惯)"),
             re.compile(f"{_ALONE}(?P<one>{person}){_HOW}[替为](?P<two>{person})(?P<deed>挡|出头|求情|说情|报仇|撑腰)(?:了|住)?"),
             # What a person owns or says stands for the person here.
@@ -101,7 +104,7 @@ def changed_roles(source: str, translation: str) -> tuple[int, int, str] | None:
     (one_acts, one_bears), (two_acts, two_bears) = _forms(match["one"]), _forms(match["two"])
     stems = next(stems for words, stems in _DEEDS if match["deed"] in words.split("|"))
     for sentence in re.split(r"[.!?…;:«»“”\n]|(?:^|\s)[—–-]\s", translation):
-        if (actor := two_acts.search(sentence)) is None or not re.search(rf"{_FOR if match['deed'] in _FOR_WHOM else _WITH}{one_bears.pattern}", sentence, re.IGNORECASE):
+        if (actor := two_acts.search(sentence)) is None or not re.search(rf"{_FOR if match['deed'] in _FOR_WHOM else _ON if match['deed'] in _ON_WHOM else _WITH}{one_bears.pattern}", sentence, re.IGNORECASE):
             continue
         if one_acts.search(translation) or two_bears.search(translation) or not re.search(rf"(?<!\w)(?:{stems})\w*", sentence, re.IGNORECASE):
             return None

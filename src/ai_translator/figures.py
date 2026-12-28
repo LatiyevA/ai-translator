@@ -22,6 +22,9 @@ _MATCH = re.compile("比分|战平|领先|落后|大胜|险胜|比赛|进球|赔
 # What is measured, and how Russian names it before or after the number.
 _SIZES = (("长(?:度|约|达)?", "длин|дли"), ("宽(?:度|约|达)?", "ширин|шире"), ("高(?:度|约|达)?", "высот|вышин|рост"), ("深(?:度|约|达)?", "глубин"), ("厚(?:度|约|达)?", "толщин"))
 _SIZE_OF = {name: re.compile(rf"(?:{name})({NUMBER})[米尺丈寸厘公里]") for name, _ in _SIZES}
+# What was spent and what came back.
+_DEALS = ((re.compile(rf"(?:花|投|用|买进|买来|本钱)(?:了|入了?|去)?({NUMBER})"), "потрат|истрат|влож|купил|заплат|отда|затрат"),
+          (re.compile(rf"(?:赚|挣|卖|收)(?:了|回了?|到|出了?)?({NUMBER})"), "зараб|выруч|прода|получ|прибыл|верну"))
 _VOLUME = re.compile(rf"第({NUMBER})[卷部][^第]{{0,12}}第({NUMBER})[章回节]")
 _VOLUME_SAID = re.compile(r"(?<!\w)(?:том|книга|часть)\s+№?\s*(\w+)[^0-9]{0,40}?глава\s+№?\s*(\w+)", re.IGNORECASE)
 
@@ -94,4 +97,7 @@ def _words(source: str, translation: str) -> tuple[str, str] | None:
     sizes = [(found[0], _integer(found[1]), stems) for name, stems in _SIZES if (found := _SIZE_OF[name].search(source))]
     if len(sizes) == 2 and _turned((sizes[0][1], sizes[1][1]), (_size(translation, sizes[0][2]), _size(translation, sizes[1][2]))):
         return f"{sizes[0][0]}…{sizes[1][0]}", translation.strip()[:60]
+    deals = [(found[0], _integer(found[1]), stems) for here, stems in _DEALS if (found := here.search(source))]
+    if len(deals) == 2 and _turned((deals[0][1], deals[1][1]), (_size(translation, deals[0][2]), _size(translation, deals[1][2]))):
+        return f"{deals[0][0]}…{deals[1][0]}", translation.strip()[:60]
     return None
