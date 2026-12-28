@@ -470,7 +470,7 @@ class Window(QMainWindow):
         self.book_format.setAccessibleName("Формат перевода")
         self.book_format.setToolTip("Из TXT можно сразу собрать книгу EPUB или FB2 с главами и оглавлением или архив, где каждая глава — свой файл TXT.")
         for extension in output_suffixes(Path("book.txt")):
-            self.book_format.addItem("Главы отдельными файлами, ZIP" if extension == ".zip" else extension[1:].upper(), extension)
+            self.book_format.addItem({".zip": "Главы отдельными файлами, ZIP", ".html": "Страница для браузера, HTML"}.get(extension, extension[1:].upper()), extension)
         form.addRow("Формат", self.book_format)
         self.output = self._path_field(form, "Сохранить в", "", save=True)
         self.cover = self._path_field(form, "Обложка", "Картинки (*.jpg *.jpeg *.png)")

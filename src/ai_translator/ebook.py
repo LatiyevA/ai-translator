@@ -440,6 +440,113 @@ def write_fb2_zip(book: Novel, output: Path, name: str) -> None:
         archive.writestr(zipfile.ZipInfo(name), _fb2(book), zipfile.ZIP_DEFLATED)
 
 
+_PAGE_STYLE = """:root { color-scheme: light dark; }
+body { max-width: 42rem; margin: 0 auto; padding: 1rem 1.2rem 4rem; font: 1.15rem/1.6 Georgia, "Times New Roman", serif; color: #222; background: #fdfcf9; }
+h1, h2, h3 { text-align: center; line-height: 1.3; margin: 3em 0 1em; break-after: avoid; }
+header { text-align: center; }
+header h1 { margin: 1em 0 0.5em; }
+header img { max-width: 100%; max-height: 80vh; }
+p { margin: 0; text-indent: 1.5em; hyphens: auto; overflow-wrap: break-word; }
+header p, .note p { text-indent: 0; }
+.break { margin-top: 1.4em; }
+.original { opacity: 0.65; margin-bottom: 0.5em; }
+.note { margin-top: 1em; font-size: 0.85em; }
+sup { line-height: 0; }
+nav { margin: 2em 0; }
+nav ul { list-style: none; padding-left: 1.2em; }
+a { color: inherit; }
+@media (prefers-color-scheme: dark) { body { color: #ccc; background: #1b1b1b; } }
+@media print { body { max-width: none; padding: 0; color: #000; background: none; } nav { display: none; } section:has(> h1) { break-before: page; } }
+"""
+
+# The page opens where it was left. A browser that keeps nothing for files simply opens it at the start.
+_PAGE_SCRIPT = """(function () {
+  var key = "ai-translator:" + document.documentElement.id, lines = document.querySelectorAll("section > *"), timer;
+  try {
+    var saved = localStorage.getItem(key);
+    if (saved && !location.hash && lines[saved]) lines[saved].scrollIntoView();
+  } catch (error) { return; }
+  addEventListener("scroll", function () {
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      var low = 0, high = lines.length;
+      while (low < high) {
+        var middle = (low + high) >> 1;
+        if (lines[middle].getBoundingClientRect().bottom < 1) low = middle + 1; else high = middle;
+      }
+      try { if (scrollY > 0) localStorage.setItem(key, low); else localStorage.removeItem(key); } catch (error) {}
+    }, 300);
+  });
+})();
+"""
+
+
+def _html(book: Novel) -> bytes:
+    def add(parent: etree._Element, tag: str, text: str | None = None, **attributes: str) -> etree._Element:
+        node = etree.SubElement(parent, tag, attributes)
+        node.text = text
+        return node
+
+    page = etree.Element("html", lang="ru", id=f"book-{book.identifier}")
+    head = add(page, "head")
+    add(head, "meta", charset="utf-8")
+    add(head, "meta", name="viewport", content="width=device-width, initial-scale=1")
+    add(head, "title", f"{book.title} — {book.author}" if book.author else book.title)
+    add(head, "style", _PAGE_STYLE)
+    body = add(page, "body")
+    header = add(body, "header")
+    if book.cover is not None:
+        add(header, "img", src=f"data:{book.cover.media_type};base64,{base64.b64encode(book.cover.data).decode('ascii')}", alt="Обложка")
+    add(header, "h1", book.title)
+    if book.author:
+        add(header, "p", book.author)
+    if any(section.title for section in book.sections):
+        contents = add(add(body, "nav"), "details")
+        add(contents, "summary", "Содержание")
+        # The headings that the next one may lie in, from the outermost, under the list itself.
+        parents = [(0, add(contents, "ul"))]
+        for number, section in enumerate(book.sections, 1):
+            if not section.title:
+                continue
+            while len(parents) > 1 and parents[-1][0] >= section.level:
+                parents.pop()
+            above = parents[-1][1]
+            if above.tag == "li":
+                lists = above.find("ul")
+                above = lists if lists is not None else add(above, "ul")
+            item = add(above, "li")
+            add(item, "a", _label(section), href=f"#part{number}")
+            parents.append((section.level, item))
+    for number, section in enumerate(book.sections, 1):
+        # The notes of a chapter go to its own end, as if it were a page.
+        holder = etree.Element("html")
+        part = add(holder, "body", id=f"part{number}")
+        if section.title:
+            add(part, f"h{min(3, max(1, section.level))}", section.title)
+        separated = False
+        for text in section.paragraphs:
+            if isinstance(text, Original):
+                add(part, "p", text, lang="zh", **{"class": "original"})
+            elif text:
+                add(part, "p", typeset(text), **({"class": "break"} if separated else {}))
+            separated = not text
+        if len(part) == 0:
+            continue
+        if book.notes:
+            link_page(holder, book.notes, epub3=False)
+            for note in part.findall("div"):
+                note.set("class", "note")
+        part.tag = "section"
+        body.append(part)
+    add(body, "script", _PAGE_SCRIPT)
+    return b"<!DOCTYPE html>\n" + etree.tostring(page, method="html", encoding="utf-8") + b"\n"
+
+
+def write_html(book: Novel, output: Path) -> None:
+    """The whole book as one page that needs nothing beside it: for a browser, for printing and for saving as a PDF."""
+    output.write_bytes(_html(book))
+
+
 _NOT_IN_A_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 # Enough to tell the chapters apart, and short enough for any system with a long path before it.
 _LONGEST_NAME = 80
@@ -474,13 +581,15 @@ def write_chapters(book: Novel, output: Path) -> None:
 def writer(target: Path, arrange: Callable[[str], Novel]) -> Callable[[Path], None]:
     """What writes the book for ``target``. The file itself is first prepared under a temporary name."""
     lowered = target.name.lower()
-    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".zip") if lowered.endswith(ending))
+    suffix = next(ending for ending in (".fb2.zip", ".fb2", ".epub", ".html", ".zip") if lowered.endswith(ending))
     stem = target.name[:-len(suffix)]
     name = re.sub(r"(?<=.)\.(?:zh-)?ru$", "", stem, flags=re.IGNORECASE)
     if suffix == ".epub":
         return lambda output: write_epub(arrange(name), output)
     if suffix == ".fb2":
         return lambda output: write_fb2(arrange(name), output)
+    if suffix == ".html":
+        return lambda output: write_html(arrange(name), output)
     if suffix == ".zip":
         return lambda output: write_chapters(arrange(name), output)
     return lambda output: write_fb2_zip(arrange(name), output, stem + ".fb2")
