@@ -10,12 +10,13 @@ from lxml import etree
 from .kindle import KINDLE, kindle_page
 from .markup import HAN, LEGACY_XML_ENCODINGS, _name
 from .pdf import pdf_lines
+from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page
 from .txt_structure import site_line, txt_auto_title
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
-DOCUMENTS = EBOOKS | {".docx"}
+DOCUMENTS = EBOOKS | {".docx", ".rtf", ".odt"}
 PAGE_SUFFIXES = DOCUMENTS | {".html", ".htm", ".xhtml", ".shtml"}
 _MAX_PAGE = 32 * 1024 * 1024
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
@@ -117,11 +118,15 @@ def word_lines(path: Path) -> list[str]:
 
 
 def every_line(path: Path) -> list[str]:
-    """The lines of a page in any language, of a document of Word, a PDF or a Kindle book: a translation has no Chinese to tell the story by."""
+    """The lines of a page in any language, of a document, a PDF or a Kindle book: a translation has no Chinese to tell the story by."""
     if path.suffix.lower() == ".docx":
         return word_lines(path)
     if path.suffix.lower() == ".pdf":
         return pdf_lines(path)
+    if path.suffix.lower() == ".rtf":
+        return rtf_lines(path)
+    if path.suffix.lower() == ".odt":
+        return odt_lines(path)
     if path.suffix.lower() in KINDLE:
         text = f"<html><body>{kindle_page(path)}</body></html>"
     elif path.stat().st_size > _MAX_PAGE * 8:

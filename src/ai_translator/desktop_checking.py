@@ -12,7 +12,7 @@ from .desktop_panels import EnterSafeDialog
 from .errors import describe
 from .publication import validate_job_paths, write_outputs
 
-BOOKS = "Книги (*.txt *.epub *.fb2 *.fb2.zip *.docx *.html *.htm *.pdf *.mobi *.azw3)"
+BOOKS = "Книги (*.txt *.epub *.fb2 *.fb2.zip *.docx *.rtf *.odt *.html *.htm *.pdf *.mobi *.azw3)"
 # A longer list is read in the file.
 ROWS_SHOWN = 1000
 

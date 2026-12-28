@@ -132,7 +132,7 @@ WINDOW_WORDS = (
     ("первых глав, --until-chapter ", "первых глав, поле «По главу»: "),
     (": таблица [prices] в docs/providers.md", " и загрузите его, или уберите предел цены"),
     ("положите в папку: в одну книгу их соберёт команда ai-translator join", "перетащите в окно: из них соберётся одна книга"),
-    ("Документ Word превратит в книгу TXT команда ai-translator join", "Документ Word перетащите в окно: из него получится книга TXT"),
+    ("превратит в книгу TXT команда ai-translator join", "перетащите в окно: из него получится книга TXT"),
     ("Книгу Kindle превратит в TXT команда ai-translator join", "Книгу Kindle перетащите в окно: из неё получится книга TXT"),
     ("PDF с текстом превратит в TXT команда ai-translator join", "PDF с текстом перетащите в окно: из него получится книга TXT"),
     ("Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join", "Архив с главами TXT или HTML перетащите в окно: из него соберётся одна книга"),
@@ -168,7 +168,7 @@ PROVIDERS = {
     "antigravity": "Google через Antigravity",
     "anthropic-api": "Claude API",
 }
-FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.docx);;Книги PDF и Kindle (*.pdf *.mobi *.azw3 *.azw *.prc)"
+FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.docx *.rtf *.odt);;Книги PDF и Kindle (*.pdf *.mobi *.azw3 *.azw *.prc)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
 
 
@@ -1713,7 +1713,7 @@ class Window(QMainWindow):
         """Show another translation, a book or a table of pairs, beside the one in the tab «Чтение»."""
         source = self.source.text().strip()
         filename, _ = QFileDialog.getOpenFileName(self, "Другой перевод этой книги", str(Path(source).parent),
-                                                  "Книга или таблица (*.txt *.epub *.fb2 *.fb2.zip *.docx *.html *.htm *.pdf *.mobi *.azw3 *.xlsx *.csv *.tmx)")
+                                                  "Книга или таблица (*.txt *.epub *.fb2 *.fb2.zip *.docx *.rtf *.odt *.html *.htm *.pdf *.mobi *.azw3 *.xlsx *.csv *.tmx)")
         if not filename:
             return
         try:

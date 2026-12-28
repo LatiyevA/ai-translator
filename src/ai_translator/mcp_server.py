@@ -1219,7 +1219,7 @@ def build_server(translator: Translator | None = None):
                                                   proofreading, until_chapter, footnotes, from_chapter))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
-    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке или архиву ZIP, где каждая глава — свой файл TXT, страница HTML или документ Word, либо к одному документу DOCX, PDF или книге Kindle MOBI, AZW3.")],
+    def join_chapters(folder: Annotated[str, Field(description="Абсолютный путь к папке или архиву ZIP, где каждая глава — свой файл TXT, страница HTML или документ Word, либо к одному документу DOCX, RTF, ODT, PDF или книге Kindle MOBI, AZW3.")],
                       output: OptionalFile = None, encoding: str | None = None,
                       overwrite: Annotated[bool, Field(description="Разрешить замену существующего файла.")] = False) -> dict[str, Any]:
         """Собрать папку с главами TXT, страницами HTML или документами Word в одну книгу TXT по порядку номеров; PDF с текстом и книга Kindle тоже становятся TXT. Без output книга ложится рядом с папкой."""
