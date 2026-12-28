@@ -6,6 +6,7 @@ from functools import cache
 from .acts import ACTS
 from .deeds import DEEDS
 from .fates import FATES
+from .looks import LOOKS
 from .numerals import characters
 from .spans import SPANS
 from .turns import TURNS
@@ -361,10 +362,15 @@ _ROWS = (
 
 
 @cache
-def _table() -> list[tuple[frozenset[str], re.Pattern[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]]:
-    """Compiled when the first translation is checked, so that the program starts without a delay."""
-    return [(characters(here), re.compile(here), re.compile(unclear or "(?!)"), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE), re.compile(rf"(?<!\bне )(?<!\bни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?!\s+не(?!\w)))", re.IGNORECASE))
-            for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES)]
+def _table() -> list[tuple[frozenset[str], re.Pattern[str], str, str, str]]:
+    """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
+    return [(characters(here), re.compile(here), unclear, trace, wrong) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS)]
+
+
+@cache
+def _signs(unclear: str, trace: str, wrong: str) -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
+    return (re.compile(unclear or "(?!)"), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE),
+            re.compile(rf"(?<!\bне )(?<!\bни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?!\s+не(?!\w)))", re.IGNORECASE))
 
 
 # 差点摔倒 as «он упал»: what nearly happened did not.
@@ -376,8 +382,10 @@ def antonym(source: str, translation: str) -> tuple[int, int, str] | None:
     """The place of the word in the original and its opposite in the translation, None when there is none."""
     printed = frozenset(source)
     for signs, here, unclear, trace, wrong in _table():
-        if not signs.isdisjoint(printed) and (found := here.search(source)) and not unclear.search(source[:found.start()] + source[found.end():]) and not trace.search(translation) \
-                and (written := wrong.search(translation)):
+        if signs.isdisjoint(printed) or (found := here.search(source)) is None:
+            continue
+        doubtful, said, contrary = _signs(unclear, trace, wrong)
+        if not doubtful.search(source[:found.start()] + source[found.end():]) and not said.search(translation) and (written := contrary.search(translation)):
             return found.start(), found.end(), written[0].lower()
     return None
 

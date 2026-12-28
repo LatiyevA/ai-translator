@@ -3,6 +3,7 @@
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 from unittest import TestCase
 
+from ai_translator.antonyms import _signs, _table
 from ai_translator.negations import lost_negation
 from ai_translator.opposites import opposite_doubt
 from ai_translator.sentence_numbers import number_doubt
@@ -204,3 +205,10 @@ class AntonymTests(TestCase):
         self.assertIsNotNone(opposite_doubt("水是涼的。", "Вода была горячая."))
         self.assertIn("沒时間", lost_negation("我沒時間。", "У меня есть время.") or "")
         self.assertEqual(number_doubt("三樓。", "Четвёртый этаж."), "В оригинале «三樓», а в переводе «Четвёртый». Сверьте с оригиналом.")
+
+    def test_every_row_can_be_read(self):
+        # The signs of a row are compiled only when a book has its original.
+        for _, here, unclear, trace, wrong in _table():
+            with self.subTest(here.pattern):
+                doubtful, said, contrary = _signs(unclear, trace, wrong)
+                self.assertFalse(any(sign.search("") for sign in (here, doubtful, said, contrary)))
