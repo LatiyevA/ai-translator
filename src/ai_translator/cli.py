@@ -15,7 +15,7 @@ import zipfile
 import zlib
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
 from difflib import get_close_matches
@@ -40,6 +40,7 @@ from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_
 from .markup import HAN
 from .names import name_doubts
 from .mending import MENDABLE, mend
+from .numerals import NUMBER, _integer
 from .name_list import NAME_LIST_TITLE, name_lines
 from .pace import Pace, rough_time
 from .pairs import TABLES, book_pairs, read_pairs, translated_title, write_pairs
@@ -595,6 +596,8 @@ def _run(args: argparse.Namespace) -> None:
                f"Берутся главы с {from_chapter} по {to_chapter} из {len(book.chapters)}. Первая: {names[0]}. Последняя: {names[1]}.",
                error_stream=True, chapters=to_chapter, total=len(book.chapters), last=book.chapters[to_chapter - 1].title, **({"first": from_chapter} if from_chapter > 1 else {}))
         beyond = book.beyond(to_chapter, from_chapter)
+        if beyond:
+            book.part = _part_name(names, from_chapter, to_chapter)
         if book.cut is not None:
             book.cut({place for place, unit in enumerate(book.sections[0]) if id(unit) in beyond})
     else:
@@ -1745,6 +1748,18 @@ def _cache_error(exc: sqlite3.Error, path: Path | None) -> str:
         # The cache beside the book is a hidden file the user never chose, so its name says what to fix.
         return f"{text}: {path}"
     return f"{text}: {path}. Если удалить этот файл, ответы, полученные раньше, придётся запросить заново."
+
+
+_CHAPTER_NUMBER = re.compile(f"第({NUMBER})[章回节節话話]")
+
+
+def _part_name(titles: Sequence[str], first: int, last: int) -> str:
+    """«главы 51–100» by the numbers in the headings, which a preface puts apart from the places in the list."""
+    numbers = [_integer(found[-1]) if (found := _CHAPTER_NUMBER.findall(title)) else None for title in titles]
+    if numbers[0] is None and first == 1:
+        numbers[0] = 1
+    start, end = numbers if None not in numbers else (first, last)
+    return f"глава {start}" if start == end else f"главы {start}–{end}"
 
 
 def _text_writer(text: str) -> Callable[[Path], None]:

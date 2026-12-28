@@ -159,6 +159,8 @@ class Book:
     cover: Cover | None = None
     named: str = ""
     written_by: str = ""
+    # Which chapters of the book these are, so that a library tells its parts apart: «главы 51–100».
+    part: str = ""
     # Leaves out of the file of a TXT the paragraphs with these numbers.
     cut: Callable[[Collection[int]], None] | None = None
     # The paragraphs that name the book and its author: a part of the book is called so too.
@@ -191,9 +193,10 @@ class Book:
         arrange = self.arrange
 
         def described(name: str) -> Novel:
-            arranged = arrange(name)
+            # A file called новелла.51-100 says the same.
+            arranged = arrange(re.sub(r"(?<=.)\.\d+(?:-(?:\d+|end))?$", "", name) if self.part else name)
             arranged.cover = self.cover
-            arranged.title, arranged.author = self.named or arranged.title, self.written_by or arranged.author
+            arranged.title, arranged.author = self.named or f"{arranged.title}{self.part and ', '}{self.part}", self.written_by or arranged.author
             return arranged
         return ebook_writer(output, described)
 

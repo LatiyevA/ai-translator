@@ -42,11 +42,30 @@ class FromChapterTests(base.TestCase):
             self.assertEqual(status, 0, text)
             self.assertEqual(self.run_cli("--from-chapter", 3, "--until-chapter", 3, "--bilingual")[0], 0)
         with zipfile.ZipFile(self.directory / "part.epub") as archive:
-            self.assertIn("<dc:title>Снег</dc:title><dc:creator>Линь</dc:creator>", archive.read("OEBPS/content.opf").decode())
+            self.assertIn("<dc:title>Снег, главы 2–3</dc:title><dc:creator>Линь</dc:creator>", archive.read("OEBPS/content.opf").decode())
             pages = [name for name in archive.namelist() if "/part" in name]
         # The lines above the first chapter are the first entry of the list.
         self.assertEqual(len(pages), 2)
         self.assertEqual(self.read("book.3.zh-ru.txt"), "«Снег»\n《雪》\nАвтор: Линь\n作者：林\n\nСтрока.\n\nСтрока.\n雨二。\nСтрока.\n雪二。\n\n")
+
+    def test_a_part_is_named_in_a_library(self):
+        def title(*arguments):
+            self.assertEqual(self.run_cli(*arguments, "--force")[0], 0)
+            path = max(self.directory.glob("*.epub"), key=lambda file: file.stat().st_mtime_ns)
+            with zipfile.ZipFile(path) as archive:
+                text = archive.read("OEBPS/content.opf").decode()
+            path.unlink()
+            return text[text.index("<dc:title>") + 10:text.index("</dc:title>")]
+
+        here = self.directory
+        self.assertEqual(title("--from-chapter", 2, "--until-chapter", 2, "-o", here / "Снег.2.ru.epub"), "Снег, глава 2")
+        self.assertEqual(title("--until-chapter", 2, "-o", here / "Снег.epub"), "Снег, главы 1–2")
+        self.assertEqual(title("--until-chapter", 3, "-o", here / "Снег.epub"), "Снег")
+        self.assertEqual(title("--until-chapter", 2, "--title", "Дождь", "-o", here / "Снег.epub"), "Дождь")
+        self.book.write_text("前言。\n\n" + self.book.read_text(encoding="utf-8").replace("第一章", "第十章").replace("第二章", "第十一章").replace("第三章", "第十二章"), encoding="utf-8")
+        with base.patch.object(base.Backend, "complete", lambda _, model, instructions, data, schema: {
+                "translations": [{"id": block["id"], "text": "Строка."} for block in base.json.loads(data)["blocks"]]}):
+            self.assertEqual(title("--from-chapter", 2, "--until-chapter", 3, "-o", here / "Снег.epub"), "Снег, главы 10–11")
 
     def test_the_other_chapters_of_an_epub_stay_chinese(self):
         source = self.directory / "zh.epub"
