@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
-from ai_translator.formats import read_txt_document
+from ai_translator.txt_reading import read_txt_document
 from ai_translator.provider import Usage
 
 PARAGRAPHS = ["哈利推开门走进房间。", "赫敏坐在窗边看书。", "罗恩在厨房里做饭。", "海格站在门口等着。"]

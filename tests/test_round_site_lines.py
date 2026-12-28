@@ -12,7 +12,8 @@ from unittest.mock import patch
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
 from ai_translator.config import parse_config
-from ai_translator.formats import read_book, site_line, without_site_words
+from ai_translator.formats import read_book
+from ai_translator.txt_structure import site_line, without_site_words
 from ai_translator.provider import Usage
 
 ADDED = ("(本章完)", "本章完", "（未完待续）", "更多精彩小说请访问：www.example.com", "www.abc.com", "天才一秒记住本站地址：[书屋]",

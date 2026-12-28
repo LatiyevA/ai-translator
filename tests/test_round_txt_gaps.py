@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from ai_translator.formats import read_book, txt_number_gaps
+from ai_translator.formats import read_book
+from ai_translator.txt_structure import txt_number_gaps
 
 
 class TxtGapTests(TestCase):

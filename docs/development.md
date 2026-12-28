@@ -9,6 +9,14 @@ uv tool run ruff@0.11.13 check src tests scripts
 uv tool run --from mypy==1.15.0 --with lxml-stubs==0.5.1 mypy --python-executable .venv/bin/python
 ```
 
+Где читаются книги (`src/ai_translator`):
+
+- `formats.py`: FB2 и EPUB, книга как набор абзацев и глав, запись перевода.
+- `txt_reading.py` и `pagination.py`: кодировка TXT, остатки веб-страниц, номера страниц PDF.
+- `txt_structure.py`: заголовки глав, строки, обрезанные по ширине, вставки сайтов.
+- `webpage.py` и `joining.py`: главы из сохранённых страниц и отдельных файлов.
+- `styles.py` и `fonts.py`: оформление китайского EPUB для русского текста.
+
 [Карта реализации аудита, регрессии и замеры](history/2026-11-20-implementation-audit-ru.md)
 
 Для проверки формата готового EPUB используйте `java -jar epubcheck.jar книга.ru.epub`. Проверка схемы и ссылок дополняет открытие книги в читалке. [EPUBCheck](https://github.com/w3c/epubcheck)

@@ -17,9 +17,9 @@ from lxml import etree
 
 from ai_translator import publication
 from ai_translator.cli import main as cli
-from ai_translator.formats import (
-    _check_epub_directory, read_book, read_chapters, read_txt_document, txt_auto_title, txt_number_gaps,
-)
+from ai_translator.formats import _check_epub_directory, read_book, read_chapters
+from ai_translator.txt_reading import read_txt_document
+from ai_translator.txt_structure import txt_auto_title, txt_number_gaps
 from ai_translator.paths import default_output
 from ai_translator.publication import check_publication, exclusive_lock, write_outputs
 

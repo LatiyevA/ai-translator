@@ -14,7 +14,7 @@ try:
     from ai_translator.desktop import QApplication, QSettings, Window, worker_command
     from ai_translator.desktop_dialogs import GlossaryDialog
     from ai_translator.desktop_panels import ChapterPicker, TxtMapEditor
-    from ai_translator.formats import read_txt_document
+    from ai_translator.txt_reading import read_txt_document
     from PySide6.QtCore import QCoreApplication, QEvent, Qt
     from PySide6.QtTest import QTest
 except ImportError:

@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import test_round_editing as editing
 from ai_translator.cli import _book_order
-from ai_translator.formats import StaleTxtMap, read_txt_document
+from ai_translator.txt_reading import StaleTxtMap, read_txt_document
 
 BIG5_BOOK = ("第一章 開始\n他們走進了這個古老的城市，看見很多人在街上買東西。裏面很熱鬧。\n"
              "第二章 回家\n她說：「我們應該回家了。」\n") * 20

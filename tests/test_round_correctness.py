@@ -167,7 +167,7 @@ class RussianMessageTests(TestCase):
                 self.assert_russian(log)
 
     def test_gbk_option_reads_gb18030_only_characters(self):
-        from ai_translator.formats import read_txt_document
+        from ai_translator.txt_reading import read_txt_document
         book = self.directory / "book.txt"
         book.write_bytes("第一章\n𠀀雨。\n".encode("gb18030"))
         document = read_txt_document(book, "gbk")

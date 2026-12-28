@@ -8,7 +8,8 @@ from unittest import TestCase
 from test_fixes_formats import write_epub, xhtml
 
 from ai_translator.fonts import spaced_cyrillic
-from ai_translator.formats import _horizontal_css, read_book
+from ai_translator.formats import read_book
+from ai_translator.styles import _horizontal_css
 
 
 def font(width, *, letter=0x0430, kind=4, square=1000):

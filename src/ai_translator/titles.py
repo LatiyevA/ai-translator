@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
-from .formats import HAN
+from .markup import HAN
 
 Place = TypeVar("Place")
 

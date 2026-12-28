@@ -9,7 +9,8 @@ from unittest import TestCase
 
 from lxml import etree
 
-from ai_translator.formats import _horizontal_css, read_book
+from ai_translator.formats import read_book
+from ai_translator.styles import _horizontal_css
 
 from test_fixes_formats import translate_all, write_epub, xhtml
 

@@ -25,7 +25,8 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from .config import Settings
 from .errors import describe, json_error
-from .formats import ANCHOR, HAN, Book, Chapter, Unit
+from .formats import ANCHOR, Book, Chapter, Unit
+from .markup import HAN
 from .headings import parse_heading, uniform_headings
 from .numerals import looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
 from .palladius import transcription

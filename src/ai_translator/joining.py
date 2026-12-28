@@ -5,7 +5,9 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .formats import HAN, TXT_NUMBER, read_txt_document, txt_auto_title
+from .markup import HAN
+from .txt_reading import read_txt_document
+from .txt_structure import TXT_NUMBER, txt_auto_title
 from .numerals import DIGITS, UNITS, _integer, _simplified
 from .webpage import PAGE_SUFFIXES, story_lines
 

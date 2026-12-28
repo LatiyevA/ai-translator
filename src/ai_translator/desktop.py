@@ -23,7 +23,10 @@ from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelS
 from .console import configure_output
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
-from .formats import ANCHOR, HAN, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_titles, unsupported_format
+from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
+from .markup import HAN
+from .txt_reading import StaleTxtMap, read_txt_document
+from .txt_structure import txt_auto_titles
 from .joining import join_folder, joined_name
 from .webpage import PAGE_SUFFIXES
 from .pace import Pace

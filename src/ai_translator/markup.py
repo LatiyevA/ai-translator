@@ -1,0 +1,29 @@
+"""What the readers of the formats share: Chinese characters, languages and names of elements."""
+
+import re
+
+
+from lxml import etree
+
+HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
+# Chinese files often declare a legacy charset but use characters of its superset; libxml2 then rejects the file.
+LEGACY_XML_ENCODINGS = {
+    **dict.fromkeys(("gb2312", "gbk", "cp936", "x-gbk", "gb-2312-80", "euc-cn", "csgb2312", "gb18030", "windows-936"),
+                    ("gb18030",)),
+    **dict.fromkeys(("big5", "big5-hkscs", "big5hkscs", "cp950", "x-big5", "csbig5", "windows-950"),
+                    ("cp950", "big5hkscs")),
+}
+
+
+def _name(node: etree._Element) -> str:
+    return etree.QName(node).localname if isinstance(node.tag, str) else ""
+
+
+CHINESE_LANGUAGES = frozenset(("zh", "cmn", "zho", "chi", "cn", "yue", "hak", "nan", "wuu"))
+
+
+def _chinese_language(value: str) -> bool:
+    # Accept the common misspellings "cn" and "zh_TW" as well as BCP 47 tags. Pinyin (zh-Latn-pinyin) is Chinese
+    # written in Latin letters, which stay as they are in the translation.
+    parts = value.strip().lower().replace("_", "-").split("-")
+    return parts[0] in CHINESE_LANGUAGES and "latn" not in parts[1:]

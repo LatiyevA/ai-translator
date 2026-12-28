@@ -32,7 +32,8 @@ from .awake import awake
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
 from .console import configure_output
-from .formats import HAN, Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, read_book, read_chapters, repeated_passages
+from .markup import HAN
 from .names import name_doubts
 from .mending import mend
 from .name_list import NAME_LIST_TITLE, name_lines

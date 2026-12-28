@@ -98,7 +98,7 @@ class GlossaryEditorTests(TestCase):
         self.assertIn(books / "Book.chapters.json", window._protected_inputs())
 
     def test_a_bare_txt_map_name_can_be_saved_over_itself(self):
-        from ai_translator.formats import read_txt_document
+        from ai_translator.txt_reading import read_txt_document
 
         window = self.window()
         books = self.directory / "books"

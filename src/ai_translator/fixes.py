@@ -12,7 +12,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-from .formats import ANCHOR, HAN, Book, Unit, _mirror_key, _mirrored
+from .formats import ANCHOR, Book, Unit, _mirror_key, _mirrored
+from .markup import HAN
 from .pipeline import (
     INVALID_TEXT, TERM_NOTES, TRANSLATION_SCHEMA, Glossary, Piece, Requests, _RequiredTerms, _blocks, _context_text, _normalize_form, _relevant, _tidy,
     _translations, changed_by_tidying, open_state_readonly,

@@ -8,7 +8,7 @@ from io import BytesIO, StringIO
 
 from lxml import etree
 
-from .formats import HAN
+from .markup import HAN
 
 Row = tuple[int, list[str]]
 RUSSIAN = re.compile("[А-Яа-яЁё]")

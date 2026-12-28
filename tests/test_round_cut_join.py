@@ -11,7 +11,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from ai_translator.cli import main as cli
-from ai_translator.formats import read_txt_document
+from ai_translator.txt_reading import read_txt_document
 from ai_translator.pipeline import _join_parts
 
 from test_translator import FakeCodex

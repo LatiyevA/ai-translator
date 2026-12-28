@@ -8,7 +8,8 @@ from unittest import TestCase
 
 from lxml import etree
 
-from ai_translator.formats import _from_page, _xml_units, read_book
+from ai_translator.formats import _xml_units, read_book
+from ai_translator.txt_reading import _from_page
 
 WANTED = ["第一章 初见", "他走了。“走吧。”", "她来了。", "第二章 离别", "天黑了。"]
 
