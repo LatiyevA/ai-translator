@@ -245,7 +245,7 @@ def pictures_of(source: Path) -> tuple[Cover | None, list[Drawn]]:
     with _opened(source) as folder:
         cover = next((picture for path in sorted(folder.rglob("*"), key=lambda path: (len(path.parts), path.name))
                       if _is_cover(path.name) and path.is_file() and path.stat().st_size <= LARGEST_COVER and (picture := cover_of(path.read_bytes())) is not None), None)
-        if not any(path.suffix.lower() in {".docx", ".odt", ".rtf"} | PAGES | MARKDOWN for path in chapter_files(folder)):
+        if not any(path.suffix.lower() in {".docx", ".odt", ".rtf", ".pdf"} | PAGES | MARKDOWN for path in chapter_files(folder)):
             return cover, []
         joined = join_folder(folder)
         found: list[Drawn] = []
