@@ -268,7 +268,15 @@ class LearnedNames(Generic[Place]):
         # 徐峰 is in every place that has 徐峰说, and 徐子峰 says more than 徐子. «Е Фань» is two characters, not 叶凡走.
         surname, given = (syllable_counts(from_english(word) or word) for word in map(str.casefold, pair))
         lengths = {first + second for first in surname for second in given}
-        return max(best, key=lambda term: (found[term], len(term) in lengths, len(term))) if best else None
+        # 龙走 of 王龙走了 is as frequent as 王龙, but nobody of the name is «Ван»; the first one in the text is the likelier.
+        written = from_english(pair[0].casefold()) or transcription(pair[0].casefold())
+
+        def rank(term: str) -> tuple[int, bool, bool, int, int]:
+            plain = _simplified(term).translate(_TRADITIONAL)
+            usual = surname_spelling(plain[:2] if plain[:2] in DOUBLE_SURNAMES else plain[0])
+            return found[term], len(term) in lengths, usual is not None and usual.casefold() == written, len(term), -sources[0].find(term)
+
+        return max(best, key=rank) if best else None
 
     def slips(self) -> Iterator[NameSlip[Place]]:
         names = sorted(self.written, key=lambda pair: (-len(self.written[pair]), pair))
