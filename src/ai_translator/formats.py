@@ -2786,12 +2786,35 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
     reader = {".fb2": _fb2, ".fb2.zip": _fb2_zip, ".epub": _epub}.get(suffix)
     if reader is None:
         raise ValueError(unsupported_format(path))
-    book = reader(path, with_chapters=with_chapters)
+    book = _marked_site_lines(reader(path, with_chapters=with_chapters), skip_site_lines)
     for unit in (unit for section in book.sections for unit in section):
         if unit.show_original is not None:
             unit.replace = partial(_typeset, unit.replace)
     if (append := book.append) is not None:
         book.append = lambda title, lines: append(title, list(map(typeset, lines)))
+    return book
+
+
+def _marked_site_lines(book: Book, skip: bool) -> Book:
+    """The paragraphs of an EPUB or an FB2 that a site added; ``skip`` leaves them empty in the file and out of the book."""
+    # A paragraph with links, notes or pictures inside keeps its place whatever it says.
+    added = {id(unit) for section in book.sections for unit in section if unit.show_original is not None and not unit.markup_markers
+             and not unit.link_labels and not unit.positioned_labels and site_line(unit.source)}
+    book.site_lines = tuple(unit.source.strip() for section in book.sections for unit in section if id(unit) in added)
+    if not skip or not added:
+        return book
+    kept = []
+    for section in book.sections:
+        # How many paragraphs stay before each place, for the borders of the chapters.
+        before = [0]
+        for unit in section:
+            before.append(before[-1] + (id(unit) not in added))
+            if id(unit) in added:
+                unit.replace("")
+        kept.append(before)
+    book.sections = [[unit for unit in section if id(unit) not in added] for section in book.sections]
+    book.chapters = tuple(Chapter(chapter.title, tuple((section, kept[section][start], kept[section][end]) for section, start, end in chapter.spans))
+                          for chapter in book.chapters)
     return book
 
 

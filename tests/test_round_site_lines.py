@@ -99,3 +99,23 @@ class SiteLineTests(TestCase):
         ):
             with self.subTest(line):
                 self.assertFalse(site_line(line))
+
+    def test_an_epub_and_an_fb2(self):
+        folder = self.book.parent
+        book = read_book(self.book)
+        for suffix in (".epub", ".fb2"):
+            source, target = folder / f"book{suffix}", folder / f"out{suffix}"
+            book.writer(source, self.book)(source)
+            with self.subTest(suffix):
+                whole = read_book(source, with_chapters=True)
+                self.assertEqual(whole.site_lines, ("(本章完)", "求月票！"))
+                kept = read_book(source, with_chapters=True, skip_site_lines=True)
+                self.assertEqual([unit.source for section in kept.sections for unit in section],
+                                 [unit.source for section in whole.sections for unit in section if unit.source not in whole.site_lines])
+                self.assertEqual([[unit.source for index, start, end in chapter.spans for unit in kept.sections[index][start:end]] for chapter in kept.chapters],
+                                 [[unit.source for index, start, end in chapter.spans for unit in whole.sections[index][start:end] if unit.source not in whole.site_lines]
+                                  for chapter in whole.chapters])
+                kept.write(target)
+                again = read_book(target)
+                self.assertEqual(again.site_lines, ())
+                self.assertEqual([unit.source for section in again.sections for unit in section], [unit.source for section in kept.sections for unit in section])

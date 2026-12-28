@@ -512,6 +512,10 @@ class Window(QMainWindow):
         self.name_list.setToolTip("Имена с иероглифами и пояснениями из глоссария, а также китайские меры, титулы и предметы, которые перевод\n"
                                   "оставил русскими буквами: «шичэнь», «лян», «сюцай». Новых запросов нет.")
         form.addRow(self.name_list)
+        self.skip_site_lines = QCheckBox("Убрать вставки сайта")
+        self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
+                                        "в книгу. Отмечайте до начала перевода.")
+        form.addRow(self.skip_site_lines)
         self.text_heading = self._heading(form, "Исходный TXT")
         self.encoding = QLineEdit()
         self.encoding.setAccessibleName("Кодировка TXT")
@@ -523,10 +527,6 @@ class Window(QMainWindow):
         self.txt_map_editor = QPushButton("Редактировать карту TXT…")
         self.txt_map_editor.clicked.connect(self._edit_txt_map)
         form.addRow(self.txt_map_editor)
-        self.skip_site_lines = QCheckBox("Убрать из TXT вставки сайта")
-        self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
-                                        "в книгу. Отмечайте до начала перевода.")
-        form.addRow(self.skip_site_lines)
         self.run_heading = self._heading(form, "Ход работы")
         self.leave_failed = QCheckBox("Не останавливаться на неудачном абзаце")
         self.leave_failed.setToolTip("Без отметки перевод остановится на таком абзаце. С отметкой книга будет готова "
@@ -1500,7 +1500,7 @@ class Window(QMainWindow):
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
                 book = read_book(source, (self.encoding.text().strip() or None) if is_txt else None, txt_map=self._map_path(),
-                                 skip_site_lines=is_txt and self.skip_site_lines.isChecked())
+                                 skip_site_lines=self.skip_site_lines.isChecked())
                 entries, renamed = saved_fixes(state, book), saved_renames(state)
             finally:
                 QApplication.restoreOverrideCursor()
@@ -2135,7 +2135,7 @@ class Window(QMainWindow):
                                        if valid else "Рядом с исходником")
         is_txt = Path(source).suffix.lower() == ".txt"
         self.encoding.setEnabled(is_txt)
-        for control in (self.text_heading, self.encoding, self.txt_map_row, self.txt_map_editor, self.skip_site_lines):
+        for control in (self.text_heading, self.encoding, self.txt_map_row, self.txt_map_editor):
             self.form.setRowVisible(control, is_txt)
         self.txt_map.setEnabled(is_txt)
         self.txt_map_editor.setEnabled(is_txt and self.process is None)

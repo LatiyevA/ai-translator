@@ -174,7 +174,7 @@ def _parser() -> argparse.ArgumentParser:
         names.add_argument("--character-notes", action="store_true",
                          help="При сборе терминов записывать пол, возраст и манеру речи героев, чтобы перевод их учитывал.")
         book.add_argument("--skip-site-lines", action="store_true",
-                         help="Убрать из TXT строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
+                         help="Убрать из книги строки, добавленные сайтом: «本章完», адреса, просьбы о голосах.")
         run.add_argument("--state", type=Path, metavar="ФАЙЛ", help="Путь к SQLite-кешу ответов.")
         if command != "glossary":
             names.add_argument("--no-auto-glossary", action="store_true", help="Пропустить сбор терминов.")
