@@ -14,20 +14,21 @@ _TITLE = re.compile(r"[^。！？!?.…”]{1,40}")
 _UNDERLINE = re.compile(r"\s{0,3}(?:=+|-{3,})\s*")
 _RULE = re.compile(r"\s{0,3}([-*_])(?:\s*\1){2,}\s*")
 _LEAD = re.compile(r"^\s*(?:>\s?)+|^\s{0,3}[*+]\s+(?=\S)")
-_NOTE = re.compile(r"\[\^([^\]\s]+)\](:\s*)?")
-_IMAGE = re.compile(r"!\[[^\[\]]*\](?:\(\s*<?(?P<at>[^)<>\"']*?)>?\s*(?:[\"'][^)]*)?\)|\[[^\]]*\])|!\[\[(?P<inside>[^\[\]|]+)(?:\|[^\]]*)?\]\]|<img\b[^<>]*?\bsrc\s*=\s*[\"']?(?P<src>[^\"'<>\s]+)[^<>]*>", re.IGNORECASE)
+_NOTE = re.compile(r"\[\^([^\]\s]{1,100})\](:\s*)?")
+_IMAGE = re.compile(r"!\[[^\[\]]{0,500}+\](?:\(\s*+<?(?P<at>[^)<>\"']{0,1000}+)>?\s*+(?:[\"'][^)]{0,1000}+)?\)|\[[^\]]{0,200}+\])|!\[\[(?P<inside>[^\[\]|]{1,1000}+)(?:\|[^\]]{0,200}+)?\]\]"
+                    r"|<img\b[^<>]{0,2000}?\bsrc\s{0,9}=\s{0,9}[\"']?(?P<src>[^\"'<>\s]{1,1000}+)[^<>]{0,2000}+>", re.IGNORECASE)
 # «title: 雪夜» at the head of a file for a site.
 _CREDIT = re.compile(r"\s*(title|书名|書名|标题|標題|author|作者)\s*[:：]\s*(.+?)\s*", re.IGNORECASE)
-_LINK = re.compile(r"\[([^\]]+)\]\((?:[^()\s]|\([^()]*\))*(?:\s+[\"'][^\"']*[\"'])?\)")
+_LINK = re.compile(r"\[([^\]]{1,1000})\]\((?:[^()\s]|\([^()]{0,200}\)){0,2000}+(?:\s+[\"'][^\"']*[\"'])?\)")
 _TARGET = re.compile(r"\s{0,3}\[[^\]^]+\]:\s*\S+.*")
 _BOLD = re.compile(r"(\*\*\*|\*\*|~~|(?<!\w)___|(?<!\w)__)(?=\S)(.+?)(?<=\S)\1")
 _SLANTED = re.compile(r"(?<!\*)\*(?=[^\s*])([^*]+?)(?<=[^\s*])\*(?!\*)|(?<![\w_])_(?=[^\s_])([^_]+?)(?<=[^\s_])_(?![\w_])")
 _CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _TAG = re.compile(r"</?[A-Za-z][^<>]{0,300}>|<!--.*?-->")
 _ESCAPED = re.compile(r"\\([\\`*_{}\[\]()#+\-.!>~|])")
-_MARKED = re.compile(r"(?<![=\w])==(?=[^\s=])(.+?)(?<=[^\s=])==(?![=\w])|(?<!=)==(?=[\u3400-\u9fff])([^=]+)==(?!=)")
-_READING = re.compile(r"<r[tp]\b[^>]*>.*?</r[tp]>", re.IGNORECASE)
-_SMALL = re.compile(r"<(su[pb])\b[^>]*>(.*?)</\1>|(?<=[0-9A-Za-z])([\^~])([0-9+-]{1,4}|n)\3", re.IGNORECASE)
+_MARKED = re.compile(r"(?<![=\w])==(?=[^\s=])(.{1,1000}?)(?<=[^\s=])==(?![=\w])|(?<!=)==(?=[\u3400-\u9fff])([^=]{1,1000}+)==(?!=)")
+_READING = re.compile(r"<r[tp]\b[^>]{0,99}>.{0,200}?</r[tp]>", re.IGNORECASE)
+_SMALL = re.compile(r"<(su[pb])\b[^>]{0,99}>(.{0,200}?)</\1>|(?<=[0-9A-Za-z])([\^~])([0-9+-]{1,4}|n)\3", re.IGNORECASE)
 # «|---|:-:|» under the names of the columns, and the cells of a row.
 _COLUMNS = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*|\s*\|\s*:?-+:?\s*\|\s*")
 _DEFINED = re.compile(r"\s{0,3}\[\^([^\]\s]+)\]:\s*(.*)")
@@ -94,7 +95,7 @@ def markdown_pictures(path: Path) -> list[tuple[str, str]]:
     """What the lines say and where their pictures are, in the order of the file."""
     found: list[tuple[str, str]] = []
     for line in read_txt_document(path, None, fingerprint=False).lines:
-        found += [("", place) for match in _IMAGE.finditer(line) if (place := match["at"] or match["inside"] or match["src"])]
+        found += [("", place) for match in _IMAGE.finditer(line) if (place := (match["at"] or match["inside"] or match["src"] or "").strip())]
         found.append((" ".join(_plain(line.rstrip("\r\n"))), ""))
     return found
 
