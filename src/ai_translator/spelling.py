@@ -2,6 +2,7 @@
 
 import re
 from functools import partial
+from itertools import product
 
 _START, _END = r"(?<![\w-])", r"(?![\w-])"
 _PAIRS = ("чуть чуть", "еле еле", "едва едва", "точь в точь", "крест накрест", "волей неволей", "мало помалу", "подобру поздорову", "давным давно",
@@ -108,12 +109,19 @@ _LOOKING = re.compile("[看望瞧视視盯瞅睹瞥瞄]")
 def _words_needed(pattern: str) -> tuple[str, ...]:
     """The words without which the slip cannot be there, so that nearly all of them cost no search; none when they are not plain to see."""
     wrong = re.sub(r"\(\?[=!][^()]*(?:\([^()]*\)[^()]*)*\)$", "", pattern.removeprefix(_START).removesuffix(_END))
-    whole = re.fullmatch(r"\(\?:([^()\[\]?*+\\.]+)\)", wrong)
-    words = tuple((whole[1] if whole else wrong).split("|"))
+    wrong = re.sub(r"^(?:\(\?<![^()]*\))+", "", wrong)
+    whole = re.fullmatch(r"\(\?:([^()?*+\\.]+)\)", wrong)
+    # вс[её]таки is two words.
+    words = tuple("".join(signs) for word in (whole[1] if whole else wrong).split("|") for signs in product(*(part.strip("[]") for part in re.findall(r"\[[^\]]*\]|.", word))))
     return words if all(re.fullmatch("[а-яё -]+", word) for word in words) else ()
 
 
-_NEEDED = [_words_needed(pattern.pattern) for pattern, _ in _PLAIN]
+# The slips by the first word of each: a paragraph is searched for a few of them and not for three hundred.
+_ALWAYS = [place for place, (pattern, _) in enumerate(_PLAIN) if not _words_needed(pattern.pattern)]
+_BY_WORD: dict[str, list[int]] = {}
+for _place, (_pattern, _) in enumerate(_PLAIN):
+    for _word in dict.fromkeys(re.split("[ -]", word)[0] for word in _words_needed(_pattern.pattern)):
+        _BY_WORD.setdefault(_word, []).append(_place)
 
 
 def _capital(match: re.Match[str], text: str) -> str:
@@ -124,10 +132,9 @@ def russian_spelling(text: str, source: str) -> str:
     """The text without slips that no context makes right. A phrase that may be meant as written stays."""
     text = _TOGETHER.sub(lambda match: match[0].rstrip(), _HYPHENS.sub(lambda match: match[0].replace(" ", "-"), text))
     text = _WRONG.sub(lambda match: _capital(match, _MISSPELT[match[0].lower()].replace("*", " ")), text)
-    small = text.lower()
-    for (wrong, right), needed in zip(_PLAIN, _NEEDED):
-        if not needed or any(word in small for word in needed):
-            text = wrong.sub(partial(_capital, text=right), text)
+    for place in sorted({*_ALWAYS, *(place for word in set(re.findall(r"\w+", text.lower())) for place in _BY_WORD.get(word, ()))}):
+        wrong, right = _PLAIN[place]
+        text = wrong.sub(partial(_capital, text=right), text)
     text = _APART.sub(r"\1 ", text)
     text = _IN_MIND.sub(r"\1 в виду", text)
     text = _PARTICLE.sub(r"\1 \2", text)

@@ -68,15 +68,16 @@ def left_out(source: Sequence[str], headings: Sequence[bool], translation: Seque
 
     ``translation`` is given without the lines that have been added to it. Nothing is left out when it has paragraphs for these lines as well.
     """
-    usual = max(Counter(translation).values(), default=0)
+    least = max(_TIMES, 2 * max(Counter(translation).values(), default=0) + 1, int(sum(headings) * _OFTEN))
     amounts = Counter(_plain(text) for text, heading in zip(source, headings, strict=True) if not heading and len(HAN.findall(text)) >= _SIGNS)
     found = {place for place, (text, heading) in enumerate(zip(source, headings, strict=True))
-             if not heading and (site_line(text) or amounts[_plain(text)] >= max(_TIMES, 2 * usual + 1, int(sum(headings) * _OFTEN)))}
+             if not heading and (site_line(text) or amounts[_plain(text)] >= least)}
     if not any(_AUTHOR.match(text) for text in translation):
-        ends = [place for place, heading in enumerate(headings) if heading] + [len(source)]
-        for place, text in enumerate(source):
-            if not headings[place] and _AUTHOR_SPEAKS.match(text):
-                end = next(end for end in ends if end > place)
+        end = len(source)
+        for place in range(len(source) - 1, -1, -1):
+            if headings[place]:
+                end = place
+            elif _AUTHOR_SPEAKS.match(source[place]):
                 # The author may speak in the middle of a chapter, and the story goes on after it.
                 found.update(range(place, end) if end - place <= _SPEECH else (place,))
     rest = len(source) - len(found) - len(translation)

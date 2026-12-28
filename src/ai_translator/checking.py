@@ -116,6 +116,8 @@ class Pair:
     opens: bool = False
     # A line of one side that the other has no need of: a plea for votes there or a note of the translator here.
     aside: bool = False
+    # A line that the site or an advertiser has put into the translation.
+    added: bool = False
 
 
 def read_paragraphs(path: Path, encoding: str | None = None, *, originals: bool = False) -> list[Paragraph]:
@@ -464,7 +466,7 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
 
 
 def _added(translation: Sequence[Paragraph], place: int, chapter: str, strange: dict[int, bool]) -> Pair:
-    return Pair("", translation[place].text, chapter, place + 1, aside=not strange[place])
+    return Pair("", translation[place].text, chapter, place + 1, aside=not strange[place], added=strange[place])
 
 
 def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, str, str]]:
@@ -528,7 +530,6 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
     pieces: list[Piece] = []
     runs = {run.start: run for run in untranslated(pairs)}
     told = {place for run in runs.values() for place in run}
-    strange = added_lines([pair.source for pair in pairs if pair.source], [pair.translation for pair in pairs], sum(pair.opens for pair in pairs))
     for number, pair in enumerate(pairs):
         if pair.aside:
             continue
@@ -537,7 +538,7 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
                 rows.append((number, "not_translated", f"Отсюда подряд {len(runs[number])} {_paragraphs(len(runs[number]))} без перевода."))
             elif len(HAN.findall(pair.source)) > 1 and number not in told:
                 rows.append((number, "not_translated", _NO_HEADING if pair.opens and len(pair.source) <= _HEADING_LENGTH else "Этому абзацу не нашлось перевода."))
-            elif not pair.source and (russian_site_line(pair.translation) or number in strange):
+            elif not pair.source and (pair.added or russian_site_line(pair.translation)):
                 rows.append((number, "site_lines", "Строка сайта или переводчика, не часть книги."))
             elif not pair.source and len(_CYRILLIC.findall(pair.translation)) >= _LEAST_ADDED:
                 rows.append((number, "not_in_original", "Этому абзацу не нашлось оригинала: возможно, это вставка сайта или примечание."))
