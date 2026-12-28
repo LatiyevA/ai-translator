@@ -10,6 +10,7 @@ from pathlib import Path
 from .alone import two_spellings
 from .checking import Paragraph, opened_chapter, read_paragraphs
 from .commas import russian_commas
+from .drawn import book_cover, own_pictures, placed
 from .ebook import Novel, Original, Picture, Section, writer
 from .footnotes import _CLOSE, _MARK, _OPEN, without_marks
 from .joining import _order, chapter_files
@@ -20,7 +21,7 @@ from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip
 from .renaming import Renames
 from .site_words import russian_site_line
 from .together import for_each
-from .webpage import PAGE_SUFFIXES
+from .webpage import PAGE_SUFFIXES, word_credits
 
 # «Снежная ночь, главы 1–50», «Снежная ночь. Том 2», «Снежная ночь (часть 1)»: the name of a part ends with its place in the whole.
 _PLACE = re.compile(r"[\s,.:;—–-]*[(\[]?\s*(?:том|часть|книга|глав[аы]|т\.|ч\.|кн\.)\s*(?:№\s*)?(?:[0-9]+|[IVXLC]+)(?:\s*[–—-]\s*[0-9]+)?\s*[)\]]?\s*$", re.IGNORECASE)
@@ -46,13 +47,22 @@ def read_novel(path: Path, moment: datetime) -> Novel:
         return novel_from_fb2_zip(path, _named(path), moment)
     sections = [Section()]
     paragraphs: list[Paragraph] = read_paragraphs(path)
-    for item in paragraphs:
+    title, author = word_credits(path) if suffix == ".docx" else ("", "")
+    # The title page of a DOCX: its lines are the credits of the book and no part of its text.
+    named = bool(title and paragraphs and paragraphs[0].text == title and not paragraphs[0].begins)
+    signed = bool(named and author and len(paragraphs) > 1 and paragraphs[1].text == author and not paragraphs[1].begins)
+    paragraphs = paragraphs[named + signed:]
+    cover = book_cover(path)
+    pictures = placed(own_pictures(path, cover), ((number, item.text) for number, item in enumerate(paragraphs)))
+    for number, item in enumerate(paragraphs):
+        sections[-1].paragraphs += [Picture("", image) for image in pictures.pop(number - 1, ())]
         if item.begins:
             sections.append(Section(item.text, max(1, item.heading)))
         else:
             # A bilingual book keeps the original under its translation, set apart from it.
             sections[-1].paragraphs.append(Original(item.text) if HAN.search(item.text) and not _CYRILLIC.search(item.text) else item.text)
-    return Novel(_named(path), "", [section for section in sections if section.title or section.paragraphs], moment)
+    sections[-1].paragraphs += [Picture("", image) for images in pictures.values() for image in images]
+    return Novel(title if named else _named(path), author if signed else "", [section for section in sections if section.title or section.paragraphs], moment, cover)
 
 
 def _numbers(book: Novel) -> list[int]:

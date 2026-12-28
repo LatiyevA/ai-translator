@@ -164,6 +164,18 @@ def word_cover(path: Path) -> bytes | None:
     return None
 
 
+def word_credits(path: Path) -> tuple[str, str]:
+    """The title and the author that the properties of a DOCX name. Word fills them in by itself, so the text has to say the same."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entry = next((info for info in archive.infolist() if info.filename.lower() == "docprops/core.xml" and info.file_size <= _MAX_PAGE), None)
+            root = _word_part(archive, entry) if entry is not None else None
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, etree.XMLSyntaxError):
+        root = None
+    title, author = (" ".join((root.findtext(f"{{http://purl.org/dc/elements/1.1/}}{name}") or "").split()) if root is not None else "" for name in ("title", "creator"))
+    return title, author
+
+
 def word_lines(path: Path) -> list[str]:
     """The paragraphs of a DOCX as they are printed; an empty one stays, since it may part two scenes."""
     try:

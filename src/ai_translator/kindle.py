@@ -1,6 +1,7 @@
 """The text of a Kindle book, MOBI, AZW3 or PRC, as one page of HTML. Nothing is asked of other programs."""
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 from struct import error as OutOfData
 from struct import unpack_from
@@ -89,6 +90,13 @@ def kindle_cover(path: Path) -> bytes | None:
         return records[unpack_from(">L", records[0], 108)[0] + unpack_from(">L", named, 0)[0]]
     except (OutOfData, IndexError, ValueError):
         return None
+
+
+def kindle_pictures(path: Path) -> Callable[[int], bytes | None]:
+    """What gives a picture by its number in the book, which begins with 1."""
+    records = _records(path.read_bytes())
+    first, = unpack_from(">L", records[0], 108)
+    return lambda number: records[first + number - 1] if 0 < number <= len(records) - first else None
 
 
 def _credits(head: bytes, encoding: str) -> tuple[str, str]:

@@ -16,7 +16,7 @@ import zipfile
 import zlib
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
@@ -30,6 +30,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from lxml import etree
 
+from .drawn import Drawn, placed
 from .ebook import Cover, Line, Novel, Section, credit_lines, novel, typeset
 from .ebook import writer as ebook_writer
 from .rearrange import novel_from_epub, novel_from_fb2, novel_from_fb2_zip, only_translated
@@ -170,6 +171,8 @@ class Book:
     part: str = ""
     # Leaves out of the file of a TXT the paragraphs with these numbers.
     cut: Callable[[Collection[int]], None] | None = None
+    # Takes the pictures of the document that the TXT was made of.
+    illustrate: Callable[[Sequence[Drawn]], None] | None = None
     # What names and describes the book: a part of the book is called so too.
     credits: tuple[Unit, ...] = ()
 
@@ -1006,6 +1009,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
             beside.__setitem__, start, source)))
 
     extra: list[tuple[str, list[str]]] = []
+    drawn: list[Drawn] = []
     noted: Notes = {}
     end = len(lines)
     # The lines of the chapters before the first one that is taken.
@@ -1053,7 +1057,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
                                  *[("", "")] * (stop - start - 1)]
         for index in before:
             pairs[index] = "", ""
-        arranged = novel(pairs[:end], _txt_headings(originals, segments, anchors), name, moment)
+        arranged = novel(pairs[:end], _txt_headings(originals, segments, anchors), name, moment, placed(drawn, ((index, line[0]) for index, line in enumerate(pairs[:end]) if line is not None)))
         arranged.sections += [Section(title, 1, paragraphs) for title, paragraphs in extra]
         arranged.notes = noted
         arranged.title, arranged.author = without_marks(arranged.title), without_marks(arranged.author)
@@ -1070,7 +1074,7 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
         credits = tuple(units[place] for place in credit_lines([unit.source for unit in units[:min(opening, 40)]]))
     return Book([units], write, chapters=chapters, encoding=document.encoding, copies=tuple(title for *_, title in copies), arrange=arrange, cut=cut, credits=credits,
                 site_lines=(*(originals[index].strip() for index in site_lines), *(words for _, inside in site_words.values() for words in inside)),
-                append=lambda title, paragraphs: extra.append((title, paragraphs)), annotate=noted.update)
+                append=lambda title, paragraphs: extra.append((title, paragraphs)), annotate=noted.update, illustrate=drawn.extend)
 
 
 def _fb2_note_targets(root: etree._Element) -> set[str]:
