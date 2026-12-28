@@ -50,3 +50,27 @@ def anything() -> re.Pattern[str]:
     """Any word for anything in the table."""
     stems = "|".join(dict.fromkeys(entry.partition(":")[2] for entry in _WORDS.replace("\n", ";").split(";") if entry.partition(":")[2]))
     return re.compile(rf"(?<!\w)(?:{_PREFIX})?(?:{stems})", re.IGNORECASE)
+
+
+# Words that Russian leaves unsaid or says in many ways prove less than the others.
+WEAK = frozenset("来去走说人打头看想给心手放带拿家做花水路高长老快新")
+
+
+@lru_cache(maxsize=1)
+def _telling() -> dict[str, re.Pattern[str]]:
+    return {word: trace for word, trace in _words().items() if word not in WEAK and trace is not None}
+
+
+@lru_cache(maxsize=65536)
+def _things_of_word(word: str) -> frozenset[str]:
+    return frozenset(name for name, trace in _telling().items() if trace.match(word))
+
+
+def things_here(source: str) -> frozenset[str]:
+    """The words of the simplified ``source`` that tell its paragraph from the others."""
+    return frozenset(word for word, _ in told_of(source) if word in _telling())
+
+
+def things_there(translation: str) -> frozenset[str]:
+    """The same words, by what stands for them in the translation."""
+    return frozenset().union(*map(_things_of_word, set(re.findall(r"[а-яё]{3,}", translation.lower()))))

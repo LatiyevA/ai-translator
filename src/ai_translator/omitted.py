@@ -3,12 +3,10 @@
 import re
 from math import log
 
-from .lexicon import anything, told_of
+from .lexicon import WEAK, anything, told_of
 from .numerals import _simplified
 from .sentences import chinese_sentences, paired_sentences, russian_sentences
 
-# Words that Russian leaves unsaid or says in many ways prove less.
-_WEAK = frozenset("来去走说人打头看想给心手放带拿家做花水路高长老快新")
 _CHANCE = 0.25
 _LEAST, _SHOWN, _LONGEST = 1.4, 40, 1500
 # So many words without a trace tell that the text is another one, and so many strange ones that a sentence is.
@@ -35,7 +33,7 @@ def omitted_sentence(source: str, translation: str) -> str | None:
     for number, (part, words) in enumerate(zip(parts, told, strict=True)):
         # What another sentence speaks of as well is no trace of this one.
         others = set().union(*(place for row, found in enumerate(places) if row != number for place in found))
-        weights = [0.4 if word in _WEAK else 1 for word, _ in words]
+        weights = [0.4 if word in WEAK else 1 for word, _ in words]
         own = sum(weight for weight, place in zip(weights, places[number], strict=True) if place - others)
         if own <= _CHANCE * sum(weights) and sum(weights) >= _LEAST:
             silent.append(part)
@@ -52,11 +50,11 @@ def omitted_sentence(source: str, translation: str) -> str | None:
 
 
 def _weight(words: list[tuple[str, re.Pattern[str]]]) -> float:
-    return sum(0.4 if word in _WEAK else 1 for word, _ in words)
+    return sum(0.4 if word in WEAK else 1 for word, _ in words)
 
 
 def _spoken_of(words: list[tuple[str, re.Pattern[str]]], translation: str) -> bool:
-    return sum(0.4 if word in _WEAK else 1 for word, trace in words if trace.search(translation)) >= max(1, 0.5 * _weight(words))
+    return sum(0.4 if word in WEAK else 1 for word, trace in words if trace.search(translation)) >= max(1, 0.5 * _weight(words))
 
 
 def another_text(source: str, translation: str) -> str | None:
@@ -82,7 +80,7 @@ def added_sentence(source: str, translation: str) -> str | None:
     explained = 0
     for part in parts:
         # A weak word may be there by chance: «читала» of the letter has nothing to do with 看 of the snow.
-        known = sum(0.4 if word in _WEAK else 1 for word, trace in words if trace.search(part))
+        known = sum(0.4 if word in WEAK else 1 for word, trace in words if trace.search(part))
         if known < 0.5 and len({match[0].lower() for match in anything().finditer(part)}) >= _STRANGE + 5 * known:
             strange.append(part)
         elif known:

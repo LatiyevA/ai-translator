@@ -15,6 +15,7 @@ from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
 from .formats import Unit, read_book
 from .gender import GenderUse
+from .lexicon import things_here, things_there
 from .markup import HAN
 from .mending import MENDABLE
 from .numerals import NUMBER, _integer, _simplified
@@ -48,6 +49,8 @@ _CYRILLIC = re.compile("[А-Яа-яЁё]")
 _LETTER = re.compile("[А-Яа-яЁё\u3400-\u9fff]")
 # How far from the straight line between two chapters the pairs may go.
 _BAND = 40
+# How much the same things in both paragraphs weigh.
+_THINGS = 4.0
 # What it costs to leave a paragraph alone, to join two, and what a sign that only one side has adds.
 _ALONE, _JOINED, _SIGN = 3.5, 3.0, 1.6
 # What it costs to say that the translation stops before the end of the original, however much is left.
@@ -250,6 +253,7 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinis
         return 0.0, [*((place, 1, 0, 0) for place in range(rows)), *((rows, 0, place, 1) for place in range(columns))]
     ours, theirs = [_size(text) * ratio for text in source], [float(len(_CYRILLIC.findall(text)) or len(text)) for text in target]
     our_signs, their_signs = [_signs(text, True) for text in source], [_signs(text, False) for text in target]
+    our_things, their_things = [things_here(_simplified(text)) for text in source], [things_there(text) for text in target]
     band = max(_BAND, abs(rows - columns) + _BAND // 2)
 
     def cost(first: int, take: int, second: int, give: int) -> float:
@@ -264,6 +268,8 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinis
                 price += -1.5 if left[2] & right[2] else 1.0
         elif take == give == 1 and our_signs[first][2]:
             price -= 1.5
+        if (here := our_things[first] if take == 1 else our_things[first] | our_things[first + 1]) and (there := their_things[second] if give == 1 else their_things[second] | their_things[second + 1]):
+            price += -min(_THINGS, 1.5 * common) if (common := len(here & there)) else _THINGS / 2 * (len(here) > 1)
         return price
 
     best: list[dict[int, tuple[float, int, int]]] = [{} for _ in range(rows + 1)]
@@ -275,7 +281,7 @@ def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinis
             chosen = None
             for take, give, extra in moves:
                 before = best[row - take].get(column - give) if row >= take and column >= give else None
-                if before is None or chosen is not None and before[0] + extra - 1.5 >= chosen[0]:
+                if before is None or chosen is not None and before[0] + extra - 1.5 - _THINGS >= chosen[0]:
                     continue
                 price = before[0] + extra + (cost(row - take, take, column - give, give) if take and give else 0.0)
                 if chosen is None or price < chosen[0]:
