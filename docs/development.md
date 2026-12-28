@@ -18,7 +18,7 @@ uv tool run --from mypy==1.15.0 --with lxml-stubs==0.5.1 mypy --python-executabl
 - `webpage.py`, `markdown.py` и `joining.py`: главы из сохранённых страниц, документов Markdown и отдельных файлов.
 - `old_word.py`, `rich_text.py`, `pdf.py` и `kindle.py`: документы DOC и WPS, RTF и ODT, PDF с текстом (и напечатанный столбцами), книги Kindle.
 - `printing.py`: PDF для печати, `places_page.py`: список сомнительных мест страницей для браузера.
-- `checking.py`: абзацы чужого перевода рядом с оригиналом для команды `check` и окна `desktop_checking.py`, `wrapped.py`: абзацы русского TXT из строк фиксированной ширины.
+- `checking.py`: абзацы чужого перевода рядом с оригиналом для команды `check` и окна `desktop_checking.py`, `wrapped.py`: абзацы русского TXT из строк фиксированной ширины, `chapter_order.py`: главы, которые в переводе стоят в другом порядке, `added_lines.py`: строки, которые нужны только одной из двух книг.
 - `amends.py` и `declared.py`: мелкие ошибки разметки EPUB и FB2, неверно названная кодировка, `languages.py`: на каком языке книга.
 - `contents.py`: чем файл оказался на самом деле, `unseen.py`: текст страницы, скрытый от читателя.
 - `alone.py`: перевод, у которого нет оригинала, `grammar.py`: слова, которые не согласуются, `spelling.py`: опечатки с одним верным написанием, `site_words.py`: строки русских сайтов.

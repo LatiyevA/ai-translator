@@ -59,7 +59,8 @@ _BAND, _NEAR = 40, 10
 # How much the same things in both paragraphs weigh.
 _THINGS = 4.0
 # What it costs to leave a paragraph alone, to join two, and what a sign that only one side has adds.
-_ALONE, _JOINED, _SIGN = 3.5, 3.0, 1.6
+_ALONE, _JOINED, _SIGN = 3.5, 2.5, 1.6
+_THREE, _MIXED = 3.5, 4.5
 # What it costs to say that the translation stops before the end of the original, however much is left.
 _STOPPED = 3.0
 # So many characters show how many letters this translation has for each.
@@ -328,8 +329,8 @@ def _aligned_within(source: Sequence[str], target: Sequence[str], ratio: float, 
     our_things, their_things = [things_here(_simplified(text)) for text in source], [things_there(text) for text in target]
 
     def cost(first: int, take: int, second: int, give: int) -> float:
-        wanted = ours[first] if take == 1 else ours[first] + ours[first + 1]
-        got = theirs[second] if give == 1 else theirs[second] + theirs[second + 1]
+        wanted = ours[first] if take == 1 else sum(ours[first:first + take])
+        got = theirs[second] if give == 1 else sum(theirs[second:second + give])
         price = abs(got - wanted) / sqrt(2.5 * (wanted + 6))
         if price > 6.0:
             price = 6.0
@@ -339,13 +340,14 @@ def _aligned_within(source: Sequence[str], target: Sequence[str], ratio: float, 
                 price += -1.5 if left[2] & right[2] else 1.0
         elif take == give == 1 and our_signs[first][2]:
             price -= 1.5
-        if (here := our_things[first] if take == 1 else our_things[first] | our_things[first + 1]) and (there := their_things[second] if give == 1 else their_things[second] | their_things[second + 1]):
+        if (here := our_things[first] if take == 1 else frozenset().union(*our_things[first:first + take])) \
+                and (there := their_things[second] if give == 1 else frozenset().union(*their_things[second:second + give])):
             price += -min(_THINGS, 1.5 * common) if (common := len(here & there)) else _THINGS / 2 * (len(here) > 1)
         return price
 
     best: list[dict[int, tuple[float, int, int]]] = [{} for _ in range(rows + 1)]
     best[0][0] = 0.0, 0, 0
-    moves = ((1, 1, 0.0), (1, 0, _ALONE), (0, 1, _ALONE), (1, 2, _JOINED), (2, 1, _JOINED))
+    moves = ((1, 1, 0.0), (1, 0, _ALONE), (0, 1, _ALONE), (1, 2, _JOINED), (2, 1, _JOINED), (1, 3, _THREE), (3, 1, _THREE), (2, 2, _MIXED))
     for row in range(rows + 1):
         middle = row * columns // rows
         for column in range(max(0, middle - band), min(columns, middle + band) + 1):
