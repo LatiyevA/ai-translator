@@ -76,7 +76,10 @@ def read_drawn_characters(root: etree._Element, unknown: str = "") -> None:
 
     ``unknown`` stands for a picture that does not say which character it is.
     """
-    for picture in list(root.iter("{*}img")):
+    # An FB2 calls it <image>, as SVG does, where it is no part of a line.
+    for picture in list(root.iter("{*}img", "{*}image")):
+        if picture.tag.startswith("{http://www.w3.org/2000/svg}"):
+            continue
         character = (picture.get("alt") or "").strip()
         # The mark of a footnote and the word under an illustration are single characters as well.
         if character in tuple("图圖注註照") or next(picture.iterancestors("{*}a"), None) is not None:
@@ -94,7 +97,7 @@ def read_drawn_characters(root: etree._Element, unknown: str = "") -> None:
 
 
 _PLAIN = frozenset(("span", "font"))
-_LETTERS = _PLAIN | {"b", "strong", "i", "em", "u"}
+_LETTERS = _PLAIN | {"b", "strong", "i", "em", "u", "emphasis", "style"}
 
 
 # The classes that a sheet lays out as blocks, so that two pieces stand on two lines.
@@ -119,7 +122,8 @@ def join_same_letters(root: etree._Element, blocks: Collection[str] = ()) -> boo
     joined = False
     blocks = {*blocks, *(name for sheet in root.iter("{*}style") for name in laid_out("".join(sheet.itertext())))}
     for node in list(root.iter()):
-        if not isinstance(node.tag, str) or _name(node) not in _LETTERS or node.getparent() is None:
+        # In a page <style> is a sheet, and in an FB2 the look of some words.
+        if not isinstance(node.tag, str) or _name(node) not in _LETTERS or _name(node) == "style" and node.get("name") is None or node.getparent() is None:
             continue
         previous = node.getprevious()
         if previous is not None and previous.tag == node.tag and not previous.tail and dict(previous.attrib) == dict(node.attrib) \

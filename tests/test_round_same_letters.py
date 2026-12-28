@@ -28,6 +28,13 @@ class SameLettersTests(TestCase):
         self.assertIn("她走了⟦A1⟧。", texts)
         self.assertIn("雪停了。", texts)
 
+    def test_an_fb2_has_them_too(self):
+        path = self.folder / "a.fb2"
+        path.write_text('<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink"><body><section>'
+                        '<p><emphasis>他</emphasis><emphasis>来了</emphasis>。</p><p><style name="a">他</style><style name="a">走了</style><style name="b">。</style></p>'
+                        '<p>他拔出<image l:href="#g" alt="劍"/>来。</p></section></body></FictionBook>', encoding="utf-8")
+        self.assertEqual(["他来了⟦A1⟧。", "他走了⟦A1⟧。", "他拔出劍来。"], [unit.source for section in read_book(path).sections for unit in section])
+
     def test_other_pieces_stay(self):
         texts = self.texts('<style>.line{display:block}</style><p><span class="a">他</span><span class="b">来了。</span></p>'
                            '<p><span class="line">白日依山尽</span><span class="line">黄河入海流</span></p>'

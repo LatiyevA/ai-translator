@@ -1225,6 +1225,8 @@ def _fb2_book(original: bytes, *, with_chapters: bool) -> tuple[Book, Callable[[
     note_targets = _fb2_note_targets(root)
     for body_index, body in enumerate(root.findall("{*}body")):
         body_name = body.get("name", "").strip().casefold()
+        read_drawn_characters(body)
+        join_same_letters(body)
         _join_cut_paragraphs(body)
         if body_name in FB2_AUXILIARY_BODIES:
             sections.append(_xml_units([body]))
