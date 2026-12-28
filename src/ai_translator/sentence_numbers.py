@@ -391,7 +391,15 @@ _JUST_OVER = re.compile("([二三四五六七八九])十(?:多岁|出头|开外)
 _NOT_YET = re.compile("(?:快|年近|将近|不到|未满)([二三四五六七八九])十(?=岁|了|的人|[，。！])")
 
 
+# The slip that 万 brings most often: ten of them are not «десять тысяч». 十万火急 and 十万大山 count nothing.
+_TEN_WAN = re.compile("(?<![一二两三四五六七八九十百千万几数第])十万(?![火个大八万亿]|[一二三四五六七八九])")
+_TEN_THOUSAND = re.compile(r"(?<!\w)(?:десят(?:ь|и|ью)\s+тысяч\w*|10\s?000)(?!\w)", re.IGNORECASE)
+
+
 def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
+    if (many := _TEN_WAN.search(source)) and (few := _TEN_THOUSAND.search(translation)) and not re.search(r"(?<!\w)(?:ст[оа]|сот\w*|100)(?!\w)", translation, re.IGNORECASE) \
+            and not re.search("(?<!十)万", source):
+        return many[0], few[0]
     plain = _ORDER_PHRASES.sub(" ", translation)
     if re.search("[天日年月]之?后", source):
         # 三天后 is also «на четвёртый день».
