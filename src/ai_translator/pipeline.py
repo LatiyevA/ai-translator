@@ -23,13 +23,14 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, time
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
+from .amounts import amount_doubt
 from .config import Settings
 from .errors import describe, json_error
 from .formats import ANCHOR, Book, Chapter, Unit
 from .markup import HAN
 from .headings import parse_heading, uniform_headings
 from .names import wrong_surname
-from .numerals import _simplified, looks_numeric, numeric_contradiction, numeric_source, numeric_verdict
+from .numerals import _simplified, looks_numeric, numeric_contradiction, numeric_source, numeric_verdict, plain_words
 from .palladius import transcription
 from .paths import CACHE_DIRECTORY, CACHE_FILENAME, path_too_long, private_artifact
 from .provider import (
@@ -1625,6 +1626,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(f"В оригинале {limit[0]}, а в переводе «{limit[1]}».", "number_changed")
     elif (changed := unit_doubt(source, translation)) is not None:
         yield Doubt(changed, "number_changed")
+    elif (amount := amount_doubt(plain_words(_simplified(source)), translation)) is not None:
+        yield Doubt(f"В оригинале {amount[0]}, а в переводе «{amount[1]}».", "number_changed")
     if (opposite := opposite_doubt(source, translation)) is not None:
         yield Doubt(opposite, "meaning_changed")
     if (lost := lost_negation(source, translation)) is not None:
