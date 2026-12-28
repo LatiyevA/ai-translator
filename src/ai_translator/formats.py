@@ -38,7 +38,7 @@ from .fonts import spaced_cyrillic
 from .footnotes import Notes, link_fb2, link_page, with_notes, without_marks
 from .kindle import KINDLE
 from .markup import (
-    EPUB_TYPE, HAN, LEGACY_XML_ENCODINGS, XHTML, XLINK_HREF, XML_ID, _chinese_language, _name, read_drawn_characters, remove_keeping_tail,
+    EPUB_TYPE, HAN, LEGACY_XML_ENCODINGS, XHTML, XLINK_HREF, XML_ID, _chinese_language, _name, join_same_letters, laid_out, read_drawn_characters, remove_keeping_tail,
 )
 from .pagination import page_lines
 from .paths import book_suffix
@@ -1840,6 +1840,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
     stylesheets: set[str] = set()
     # The families of the book's own sheets that draw Russian letters like Chinese characters.
     faces: set[str] = set()
+    laid: set[str] = set()
     sections: list[list[Unit]] = []
     narrative_sections = set()
     chapter_regions = []
@@ -1886,6 +1887,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
         def embedded_faces(sheet: str) -> set[str]:
             info = archive.NameToInfo[sheet]
             data = archive.read(info) if info.file_size <= MAX_EPUB_MARKUP else b""
+            laid.update(laid_out(data.decode("latin-1")))
             if b"@font-face" not in data.lower():
                 return set()
 
@@ -2033,7 +2035,7 @@ def _epub(path: Path, *, with_chapters: bool) -> Book:
                 xhtml_documents.add(name)
                 _strip_ruby_annotations(tree.getroot())
                 read_drawn_characters(tree.getroot())
-                if drop_unseen(tree.getroot()) | _ensure_body(tree) | _join_cut_paragraphs(tree.getroot()):
+                if drop_unseen(tree.getroot()) | join_same_letters(tree.getroot(), laid) | _ensure_body(tree) | _join_cut_paragraphs(tree.getroot()):
                     rewritten.add(name)
             if (xhtml or media_type == "image/svg+xml") and _horizontal_markup(tree.getroot(), faces):
                 rewritten.add(name)

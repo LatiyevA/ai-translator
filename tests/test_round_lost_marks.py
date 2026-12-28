@@ -50,10 +50,10 @@ class LostMarkTests(TestCase):
             return archive.read("OEBPS/c0.xhtml").decode()
 
     def test_the_marks_are_put_back(self):
-        body = "<p><span>他走了很久。</span></p><p>床前明月光，<br/>疑是地上霜。<br/>举头望明月，<br/>低头思故乡。</p><p>她来了。</p>"
+        body = '<p><span class="t">他走了很久。</span></p><p>床前明月光，<br/>疑是地上霜。<br/>举头望明月，<br/>低头思故乡。</p><p>她来了。</p>'
         status, output = self.translate(body)
         self.assertEqual(status, 0, output)
-        self.assertIn("<p><span>Он шёл долго.</span></p>", self.page())
+        self.assertIn('<p><span class="t">Он шёл долго.</span></p>', self.page())
         self.assertIn("<p>У постели лунный свет.<br/>Будто иней на земле.<br/>Подниму глаза на месяц.<br/>Опущу и вспомню дом.</p>", self.page())
         # The mended answer is the one that is kept.
         page = self.page()

@@ -32,7 +32,7 @@ _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+
 _NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head rt rp rtc".split())
 # «ad», «ad-top», «comments»: blocks that a site names for what they are.
 _ASIDE = re.compile(r"(?:^|[\s_-])(?:ads?|adv|advert\w*|adsbygoogle|banner|recommend\w*|related|comments?|breadcrumbs?|share|toolbar|pagination|pager|copyright)(?=$|[\s_-])", re.IGNORECASE)
-_LINES = frozenset("p div br h1 h2 h3 h4 h5 h6 li ul ol dl dd dt tr table section article main blockquote header hr center pre".split())
+_LINES = frozenset("p div br h1 h2 h3 h4 h5 h6 li ul ol dl dd dt tr table section article main blockquote header hr center pre details summary figcaption".split())
 # Stands in the text for a character that the page has as a picture alone.
 _UNKNOWN = "□"
 _HEADINGS = ("h1", "h2", "h3")
@@ -92,6 +92,12 @@ def _lines(node: etree._Element) -> list[str]:
     parts: list[str] = []
     # Tags that a page forgets to close stand in one another by the thousand, too deep for a call in a call.
     ahead: list[etree._Element | str] = [node]
+    # A page of plain text has its line breaks as they are.
+    plain = {inner for block in node.iter("pre") for inner in block.iter()}
+
+    def spaced(text: str | None, printed: bool) -> str:
+        return (text or "").replace("\r", "") if printed else re.sub(r"[ \t\r\n]+", " ", text or "")
+
     while ahead:
         element = ahead.pop()
         if isinstance(element, str):
@@ -100,10 +106,11 @@ def _lines(node: etree._Element) -> list[str]:
         if _name(element) == "sup" and raised_note("".join(parts[-6:]), "".join(element.itertext())):
             continue
         end = "\n" if _name(element) in _LINES else ""
-        parts += [end, re.sub(r"[ \t\r\n]+", " ", element.text or "")]
-        ahead.append(end)
+        opening, closing = ("“", "”") if _name(element) == "q" else ("", " ") if _name(element) in ("td", "th") else (end, end)
+        parts += [opening, spaced(element.text, element in plain)]
+        ahead.append(closing)
         for child in reversed(element):
-            ahead.append(re.sub(r"[ \t\r\n]+", " ", child.tail or ""))
+            ahead.append(spaced(child.tail, element in plain))
             if isinstance(child.tag, str) and _name(child) not in _NOT_STORY:
                 ahead.append(child)
     return [line.strip(" \u00a0\u3000") for line in "".join(parts).split("\n")]
