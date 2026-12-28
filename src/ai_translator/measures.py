@@ -27,6 +27,14 @@ _WORDS_BEFORE = re.compile(r"[\w.,]+(?:[ \u00a0\u202f-][\w.,]+)*[ \u00a0\u202f]*
 _LONGEST_NUMBER = 5
 
 
+# The same units under their own names, 三十斤 as «триста цзиней».
+_OWN = {"里": r"ли", "斤": r"цзин(?:ь|я|ей|ю|ям|ями|ях|ем)?", "丈": r"чжан\w{0,3}", "尺": r"чи", "寸": r"цун\w{0,3}|вершк\w*", "亩": r"му", "两": r"лян\w{0,3}|унци\w", "时辰": r"шичэн\w{0,3}"}
+_NAMED = {unit: re.compile(rf"(?<!\w)(?:{forms})(?!\w)", re.IGNORECASE) for unit, forms in _OWN.items()}
+# 两三斤 is «two or three», 几十斤 has no number, and 三斤半 is more than three.
+_EXACT = re.compile(rf"(?<![第几數数.0-9零〇一二两三四五六七八九十百千万])({NUMBER})(?:个|個)?({'|'.join(sorted(_OWN, key=len, reverse=True))})(?![屯香面头邊边铺堡坡河桥村镇半多来余餘把几来一二两三四五六七八九十个人天口步句件只次])")
+_TWO_IN_ONE = re.compile("[二两三四五六七八九][二两三四五六七八九](?![百千万])|[多余来几]")
+
+
 def _number_before(text: str) -> tuple[float, str] | None:
     """The number that ends right at the end of the text, with its words."""
     match = _WORDS_BEFORE.search(text)
@@ -92,6 +100,28 @@ _SINGLE = re.compile(r"(?<!\w)(?:на|через|за|спустя|цел(?:ую
 # 第三章 as «Том 3».
 _DIVISION = re.compile(rf"^\s*第{NUMBER}([章卷])")
 _DIVISIONS = {"章": ("глав", r"том|книга|часть"), "卷": ("том|книг|част|свит|цзюан|раздел", r"глава")}
+
+
+def changed_measure(source: str, translation: str) -> str | None:
+    """三十斤 as «триста цзиней», and 十里 as «двадцать километров»: the unit is right, or a modern one, and the number is another."""
+    source = _simplified(source)
+    if len(source) > 400 or len(translation) > 2000 or len(found := list(_EXACT.finditer(source))) != 1 or _TWO_IN_ONE.search(found[0][1]):
+        return None
+    match, unit = found[0], found[0][2]
+    value = _integer(match[1])
+    # 里里外外, 两两: the character has to be a unit once and nothing else.
+    if value in _FAR or value <= 0 or source.count(unit) != 1:
+        return None
+    named = [number for place in _NAMED[unit].finditer(translation) if (number := _number_before(translation[:place.start()])) is not None]
+    if len(named) == 1 and named[0][0] != value and len(_NAMED[unit].findall(translation)) == 1:
+        return f"В оригинале {match[0]}, а в переводе «{named[0][1]} {next(_NAMED[unit].finditer(translation))[0]}»."
+    if unit not in _UNITS or _NAMED[unit].search(translation) or unit == "时辰" or len(places := list(_WRITTEN[unit].finditer(translation))) != 1 \
+            or re.search("公里|千米|公斤|千克|米|公顷", source) or (number := _number_before(translation[:places[0].start()])) is None:
+        return None
+    right = value * _UNITS[unit][0]
+    if not right / 1.7 <= number[0] <= right * 1.7:
+        return f"В оригинале {match[0]}, это около {_amount(right)} {_UNITS[unit][1]}, а в переводе «{number[1]} {places[0][0]}»."
+    return None
 
 
 def unit_doubt(source: str, translation: str) -> str | None:

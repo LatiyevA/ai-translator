@@ -50,7 +50,7 @@ from .figures import figures_doubt
 from .leftovers import is_note, not_the_book, without_talk
 from .limits import changed_limit
 from .marks import other_language
-from .measures import measure_doubt, unit_doubt
+from .measures import changed_measure, measure_doubt, unit_doubt
 from .negations import lost_negation
 from .omitted import added_sentence, another_text, omitted_sentence
 from .opposites import opposite_doubt
@@ -1663,7 +1663,7 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if translation.count("«") != translation.count("»") \
             and all(source.count(first) == source.count(last) for first, last in (("“", "”"), ("「", "」"), ("『", "』"))):
         yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
-    if (measured := measure_doubt(source, translation) or measure_doubt(plain, translation)) is not None:
+    if (measured := measure_doubt(source, translation) or measure_doubt(plain, translation) or changed_measure(plain, translation)) is not None:
         yield Doubt(measured, "number_changed")
     elif (limit := changed_limit(plain, translation)) is not None:
         yield Doubt(f"В оригинале {limit[0]}, а в переводе «{limit[1]}».", "number_changed")
