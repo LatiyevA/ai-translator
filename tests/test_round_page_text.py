@@ -39,6 +39,13 @@ class PageTextTests(TestCase):
         for text in ("他写下 <br> 和 &nbsp; 两个标记。", "路径是 C:\\new\\name\\n。\n他走了。", "他<笑>了。<笑><笑><笑>", "R&D&B&nbs", "家👨\u200d👩\u200d👧"):
             self.assertEqual(_from_page(text), text)
 
+    def test_a_space_after_every_character_goes(self):
+        line = "他走了很久，天黑了。“谁？”她问。"
+        for space in (" ", "\u00a0"):
+            self.assertEqual(_from_page(f"　　{space.join(line)}\n" * 3), f"　　{line}\n" * 3)
+        kept = "　　李梅 王芳 张伟 走了，他们三个人都没有回头。\n" * 20
+        self.assertEqual(_from_page(kept), kept)
+
     def test_long_runs_of_spaces_take_no_time(self):
         started = time.monotonic()
         _from_page(" " * 200_000 + "<br><br><br>" + " " * 200_000 + "&" * 100_000)

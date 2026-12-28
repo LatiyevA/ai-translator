@@ -1154,12 +1154,17 @@ _PAGE_SIGN = re.compile(r"&(?:nbsp|[lr][ds]quo|hellip|mdash|ndash|middot|quot|am
 # Not the folder C:\\new.
 _WRITTEN_BREAK = re.compile(r"(?:\\r)?\\n(?![A-Za-z])")
 _LEFT = 3
+# 他 走 了 很 久 ，天 黑 了: the letters of a PDF, one by one.
+_SPACED = re.compile(r"(?<=[\u4e00-\u9fff，。、；：！？“”])[ \u00a0](?=[\u4e00-\u9fff，。、；：！？“”])")
+_TOGETHER = re.compile(r"[\u4e00-\u9fff](?=[\u4e00-\u9fff])")
 
 
 def _from_page(content: str) -> str:
-    """The text without the invisible characters, tags and &nbsp; that it keeps from a page or a program."""
+    """The text without the invisible characters, tags, &nbsp; and spaces that it keeps from a page or a program."""
     content = _NO_WIDTH.sub("", content)
     ending = "\r\n" if "\r\n" in content else "\n"
+    if (spaced := len(_SPACED.findall(content))) > 20 and spaced * 2 > len(_TOGETHER.findall(content)):
+        content = _SPACED.sub("", content)
     if "\\n" in content and (breaks := len(_WRITTEN_BREAK.findall(content))) >= _LEFT and breaks > content.count("\n") + content.count("\r"):
         content = _WRITTEN_BREAK.sub(lambda _: ending, content)
     if "<" in content and sum(1 for _ in zip(range(_LEFT), _PAGE_TAG.finditer(content))) == _LEFT:
