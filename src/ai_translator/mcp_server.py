@@ -143,7 +143,7 @@ _PARAMETERS = {
     "--encoding": "encoding", "--force": "overwrite=true", "--for sample": "action=sample", "--glossary": "glossary",
     "--list-chapters": "list_chapters", "--max-calls": "max_calls", "--max-cost": "max_cost", "--max-total-calls": "max_total_calls",
     "--no-auto-glossary": "auto_glossary=false", "--output": "output", "--parallel": "parallel",
-    "--proofreading": "proofreading=true", "--mend": "mend=true", "--mend-of": "mend_of", "--cover": "cover", "--provider": "provider", "--repair-review": "review=repair",
+    "--proofreading": "proofreading=true", "--mend": "mend=true", "--mend-of": "mend_of", "--title": "title", "--author": "author", "--cover": "cover", "--provider": "provider", "--repair-review": "review=repair",
     "--retry-kept-drafts": "retry_kept_drafts=true", "--review-edits": "review=changes",
     "--leave-failed": "leave_failed=true", "--character-notes": "character_notes=true",
     "--skip-site-lines": "skip_site_lines=true",
@@ -566,7 +566,8 @@ class Translator:
                   fixes: list[dict[str, str]] | None = None, name_list: bool = False, mend: bool = False,
                   cover: str | None = None, spread: bool = False, rename: dict[str, str] | None = None,
                   series: str | None = None, save_pairs: str | None = None, until_chapter: int | None = None,
-                  max_cost: float | None = None, footnotes: bool = False, mend_of: list[str] | None = None) -> dict[str, Any]:
+                  max_cost: float | None = None, footnotes: bool = False, mend_of: list[str] | None = None,
+                  title: str | None = None, author: str | None = None) -> dict[str, Any]:
         if action not in ACTIONS:
             raise ServerError(f"action принимает значения {', '.join(ACTIONS)}.")
         if fixes and (fix, unfix, remark, fix_text, fix_file) != (None,) * 5:
@@ -631,6 +632,9 @@ class Translator:
         if cover is not None and action != "translate":
             raise ServerError("Обложка нужна книге: задайте action=translate.")
         _optional_path(arguments, "--cover", cover, "обложка")
+        if (title or author) and action != "translate":
+            raise ServerError("Название и автор нужны книге: задайте action=translate.")
+        arguments += [f"{flag}={value}" for flag, value in (("--title", title), ("--author", author)) if value]
         if save_pairs is not None and action != "translate":
             raise ServerError("Таблица «оригинал и перевод» есть только у книги: задайте action=translate.")
         _optional_path(arguments, "--save-pairs", save_pairs, "таблица")
@@ -1238,6 +1242,8 @@ def build_server(translator: Translator | None = None):
                   mend_of: Annotated[list[str] | None, Field(description=(
                       "Кроме явных ошибок перевести заново и сомнительные места этих видов: meaning_changed, number_changed, speech_lost, unverified. "
                       "Новый текст принимается, если сомнение исчезло. По запросу на абзац, не больше 50 за запуск."))] = None,
+                  title: Annotated[str | None, Field(description="Название книги по-русски. Только для EPUB или FB2 из TXT.")] = None,
+                  author: Annotated[str | None, Field(description="Автор книги. Только для EPUB или FB2 из TXT.")] = None,
                   ) -> dict[str, Any]:
         """Запустить в фоне перевод книги (translate), пробу (sample) или сбор глоссария (glossary).
 
@@ -1248,7 +1254,7 @@ def build_server(translator: Translator | None = None):
                                                state, encoding, txt_map, max_calls, overwrite, retry_kept_drafts,
                                                proofreading, max_total_calls, wait_for_limit, leave_failed,
                                                character_notes, fresh_context, skip_site_lines, fix, unfix, remark, fix_text, fix_file, bilingual, fixes, name_list, mend, cover, spread, rename, series, save_pairs,
-                                               until_chapter, max_cost, footnotes, mend_of))
+                                               until_chapter, max_cost, footnotes, mend_of, title, author))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def translate_text(text: PassageText, provider: Provider, max_calls: int | None = None, edit: bool = False,

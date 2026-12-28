@@ -473,6 +473,13 @@ class Window(QMainWindow):
         self.cover = self._path_field(form, "Обложка", "Картинки (*.jpg *.jpeg *.png)")
         self.cover.setPlaceholderText("JPEG или PNG, необязательно")
         self.cover_row = self.last_browse_row
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("Из первых строк книги")
+        self.title.setToolTip("Название на титульном листе и в библиотеке читалки. Нужно, если его нет в начале файла или оно переведено иначе.")
+        form.addRow("Название", self.title)
+        self.author = QLineEdit()
+        self.author.setPlaceholderText("Из первых строк книги")
+        form.addRow("Автор", self.author)
         self.provider = QComboBox()
         self.provider.setAccessibleName("Провайдер")
         for key, label in PROVIDERS.items():
@@ -1217,7 +1224,7 @@ class Window(QMainWindow):
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
             "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "footnotes": self.footnotes, "mend": self.mend, "mend_doubts": self.mend_doubts,
-            "cover": self.cover, "spread": self.spread, "until": self.until, "max_cost": self.max_cost,
+            "cover": self.cover, "title": self.title, "author": self.author, "spread": self.spread, "until": self.until, "max_cost": self.max_cost,
         }
 
     def _history(self):
@@ -2151,7 +2158,8 @@ class Window(QMainWindow):
             self._set_chapters(())
             self.cache.setText(cache)
             # The next book has another cover.
-            self.cover.clear()
+            for described in (self.cover, self.title, self.author):
+                described.clear()
         chapter = self.chapter.currentData() if operation == "sample" else None
         selection = (source, operation, chapter, self.chapter_revision if chapter is not None else None)
         result_selection = self._result_selection(selection)
@@ -2169,7 +2177,8 @@ class Window(QMainWindow):
             self.output.setText(self.output_paths.get(selection, ""))
         valid = is_book(Path(source))
         self.form.setRowVisible(self.book_format, self._formats_offered())
-        self.form.setRowVisible(self.cover_row, self._cover_wanted())
+        for row in (self.cover_row, self.title, self.author):
+            self.form.setRowVisible(row, self._cover_wanted())
         for control in (self.book_heading, self.bilingual, self.name_list, self.footnotes):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
         self.form.setRowVisible(self.until, operation != "sample")
@@ -2521,8 +2530,10 @@ class Window(QMainWindow):
             args.append("--footnotes")
         if action in (*BOOK_ACTIONS, "read"):
             args.append(f"--save-pairs={config.with_name(PAIRS_NAME)}")
-        if self._cover_wanted() and action in BOOK_ACTIONS and (cover := self.cover.text().strip()):
-            args.append(f"--cover={self._beside_book(cover)}")
+        if self._cover_wanted() and action in BOOK_ACTIONS:
+            if cover := self.cover.text().strip():
+                args.append(f"--cover={self._beside_book(cover)}")
+            args += [f"{flag}={text}" for flag, field in (("--title", self.title), ("--author", self.author)) if (text := field.text().strip())]
         if action == "read":
             # The book itself is not wanted, only the table; both go with the folder of the run.
             args += ["--partial", f"--output={config.with_name('book' + book_suffix(source))}", *(["--proofreading"] if self.proofreading.isChecked() else [])]

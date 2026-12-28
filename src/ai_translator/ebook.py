@@ -41,7 +41,11 @@ _TITLE_LINE = 30
 _SENTENCE = re.compile("[。！？!?；;…:：，,]|https?|www", re.IGNORECASE)
 _STYLE = """body { margin: 0 5%; }
 h1, h2, h3 { text-align: center; margin: 2em 0 1em; line-height: 1.3; page-break-after: avoid; break-after: avoid; }
-p { margin: 0; text-indent: 1.5em; line-height: 1.4; }
+p { margin: 0; text-indent: 1.5em; line-height: 1.4; text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
+h1, h2, h3 { hyphens: manual; -webkit-hyphens: manual; }
+sup { line-height: 0; }
+aside { margin-top: 0.8em; font-size: 0.85em; }
+aside p { text-indent: 0; }
 p.break { margin-top: 1.2em; }
 p.cover { text-align: center; text-indent: 0; }
 p.cover img { max-width: 100%; max-height: 95vh; }

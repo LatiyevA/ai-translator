@@ -290,6 +290,8 @@ def _parser() -> argparse.ArgumentParser:
                              help="Добавить в конец книги главу «Имена и термины» по глоссарию, с пояснением слов вроде «шичэнь». Новых запросов нет.")
             finished.add_argument("--cover", type=Path, metavar="ФАЙЛ",
                              help="Обложка JPEG или PNG для книги EPUB или FB2 из TXT.")
+            finished.add_argument("--title", metavar="НАЗВАНИЕ", help="Название книги EPUB или FB2 из TXT, если оно не в первых строках или переведено иначе.")
+            finished.add_argument("--author", metavar="АВТОР", help="Автор книги EPUB или FB2 из TXT.")
             finished.add_argument("--bilingual", action="store_true",
                              help="Поставить под каждым абзацем перевода китайский оригинал. Готовый перевод берётся из кеша.")
             finished.add_argument("--save-pairs", type=Path, metavar="ФАЙЛ",
@@ -930,11 +932,15 @@ def _run(args: argparse.Namespace) -> None:
     if not collect and not preview and book_suffix(output) not in formats:
         raise UsageError(f"Выходной файл должен иметь тот же формат, что и исходный: {formats[0]}." if len(formats) == 1
                          else f"Перевод TXT сохраняется в одном из форматов: {', '.join(formats)}.")
-    if (cover := getattr(args, "cover", None)) is not None:
-        if len(formats) == 1 or book_suffix(output) == ".txt":
-            raise UsageError("--cover добавляет обложку в книгу EPUB или FB2, собранную из TXT: задайте её в --output, например "
-                             "-o книга.epub." if len(formats) > 1 else "--cover нужен только книге из TXT: у EPUB и FB2 обложка уже своя.")
+    cover = getattr(args, "cover", None)
+    for option in ("cover", "title", "author"):
+        if getattr(args, option, None) is not None and (len(formats) == 1 or book_suffix(output) == ".txt"):
+            own = {"cover": "обложка уже своя", "title": "название уже своё", "author": "автор уже свой"}[option]
+            raise UsageError(f"--{option} нужен книге EPUB или FB2, собранной из TXT: задайте её в --output, например -o книга.epub." if len(formats) > 1
+                             else f"--{option} нужен только книге из TXT: у EPUB и FB2 {own}.")
+    if cover is not None:
         book.cover = read_cover(cover)
+    book.named, book.written_by = (" ".join(INVALID_TEXT.sub(" ", getattr(args, option, None) or "").split()) for option in ("title", "author"))
     if glossary_output is not None and glossary_output.suffix.lower() not in GLOSSARY_FILES:
         raise UsageError("Выходной глоссарий должен иметь расширение .json, .xlsx или .csv.")
 
