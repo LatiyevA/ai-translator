@@ -39,3 +39,26 @@ class NegationTests(TestCase):
         ):
             with self.subTest(source, text=text):
                 self.assertIsNone(lost_negation(source, text))
+
+    def test_common_deeds_and_states(self):
+        for line in """
+我没有钱。|У меня есть деньги.
+门没锁。|Дверь была заперта.
+他没有哭。|Он заплакал.
+她没笑。|Она улыбнулась.
+他不在家。|Он был дома.
+不要碰它。|Потрогай его.
+别说话。|Говори.
+她没嫁人。|Она вышла замуж.
+没人知道。|Все знали.
+他从来不喝酒。|Он постоянно пил вино.
+天还没亮。|Рассвело.
+雨没停。|Дождь прекратился.
+我不冷。|Мне холодно.
+他没有动。|Он пошевелился.
+她没有说话。|Она заговорила.
+不可以。|Можно.
+他不敢看她。|Он смело посмотрел на неё.
+""".strip().splitlines():
+            with self.subTest(line):
+                self.assertIn("отрицание", lost_negation(*line.split("|")) or "")

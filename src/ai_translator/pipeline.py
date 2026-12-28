@@ -1546,12 +1546,17 @@ def broken_off(source: str, translation: str) -> bool:
 _SEVERAL = re.compile("你们|妳们|你們|您|诸|諸|各位|大家|俩|倆|二位|两位|兩位|几位|幾位|你和|你与|你跟|你家|贵")
 
 
+# 谁不想回家？ is «Все хотят домой.»: such a question only states a thing.
+_STATES = re.compile("[谁誰](?:不|会|會|能|敢|还|還|知道|[让讓叫])|怎么?(?:会|能|敢|可能|舍得)|怎麼?(?:會|能|敢|可能|捨得)|哪(?:里|裡|儿|兒|有|能|会|會|敢|还|還)|难道|難道|[岂豈]|何(?:必|尝|嘗|止|苦|曾|不)"
+                     "|还用|還用|有什[么麼](?:好|可)|(?:不是|不就|不都|没|沒).*[吗嗎][？?]")
+
+
 def _doubts(source: str, translation: str) -> Iterator[str]:
     """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
     if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation) and not _RETOLD_SPEECH.search(translation):
         yield "В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит."
     if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation \
-            and not _RETOLD_QUESTION.search(translation):
+            and not _RETOLD_QUESTION.search(translation) and not _STATES.search(re.split("[。！!…](?=.)", source)[-1]):
         yield "Оригинал заканчивается вопросом, а в переводе вопроса нет."
     if "您" in source and "你" not in source and (familiar := _FAMILIAR.search(translation)) and not _POLITE.search(translation):
         yield f"В оригинале вежливое 您, а в переводе «{familiar[0].lower()}». Проверьте, на «вы» ли говорят герои."
