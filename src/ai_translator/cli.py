@@ -154,8 +154,8 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--provider", choices=(*DEFAULT_MODELS, "all"), default="codex",
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
-    join = commands.add_parser("join", help="Собрать папку с главами TXT в одну книгу TXT.")
-    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка, где каждая глава лежит в своём файле TXT.")
+    join = commands.add_parser("join", help="Собрать папку с главами TXT или страницами HTML в одну книгу TXT.")
+    join.add_argument("folder", type=Path, metavar="ПАПКА", help="Папка, где каждая глава лежит в своём файле TXT или HTML.")
     join.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Итоговый TXT (по умолчанию рядом с папкой).")
     join.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка файлов.")
     join.add_argument("--force", action="store_true", help="Разрешить замену итогового файла.")

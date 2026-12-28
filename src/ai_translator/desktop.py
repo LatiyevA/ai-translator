@@ -25,6 +25,7 @@ from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
 from .formats import ANCHOR, HAN, StaleTxtMap, chapter_revision, read_book, read_txt_document, txt_auto_titles, unsupported_format
 from .joining import join_folder, joined_name
+from .webpage import PAGE_SUFFIXES
 from .pace import Pace
 from .pairs import TABLES, read_pairs, write_pairs
 from .renaming import Renames, parse_rename
@@ -121,6 +122,8 @@ WINDOW_WORDS = (
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
     ("первых глав, --until-chapter ", "первых глав, поле «Первые главы»: "),
+    ("положите в папку: в одну книгу их соберёт команда ai-translator join", "перетащите в окно: из них соберётся одна книга"),
+    ("соберёт в одну книгу команда ai-translator join", "соберутся в одну книгу, если перетащить папку в окно"),
     (" параметром --unfix", " в действии «Исправить абзац»"),
     (", с параметром --no-auto-glossary", ": снимите флажок «Собирать термины автоматически»"),
 )
@@ -2297,6 +2300,10 @@ class Window(QMainWindow):
             else:
                 self._choose_books(books)
             return
+        if self.process is None and (pages := [path for path in files if path.is_file() and path.suffix.lower() in PAGE_SUFFIXES]):
+            event.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self._join_chapters(pages))
+            return
         if files and files[0].is_dir():
             event.acceptProposedAction()
             QTimer.singleShot(0, lambda: self._join_folder(files[0].resolve()))
@@ -2333,7 +2340,7 @@ class Window(QMainWindow):
         """Make one TXT of the dropped files. They may lie among other downloads, so the user names the book."""
         folder = chapters[0].parent
         filename, _ = QFileDialog.getSaveFileName(
-            self, f"Собрать одну книгу из файлов TXT: {len(chapters)}", str(joined_name(folder)), "Текст (*.txt)",
+            self, f"Собрать одну книгу из файлов: {len(chapters)}", str(joined_name(folder)), "Текст (*.txt)",
             options=QFileDialog.Option.DontConfirmOverwrite)
         if not filename:
             self.status.setText("Файлы не собраны. Чтобы перевести одну книгу, перетащите только её файл.")
@@ -2389,7 +2396,7 @@ class Window(QMainWindow):
                 QApplication.restoreOverrideCursor()
             target = target or joined_name(folder)
             if target.suffix.lower() != ".txt":
-                raise ValueError("Книга из файлов TXT сохраняется с расширением .txt.")
+                raise ValueError("Собранная книга сохраняется с расширением .txt.")
             validate_job_paths(only or [], None, [target], force=True)
             force = target.exists() or target.is_symlink()
             if force and not dialogs._confirm_replace(self, "Собрать книгу заново?", str(target)):

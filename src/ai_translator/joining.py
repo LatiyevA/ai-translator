@@ -1,12 +1,13 @@
 """One TXT from a folder where every chapter is a file of its own, as many downloaders save a web novel."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from .formats import HAN, TXT_NUMBER, read_txt_document, txt_auto_title
 from .numerals import DIGITS, UNITS, _integer, _simplified
+from .webpage import PAGE_SUFFIXES, story_lines
 
 _PARTS = re.compile(rf"([0-9]+|[{TXT_NUMBER}]+)")
 _OPENING = re.compile(r"(?:序|楔子|引子|引言|前言|简介|簡介|内容简介|內容簡介|作品简介|作品相关|封面)")
@@ -62,12 +63,19 @@ def _heading(stem: str) -> str:
 
 
 def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] | None = None) -> Joined:
-    """The TXT files of the folder and its subfolders, or some of them, in the order of their numbers."""
-    found = list(only) if only is not None else [
-        path for path in folder.rglob("*") if path.suffix.lower() == ".txt" and path.is_file()
-        and not any(part.startswith(".") for part in path.relative_to(folder).parts)]
+    """The TXT files of the folder and its subfolders, or some of them, in the order of their numbers.
+
+    A folder without TXT may hold saved pages of a site.
+    """
+    def inside(suffixes: Collection[str]) -> list[Path]:
+        # A browser puts what belongs to a page into a folder of its own: «Глава 1_files».
+        return [path for path in folder.rglob("*") if path.suffix.lower() in suffixes and path.is_file()
+                and not any(part.startswith(".") for part in path.relative_to(folder).parts)
+                and not any(part.endswith(("_files", ".files")) for part in path.relative_to(folder).parts[:-1])]
+
+    found = list(only) if only is not None else inside({".txt"}) or inside(PAGE_SUFFIXES)
     if not found:
-        raise ValueError(f"В папке нет файлов TXT: {folder}")
+        raise ValueError(f"В папке нет файлов TXT или страниц HTML: {folder}")
 
     def place(path: Path) -> list[tuple]:
         # A preface beside the folders of the volumes comes before them, and an afterword after them.
@@ -80,7 +88,8 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
     volume = folder
     for path in found:
         try:
-            lines = [line.rstrip("\r\n") for line in read_txt_document(path, encoding, fingerprint=False).lines]
+            lines = story_lines(path) if path.suffix.lower() in PAGE_SUFFIXES else [
+                line.rstrip("\r\n") for line in read_txt_document(path, encoding, fingerprint=False).lines]
         except ValueError as exc:
             raise ValueError(f"{path.relative_to(folder)}: {exc}") from exc
         while lines and not lines[0].strip():
@@ -100,5 +109,5 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
         chapters.append("\n".join(lines))
         files.append(path)
     if not files:
-        raise ValueError(f"В файлах TXT нет китайского текста: {folder}")
+        raise ValueError(f"В файлах нет китайского текста: {folder}")
     return Joined("\n\n".join(chapters) + "\n", files, skipped)

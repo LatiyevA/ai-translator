@@ -121,6 +121,15 @@ class JoinInTheWindowTests(TestCase):
         self.assertIn("файлов 2", self.window.status.text())
         self.assertEqual(target.read_text(encoding="utf-8"), "第1章\n他走了。\n\n第2章\n天亮了。\n")
 
+    def test_a_dropped_page_becomes_a_book(self):
+        page = self.directory / "page.html"
+        page.write_text("<title>第1章 雪_雪夜</title><p>他走了很久。</p><p>天黑了。</p>", encoding="utf-8")
+        target = self.directory / "книга.txt"
+        with patch("ai_translator.desktop.QFileDialog.getSaveFileName", return_value=(str(target), "")):
+            self.drop(page)
+        self.assertEqual(target.read_text(encoding="utf-8"), "第1章 雪\n他走了很久。\n天黑了。\n")
+        self.assertEqual(self.window.source.text(), str(target))
+
     def test_dropped_files_become_one_book_under_the_name_the_user_gives(self):
         files = [self.directory / f"第{number}章.txt" for number in (10, 9)]
         for path in files:
