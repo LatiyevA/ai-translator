@@ -21,6 +21,7 @@ from .manners import MANNERS
 from .moments import MOMENTS
 from .outcomes import OUTCOMES
 from .numerals import Rows
+from .realm import REALM
 from .relations import RELATIONS
 from .scenes import SCENES
 from .spans import SPANS
@@ -384,7 +385,7 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
     """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY))
+    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM))
 
 
 @cache
