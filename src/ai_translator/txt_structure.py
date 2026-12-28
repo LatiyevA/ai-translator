@@ -431,6 +431,29 @@ _SITE_INSIDE = re.compile(rf"{_SITE_NOTE}|(?:(?<=[。！？!?…”])|^)\s*(?:�
                           rf"[^。！？!?“”]{{0,30}}(?:{_SITE_ADDRESS.replace(chr(92) + 'S+', '[A-Za-z0-9./-]+')})[^。！？!?“”A-Za-z]{{0,12}}(?:[。！？!?]|$)")
 
 
+# 第12章 初见(第2/3页) · 第12章 初见（2）: a site shows a long chapter on several pages.
+_PAGE_OF = re.compile(r"\s*[（(【\[]\s*第?\s*([0-9]{1,2})\s*[/／]\s*([0-9]{1,2})\s*[页頁]?\s*[)）】\]]\s*$")
+
+
+def paged_headings(lines: list[str]) -> dict[int, str]:
+    """What the headings of such pages should be: the first without its counter, and nothing for the others."""
+    found: dict[int, str] = {}
+    before = None
+    for index, line in enumerate(lines):
+        if "第" not in line or txt_auto_title(line) is None:
+            continue
+        core = line.rstrip()
+        counter = _PAGE_OF.search(core)
+        base = core[:counter.start()] if counter else core
+        if counter and int(counter[1]) <= int(counter[2]) and int(counter[2]) > 1:
+            if int(counter[1]) == 1:
+                found[index] = base + line[len(core):]
+            elif base.strip() == before:
+                found[index] = ""
+        before = base.strip()
+    return found
+
+
 def without_site_words(text: str) -> tuple[str, list[str]]:
     """A paragraph without what a site wrote into it, and what that was."""
     found = [match[0].strip() for match in _SITE_INSIDE.finditer(text)]

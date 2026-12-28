@@ -140,6 +140,14 @@ class SiteLineTests(TestCase):
                 book.write(target)
                 self.assertNotIn("biquge", " ".join(unit.source for section in read_book(target).sections for unit in section))
 
+    def test_a_chapter_shown_on_several_pages(self):
+        self.book.write_text("第1章 雪(1/2)\n他走了。\n第1章 雪(2/2)\n天黑了。\n第2章 雨（上）\n她来了。\n第2章 雨（下）\n天亮了。\n第3章 比分(3/4)\n完了。\n", encoding="utf-8")
+        whole = read_book(self.book, with_chapters=True)
+        self.assertEqual((len(whole.chapters), whole.site_lines), (5, ("第1章 雪(2/2)", "第1章 雪(1/2)")))
+        book = read_book(self.book, with_chapters=True, skip_site_lines=True)
+        self.assertEqual([chapter.title for chapter in book.chapters], ["第1章 雪", "第2章 雨（上）", "第2章 雨（下）", "第3章 比分(3/4)"])
+        self.assertEqual([unit.source for unit in book.sections[0]][:3], ["第1章 雪", "他走了。", "天黑了。"])
+
     def test_an_epub_and_an_fb2(self):
         folder = self.book.parent
         book = read_book(self.book)

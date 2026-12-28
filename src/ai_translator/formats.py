@@ -42,7 +42,7 @@ from .txt_reading import (
 )
 from .txt_structure import (
     CHAPTER_KINDS, REPEATED_CHARACTERS, SECTION_KINDS, TXT_HEADING, _copied_chapters, _counted_anchors,
-    _heading_numbers, _numbered_heading, _txt_headings, _txt_join, _txt_segments, _txt_titles, site_line,
+    _heading_numbers, _numbered_heading, _txt_headings, _txt_join, _txt_segments, _txt_titles, paged_headings, site_line,
     txt_auto_title, without_site_words,
 )
 
@@ -929,6 +929,9 @@ def _txt(path: Path, encoding: str | None, *, with_chapters: bool, txt_map: Path
     site_lines = [index for index, line in enumerate(lines) if site_line(line)]
     whole = set(site_lines)
     site_words = {index: inside for index, line in enumerate(lines) if index not in whole and (inside := without_site_words(line))[1]}
+    pages = paged_headings(lines)
+    site_lines += [index for index, heading in pages.items() if not heading]
+    site_words.update({index: (heading, [originals[index].strip()]) for index, heading in pages.items() if heading})
     if skip_site_lines:
         for index in site_lines:
             lines[index] = ""

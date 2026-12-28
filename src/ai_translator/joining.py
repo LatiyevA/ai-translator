@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .markup import HAN
 from .txt_reading import read_txt_document
-from .txt_structure import TXT_NUMBER, txt_auto_title
+from .txt_structure import TXT_NUMBER, paged_headings, txt_auto_title
 from .numerals import DIGITS, UNITS, _integer, _simplified
 from .webpage import PAGE_SUFFIXES, story_lines
 
@@ -122,4 +122,9 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
         files.append(path)
     if not files:
         raise ValueError(f"В файлах нет китайского текста: {folder}")
-    return Joined("\n\n".join(chapters) + "\n", files, skipped, copies)
+    # The pages of one chapter, 第12章 初见(2/3), go on where the one before ended.
+    book = ("\n\n".join(chapters) + "\n").split("\n")
+    pages = paged_headings(book)
+    kept = [pages.get(index, line) for index, line in enumerate(book)
+            if pages.get(index) != "" and not (not line and pages.get(index + 1) == "")]
+    return Joined("\n".join(kept), files, skipped, copies)
