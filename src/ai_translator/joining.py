@@ -19,6 +19,7 @@ from .ebook import LARGEST_COVER, Cover, cover_of
 from .formats import MAX_EPUB_EXPANDED, _checked_zip, _legacy_name
 from .markdown import MARKDOWN
 from .markup import HAN
+from .together import told
 from .txt_reading import read_txt_document
 from .txt_structure import TXT_NUMBER, _heading_numbers, paged_headings, txt_auto_title, txt_auto_titles
 from .numerals import DIGITS, UNITS, _integer, _simplified
@@ -304,7 +305,8 @@ def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] 
     chapters, files, skipped, copies = [], [], [], []
     known: set[str] = set()
     volume = folder
-    for path in found:
+    for number, path in enumerate(found):
+        told(number, len(found))
         try:
             lines = story_lines(path) if path.suffix.lower() in PAGE_SUFFIXES else [
                 line.rstrip("\r\n") for line in read_txt_document(path, encoding, fingerprint=False).lines]

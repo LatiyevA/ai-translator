@@ -7,12 +7,13 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from functools import cached_property
-from itertools import count
+from itertools import count, pairwise
 from math import sqrt
 from pathlib import Path
 
 from .added_lines import added_lines, left_out, told_once
 from .chapter_order import as_translated
+from .chapter_pairs import Likeness, numbers_lie, paired_by_words
 from .contents import disguised
 from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
@@ -116,6 +117,8 @@ class Pair:
     opens: bool = False
     # A line of one side that the other has no need of: a plea for votes there or a note of the translator here.
     aside: bool = False
+    # A line that the site or an advertiser has put into the translation.
+    added: bool = False
 
 
 def read_paragraphs(path: Path, encoding: str | None = None, *, originals: bool = False) -> list[Paragraph]:
@@ -304,22 +307,29 @@ def _signs(text: str, source: bool) -> tuple[bool, bool, frozenset[str]]:
     return "？" in text or "?" in text, spoken, frozenset(re.findall(r"[0-9]+", text))
 
 
-def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool = False) -> tuple[float, list[tuple[int, int, int, int]]]:
+def _aligned(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool = False, heads: tuple[frozenset[int], frozenset[int]] = (frozenset(), frozenset())) -> tuple[float, list[tuple[int, int, int, int]]]:
     """The same as ``_aligned_within``, looked for near the middle first: hardly any chapter wanders far from there."""
     rows, columns = len(source), len(target)
     if not unfinished and min(rows, columns) > 2 * _NEAR:
         band = abs(rows - columns) + _NEAR
-        price, steps = _aligned_within(source, target, ratio, False, band)
+        price, steps = _aligned_within(source, target, ratio, False, band, heads)
         # A path along the border may be pressed against it.
         if band >= _BAND or all(abs(column - row * columns // rows) < band - 2 for row, _, column, _ in steps):
             return price, steps
-    return _aligned_within(source, target, ratio, unfinished, max(_BAND, abs(rows - columns) + _BAND // 2))
+    return _aligned_within(source, target, ratio, unfinished, max(_BAND, abs(rows - columns) + _BAND // 2), heads)
 
 
-def _aligned_within(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool, band: int) -> tuple[float, list[tuple[int, int, int, int]]]:
+def _holds_heading(heads: tuple[frozenset[int], frozenset[int]], row: int, take: int, column: int, give: int) -> bool:
+    """Whether a heading would be taken for a part of a paragraph."""
+    ours, theirs = any(place in heads[0] for place in range(row - take, row)), any(place in heads[1] for place in range(column - give, column))
+    return (ours or theirs) and not (ours and theirs and take == give == 1)
+
+
+def _aligned_within(source: Sequence[str], target: Sequence[str], ratio: float, unfinished: bool, band: int,
+                    heads: tuple[frozenset[int], frozenset[int]] = (frozenset(), frozenset())) -> tuple[float, list[tuple[int, int, int, int]]]:
     """The cheapest way to pair two runs of paragraphs, one to one or two to one: its price, places and amounts on both sides.
 
-    With ``unfinished`` the translation may stop before the end of the original.
+    With ``unfinished`` the translation may stop before the end of the original. ``heads`` are the places of the headings on both sides.
     """
     rows, columns = len(source), len(target)
     if not rows or not columns:
@@ -348,12 +358,17 @@ def _aligned_within(source: Sequence[str], target: Sequence[str], ratio: float, 
     best: list[dict[int, tuple[float, int, int]]] = [{} for _ in range(rows + 1)]
     best[0][0] = 0.0, 0, 0
     moves = ((1, 1, 0.0), (1, 0, _ALONE), (0, 1, _ALONE), (1, 2, _JOINED), (2, 1, _JOINED), (1, 3, _THREE), (3, 1, _THREE), (2, 2, _MIXED))
+    # The places after which a group of up to three paragraphs may have a heading in it.
+    headed = tuple({place + step for place in side for step in (1, 2, 3)} for side in heads) if any(heads) else None
     for row in range(rows + 1):
         middle = row * columns // rows
         for column in range(max(0, middle - band), min(columns, middle + band) + 1):
             chosen = None
             for take, give, extra in moves:
                 before = best[row - take].get(column - give) if row >= take and column >= give else None
+                if headed and take and give and (row in headed[0] or column in headed[1]) \
+                        and not (take == give == 1 and row - 1 in heads[0] and column - 1 in heads[1]) and _holds_heading(heads, row, take, column, give):
+                    continue
                 if before is None or chosen is not None and before[0] + extra - 1.5 - _THINGS >= chosen[0]:
                     continue
                 price = before[0] + extra + (cost(row - take, take, column - give, give) if take and give else 0.0)
@@ -397,13 +412,32 @@ def _in_one_order(source: list[Paragraph], translation: list[Paragraph]) -> tupl
     return (source, translation, {}) if changed is None else ([source[place] for place in changed[0]], translation, changed[1])
 
 
+def _by_words(source: Sequence[Paragraph], translation: Sequence[Paragraph], ours: list[tuple[int, int]], theirs: list[tuple[int, int]],
+              numbered: list[tuple[int, int]]) -> list[tuple[int, int]] | None:
+    """The places where chapters begin in both books, by what the chapters speak of; None when their numbers can be trusted."""
+    # What stands before the first chapter may be one itself: «Пролог».
+    starts = [[*([] if side[0][0] == 0 else [0]), *(place for place, _ in side)] for side in (ours, theirs)]
+    words = [[Counter(thing for place in range(first, last) for thing in told(book[place].text)) for first, last in pairwise([*places, len(book)])]
+             for places, book, told in ((starts[0], source, lambda text: things_here(_simplified(text))), (starts[1], translation, things_there))]
+    lengths = [[sum(size(book[place].text) for place in range(first, last)) for first, last in pairwise([*places, len(book)])]
+               for places, book, size in ((starts[0], source, lambda text: _USUAL_RATIO * len(HAN.findall(text))), (starts[1], translation, lambda text: float(len(_CYRILLIC.findall(text)))))]
+    like = Likeness(words[0], words[1], (lengths[0], lengths[1]))
+    ahead = [len(places) - len(side) for places, side in zip(starts, (ours, theirs), strict=True)]
+    if not numbers_lie(like, [(one + ahead[0], other + ahead[1]) for one, other in numbered]):
+        return None
+    numbers = [[*([None] if more else []), *(number for _, number in side)] for more, side in zip(ahead, (ours, theirs), strict=True)]
+    return [(starts[0][one], starts[1][other]) for one, other in paired_by_words(like, numbers[0], numbers[1])]
+
+
 def _segments(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Iterator[tuple[range, range]]:
     """The parts of both books between chapters with the same number."""
     ours, theirs = ([(place, item.opens) for place, item in enumerate(side) if item.opens is not None] for side in (source, translation))
-    borders = [(0, 0)]
-    for block in SequenceMatcher(None, [number for _, number in ours], [number for _, number in theirs], autojunk=False).get_matching_blocks():
-        borders += [(ours[block.a + step][0], theirs[block.b + step][0]) for step in range(block.size)]
-    borders = sorted(set(borders))
+    numbered = [(block.a + step, block.b + step) for block in SequenceMatcher(None, [number for _, number in ours], [number for _, number in theirs], autojunk=False).get_matching_blocks()
+                for step in range(block.size)]
+    borders = _by_words(source, translation, ours, theirs, numbered) if ours and theirs else None
+    if borders is None:
+        borders = [(ours[one][0], theirs[other][0]) for one, other in numbered]
+    borders = sorted({(0, 0), *borders})
     parts = [(range(first, last), range(second, end)) for (first, second), (last, end) in zip(borders, [*borders[1:], (len(source), len(translation))])]
     headings = [place for place, _ in ours]
     # Where a chapter of one book stands for a chapter of the other, the length of the translation can be trusted.
@@ -432,9 +466,14 @@ def _steps(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> Ite
     # With nothing to measure by, the paragraphs themselves show which length fits them best.
     ratios = (ratio,) if len(ended) < len(paired) or len(source) > _BRIEF else (ratio, *_RATIOS)
     last = max((number for number, (_, right) in enumerate(parts) if right), default=-1)
+    # «Снежная ночь — 5» of every chapter may be no heading for the program: then those of the other book say nothing either.
+    amounts = [sum(item.opens is not None for item in side) for side in (source, translation)]
+    known = 3 * min(amounts) >= max(amounts)
     for number, (left, right) in enumerate(parts):
         ours, theirs = [source[place].text for place in left], [translation[place].text for place in right]
-        _, steps = min((_aligned(ours, theirs, size, number == last) for size in ratios), key=lambda found: found[0])
+        heads = (frozenset(place - left.start for place in left if known and source[place].opens is not None),
+                 frozenset(place - right.start for place in right if known and translation[place].opens is not None))
+        _, steps = min((_aligned(ours, theirs, size, number == last, heads) for size in ratios), key=lambda found: found[0])
         for place, take, other, give in steps:
             yield left.start + place, take, right.start + other, give
 
@@ -464,7 +503,7 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
 
 
 def _added(translation: Sequence[Paragraph], place: int, chapter: str, strange: dict[int, bool]) -> Pair:
-    return Pair("", translation[place].text, chapter, place + 1, aside=not strange[place])
+    return Pair("", translation[place].text, chapter, place + 1, aside=not strange[place], added=strange[place])
 
 
 def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, str, str]]:
@@ -518,6 +557,7 @@ def untranslated(pairs: Sequence[Pair]) -> list[range]:
 
 _DIVISION_NAMED = re.compile(r"В оригинале 第[^，。]{1,8}([章卷]), а в переводе «(\w+)»\.")
 _CUSTOM = 5
+_APART = 3
 _NO_HEADING, _HEADING_LENGTH = "Заголовка этой главы в переводе нет.", 60
 
 
@@ -528,7 +568,6 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
     pieces: list[Piece] = []
     runs = {run.start: run for run in untranslated(pairs)}
     told = {place for run in runs.values() for place in run}
-    strange = added_lines([pair.source for pair in pairs if pair.source], [pair.translation for pair in pairs], sum(pair.opens for pair in pairs))
     for number, pair in enumerate(pairs):
         if pair.aside:
             continue
@@ -537,8 +576,10 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
                 rows.append((number, "not_translated", f"Отсюда подряд {len(runs[number])} {_paragraphs(len(runs[number]))} без перевода."))
             elif len(HAN.findall(pair.source)) > 1 and number not in told:
                 rows.append((number, "not_translated", _NO_HEADING if pair.opens and len(pair.source) <= _HEADING_LENGTH else "Этому абзацу не нашлось перевода."))
-            elif not pair.source and (russian_site_line(pair.translation) or number in strange):
+            elif not pair.source and (pair.added or russian_site_line(pair.translation)):
                 rows.append((number, "site_lines", "Строка сайта или переводчика, не часть книги."))
+            elif not pair.source and _opens(pair.translation, False) is not None:
+                rows.append((number, "not_in_original", "Такого заголовка в оригинале нет: перевод делит главы по-своему."))
             elif not pair.source and len(_CYRILLIC.findall(pair.translation)) >= _LEAST_ADDED:
                 rows.append((number, "not_in_original", "Этому абзацу не нашлось оригинала: возможно, это вставка сайта или примечание."))
             continue
@@ -570,7 +611,17 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
     # A long paragraph is judged by the length once, also in a short book.
     short = shortened(pairs) - {number for number, kind, _ in rows if kind == "length_unusual"}
     rows += [(number, "length_unusual", "Перевод намного короче оригинала: возможно, часть пропущена.") for number in short]
-    return [(pairs[number], kind, reason) for number, kind, reason in told_once(_once(sorted(rows, key=lambda row: row[0])), [pair.translation for pair in pairs])]
+    return [(pairs[number], kind, reason) for number, kind, reason in told_once(_once(_numbering(sorted(rows, key=lambda row: row[0]), pairs)), [pair.translation for pair in pairs])]
+
+
+def _numbering(rows: list[tuple[int, str, str]], pairs: Sequence[Pair]) -> list[tuple[int, str, str]]:
+    """The numbers of the chapters went apart at one place: that is one remark and not one for every chapter after it."""
+    apart = [row for row in rows if pairs[row[0]].opens and row[1] == "number_changed" and row[2].startswith("Число")]
+    if len(apart) < _APART:
+        return rows
+    gone = set(apart[1:])
+    return [(row[0], "chapters", f"Отсюда главы в переводе пронумерованы иначе, чем в оригинале. Таких заголовков {len(apart)}.") if row == apart[0] else row
+            for row in rows if row not in gone]
 
 
 def _once(rows: list[tuple[int, str, str]]) -> list[tuple[int, str, str]]:
@@ -583,7 +634,7 @@ def _once(rows: list[tuple[int, str, str]]) -> list[tuple[int, str, str]]:
     headings = [row for row in rows if row[2] == _NO_HEADING]
     if len(headings) > 1:
         gone.update(headings[1:])
-        rows[rows.index(headings[0])] = (*headings[0][:2], "Заголовков глав в переводе нет.")
+        rows[rows.index(headings[0])] = (*headings[0][:2], "Заголовков этой и других глав в переводе нет.")
     for same in named.values():
         if len(same) >= _CUSTOM:
             gone.update(same[1:])

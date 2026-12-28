@@ -23,6 +23,9 @@ from .cli_messages import russian_argparse
 from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
 from .desktop_checking import BOOKS, CheckDialog
+from .desktop_waiting import awaited
+from .ebook import Novel
+from .together import Stopped
 from .errors import describe
 from .fixes import Wish, saved_fixes, saved_renames, write_doubts, write_list, write_wishes
 from .formats import ANCHOR, chapter_revision, read_book, unsupported_format
@@ -1757,6 +1760,9 @@ class Window(QMainWindow):
         try:
             dialog = CheckDialog(source, Path(filename), self.encoding.text().strip() or None if source is not None and source.suffix.lower() == ".txt" else None,
                                  self._beside_book(glossary) if glossary and source is not None else None, self)
+        except Stopped:
+            self.status.setText("Проверка остановлена.")
+            return
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось проверить перевод. {describe(exc)}")
             return
@@ -1785,13 +1791,11 @@ class Window(QMainWindow):
             return
         books = in_order(list(map(Path, names)))
         try:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
+            def read() -> tuple[dict[str, str], Novel]:
                 parts = volumes(books)
-                spellings = names_apart(parts)
-                book = unite(parts)
-            finally:
-                QApplication.restoreOverrideCursor()
+                return names_apart(parts), unite(parts)
+
+            spellings, book = awaited(self, "Чтение книг…", read)
             suffix = book_suffix(books[0])
             suffix = suffix if suffix in BOOK_FORMATS else ".epub"
             kinds = {".zip": "Главы отдельными файлами (*.zip)"}
@@ -1812,8 +1816,8 @@ class Window(QMainWindow):
             russian, chinese = without_original(book)
             if chinese and dialogs.confirm(self, "Оставить только перевод?", f"Книга двуязычная: абзацев на китайском {chinese}. Убрать их из нового файла?", "Только перевод", "На двух языках"):
                 book = russian
-            tidy, gone = without_site_lines(book)
-            tidy, untidy = tidied(tidy)
+            clean, gone = without_site_lines(book)
+            tidy, untidy = awaited(self, "Проверка тире, кавычек и опечаток…", lambda: tidied(clean))
             if untidy + len(gone) >= UNTIDY and dialogs.confirm(
                     self, "Привести книгу в порядок?", f"Абзацев, где тире, кавычки или пробелы набраны не по-русски либо фраза разорвана посередине: {untidy}. "
                     + (f"Строк сайта вроде «{gone[0][:60]}»: {len(gone)}. " if gone else "") + ("Исправить абзацы и убрать строки сайта в новом файле?" if gone else "Исправить их в новом файле?") + " Слова останутся прежними.", "Исправить", "Оставить как есть"):
@@ -1828,6 +1832,9 @@ class Window(QMainWindow):
             if force and not dialogs._confirm_replace(self, "Заменить файл?" if len(paths) == 1 else "Заменить файлы?", "\n".join(map(str, paths[:10]))):
                 return
             write_outputs(files, force=force)
+        except Stopped:
+            self.status.setText("Остановлено, файл не сохранён.")
+            return
         except (ValueError, OSError) as exc:
             self.status.setText(f"Не удалось соединить книги. {describe(exc)}")
             return
@@ -2605,12 +2612,8 @@ class Window(QMainWindow):
         """Make one TXT of a dropped folder where every chapter is a file, and choose it as the book."""
         source = "файлов" if only else "архива" if is_archive(folder) else "папки"
         try:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                encoding = self.encoding.text().strip() or None
-                joined = join_archive(folder, encoding) if is_archive(folder) else join_folder(folder, encoding, only)
-            finally:
-                QApplication.restoreOverrideCursor()
+            encoding = self.encoding.text().strip() or None
+            joined = awaited(self, "Книга собирается…", lambda: join_archive(folder, encoding) if is_archive(folder) else join_folder(folder, encoding, only))
             target = target or joined_name(folder)
             if target.suffix.lower() != ".txt":
                 raise ValueError("Собранная книга сохраняется с расширением .txt.")
@@ -2623,6 +2626,9 @@ class Window(QMainWindow):
                 return
             if added != "":
                 write_outputs([(target, joined.write)], force=force)
+        except Stopped:
+            self.status.setText("Остановлено, книга не собрана.")
+            return
         except (ValueError, OSError) as exc:
             self.status.setText(window_words(f"Не удалось собрать книгу из {source}. {describe(exc)}"))
             return

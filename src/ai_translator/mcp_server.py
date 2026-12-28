@@ -39,6 +39,8 @@ ACTIONS = ("translate", "sample", "glossary")
 REVIEW_MODES = ("off", "changes", "repair")
 
 QUICK_TIMEOUT = 180
+# A translation of three thousand chapters is compared for some minutes.
+CHECK_TIMEOUT = 900
 MESSAGE_LIMIT = 500
 MESSAGE_PAGE = 50
 ROW_PAGE = 50
@@ -369,6 +371,13 @@ def _fix_list(fixes: list[dict[str, str]]) -> Path:
     return folder
 
 
+def _as_it_is(path: str) -> tuple[object, ...]:
+    """What changes when the file, or a file of the folder, is written again."""
+    place = Path(path)
+    files = [place, *sorted(place.rglob("*"))] if place.is_dir() else [place]
+    return tuple((str(file), state.st_mtime_ns, state.st_size) for file in files if (state := file.stat()) is not None)
+
+
 class Translator:
     """The tools' logic, kept apart from the MCP package so that it can be tested and used without it."""
 
@@ -376,6 +385,8 @@ class Translator:
         self.command = command
         self.jobs: dict[str, Job] = {}
         self.lock = threading.Lock()
+        # The last check of a translation, by its arguments and the files as they were: the next pages of its list come from here.
+        self._checked: tuple[object, list[dict[str, Any]]] | None = None
 
     # Quick commands -----------------------------------------------------------------------------------------
 
@@ -595,9 +606,15 @@ class Translator:
         if overwrite:
             arguments.append("--force")
         books = [*([str(existing_file(original, "оригинал"))] if original else []), str(existing_file(translation, "перевод"))]
-        code, events, stderr = self._quick([*arguments, "--", *books])
-        if code != 0:
-            raise ServerError(failure_message(code, events, stderr))
+        saves = any((save_glossary, save_pairs, save_places))
+        asked = None if saves else (arguments, books, *map(_as_it_is, filter(None, (*books, glossary, seen))))
+        if since and asked is not None and self._checked is not None and self._checked[0] == asked:
+            events = self._checked[1]
+        else:
+            code, events, stderr = self._quick([*arguments, "--", *books], CHECK_TIMEOUT)
+            if code != 0:
+                raise ServerError(failure_message(code, events, stderr))
+            self._checked = asked, events
         rows = [_fields(event) for event in events if event["event"] == "check_item"]
         summary = next(event for event in events if event["event"] == "checked")
         shown = rows[since:since + ROW_PAGE]

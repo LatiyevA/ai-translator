@@ -37,7 +37,7 @@ from .alone import OwnCheck
 from .checking import PLACES, Check, bilingual, place_text, read_paragraphs, seen_places
 from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
 from .cli_messages import russian_argparse
-from .console import configure_output
+from .console import configure_output, counted
 from .footnotes import Footnotes
 from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, missing_book, read_book, read_chapters, repeated_passages
 from .languages import other_original, translated_beside, why_no_chinese
@@ -2043,7 +2043,8 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
             raise ValueError("Кроме китайского, в книге ничего нет: --without-original оставляет перевод из двуязычной книги.")
     if args.tidy:
         book, gone = without_site_lines(book)
-        book, changed = tidied(book)
+        with counted("Исправлено абзацев", args.json_events):
+            book, changed = tidied(book)
     files = files_of(book, output, args.chapters_per_file)
     paths = [path for path, _ in files]
     validate_job_paths([*books, *([args.cover] if args.cover is not None else [])], None, paths, args.force)
@@ -2092,7 +2093,8 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         validate_job_paths([*books, *([args.glossary] if args.glossary else [])], None, targets, args.force)
     # Read first: the new list may take its place.
     seen = seen_places(args.seen) if args.seen is not None else None
-    check = Check(args.original, args.translation, args.encoding, args.glossary) if args.translation is not None else OwnCheck(args.original)
+    with counted("Проверено абзацев", args.json_events):
+        check = Check(args.original, args.translation, args.encoding, args.glossary) if args.translation is not None else OwnCheck(args.original)
     if seen is not None:
         check.leave_out(seen)
     if args.output is None or args.json_events:
