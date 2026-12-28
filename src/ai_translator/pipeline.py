@@ -40,7 +40,7 @@ from .prices import PAID_PROVIDERS, Tokens, cost, dollars
 from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .gender import pronoun_doubt
-from .measures import measure_doubt
+from .measures import measure_doubt, unit_doubt
 from .negations import lost_negation
 from .opposites import opposite_doubt
 from .sentence_numbers import number_doubt
@@ -1618,6 +1618,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield "Кавычки в переводе открыты и не закрыты или наоборот, а в оригинале они парные."
     if (measured := measure_doubt(source, translation)) is not None:
         yield measured
+    elif (changed := unit_doubt(source, translation)) is not None:
+        yield changed
     if (opposite := opposite_doubt(source, translation)) is not None:
         yield opposite
     if (lost := lost_negation(source, translation)) is not None:
