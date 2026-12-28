@@ -272,6 +272,8 @@ class Window(QMainWindow):
         self.close_when_finished = False
         self.last_output = None
         self.last_output_selection = None
+        # Chapters that the last run took, all the chapters of its book, and how many to add each time.
+        self.taken_chapters: tuple[int, int, int] | None = None
         self.pending_output = None
         self.pending_export = None
         self.pending_sample = []
@@ -718,6 +720,10 @@ class Window(QMainWindow):
         buttons.addWidget(self.run)
         buttons.addWidget(self.stop)
         buttons.addStretch()
+        self.following = QPushButton()
+        self.following.setToolTip("Готовые главы возьмутся из кеша, запросы уйдут только на новые.")
+        self.following.hide()
+        buttons.addWidget(self.following)
         buttons.addWidget(self.open_result)
         outer.addLayout(buttons)
 
@@ -778,6 +784,7 @@ class Window(QMainWindow):
         self.inspect.clicked.connect(lambda: self.start("inspect"))
         self.stop.clicked.connect(self.cancel)
         self.open_result.clicked.connect(self._open_result)
+        self.following.clicked.connect(self._translate_following)
         self.check_login.clicked.connect(lambda: self.start("doctor"))
         self._add_shortcuts()
         self._refuse_file_drops_in_fields()
@@ -1839,6 +1846,7 @@ class Window(QMainWindow):
         # Spellings of the glossaries the runs read: the user's own terms, not ones the runs collected.
         self.user_terms = set()
         self.job_events.clear()
+        self.taken_chapters = None
         self.last_output = self.last_output_selection = None
         self.preview.set_pairs(None, [])
         self.review_summary.set_report(None, None)
@@ -2162,6 +2170,11 @@ class Window(QMainWindow):
         result_available = self.last_output is not None and result_selection == self.last_output_selection
         self.open_result.setEnabled(result_available and self.process is None)
         self.open_result.setToolTip(str(self.last_output) if result_available else "")
+        taken, total, step = self.taken_chapters or (0, 0, 0)
+        offered = (result_available and self.process is None and operation == "translate" and taken < total and self.until.value() == taken)
+        if offered:
+            self.following.setText("Перевести остальное" if taken + step >= total else f"Перевести ещё глав: {step}")
+        self.following.setVisible(offered)
 
     def _show_queue(self) -> None:
         names = [path.name for path in self.queue]
@@ -2784,6 +2797,10 @@ class Window(QMainWindow):
                 self.worker_error += f" Чтобы закончить книгу без этого абзаца, отметьте «{self.leave_failed.text()}»."
         elif kind == "authentication_ok":
             self.worker_success = message
+        elif kind == "chapters_taken":
+            if type(event.get("chapters")) is not int or type(event.get("total")) is not int:
+                raise TypeError("chapters_taken")
+            self.job_events[kind] = event
         elif kind == "request_budget":
             attempts, ceiling = event.get("attempts"), event.get("ceiling")
             if type(attempts) is not int or not (ceiling is None or type(ceiling) is int):
@@ -2949,6 +2966,16 @@ class Window(QMainWindow):
         self._check_plan_files()
         self.results.setCurrentWidget(self.plan_summary)
 
+    def _note_chapters(self, event: dict | None) -> None:
+        if event is None:
+            self.taken_chapters = None
+            return
+        taken, total = event["chapters"], event["total"]
+        before = self.taken_chapters
+        # The reader who took 50 chapters and then the next 50 is offered 50 more, not 100.
+        step = before[2] if before is not None and before[0] + before[2] == taken and before[1] == total else taken
+        self.taken_chapters = taken, total, step
+
     def _finish_summary(self, success):
         events = self.job_events
         if self.job_action == "inspect" and success and "plan" in events:
@@ -2976,6 +3003,8 @@ class Window(QMainWindow):
                 self.status.setText("Готовой части пока нет." if self.job_action == "partial"
                                     else "Китайский текст не найден.")
             rows.append(self.status.text())
+            if "chapters_taken" in events:
+                rows.append(events["chapters_taken"]["message"])
             if self.job_action in CACHED_ACTIONS:
                 rows.extend(events[kind]["message"] for kind in ("partial", "notice") if kind in events)
                 rows.extend(message for kind in ("fix_failed", "fix") for message in self.job_fixes.get(kind, []))
@@ -3194,6 +3223,8 @@ class Window(QMainWindow):
             if self.pending_output:
                 self.last_output = self.pending_output
                 self.last_output_selection = self.job_selection
+                if self.job_action == "translate":
+                    self._note_chapters(self.job_events.get("chapters_taken"))
                 self._update_form()
                 if self.job_selection[1] == "sample" and self.job_selection == self._result_selection(self.output_selection):
                     self.preview.set_pairs(self.last_output, self.pending_sample, self.pending_glossary,
@@ -3237,6 +3268,14 @@ class Window(QMainWindow):
         if event.type() == QEvent.Type.ActivationChange and self.process is None and self.isActiveWindow():
             self.setWindowTitle(TITLE)
         super().changeEvent(event)
+
+    def _translate_following(self) -> None:
+        """Go on with a long book: as many chapters again, and the ready ones come from the cache."""
+        if self.taken_chapters is None:
+            return
+        taken, total, step = self.taken_chapters
+        self.until.setValue(taken + step if taken + step < total else 0)
+        self.start("translate")
 
     def _open_result(self):
         if (self.open_result.isEnabled() and self.last_output
