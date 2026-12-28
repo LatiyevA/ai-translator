@@ -63,7 +63,7 @@ class ComparisonTests(TestCase):
         self.assertIn("他走得很远。\n[sonnet] Он пошёл.\n[книга] Он ушёл.\n[чужая] Он ушёл далеко.", (self.folder / "a.txt").read_text(encoding="utf-8"))
 
     def test_a_wrong_file_is_named_before_any_request(self):
-        for name, data, message in (("a.pdf", b"", "ждёт пробу TXT"), ("b.txt", "他走".encode("gb18030"), "UTF-8")):
+        for name, data, message in (("a.rtf", b"", "ждёт пробу TXT"), ("b.txt", "他走".encode("gb18030"), "UTF-8")):
             path = self.folder / name
             path.write_bytes(data)
             self.assertIn(message, self.run_cli("Он ушёл.", "--beside", path, code=1))
