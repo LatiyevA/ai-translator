@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 from struct import Struct, error, unpack_from
 
+from .markup import note_lines, read_with
+
 # WPS, the Chinese office, writes the same under a name of its own.
 OLD_WORD = frozenset({".doc", ".wps"})
 SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -13,6 +15,9 @@ _LONG, _SHORT = Struct("<I"), Struct("<H")
 # The code of a field, such as a link, stands before what is printed: \x13 HYPERLINK … \x14 the text \x15.
 _FIELD = re.compile("\x13[^\x13\x14\x15]*(?:\x14([^\x13\x14\x15]*))?\x15")
 _BREAKS = str.maketrans({"\x07": "\r", "\x0b": "\r", "\x0c": "\r", "\x0e": "\r", "\x1e": "-", "\xa0": " ", "\t": " "})
+# A note in the place of its mark, until the lines are known.
+_NOTE = "\ufdd0", "\ufdd1"
+_PLACED = re.compile(f"{_NOTE[0]}([^{_NOTE[1]}]*){_NOTE[1]}")
 _UNPRINTED = re.compile("[\x00-\x0c\x0e-\x1f]")
 # What Word 6 and 95 wrote the text of a Chinese system in.
 _LANGUAGES = {0x0804: "gb18030", 0x1004: "gb18030", 0x0404: "cp950", 0x0C04: "cp950", 0x0419: "cp1251"}
@@ -89,15 +94,38 @@ def _text(files: _Files, name: str) -> str:
     parts = []
     for number in range(pieces):
         where = _LONG.unpack_from(table, at + 5 + 4 * (pieces + 1) + 8 * number + 2)[0]
-        size = min(ends[number + 1], amount) - ends[number]
+        size = ends[number + 1] - ends[number]
         if size <= 0:
             continue
         if where & 0x40000000:
             start = (where & 0x3FFFFFFF) // 2
-            parts.append(main[start:start + size].decode("cp1252", "replace"))
+            parts.append(main[start:start + size].decode("cp1252", "replace").encode("utf-16-le"))
         else:
-            parts.append(main[where:where + 2 * size].decode("utf-16-le", "replace"))
-    return "".join(parts)
+            parts.append(main[where:where + 2 * size])
+    whole = b"".join(parts)
+    streams = files.read("1Table" if flags & 0x0200 else "0Table")
+    footnotes, headers, macros, remarks = unpack_from("<4I", main, 80)
+    try:
+        notes = [*_notes(whole, main, streams, 0x00AA, amount), *_notes(whole, main, streams, 0x020A, amount + footnotes + headers + macros + remarks)]
+    except (error, IndexError):
+        notes = []
+    text, done = [], 0
+    for place, note in sorted(notes):
+        if done <= place < amount:
+            text += [whole[2 * done:2 * place].decode("utf-16-le", "replace"), f"{_NOTE[0]}{note}{_NOTE[1]}"]
+            done = place + 1
+    return "".join(text) + whole[2 * done:2 * amount].decode("utf-16-le", "replace")
+
+
+def _notes(whole: bytes, main: bytes, streams: bytes, listed: int, start: int) -> list[tuple[int, str]]:
+    """Where the text has a note, and the note: the text of all of them stands after the story."""
+    places, size, texts, _ = unpack_from("<4I", main, listed)
+    amount = max(0, (size - 4) // 6)
+    if not amount or amount > 100_000:
+        return []
+    marks, ends = unpack_from(f"<{amount}I", streams, places), unpack_from(f"<{amount + 1}I", streams, texts)
+    return [(mark, " ".join(_UNPRINTED.sub(" ", whole[2 * (start + one):2 * (start + other)].decode("utf-16-le", "replace")).split()))
+            for mark, one, other in zip(marks, ends, ends[1:])]
 
 
 def old_word_lines(path: Path) -> list[str]:
@@ -108,10 +136,13 @@ def old_word_lines(path: Path) -> list[str]:
     except (error, KeyError, IndexError, ValueError) as exc:
         raise ValueError(str(exc) if path.name in str(exc) else f"Документ {path.name} повреждён или не похож на документ Word.") from exc
     for _ in range(8):
-        text, found = _FIELD.subn(lambda field: field[1] or "", text)
+        text, found = _FIELD.subn(lambda field: field[1] or read_with(field[0].strip("\x13\x14\x15")), text)
         if not found:
             break
-    lines = [_UNPRINTED.sub("", line).strip(" \u3000") for line in text.translate(_BREAKS).split("\r")]
+    lines = []
+    for line in text.translate(_BREAKS).split("\r"):
+        lines.append(_UNPRINTED.sub("", _PLACED.sub("", line)).strip(" \u3000"))
+        lines += note_lines(_PLACED.findall(line)).splitlines()
     while lines and not lines[-1]:
         lines.pop()
     return lines

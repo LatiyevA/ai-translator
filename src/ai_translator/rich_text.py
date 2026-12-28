@@ -7,13 +7,13 @@ from pathlib import Path
 
 from lxml import etree
 
-from .markup import raised_note
+from .markup import note_lines, raised_note, read_with
 
 _MAX_FILE = 256 * 1024 * 1024
 _CODE = re.compile(rb"\\([a-zA-Z]{1,32})(-?[0-9]{1,10})? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|[\r\n]+|([^\\{}\r\n]+)", re.DOTALL)
 # What is no text of the story: tables of the document, pictures, the head and the foot of a page.
-_NOT_TEXT = frozenset(b"fonttbl colortbl stylesheet info pict header headerl headerr headerf footer footerl footerr footerf footnote object themedata listtable "
-                      b"listoverridetable generator xmlnstbl rsidtbl fldinst datastore latentstyles pgdsctbl revtbl bkmkstart bkmkend filetbl".split())
+_NOT_TEXT = frozenset(b"fonttbl colortbl stylesheet info pict header headerl headerr headerf footer footerl footerr footerf object themedata listtable "
+                      b"listoverridetable generator xmlnstbl rsidtbl datastore latentstyles pgdsctbl revtbl bkmkstart bkmkend filetbl".split())
 _BREAKS = frozenset(b"par line page sect row column".split())
 _SIGNS = {b"tab": " ", b"cell": " ", b"emdash": "—", b"endash": "–", b"lquote": "‘", b"rquote": "’", b"ldblquote": "“", b"rdblquote": "”", b"bullet": "•", b"emspace": " ",
           b"enspace": " ", b"qmspace": " "}
@@ -45,6 +45,12 @@ def rtf_lines(path: Path) -> list[str]:
     # And where the raised text began that is still going on.
     raised: int | None = None
     kept: list[tuple[bool, int, int, bool, bool, int | None]] = []
+    # Where the text of a note begins and how deep its group is, and the notes of the paragraph.
+    note: tuple[int, int] | None = None
+    # The same for the code of a field.
+    field: tuple[int, int] | None = None
+    starred = False
+    notes: list[str] = []
     opened, skip = False, 0
 
     def flush() -> None:
@@ -64,6 +70,13 @@ def rtf_lines(path: Path) -> list[str]:
                 kept.append((text, font, after, hidden, listed, raised))
                 opened = True
             elif kept:
+                if field is not None and len(kept) == field[1]:
+                    parts[field[0]:] = [read_with("".join(parts[field[0]:]))]
+                    field = None
+                if note is not None and len(kept) == note[1]:
+                    notes.append(" ".join("".join(parts[note[0]:]).split()))
+                    del parts[note[0]:]
+                    note = None
                 if kept[-1][-1] is None:
                     lower()
                 text, font, after, hidden, listed, raised = kept.pop()
@@ -72,8 +85,15 @@ def rtf_lines(path: Path) -> list[str]:
         first, opened = opened, False
         if word is not None:
             value = int(number) if number else None
+            if starred and word in (b"footnote", b"fldinst"):
+                text, first = kept[-1][0] if kept else True, True
+            starred = False
             if first and word in _NOT_TEXT:
                 text, listed = False, word == b"fonttbl"
+            elif word == b"footnote" and first and note is None and text and not hidden:
+                note, raised = (len(parts), len(kept)), None
+            elif word == b"fldinst" and first and field is None and text:
+                field = len(parts), len(kept)
             elif word == b"ansicpg" and value:
                 page = _codec(value)
             elif word == b"f" and value is not None:
@@ -102,13 +122,16 @@ def rtf_lines(path: Path) -> list[str]:
                 elif word in _BREAKS:
                     flush()
                     parts.append("\n")
+                    if note is None and notes and word in (b"par", b"sect"):
+                        parts.append(note_lines(notes))
+                        notes.clear()
                 elif word in _SIGNS:
                     flush()
                     parts.append(_SIGNS[word])
             continue
         if sign == b"*":
             # A group that only newer programs know.
-            text = False
+            text, starred = False, True
             continue
         if not text or hidden:
             continue
@@ -117,13 +140,14 @@ def rtf_lines(path: Path) -> list[str]:
             skip, found = max(0, skip - len(found)), found[skip:]
         waiting += found
     flush()
+    parts.append(f"\n{note_lines(notes)}" if notes else "")
     whole = "".join(parts).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace").replace("\x00", "")
     return [line.strip(" \t\u00a0\u3000") for line in whole.rstrip("\n").split("\n")]
 
 
 _TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 _STYLE = "{urn:oasis:names:tc:opendocument:xmlns:style:1.0}"
-_LEFT_OUT = frozenset(f"{_TEXT}{name}" for name in ("note", "tracked-changes", "table-of-content", "sequence-decls", "bookmark-ref")) | {
+_LEFT_OUT = frozenset(f"{_TEXT}{name}" for name in ("ruby-text", "tracked-changes", "table-of-content", "sequence-decls", "bookmark-ref")) | {
     "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}annotation"}
 
 
@@ -142,10 +166,17 @@ def odt_lines(path: Path) -> list[str]:
     raised = {style.get(f"{_STYLE}name") for style in root.iter(f"{_STYLE}style")
               if any(re.match(r"super|[1-9]", kind.get(f"{_STYLE}text-position", "")) for kind in style.iter(f"{_STYLE}text-properties"))}
     ahead: list[etree._Element | str] = [root]
+    notes: list[str] = []
     while ahead:
         node = ahead.pop()
         if isinstance(node, str):
             parts.append(node)
+            if node == "\n" and notes:
+                parts.append(note_lines(notes))
+                notes.clear()
+            continue
+        if node.tag == f"{_TEXT}note":
+            notes += [" ".join(" ".join("".join(line.itertext()) for line in body).split()) for body in node.iter(f"{_TEXT}note-body")]
             continue
         if node.tag == f"{_TEXT}span" and node.get(f"{_TEXT}style-name") in raised and raised_note("".join(parts[-6:]), "".join(node.itertext())):
             continue
@@ -154,7 +185,7 @@ def odt_lines(path: Path) -> list[str]:
             parts.append("\n")
         elif node.tag in (f"{_TEXT}s", f"{_TEXT}tab"):
             parts.append(" ")
-        inside = block or node.tag in (f"{_TEXT}span", f"{_TEXT}a")
+        inside = block or node.tag in (f"{_TEXT}span", f"{_TEXT}a", f"{_TEXT}ruby-base")
         if inside:
             parts.append(re.sub(r"\s+", " ", node.text or ""))
         if block:

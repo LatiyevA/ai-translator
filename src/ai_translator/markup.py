@@ -44,6 +44,20 @@ def raised_note(before: str, text: str) -> bool:
     return _RAISED.fullmatch(text) is not None and _NOTED.search(before[-8:]) is not None
 
 
+_READING = re.compile(r"\s*EQ\b.*?\\s\s*\\up\s*[0-9]+\s*\([^()]*\)\s*[,;](?P<base>[^()]*)\)\s*", re.DOTALL | re.IGNORECASE)
+
+
+def read_with(code: str) -> str:
+    """The characters of a field of Word that prints their reading over them: EQ \\o\\ad(\\s\\up 10(lín),林). Other fields have nothing to say."""
+    return found["base"].strip() if (found := _READING.fullmatch(code)) is not None else ""
+
+
+def note_lines(notes: list[str]) -> str:
+    """The notes of a paragraph after it: a TXT has no foot of the page."""
+    notes = [re.sub(r"^(?:\[?[0-9]+[\]、.]?\s*)?(?:注(?:释)?|Прим\.|Примечание)\s*[:：]\s*", "", note) for note in notes]
+    return "".join(f"（注：{note}）\n" if HAN.search(note) else f"(Примечание: {note})\n" for note in notes if note)
+
+
 def remove_keeping_tail(node: etree._Element) -> None:
     parent = node.getparent()
     if parent is None:
