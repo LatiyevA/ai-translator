@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from statistics import median
 from typing import Any, NamedTuple
 
 from .markup import HAN
@@ -33,6 +34,7 @@ _APART = re.compile(r"(?<=[\u2e80-\uffef]) +(?=[\u2e80-\uffef])")
 _NOTE_MARK = re.compile(r"\s*[\[【〔(（]?[0-9*†①-⑳]{1,3}[\]】〕)）]?\s*")
 # «Глава 5. Снег ........ 48» and 第五章 雪…………48.
 _LEADER = re.compile(r"(?:[.·•…⋯_]\s*){4,}\s*[0-9]{1,5}\s*$|(?:…\s*){2,}[0-9]{1,5}\s*$")
+_CHAPTER = re.compile("第.{1,9}[章回节節卷集部]")
 _CONTENTS = re.compile(r"\W*(?:目\s*[录錄次]|содержание|оглавление|contents)\W*", re.IGNORECASE)
 _BROKEN = (IndexError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, zlib.error)
 
@@ -67,6 +69,9 @@ class _Piece(NamedTuple):
     # Whether it only goes on from the piece before, and whether a wide gap parts it from the one that was drawn with it.
     goes_on: bool = False
     apart: bool = False
+    # How low it ends, and whether its type runs down the page.
+    low: float = 0.0
+    down: bool = False
 
 
 @dataclass
@@ -158,6 +163,8 @@ class _Font:
     # How far each code moves the pen, in thousandths of the type, and what those out of the list do; None when the file does not say.
     widths: dict[int, float] | None = None
     usual: float = 0.0
+    # Chinese printed from top to bottom.
+    down: bool = False
 
     def advance(self, data: bytes) -> tuple[float, int]:
         """The way that a string takes, and how many characters it has."""
@@ -341,7 +348,8 @@ class _Document:
         names = _table(self.data(table)) if isinstance(table, Stream) else {}
         lengths = tuple(sorted({len(code) for code in names})) if names else (1,)
         widths, usual = self._widths(entries, wide and entries.get("Encoding") in ("Identity-H", None)) if not own or not wide else (None, 0.0)
-        return _Font(names, (*lengths[:-1], max(lengths[-1], 2)) if wide else lengths, own, widths, usual)
+        down = wide and isinstance(encoding, Name) and encoding.endswith("V")
+        return _Font(names, (*lengths[:-1], max(lengths[-1], 2)) if wide else lengths, own, widths, usual, down)
 
     def _widths(self, entries: dict[str, Any], numbered: bool) -> tuple[dict[int, float] | None, float]:
         def numbers(value: Any) -> list[float]:
@@ -425,21 +433,24 @@ class _Document:
                     if isinstance(part, bytes):
                         text += font.text(part)
                         width, amount = font.advance(part)
+                        if font.down:
+                            way += amount * (size - apart)
+                            continue
                         way += (width / 1000 * size + amount * apart + (part.count(b" ") * words if font.lengths[-1] == 1 else 0.0)) * scale
                     elif part is None or isinstance(part, (int, float)):
                         # A gap may have been left for a piece in another type.
-                        wide = part is not None and part < -150 and font.widths is not None
+                        wide = part is not None and part < -150 and font.widths is not None and not font.down
                         if text and (part is None or wide):
-                            at, end = (_times(_times((1.0, 0.0, 0.0, 1.0, where, 0.0), place), whole) for where in (start, way))
-                            yield _Piece(at[4], at[5], abs(size) * (abs(at[2]) + abs(at[3])), text, end[4], going and start == 0, start > 0)
+                            at, end = (_times(_times((1.0, 0.0, 0.0, 1.0, *((0.0, -where) if font.down else (where, 0.0))), place), whole) for where in (start, way))
+                            yield _Piece(at[4], at[5], abs(size) * (abs(at[2]) + abs(at[3])), text, end[4], going and start == 0, start > 0, end[5], font.down)
                             text = ""
                         if part is not None:
-                            way -= part / 1000 * size * scale
+                            way -= part / 1000 * size * (-1 if font.down else scale)
                             # Otherwise a gap as wide as a third of the type stands for a space.
-                            text += " " if part < -330 and not wide else ""
+                            text += " " if part < -330 and not wide and not font.down else ""
                             start = way if wide else start
                 self.unread += not any(font.text(part) for part in parts if isinstance(part, bytes)) and any(isinstance(part, bytes) and part for part in parts)
-                place = _times((1.0, 0.0, 0.0, 1.0, way, 0.0), place)
+                place = _times((1.0, 0.0, 0.0, 1.0, *((0.0, -way) if font.down else (way, 0.0))), place)
                 going = True
             elif value == "Do" and given and isinstance(given[-1], Name) and depth < 5 and self.forms < _MAX_FORMS:
                 self.forms += 1
@@ -492,6 +503,27 @@ def _table(data: bytes) -> dict[bytes, str]:
     return found
 
 
+# The marks that stand in a column have forms of their own.
+_UPRIGHT = str.maketrans("︐︑︒︓︔︕︖︗︘︙︰︱︲︳︵︶︷︸︹︺︻︼︽︾︿﹀﹁﹂﹃﹄﹇﹈", "，、。：；！？〖〗…：—–_（）｛｝〔〕【】《》〈〉「」『』［］")
+
+
+def _in_columns(pieces: list[_Piece], earlier: bool) -> bool:
+    """Whether a page is printed from top to bottom, in columns from the right to the left; one with a few words is like the page before it."""
+    below = beside = 0
+    for before, after in zip(pieces, pieces[1:]):
+        if len(after.text) <= 2 and abs(before.x - after.x) < after.size * 0.3 and 0 < before.y - after.y < after.size * 4:
+            below += 1
+        elif abs(before.y - after.y) < after.size * 0.3:
+            beside += 1
+    down = sum(len(piece.text) for piece in pieces if piece.down)
+    return down * 2 > sum(len(piece.text) for piece in pieces) or below > beside * 2 and (below >= 5 or earlier)
+
+
+def _turned(pieces: list[_Piece]) -> list[_Piece]:
+    """The pieces of a page in columns, as if its lines went from the left to the right."""
+    return [_Piece(-piece.y, piece.x, piece.size, piece.text.translate(_UPRIGHT), max(-piece.low, -piece.y + piece.size * 0.5), piece.goes_on) for piece in pieces]
+
+
 def _reach(line: _Line, piece: _Piece) -> float:
     """How far from the line a piece may stand and belong to it; the number of a note is raised higher than anything."""
     small, large = sorted((piece.size, line.size))
@@ -499,16 +531,16 @@ def _reach(line: _Line, piece: _Piece) -> float:
     return large * (0.55 if small < large * 0.75 and _NOTE_MARK.fullmatch(mark) else 0.4)
 
 
-def _page_lines(pieces: Iterable[_Piece]) -> list[_Line]:
+def _page_lines(pieces: Iterable[_Piece], columns: bool = False) -> list[_Line]:
     """The pieces that stand at one height make a line."""
     lines: list[_Line] = []
     for piece in pieces:
         line = lines[-1] if lines else None
         if line is not None and piece.goes_on and line.pieces:
-            before = line.pieces[-1]
-            line.pieces[-1] = before._replace(text=before.text + piece.text, end=piece.end)
+            earlier = line.pieces[-1]
+            line.pieces[-1] = earlier._replace(text=earlier.text + piece.text, end=piece.end)
             continue
-        if line is not None and abs(line.y - piece.y) < _reach(line, piece) and (piece.x >= line.x or abs(line.y - piece.y) < piece.size * 0.1):
+        if line is not None and abs(line.y - piece.y) < _reach(line, piece) and not (columns and piece.x - line.pieces[-1].end > piece.size * 4) and (piece.x >= line.x or abs(line.y - piece.y) < piece.size * 0.1):
             if any(other.text == piece.text and abs(other.x - piece.x) < piece.size * 0.1 and abs(other.y - piece.y) < piece.size * 0.1 for other in line.pieces):
                 # A bold letter may be drawn twice, a hair apart.
                 continue
@@ -520,6 +552,7 @@ def _page_lines(pieces: Iterable[_Piece]) -> list[_Line]:
         # What is in another type may be drawn before or after the rest of the line.
         line.pieces.sort(key=lambda piece: piece.x)
         end: float | None = None
+        above = 0.0
         for piece in line.pieces:
             if line.text and piece.size < line.size * 0.75 and _NOTE_MARK.fullmatch(piece.text) and not re.search(r"[A-Za-z0-9]\Z", line.text):
                 # The number of a footnote, small and raised; the 2 of x² stays.
@@ -527,6 +560,10 @@ def _page_lines(pieces: Iterable[_Piece]) -> list[_Line]:
                 end = piece.end
                 continue
             gap = end is not None and piece.x - end > piece.size * (0.3 if piece.apart else 2.0) and not line.text.endswith(" ")
+            if columns and _CHAPTER.fullmatch(line.text) and piece.x - above > piece.size * 1.7:
+                # In a column only the heading has a blank worth keeping.
+                gap = True
+            above = piece.x
             line.text += (" " if gap else "") + piece.text
             end = piece.end if piece.end > piece.x else None
         if len(line.pieces) > 1 and line.pieces[0].size < line.size * 0.75 and _NOTE_MARK.fullmatch(line.pieces[0].text):
@@ -534,6 +571,10 @@ def _page_lines(pieces: Iterable[_Piece]) -> list[_Line]:
     for line in lines:
         opening = len(line.text) - len(line.text.lstrip(" \u3000\u00a0"))
         line.x += line.size * sum(0.5 if character == " " else 1.0 for character in line.text[:opening])
+        if columns:
+            shown = [piece for piece in line.pieces if piece.text.strip()]
+            places = [piece.x - number * line.size for number, piece in enumerate(shown[:16])]
+            line.x = median(places) if places and all(len(piece.text) == 1 for piece in shown[:16]) else line.x
         line.text = line.text.strip(" \u3000\u00a0\r\n\t").replace("\x00", "").replace("\t", " ")
         if len(_APART.findall(line.text)) * 3 >= len(HAN.findall(line.text)) > 4:
             line.text = _APART.sub("", line.text)
@@ -601,13 +642,16 @@ def pdf_lines(path: Path) -> list[str]:
         if any(document.entries(tail.get("Encrypt")) for tail in document.tails):
             raise ValueError(f"Файл {path.name} закрыт паролем или защищён от копирования, прочитать его текст нельзя.")
         pages = []
+        columns = False
         for entries, resources, borders in document.pages():
             contents = document.value(entries.get("Contents"))
             streams = map(document.value, contents) if isinstance(contents, list) else [contents]
             whole = b"\n".join(document.data(stream) for stream in streams if isinstance(stream, Stream))
             # Some programs draw the last lines of the page before once more, beyond the edge of the paper.
-            pages.append(_page_lines(piece for piece in document.shown(whole, resources)
-                                     if not borders or borders[0] <= piece[0] <= borders[2] and borders[1] <= piece[1] <= borders[3]))
+            pieces = [piece for piece in document.shown(whole, resources)
+                      if not borders or borders[0] <= piece.x <= borders[2] and borders[1] <= piece.y <= borders[3]]
+            columns = _in_columns(pieces, columns)
+            pages.append(_page_lines(_turned(pieces) if columns else pieces, columns))
     except _BROKEN as exc:
         raise ValueError(f"Файл {path.name} повреждён.") from exc
     except ValueError as exc:
@@ -621,6 +665,9 @@ def pdf_lines(path: Path) -> list[str]:
     pages = [_without_footnotes(_without_contents(page)) for page in _without_heads(pages)]
     lines = [line for page in pages for line in page]
     left, size = _usual([line.x for line in lines]), _usual([line.size for line in lines]) or 1.0
+    # In a book of short lines most of them are the first and the last of a paragraph, set further from the edge.
+    edges = Counter(round(line.x) for line in lines)
+    left = next((float(edge) for edge in sorted(edges) if left - size * 3 < edge < left - size * 1.2 and sum(edges[edge + step] for step in range(max(1, round(size / 2)))) * 20 >= len(lines)), left)
     widths = sorted(line.width for line in lines if HAN.search(line.text)) or [line.width for line in lines] or [0.0]
     full = widths[len(widths) * 9 // 10]
     # Lines of words end where a word does, and their letters are of any width.
