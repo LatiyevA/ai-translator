@@ -11,6 +11,7 @@ from itertools import count
 from math import sqrt
 from pathlib import Path
 
+from .added_lines import added_lines, told_once
 from .chapter_order import as_translated
 from .contents import disguised
 from .ebook import Novel, Original, Picture
@@ -439,9 +440,10 @@ def pair_up(source: Sequence[Paragraph], translation: Sequence[Paragraph]) -> li
     pairs = []
     chapter = ""
     # A line that a site has added would take the place of a paragraph.
-    places = [place for place, item in enumerate(translation) if not russian_site_line(item.text)]
+    strange = added_lines([item.text for item in source], [item.text for item in translation])
+    places = [place for place in range(len(translation)) if place not in strange]
     whole, translation = translation, [translation[place] for place in places]
-    added = [place for place, item in enumerate(whole) if russian_site_line(item.text)]
+    added = sorted(strange)
     for first, take, second, give in _steps(source, translation):
         while give and added and added[0] < places[second]:
             pairs.append(Pair("", whole[added[0]].text, chapter, added.pop(0) + 1))
@@ -456,7 +458,9 @@ def other_translation(path: Path, originals: Sequence[str]) -> list[tuple[str, s
     """Another translation of these paragraphs, from a table of pairs or from a book in Russian of any format."""
     if path.suffix.lower() in TABLES:
         return read_pairs(path)
-    source, translation = _numbered([" ".join(text.split()) for text in originals]), [item for item in read_translation(path) if not russian_site_line(item.text)]
+    source, translation = _numbered([" ".join(text.split()) for text in originals]), read_translation(path)
+    strange = added_lines(originals, [item.text for item in translation])
+    translation = [item for place, item in enumerate(translation) if place not in strange]
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
     if (changed := as_translated([item.opens for item in source], [item.opens for item in translation])) is not None:
@@ -499,6 +503,11 @@ def untranslated(pairs: Sequence[Pair]) -> list[range]:
     return runs
 
 
+_DIVISION_NAMED = re.compile(r"В оригинале 第[^，。]{1,8}([章卷]), а в переводе «(\w+)»\.")
+_CUSTOM = 5
+_NO_HEADING, _HEADING_LENGTH = "Заголовка этой главы в переводе нет.", 60
+
+
 def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) -> list[tuple[Pair, str, str]]:
     """Everything that proofreading tells about these paragraphs: the pair, the kind and the words of every doubt, in the order of the book."""
     rows: list[tuple[int, str, str]] = []
@@ -506,13 +515,16 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
     pieces: list[Piece] = []
     runs = {run.start: run for run in untranslated(pairs)}
     told = {place for run in runs.values() for place in run}
+    strange = added_lines([pair.source for pair in pairs if pair.source], [pair.translation for pair in pairs])
     for number, pair in enumerate(pairs):
         if not pair.translation or not pair.source:
             if number in runs:
                 rows.append((number, "not_translated", f"Отсюда подряд {len(runs[number])} {_paragraphs(len(runs[number]))} без перевода."))
             elif len(HAN.findall(pair.source)) > 1 and number not in told:
-                rows.append((number, "not_translated", "Этому абзацу не нашлось перевода."))
-            elif not pair.source and russian_site_line(pair.translation):
+                rows.append((number, "not_translated", _NO_HEADING if pair.opens and len(pair.source) <= _HEADING_LENGTH else "Этому абзацу не нашлось перевода."))
+            elif not pair.source and not strange.get(number, True):
+                continue
+            elif not pair.source and (russian_site_line(pair.translation) or number in strange):
                 rows.append((number, "site_lines", "Строка сайта или переводчика, не часть книги."))
             elif not pair.source and len(_CYRILLIC.findall(pair.translation)) >= _LEAST_ADDED:
                 rows.append((number, "not_in_original", "Этому абзацу не нашлось оригинала: возможно, это вставка сайта или примечание."))
@@ -545,7 +557,25 @@ def look_over(pairs: Sequence[Pair], glossary: Glossary, notes: dict[str, str]) 
     # A long paragraph is judged by the length once, also in a short book.
     short = shortened(pairs) - {number for number, kind, _ in rows if kind == "length_unusual"}
     rows += [(number, "length_unusual", "Перевод намного короче оригинала: возможно, часть пропущена.") for number in short]
-    return [(pairs[number], kind, reason) for number, kind, reason in sorted(rows, key=lambda row: row[0])]
+    return [(pairs[number], kind, reason) for number, kind, reason in told_once(_once(sorted(rows, key=lambda row: row[0])), [pair.translation for pair in pairs])]
+
+
+def _once(rows: list[tuple[int, str, str]]) -> list[tuple[int, str, str]]:
+    """«Часть 5» for 第5章 is a slip in one place and a custom of the translator when every chapter has it: that is told once."""
+    named: dict[str, list[tuple[int, str, str]]] = {}
+    for row in rows:
+        if (match := _DIVISION_NAMED.fullmatch(row[2])) is not None:
+            named.setdefault(match[1] + match[2], []).append(row)
+    gone: set[tuple[int, str, str]] = set()
+    headings = [row for row in rows if row[2] == _NO_HEADING]
+    if len(headings) > 1:
+        gone.update(headings[1:])
+        rows[rows.index(headings[0])] = (*headings[0][:2], "Заголовков глав в переводе нет.")
+    for same in named.values():
+        if len(same) >= _CUSTOM:
+            gone.update(same[1:])
+            rows[rows.index(same[0])] = (*same[0][:2], f"{same[0][2]} Так названо мест: {len(same)}.")
+    return [row for row in rows if row not in gone]
 
 
 def matched(pairs: Sequence[Pair]) -> float:

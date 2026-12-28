@@ -6,13 +6,13 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
+from .added_lines import added_lines
 from .checking import _CYRILLIC, Paragraph, _in_one_order, _numbered, _size, _steps, read_original, read_translation, with_genders
 from .formats import ANCHOR, Unit
 from .markup import HAN
 from .learning import learned_glossary
 from .pairs import TABLES, read_pairs
 from .pipeline import INVALID_TEXT, Glossary, Piece, _with_marks
-from .site_words import russian_site_line
 
 _SENTENCE = re.compile(r"(?<=[.!?…])[»”\"]?\s+(?=\W*[А-ЯЁ])")
 # A translation has so many Russian letters for a Chinese character. Another book, paired by force, has far less or far more.
@@ -41,7 +41,9 @@ def _halves(text: str, share: float) -> tuple[str, str] | None:
 
 
 def _of_book(path: Path, source: Sequence[Paragraph]) -> Iterator[tuple[str, str]]:
-    translation = [item for item in read_translation(path) if (_CYRILLIC.search(item.text) or not HAN.search(item.text)) and not russian_site_line(item.text)]
+    translation = [item for item in read_translation(path) if _CYRILLIC.search(item.text) or not HAN.search(item.text)]
+    strange = added_lines([item.text for item in source], [item.text for item in translation])
+    translation = [item for place, item in enumerate(translation) if place not in strange]
     if not any(_CYRILLIC.search(item.text) for item in translation):
         raise ValueError(f"В книге {path.name} нет русского текста.")
     source, translation, _ = _in_one_order(list(source), translation)
