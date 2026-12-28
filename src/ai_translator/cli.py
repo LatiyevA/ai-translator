@@ -15,9 +15,10 @@ import zipfile
 import zlib
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing, suppress
 from datetime import datetime
+from difflib import get_close_matches
 from itertools import filterfalse
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -108,6 +109,26 @@ class _Parser(argparse.ArgumentParser):
             except OSError:
                 pass
         super().error(message)
+
+    # The parser of every command, for the hints about options that belong to another one.
+    commands: Mapping[str, argparse.ArgumentParser] = {}
+
+    def parse_args(self, args=None, namespace=None):
+        found, extra = self.parse_known_args(args, namespace)
+        if extra:
+            self.error(f"неизвестные аргументы: {' '.join(extra)}" + self._hint(getattr(found, "command", None), extra))
+        return found
+
+    def _hint(self, command: str | None, extra: list[str]) -> str:
+        """Where an option that this command does not take belongs, or how it is really spelled."""
+        hints = []
+        for option in dict.fromkeys(word.partition("=")[0] for word in extra if word.startswith("--")):
+            owners = [name for name, parser in self.commands.items() if option in parser._option_string_actions]
+            if owners:
+                hints.append(f" Параметр {option} есть у {'команды' if len(owners) == 1 else 'команд'} {', '.join(owners)}.")
+            elif command is not None and command in self.commands and (close := get_close_matches(option, self.commands[command]._option_string_actions, 1, 0.75)):
+                hints.append(f" Может быть, {close[0]}?")
+        return "." + "".join(hints) if hints else ""
 
 
 def _chapter_reference(value: str) -> tuple[int, str | None]:
@@ -296,6 +317,7 @@ def _parser() -> argparse.ArgumentParser:
                              help="Добавить пары оригинала и перевода в поток событий JSON (вместе с --json-events).")
             output.add_argument("--sample-versions", action="store_true",
                              help="Добавить в пары черновик, редактуру и выбор сверки. Требуются --sample-pairs и --edit.")
+    parser.commands = commands.choices
     return parser
 
 
