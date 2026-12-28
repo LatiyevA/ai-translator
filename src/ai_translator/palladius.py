@@ -63,6 +63,11 @@ def transcription(word: str) -> str | None:
     return None
 
 
+def surname_spelling(surname: str) -> str | None:
+    """How Russian writes a surname of one character: 王 is «Ван»."""
+    return _SURNAMES[surname].capitalize() if surname in _SURNAMES else None
+
+
 def usual_spelling(surname: str, name: str) -> str | None:
     """The name of a person as the system writes it, if ``name`` differs: 陈 and «Чен Вей» give «Чэнь Вэй».
 

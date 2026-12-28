@@ -9,7 +9,7 @@ from typing import Generic, TypeVar
 
 from .markup import HAN
 from .numerals import _simplified
-from .palladius import transcription, usual_spelling
+from .palladius import surname_spelling, transcription, usual_spelling
 
 Place = TypeVar("Place")
 
@@ -181,6 +181,32 @@ class Strangers:
                     if declined(given, known) and signs.isdisjoint(source):
                         found.setdefault(name, f"{surname} {given}")
         return list(found.items())
+
+
+# 王经理 and 李小姐: a surname right before a title. In 李青云先生 the title goes after the whole name.
+_TITLED = re.compile("(?:^|[^\u4e00-\u9fff]|[的是和跟对向把被给叫请找见问让])(?P<surname>[{}])(?:先生|小姐|女士|太太|夫人|经理|老师|医生|大夫|局长|队长|主任|教授|律师|警官|师傅|老板|公子|姑娘|大人|将军|员外|掌柜|大爷|大妈|大婶|叔|伯|总(?!是|共|算|得|在|要|想|会))"
+                     .format("".join(sorted(SURNAMES))))
+_AFTER_TITLE = re.compile(r"(?<!\w)(?i:господ|госпож|директор|менеджер|управляющ|учител|доктор|врач|професс|капитан|начальник|инспектор|генерал|мастер|хозя|адвокат|мисс|мистер|барышн|девиц|дяд|т[её]т|молод)\w*\s+"
+                          r"(?P<name>[А-ЯЁ][а-яё]+)(?![\w-]|\s+[А-ЯЁ])")
+
+
+def wrong_surname(source: str, translation: str) -> tuple[str, str, str] | None:
+    """The surname with its title in the simplified original, how Russian writes it and the other surname in the translation."""
+    source = source.translate(_TRADITIONAL)
+    titled = list(_TITLED.finditer(source))
+    if len(titled) != 1:
+        return None
+    surname = titled[0]["surname"]
+    usual = surname_spelling(surname)
+    words = [word.replace("ё", "е") for word in re.findall(r"(?<!\w)[А-ЯЁ][а-яё]+", translation)]
+    if usual is None or any(declined(word, form) for word in words for form in (usual, *(usual.replace("э", "е"),))):
+        return None
+    for found in _AFTER_TITLE.finditer(translation):
+        name = found["name"]
+        if (other := next((sign for sign in SURNAMES if sign not in source and (spelled := surname_spelling(sign)) is not None
+                                                 and declined(name.replace("ё", "е"), spelled)), None)) is not None and other != surname:
+            return source[titled[0].start("surname"):titled[0].end()], usual, name
+    return None
 
 
 # So many paragraphs with a name settle how it is written, and this many times fewer look like a slip.
