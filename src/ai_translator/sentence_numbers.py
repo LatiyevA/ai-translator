@@ -7,7 +7,7 @@ translation states another one.
 
 import re
 
-from .numerals import DIGITS, MONTH_NAME, MONTH_STEMS, NUMBER, UNITS, _integer, _simplified
+from .numerals import DIGITS, MONTH_NAME, MONTH_STEMS, NUMBER, UNITS, _estimate, _integer, _simplified
 
 _ENDING = r"(?:[а-яё]*)"
 _ORDINAL_ENDING = r"(?:ый|ая|ое|ого|ой|ую|ым|ом|ому|ые|ых|ыми?)"
@@ -26,11 +26,11 @@ _WORDS: tuple[tuple[str, int], ...] = (
     (r"восемьсот|восьмисот" + _ENDING, 800), (r"девятьсот|девятисот" + _ENDING, 900),
     (r"сто|ста|сот" + _ORDINAL_ENDING, 100),
     (r"один|одна|одно|одного|одному|одним|одном|одной|одну|перв" + _ORDINAL_ENDING, 1),
-    (r"два|две|двух|двум|двумя|двое|двоих|втор" + _ORDINAL_ENDING, 2),
-    (r"три|тр[её]х|тр[её]м|тремя|трое|троих|третий|треть(?:его|ему|им|ем|я|ей|ю|е|и|их)", 3),
-    (r"четыре|четыр[её]х|четыр[её]м|четырьмя|четв[её]рт" + _ORDINAL_ENDING, 4),
-    (r"пять|пяти|пятью|пят" + _ORDINAL_ENDING, 5), (r"шесть|шести|шестью|шест" + _ORDINAL_ENDING, 6),
-    (r"семь|семи|семью|седьм" + _ORDINAL_ENDING, 7), (r"восемь|восьми|восемью|восьмью|восьм" + _ORDINAL_ENDING, 8),
+    (r"два|две|двух|двум|двумя|двое|двоих|двоим|втор" + _ORDINAL_ENDING, 2),
+    (r"три|тр[её]х|тр[её]м|тремя|трое|троих|троим|третий|треть(?:его|ему|им|ем|я|ей|ю|е|и|их)", 3),
+    (r"четыре|четыр[её]х|четыр[её]м|четырьмя|четверо|четверых|четверым|четв[её]рт" + _ORDINAL_ENDING, 4),
+    (r"пять|пяти|пятью|пятеро|пятерых|пятерым|пят" + _ORDINAL_ENDING, 5), (r"шесть|шести|шестью|шестеро|шестерых|шест" + _ORDINAL_ENDING, 6),
+    (r"семь|семи|семью|семеро|семерых|седьм" + _ORDINAL_ENDING, 7), (r"восемь|восьми|восемью|восьмью|восьм" + _ORDINAL_ENDING, 8),
     (r"девять|девяти|девятью|девят" + _ORDINAL_ENDING, 9), (r"десять|десяти|десятью|десят" + _ORDINAL_ENDING, 10),
 )
 _HALVES = {"полтора": 1.5, "полторы": 1.5, "полутора": 1.5}
@@ -52,6 +52,9 @@ _LOOSE = re.compile(rf"(?:[几幾数數多余餘来來近约約半]|(?<![早晚]
 _FREE_WORDS = frozenset((10, 12, 20, 24, 30, 40, 60, 100, 1000))
 _COUNTED = re.compile(r"\s+(?:час(?:а|ов)?|утра|вечера|ночи|дня)(?![а-яё])", re.IGNORECASE)
 _DECIMAL_SOURCE = re.compile(rf"([0-9]+)\.([0-9]+)([{''.join(UNITS)}]*)")
+_THOUSANDS = re.compile(r"(?<=[0-9])[,，](?=[0-9]{3}(?![0-9]))")
+# Someone who is 二十五岁 «живёт двадцать шестой год».
+_YEAR_RUNS = re.compile(r"(?:ш[её]л|пошёл|пошел|ид[её]т)(?![а-яё])", re.IGNORECASE)
 _AFTER_UNIT = re.compile(rf"({NUMBER})[米块塊元度]([{''.join(DIGITS)}0-9]{{1,2}})(?![{''.join(UNITS)}])")
 # 九十分钟 is «полтора часа» and 一天 «двадцать четыре часа».
 _CONVERTED = {"分钟": 1 / 60, "分鐘": 1 / 60, "秒": 1 / 60, "小时": 60, "个小时": 60, "个钟头": 60, "天": 24, "个月": 1 / 12,
@@ -149,7 +152,8 @@ def _whole(match: re.Match[str]) -> str:
 
 def changed_number(source: str, translation: str) -> tuple[str, str] | None:
     """The numeral of the original that is missing and the number written instead, or None when all looks right."""
-    source = _DECIMAL_SOURCE.sub(_whole, _simplified(source))
+    # 1,000人 is a thousand people.
+    source = _DECIMAL_SOURCE.sub(_whole, _THOUSANDS.sub("", _simplified(source)))
     if len(source) > 4000 or len(translation) > 12000 or _LOOSE.search(source):
         return None
     originals: list[tuple[str, set[float]]] = []
@@ -165,6 +169,8 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
             values |= {value + shift for value in values for shift in shifts if value <= 24}
         elif source[match.start() - 1:match.start()] in ("点", "时", ":") and match.start():
             values |= {60 - value for value in values if value < 60}
+        elif following in ("岁", "歲") and _YEAR_RUNS.search(translation):
+            values |= {value + 1 for value in values}
         elif following == "年" and len(numeral) <= 2:
             values |= {value + century for value in values for century in (1900, 2000)}
         for unit, factor in _CONVERTED.items():
@@ -243,15 +249,75 @@ def _changed_month(source: str, translation: str) -> tuple[str, str] | None:
     return None
 
 
+# What is counted in the same way in both languages. A count beside such a word needs no other proof: 三个儿子 is not
+# «два сына», though «два» alone may stand with any noun.
+_COUNTS = (
+    ("岁|歲|年(?![级級代纪紀])", r"лет|год(?:а|ов|у|ом|ами|ах|ам)?"), ("天", r"д(?:ень|ня|ней|нями|ням|нях)|сут(?:ки|ок|кам|ками)"),
+    ("个月|個月", r"месяц(?:а|ев|ем|ам|ами|ах)?"), ("个?小时|個?小時|个?钟头|個?鐘頭|点|點|时(?![候辰])|時(?![候辰])", r"час(?:а|ов|ам|ами|у)?"),
+    ("分钟|分鐘", r"минут(?:а|ы|у|ам|ами)?"), ("[个個名位]?人", r"человек(?:а|у|ом)?|люд(?:и|ей|ям|ьми)"),
+    ("[个個]?儿子|[个個]?兒子", r"сын(?:а|овей|овья|овьям|овьями)?"), ("[个個]?女儿|[个個]?女兒", r"доч(?:ь|ери|ерей|ерям|ерьми|ка|ки|ек|кам)"),
+    ("[个個]?孩子", r"дет(?:и|ей|ям|ьми)|реб[её]нка|ребят(?:а|ишек)?"), ("[次回]", r"раз(?:а|у)?"), ("步", r"шаг(?:а|ов|и|ам|ами)?"),
+)
+_COUNTED_SOURCE = [(re.compile(rf"(?<![第{''.join(DIGITS)}{''.join(UNITS)}0-9.])({NUMBER})({unit})"),
+                    re.compile(rf"(?<![а-яё])(?:{noun})(?![а-яё])", re.IGNORECASE)) for unit, noun in _COUNTS]
+# «три его сына», «двух маленьких детей»; not «три часа дня».
+_BETWEEN = re.compile(r"(?:^|\s)(?:его|её|ее|их|мои|твои|наши|ваши|свои|[а-яё]+(?:ых|их|ые|ие))\s*$", re.IGNORECASE)
+_COUNT_WORDS = re.compile(r"(?:[а-яё]+|[0-9]+)(?:[ \u00a0](?:[а-яё]+|[0-9]+)){0,5}[ \u00a0]*$", re.IGNORECASE)
+_ORDER = re.compile(r"(?:перв|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят|десят|дцат|сот)(?:ый|ий|ой|ая|ое|ого|ому|ую|ым|ом|ые|ых|ыми|ье|ья|ьего|ью|ьей)$", re.IGNORECASE)
+# Someone's age by the old count is a year or two more, and 三天两头 is «то и дело».
+_NO_COUNT = re.compile("虚岁|虛歲|两头|兩頭")
+
+
+def _russian_count(text: str) -> tuple[float, str] | None:
+    """The count that ends the text, and its words: «двадцать пять» at the end of «ему исполнилось двадцать пять»."""
+    if (between := _BETWEEN.search(text)) is not None and not russian_numbers(between[0]):
+        text = text[:between.start()]
+    if (tail := _COUNT_WORDS.search(text.rstrip())) is None:
+        return None
+    words = tail[0].split()
+    if _ORDER.search(words[-1]) and not words[-1].casefold().endswith("ью"):
+        return None
+    for start in range(len(words)):
+        numbers = russian_numbers(" ".join(words[start:]))
+        if len(numbers) == 1 and all(russian_numbers(word) for word in words[start:]):
+            return numbers[0][0], " ".join(words[start:])
+    return None
+
+
+def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
+    if _LOOSE.search(source) or _NO_COUNT.search(source):
+        return None
+    for counted, noun in _COUNTED_SOURCE:
+        originals = list(counted.finditer(source))
+        written = [(stated, found[0]) for found in noun.finditer(translation) if (stated := _russian_count(translation[:found.start()])) is not None]
+        # With several counts of one kind it is not known which is which.
+        if len(originals) != 1 or len(written) != 1:
+            continue
+        numeral, ((value, words), name) = originals[0][1], written[0]
+        if len(numeral) > 12 or _estimate(numeral) or len(numeral) > 1 and all(character in DIGITS for character in numeral):
+            # 三四天 is rough, and 九八年 is a year.
+            continue
+        count = _integer(numeral, shorthand=True)
+        unit = originals[0][2]
+        if (unit in ("点", "时") and value % 12 == count % 12 or unit == "分钟" and count >= 60
+                or unit == "年" and (value >= 1000 or len(numeral) > 1 and numeral.isdecimal())):
+            # 乾隆三十年 is «1765 год», 85年 «1985 год» and 七十分钟 «час десять минут».
+            continue
+        if count > 1 and value > 1 and value != count and value == int(value):
+            return originals[0][0], f"{words} {name}"
+    return None
+
+
 def number_doubt(source: str, translation: str) -> str | None:
     """Why a sentence's number, time or date should be compared with the original, or None when all looks right."""
     if changed := changed_number(source, translation):
         return (f"Число «{changed[0]}» из оригинала не найдено в переводе, зато есть {changed[1]}. "
                 "Сверьте с оригиналом.")
-    source = _simplified(source)
+    source = _THOUSANDS.sub("", _simplified(source))
     if len(source) > 4000 or len(translation) > 12000:
         return None
-    if changed := _changed_day_part(source, translation) or _changed_month(source, translation):
+    if changed := _changed_day_part(source, translation) or _changed_month(source, translation) \
+            or _changed_count(source, translation):
         return f"В оригинале «{changed[0]}», а в переводе «{changed[1]}». Сверьте с оригиналом."
     if (cold := _BELOW_ZERO.search(source)) and not _COLD.search(translation):
         return f"В оригинале температура ниже нуля («{cold[0]}»), а в переводе этого не видно. Сверьте с оригиналом."
