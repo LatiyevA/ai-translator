@@ -1856,7 +1856,7 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
         glossary = f' --glossary "{save_glossary}"' if save_glossary is not None else ""
         advice = "" if save_glossary is not None else " Имена этого перевода соберёт --save-glossary."
         report("check_unfinished", f"Перевод кончается перед главой «{heading[:80]}», это {number} из {total}. Остальное переведёт "
-               f'translate "{args.original}" --from-chapter {number}{glossary}.{advice}', error_stream=True, chapter=number, total=total, title=heading)
+               f'translate "{args.original}" --from-chapter {number}{glossary}.{advice} Обе части соединит команда unite.', error_stream=True, chapter=number, total=total, title=heading)
     if save_glossary is not None:
         names = ", ".join(f"{term} «{name}»" for term, name in list(check.names.items())[:NAME_DOUBTS_SHOWN])
         more = f" и ещё {len(check.names) - NAME_DOUBTS_SHOWN}" if len(check.names) > NAME_DOUBTS_SHOWN else ""

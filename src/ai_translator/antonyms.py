@@ -3,6 +3,7 @@
 import re
 from functools import cache
 
+from .acts import ACTS
 from .deeds import DEEDS
 from .numerals import characters
 from .spans import SPANS
@@ -362,7 +363,7 @@ _ROWS = (
 def _table() -> list[tuple[frozenset[str], re.Pattern[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]]:
     """Compiled when the first translation is checked, so that the program starts without a delay."""
     return [(characters(here), re.compile(here), re.compile(unclear or "(?!)"), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE), re.compile(rf"(?<!не )(?<!ни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?!\s+не(?!\w)))", re.IGNORECASE))
-            for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS)]
+            for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS)]
 
 
 # 差点摔倒 as «он упал»: what nearly happened did not.
