@@ -19,6 +19,7 @@ from .rich_text import odt_lines, rtf_lines
 from .txt_reading import _from_page, russian_text
 from .txt_structure import site_line, txt_auto_title
 from .unseen import drop_unseen
+from .word_numbers import Numbers
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
 EBOOKS = KINDLE | {".pdf"}
@@ -149,6 +150,8 @@ def word_lines(path: Path) -> list[str]:
                 raise ValueError("Документ Word больше 256 МиБ.")
             root = _word_part(archive, entry)
             notes = {}
+            beside = {info.filename.lower(): info for info in archive.infolist() if info.file_size <= _MAX_PAGE}
+            numbering, styles = (_word_part(archive, beside[name]) if name in beside else None for name in ("word/numbering.xml", "word/styles.xml"))
             for kind in ("footnote", "endnote"):
                 for info in archive.infolist():
                     if info.filename.lower() == f"word/{kind}s.xml" and info.file_size <= _MAX_PAGE:
@@ -158,6 +161,7 @@ def word_lines(path: Path) -> list[str]:
         raise ValueError(f"Документ {path.name} повреждён или закрыт паролем.") from exc
     parts: list[str] = []
     waiting: list[str] = []
+    numbers = Numbers(numbering, styles)
     # Where the raised or lowered text begins that is still going on, and which of the two it is. Word keeps «[», «1» and «]» apart.
     small: tuple[int, int] | None = None
 
@@ -186,9 +190,13 @@ def word_lines(path: Path) -> list[str]:
                 if node.tag == f"{_WORD}r" and (shift := _shift(node)) != (small[1] if small is not None else 0):
                     settle()
                     small = (len(parts), shift) if shift else None
+                begun = len(parts)
+                number = numbers.of(node) if node.tag == f"{_WORD}p" else ""
                 visit(node)
                 if node.tag == f"{_WORD}p":
                     settle()
+                    if number and any(not part.isspace() for part in parts[begun:] if part):
+                        parts.insert(begun, number)
                     parts.append("\n")
                     parts.append(note_lines(waiting))
                     waiting.clear()
