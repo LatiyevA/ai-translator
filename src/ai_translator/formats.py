@@ -2636,6 +2636,29 @@ def _join_cut_paragraphs(root: etree._Element) -> bool:
                     _remove_keeping_tail(paragraphs[index])
                 joined = joined or bool(gone)
             run = []
+    return _join_cut_breaks(root) or joined
+
+
+def _join_cut_breaks(root: etree._Element) -> bool:
+    """The same for lines of a fixed length that <br/> parts inside one element."""
+    joined = False
+    for node in {line.getparent() for line in root.iter("{*}br")}:
+        breaks = list(node) if node is not None else []
+        if node is None or len(breaks) < 20 or any(_name(child) != "br" for child in breaks):
+            continue
+        lines = [node.text or "", *(line.tail or "" for line in breaks)]
+        segments = _txt_segments(lines, None)
+        if all(end - start == 1 for start, end in segments.items()):
+            continue
+        for start, end in segments.items():
+            text = _txt_join([lines[start].rstrip(), *(line.strip() for line in lines[start + 1:end])])
+            for line in breaks[start:end - 1]:
+                node.remove(line)
+            if start:
+                breaks[start - 1].tail = text
+            else:
+                node.text = text
+        joined = True
     return joined
 
 
