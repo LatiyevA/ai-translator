@@ -155,8 +155,10 @@ class Book:
     append: Callable[[str, list[str]], None] | None = None
     # Turns the marks of the footnotes in the translated text into links to these notes.
     annotate: Callable[[Notes], None] | None = None
-    # For a book made of a TXT.
+    # For a book made of a TXT: the picture, and the title and the author in place of those of its first lines.
     cover: Cover | None = None
+    named: str = ""
+    written_by: str = ""
     # Leaves so many paragraphs of a TXT in the file and drops the rest.
     cut: Callable[[int], None] | None = None
 
@@ -185,11 +187,12 @@ class Book:
             return self.write
         arrange = self.arrange
 
-        def with_cover(name: str) -> Novel:
+        def described(name: str) -> Novel:
             arranged = arrange(name)
             arranged.cover = self.cover
+            arranged.title, arranged.author = self.named or arranged.title, self.written_by or arranged.author
             return arranged
-        return ebook_writer(output, with_cover)
+        return ebook_writer(output, described)
 
 
 def chapter_revision(path: Path, encoding: str | None, txt_map: Path | None = None) -> str:

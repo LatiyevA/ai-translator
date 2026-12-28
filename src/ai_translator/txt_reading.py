@@ -194,6 +194,27 @@ def _mixed_lines(data: bytes) -> str | None:
     return "\n".join(lines) if min(sure) >= 3 else None
 
 
+# The rows of the characters in daily use, with the punctuation before them.
+_DAILY = {"gb18030": ((0xA1, 0xA3), (0xB0, 0xD7)), "cp950": ((0xA1, 0xA3), (0xA4, 0xC6))}
+
+
+def _short_legacy(data: bytes) -> tuple[str, str] | None:
+    """A few words in GB18030 or Big5, of which too many bytes read as UTF-8 by chance.
+
+    Taken only when nearly all the characters are common ones: a damaged UTF-8 text read so is full of rare ones.
+    """
+    for encoding, rows in _DAILY.items():
+        try:
+            content = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        signs = [character.encode(encoding) for character in content if character >= "\x80"]
+        daily = sum(1 for sign in signs if len(sign) == 2 and any(first <= sign[0] <= last for first, last in rows))
+        if len(HAN.findall(content)) >= 2 and daily * 10 >= len(signs) * 9:
+            return encoding, content
+    return None
+
+
 def _damaged_gb18030(data: bytes) -> tuple[int, int] | None:
     """The first bad byte and the number of bad places of a GB18030 text with a few damaged spots, or None."""
     text = data.decode("gb18030", errors="replace")
@@ -297,7 +318,9 @@ def read_txt_document(path: Path, encoding: str | None = None, *, fingerprint: b
                 # The rest of a broken character counts with it.
                 content = re.sub("\ufffd+", "\ufffd", data.decode(encoding, errors="replace"))
                 damaged = content.count("\ufffd")
-                if damaged > len(content) // SOUND_FOR_EACH_LOST:
+                if damaged > len(content) // SOUND_FOR_EACH_LOST and (short := _short_legacy(data)) is not None:
+                    encoding, content = short
+                elif damaged > len(content) // SOUND_FOR_EACH_LOST:
                     raise ValueError(
                         f"TXT похож на UTF-8, но повреждён: недопустимые байты на позиции {utf8_error.start} "
                         f"(повреждённых мест: {damaged}). Исправьте или заново скачайте файл, а если он не в UTF-8, "
