@@ -38,6 +38,7 @@ from .together import for_each
 from .txt_reading import MAX_TXT_BYTES, read_txt_document, russian_text
 from .txt_structure import SIGNED_HEADING, txt_auto_title, txt_auto_titles
 from .webpage import DOCUMENTS, PAGE_SUFFIXES, signed_lines, story_lines
+from .wrapped import whole_paragraphs
 
 _SOURCE_HEADING = re.compile(rf"第({NUMBER})[章回節节話话]")
 _VOLUME = r"(?:(?:том|книга|часть|volume|vol\.?|book)\s+№?\s*(?:[0-9]{1,3}|[ivxlc]{1,7}|[а-яё]+)\s*[.,:;—–-]?\s+)?"
@@ -163,7 +164,7 @@ def _chapter_lines(path: Path, encoding: str | None) -> list[str]:
     if path.suffix.lower() == ".txt":
         # A translation of twenty years ago is seldom in UTF-8.
         russian = _old_russian(path) if encoding is None else None
-        return russian.splitlines() if russian is not None else list(read_txt_document(path, encoding, fingerprint=False).lines)
+        return whole_paragraphs(russian.splitlines() if russian is not None else list(read_txt_document(path, encoding, fingerprint=False).lines))
     if path.suffix.lower() in DOCUMENTS:
         return signed_lines(path)
     return story_lines(path) or story_lines(path, lambda line: _opens(line, False) is not None)
