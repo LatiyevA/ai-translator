@@ -5,6 +5,7 @@ import re
 import zipfile
 import zlib
 from email import policy
+from collections.abc import Callable
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from .markdown import MARKDOWN, markdown_lines
 from .markup import HAN, LEGACY_XML_ENCODINGS, _name
 from .pdf import pdf_lines
 from .rich_text import odt_lines, rtf_lines
-from .txt_reading import _from_page
+from .txt_reading import _from_page, russian_text
 from .txt_structure import site_line, txt_auto_title
 
 # Books rather than pages of a site: they have no menu, and nothing of theirs is left out.
@@ -26,6 +27,7 @@ _WHOLE_PAGES = frozenset({".mhtml", ".mht"})
 PAGE_SUFFIXES = DOCUMENTS | _WHOLE_PAGES | {".html", ".htm", ".xhtml", ".shtml"}
 _TITLE_PAGE = 12
 _MAX_PAGE = 32 * 1024 * 1024
+_RUSSIAN = re.compile("[А-Яа-яЁё]")
 _CHARSET = re.compile(rb"<meta[^>]{0,200}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
 _NOT_STORY = frozenset("script style noscript template iframe svg nav aside footer form button select option textarea head".split())
 # «ad», «ad-top», «comments»: blocks that a site names for what they are.
@@ -48,7 +50,7 @@ def _page(path: Path) -> str:
     if not pages:
         raise ValueError(f"{path.name} не похож на сохранённую страницу сайта.")
     # The frames of the advertisements are pages too.
-    return max(pages, key=lambda page: len(HAN.findall(page)))
+    return max(pages, key=lambda page: len(HAN.findall(page)) + len(_RUSSIAN.findall(page)))
 
 
 def _decoded(data: bytes, said: object = None) -> str:
@@ -60,6 +62,8 @@ def _decoded(data: bytes, said: object = None) -> str:
         # A site often names another encoding than its server sent, and a browser saves in UTF-8.
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
+        if (russian := russian_text(data)) is not None:
+            return russian
         for encoding in LEGACY_XML_ENCODINGS.get(name, ("gb18030", "cp950")):
             try:
                 return data.decode(encoding)
@@ -68,16 +72,17 @@ def _decoded(data: bytes, said: object = None) -> str:
     return data.decode(LEGACY_XML_ENCODINGS.get(name, ("gb18030",))[0], "replace")
 
 
-def _own_text(node: etree._Element) -> int:
-    """The Chinese characters that stand in the element itself or in its paragraphs; those of links count against it."""
-    amount = len(HAN.findall(node.text or "")) + sum(len(HAN.findall(child.tail or "")) for child in node)
+
+def _own_text(node: etree._Element, letters: re.Pattern[str] = HAN) -> int:
+    """The characters of the story, Chinese ones as a rule, that stand in the element itself or in its paragraphs; those of links count against it."""
+    amount = len(letters.findall(node.text or "")) + sum(len(letters.findall(child.tail or "")) for child in node)
     for child in node:
         name = _name(child)
         text = "".join(child.itertext()) if isinstance(child.tag, str) else ""
         if name == "a":
-            amount -= len(HAN.findall(text))
+            amount -= len(letters.findall(text))
         elif name in ("p", "span", "font", "b", "strong", "em", "i") or name == "div" and not any(_name(inner) in _LINES - {"br"} for inner in child):
-            amount += len(HAN.findall(text)) - 2 * sum(len(HAN.findall("".join(link.itertext()))) for link in child.iter("a"))
+            amount += len(letters.findall(text)) - 2 * sum(len(letters.findall("".join(link.itertext()))) for link in child.iter("a"))
     return amount
 
 
@@ -167,13 +172,10 @@ def every_line(path: Path) -> list[str]:
     return lines
 
 
-def _opens_chapter(node: etree._Element) -> bool:
-    first = next((line for line in _lines(node) if line), "")
-    return txt_auto_title(first) is not None
-
-
-def story_lines(path: Path) -> list[str]:
-    """The heading of the chapter, if the page has one, and its paragraphs."""
+def story_lines(path: Path, heads: Callable[[str], bool] | None = None) -> list[str]:
+    """The heading of the chapter, if the page has one, and its paragraphs. ``heads`` tells a heading of a page in Russian."""
+    letters = HAN if heads is None else _RUSSIAN
+    opens = heads or (lambda line: txt_auto_title(line) is not None)
     if path.suffix.lower() in DOCUMENTS:
         return [line for line in every_line(path) if not site_line(line)]
     if path.stat().st_size > _MAX_PAGE:
@@ -185,10 +187,10 @@ def story_lines(path: Path) -> list[str]:
     if root is None:
         return []
     title = "".join(root.xpath("//title//text()"))
-    whole = len(HAN.findall("".join(root.itertext())))
+    whole = len(letters.findall("".join(root.itertext())))
     for node in list(root.iter("div", "p", "section", "ul", "ins", "span", "table")):
         # A theme may call the whole page by such a name.
-        if _ASIDE.search(f"{node.get('class', '')} {node.get('id', '')}") and len(HAN.findall("".join(node.itertext()))) * 3 < whole:
+        if _ASIDE.search(f"{node.get('class', '')} {node.get('id', '')}") and len(letters.findall("".join(node.itertext()))) * 3 < whole:
             node.tag = "aside"
     for node in list(root.iter(*_NOT_STORY)):
         if (parent := node.getparent()) is not None:
@@ -200,16 +202,16 @@ def story_lines(path: Path) -> list[str]:
                     parent.text = (parent.text or "") + node.tail
             parent.remove(node)
     elements = root.xpath("//*[not(ancestor-or-self::a)]")
-    best = max(elements, key=_own_text) if elements else root
-    if _own_text(best) <= 0:
+    best = max(elements, key=lambda node: _own_text(node, letters)) if elements else root
+    if _own_text(best, letters) <= 0:
         return []
     # A page with the whole book has a block for every chapter.
-    chapters = [node for node in (best.getparent() if best.getparent() is not None else [best]) if node.tag == best.tag and _own_text(node) > 0 and _opens_chapter(node)]
+    chapters = [node for node in (best.getparent() if best.getparent() is not None else [best]) if node.tag == best.tag and _own_text(node, letters) > 0 and opens(next((line for line in _lines(node) if line), ""))]
     blocks = chapters if len(chapters) > 1 and best in chapters else [best]
     lines = [line for block in blocks for line in _from_page("\n".join(_lines(block))).split("\n") if line and not site_line(line)]
-    if any(txt_auto_title(line) is not None for line in lines[:5]):
+    if any(opens(line) for line in lines[:5]):
         return lines
     headings = [" ".join("".join(node.itertext()).split()) for node in root.iter(*_HEADINGS)]
     options = [*headings, *(part.strip() for part in _TITLE_PARTS.split(" ".join(title.split())))]
-    heading = next((option for option in options if txt_auto_title(option) is not None), None)
+    heading = next((option for option in options if opens(option)), None)
     return [heading, *lines] if heading else lines

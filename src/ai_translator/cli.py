@@ -211,7 +211,7 @@ def _parser() -> argparse.ArgumentParser:
     check = commands.add_parser("check", help="Сверить готовый перевод с оригиналом без обращения к модели.",
                                 description="Сверить любой готовый перевод с китайским оригиналом: числа, имена вещей, отрицания, потерянные абзацы. "
                                             "Модель не нужна, поэтому проверка бесплатна.")
-    check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, HTML, PDF, MOBI или AZW3.")
+    check.add_argument("original", type=Path, metavar="ОРИГИНАЛ", help="Китайская книга TXT, EPUB, FB2, FB2.ZIP, DOCX, RTF, ODT, MD, HTML, PDF, MOBI, AZW3 либо папка с главами.")
     check.add_argument("translation", type=Path, metavar="ПЕРЕВОД", help="Её русский перевод в любом из этих форматов.")
     check.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ", help="Сохранить список мест, а не печатать его: TXT, HTML, XLSX или CSV.")
     check.add_argument("--encoding", metavar="КОДИРОВКА", help="Явная кодировка TXT с оригиналом.")
@@ -1913,7 +1913,7 @@ def _unite_books(args: argparse.Namespace, report: Callable[..., None]) -> None:
 def _check_translation(args: argparse.Namespace, report: Callable[..., None]) -> None:
     """The places of a ready translation that say something else than the original, and the paragraphs that it has lost."""
     for book in (args.original, args.translation):
-        if not book.is_file():
+        if not book.exists():
             raise UsageError(f"Файл книги не найден: {book}")
     save_pairs, save_glossary = args.save_pairs, args.save_glossary
     if args.output is not None and args.output.suffix.lower() not in PLACES:

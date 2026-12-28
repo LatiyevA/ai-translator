@@ -6,7 +6,8 @@ import re
 import shutil
 import zipfile
 import zlib
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -113,16 +114,9 @@ def is_archive(path: Path) -> bool:
 
 def join_archive(archive: Path, encoding: str | None = None) -> Joined:
     """The same for the files of a ZIP, which are read without unpacking the archive beside it."""
-    with TemporaryDirectory(prefix="ai-translator-join-") as directory:
-        folder = Path(directory).resolve()
+    with _unpacked(archive) as folder:
         try:
-            _unpack(archive, folder)
             joined = join_folder(folder, encoding)
-        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, NotImplementedError, RuntimeError, UnicodeDecodeError, OSError) as exc:
-            # BZIP2 calls damaged data an OSError without a number, and a wrong offset in the archive is EINVAL.
-            if isinstance(exc, OSError) and exc.errno not in (None, errno.EINVAL):
-                raise
-            raise ValueError(f"Архив {archive.name} повреждён или закрыт паролем. Распакуйте его и соберите книгу из папки.") from exc
         except ValueError as exc:
             raise ValueError(str(exc).replace(str(folder), str(archive)).replace("В папке нет", "В архиве нет")) from exc.__cause__
         return Joined(joined.text, *([archive / path.relative_to(folder) for path in paths] for paths in (joined.files, joined.skipped, joined.copies)))
@@ -148,28 +142,69 @@ def _unpack(archive: Path, folder: Path) -> None:
                 shutil.copyfileobj(packed, unpacked)
 
 
-def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] | None = None) -> Joined:
-    """The TXT files of the folder and its subfolders, or some of them, in the order of their numbers.
+@contextmanager
+def _unpacked(archive: Path) -> Iterator[Path]:
+    with TemporaryDirectory(prefix="ai-translator-join-") as directory:
+        folder = Path(directory).resolve()
+        try:
+            _unpack(archive, folder)
+        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, NotImplementedError, RuntimeError, UnicodeDecodeError, OSError) as exc:
+            # BZIP2 calls damaged data an OSError without a number, and a wrong offset in the archive is EINVAL.
+            if isinstance(exc, OSError) and exc.errno not in (None, errno.EINVAL):
+                raise
+            raise ValueError(f"Архив {archive.name} повреждён или закрыт паролем. Распакуйте его и соберите книгу из папки.") from exc
+        yield folder
 
-    A folder without TXT may hold saved pages of a site.
-    """
+
+def chapter_files(folder: Path) -> list[Path]:
+    """The files of a folder with chapters in the order of their numbers: TXT ones, or else pages and documents."""
     def inside(suffixes: Collection[str]) -> list[Path]:
         # A browser puts what belongs to a page into a folder of its own: «Глава 1_files».
         return [path for path in folder.rglob("*") if path.suffix.lower() in suffixes and path.is_file()
                 and not any(part.startswith(".") for part in path.relative_to(folder).parts)
                 and not any(part.endswith(("_files", ".files")) for part in path.relative_to(folder).parts[:-1])]
 
-    found = list(only) if only is not None else inside({".txt"}) or inside(PAGE_SUFFIXES - EBOOKS)
-    if not found:
-        raise ValueError(f"В папке нет файлов TXT, страниц HTML или документов Word: {folder}")
+    return _in_order(folder, inside({".txt"}) or inside(PAGE_SUFFIXES - EBOOKS))
 
+
+def _in_order(folder: Path, files: list[Path]) -> list[Path]:
     def place(path: Path) -> list[tuple]:
         # A preface beside the folders of the volumes comes before them, and an afterword after them.
         *folders, _ = path.relative_to(folder).parts
         rank, key = _order(path.stem)
         return [*((1, *_order(part), part) for part in folders), (2 if rank > 1 else 0, rank, key, path.name)]
 
-    found.sort(key=place)
+    return sorted(files, key=place)
+
+
+@contextmanager
+def chapters_of(source: Path) -> Iterator[list[Path]]:
+    """The files with the chapters of a folder or an archive while they are read."""
+    if is_archive(source):
+        with _unpacked(source) as folder:
+            yield chapter_files(folder)
+    else:
+        yield chapter_files(source)
+
+
+def number_of(path: Path) -> int | None:
+    """The number of the chapter by the name of its file: «012 Снег.txt», «Глава 12.html»."""
+    found = _COUNTER.match(path.stem) or re.search(r"(?:глава|chapter|ch|гл)[\s_.-]*([0-9]+)", path.stem, re.IGNORECASE)
+    return int(found[1]) if found else None
+
+
+def join_folder(folder: Path, encoding: str | None = None, only: Sequence[Path] | None = None) -> Joined:
+    """The TXT files of the folder and its subfolders, or some of them, in the order of their numbers.
+
+    A folder without TXT may hold saved pages of a site.
+    """
+    found = chapter_files(folder) if only is None else _in_order(folder, list(only))
+    if not found and (books := sorted(path.name for path in folder.glob("*") if path.suffix.lower() in {".epub", ".fb2", *EBOOKS} and path.is_file())):
+        raise ValueError(f"В папке {folder.name} лежит готовая книга: {books[0]}. Укажите её саму." if len(books) == 1 else
+                         f"В папке {folder.name} лежат книги: {', '.join(books[:3])}{' и другие' if len(books) > 3 else ''}. Переводите их по одной.")
+    if not found:
+        raise ValueError(f"В папке нет файлов TXT, страниц HTML или документов Word: {folder}")
+
     chapters, files, skipped, copies = [], [], [], []
     known: set[str] = set()
     volume = folder

@@ -9,7 +9,7 @@ from .markup import HAN
 from .pairs import TABLES
 from .paths import book_suffix
 from .pipeline import paragraph_doubts
-from .txt_reading import _read_limited
+from .txt_reading import _read_limited, russian_text
 from .webpage import PAGE_SUFFIXES
 
 _LABEL = re.compile(r"\[[^\[\]\n]{1,80}\] ")
@@ -25,10 +25,11 @@ def _is_book(path: Path) -> bool:
     """A sample has the original above every paragraph, and a finished translation in TXT has none."""
     if path.suffix.lower() != ".txt":
         return book_suffix(path) in (".epub", ".fb2", ".fb2.zip") or path.suffix.lower() in PAGE_SUFFIXES
+    data = _read_limited(path, _MAX_BYTES)
     try:
-        return HAN.search(_read_limited(path, _MAX_BYTES).decode("utf-8-sig")) is None
+        return HAN.search(data.decode("utf-8-sig")) is None
     except UnicodeDecodeError:
-        return False
+        return russian_text(data) is not None
 
 
 class Earlier:

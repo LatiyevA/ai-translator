@@ -2321,7 +2321,7 @@ def read_book(path: Path, encoding: str | None = None, *, with_chapters: bool = 
         raise ValueError("--encoding применяется только к TXT.")
     reader = {".fb2": _fb2, ".fb2.zip": _fb2_zip, ".epub": _epub}.get(suffix)
     if reader is None:
-        raise ValueError(unsupported_format(path))
+        raise ValueError(unsupported_format(path) if path.exists() else f"Файл книги не найден: {path}")
     book = _marked_site_lines(reader(path, with_chapters=with_chapters), skip_site_lines)
     for unit in (unit for section in book.sections for unit in section):
         if unit.show_original is not None:
