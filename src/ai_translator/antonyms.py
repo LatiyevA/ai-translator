@@ -399,17 +399,36 @@ _ROWS = (
 
 
 @cache
-def _table() -> Rows[tuple[re.Pattern[str], str, str, str]]:
-    """The originals compiled when the first translation is checked, so that the program starts without a delay; the rest waits for its original."""
-    return Rows((here, (re.compile(here), unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD, *CULTIVATION, *PROMISES, *WORLDS, *MOTIONS, *CASES, *MEALS, *RAISING, *NARRATED))
+def _table() -> Rows[tuple[str, str, str, str]]:
+    """Made when the first translation is checked, so that the program starts without a delay."""
+    return Rows((here, (here, unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD, *CULTIVATION, *PROMISES, *WORLDS, *MOTIONS, *CASES, *MEALS, *RAISING, *NARRATED))
+
+
+def _own_not(words: str) -> str:
+    """«Мне» ends in «не» too."""
+    return words.replace(r"(?<!не\s)", r"(?<!\bне\s)").replace("(?<!не )", r"(?<!\bне )")
+
+
+# Each of the four is compiled when a paragraph gets so far: most translations have the right word, and nobody looks for the wrong one.
+@cache
+def _stated(here: str) -> re.Pattern[str]:
+    return re.compile(here)
 
 
 @cache
-def _signs(unclear: str, trace: str, wrong: str) -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
-    # «Мне» ends in «не» too.
-    trace, wrong = (words.replace(r"(?<!не\s)", r"(?<!\bне\s)").replace("(?<!не )", r"(?<!\bне )") for words in (trace, wrong))
-    return (re.compile(unclear or "(?!)"), re.compile(rf"(?<!\w)(?:{trace})", re.IGNORECASE),
-            re.compile(rf"(?<!\bне )(?<!\bни )(?<!\w)(?:{wrong})(?!\w)(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?<=никому)|(?<=нигде)|(?<=никуда)|(?<=ничего)|(?!\s+не(?!\w)))", re.IGNORECASE))
+def _doubtful(unclear: str) -> re.Pattern[str]:
+    return re.compile(unclear or "(?!)")
+
+
+@cache
+def _said(trace: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<!\w)(?:{_own_not(trace)})", re.IGNORECASE)
+
+
+@cache
+def _contrary(wrong: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<!\bне )(?<!\bни )(?<!\w)(?:{_own_not(wrong)})(?!\w)"
+                      r"(?:(?<=никогда)|(?<=никого)|(?<=никто)|(?<=никому)|(?<=нигде)|(?<=никуда)|(?<=ничего)|(?!\s+не(?!\w)))", re.IGNORECASE)
 
 
 # 差点摔倒 as «он упал»: what nearly happened did not.
@@ -433,11 +452,10 @@ def _told_beside(source: str, start: int, end: int) -> str:
 def antonym(source: str, translation: str) -> tuple[int, int, str] | None:
     """The place of the word in the original and its opposite in the translation, None when there is none."""
     for here, unclear, trace, wrong in _table().of(source):
-        if (found := here.search(source)) is None:
+        if (found := _stated(here).search(source)) is None:
             continue
-        doubtful, said, contrary = _signs(unclear, trace, wrong)
-        if not doubtful.search(_told_beside(source, found.start(), found.end())) and not said.search(translation) and (written := contrary.search(translation)) \
-                and said_near(source, translation, found.start(), contrary):
+        if not _said(trace).search(translation) and not _doubtful(unclear).search(_told_beside(source, found.start(), found.end())) \
+                and (written := _contrary(wrong).search(translation)) and said_near(source, translation, found.start(), _contrary(wrong)):
             return found.start(), found.end(), written[0].lower()
     return None
 

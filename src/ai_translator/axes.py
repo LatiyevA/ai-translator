@@ -3,6 +3,8 @@
 import re
 from functools import cache
 
+from .numerals import Rows
+
 # Each axis: the one end in simplified characters and in Russian, then the other end.
 _AXES = (
     ("柔和|轻柔|温和地?|亲切|和蔼|柔声", r"мягк|нежн|ласков|тепл|тёпл|приветл|добр|тих|негромк|бережн|спокой|сердеч", "严厉|生硬|尖锐|冷冰冰|粗声粗气|厉声|尖刻", r"резк|груб|суров|строг|ж[её]стк|сердит|сух|холод|хрипл|раздраж|грозн|крик|рявк|едк|язв|колк|повыс"),
@@ -143,10 +145,12 @@ _UNSURE = re.compile("[吗？?]|如果|要是|假如|倘若|难道|还是|或者
 
 
 @cache
-def _compiled() -> list[tuple[re.Pattern[str], ...]]:
-    return [(re.compile(one), _stems(first), re.compile(other), _stems(second), _telling(first), _telling(second)) for one, first, other, second in _AXES]
+def _table() -> Rows[tuple[re.Pattern[str], str, re.Pattern[str], str]]:
+    """Every quality by the characters of either end; the Russian words are compiled when a paragraph needs them."""
+    return Rows((f"{one}|{other}", (re.compile(one), first, re.compile(other), second)) for one, first, other, second in _AXES)
 
 
+@cache
 def _telling(words: str) -> re.Pattern[str]:
     """The same words without those that explain a missing one but tell nothing by themselves: «не», «в», «на»."""
     return _stems("|".join(word for word in re.split(r"\|(?![^()]*\))", words) if not re.fullmatch(r"(?:\w{1,3}|\w+\s?)?\\s|нет\\?s?|лет|год|век|вид|все|вс[её]", word)))
@@ -162,6 +166,7 @@ def _by_itself(words: str) -> str:
     return "|".join(word for word in re.split(r"\|(?![^()]*\))", words) if not re.match(r"(?:\([^)]*\)|\w{1,3})\\s", word))
 
 
+@cache
 def _stems(words: str) -> re.Pattern[str]:
     return re.compile(rf"(?<!\w)(?:{words})\w*", re.IGNORECASE)
 
@@ -170,7 +175,7 @@ def other_end(source: str, translation: str) -> tuple[int, int, str] | None:
     """Where the simplified part of a sentence has one end of a quality, and the word for the other end in its translation."""
     if len(source) > _LONGEST or "“" in source or "「" in source or _UNSURE.search(source):
         return None
-    for here, right, there, wrong, first, second in _compiled():
+    for here, right, there, wrong in _table().of(source):
         one, other = list(here.finditer(source)), list(there.finditer(source))
         if len(one) + len(other) != 1:
             continue
@@ -178,7 +183,7 @@ def other_end(source: str, translation: str) -> tuple[int, int, str] | None:
         # A denial beside the word, but not in the next part: 又累又饿，但没有人抱怨.
         if _DENIES.search(_PART.split(source[:found.start()])[-1] + _PART.split(source[found.end():])[0]):
             continue
-        own, contrary = (right, second) if one else (wrong, first)
+        own, contrary = (_stems(right), _telling(wrong)) if one else (_stems(wrong), _telling(right))
         if own.search(translation) or (written := contrary.search(translation)) is None or _NOT_THERE.search(translation[:written.start()]) or re.match(r"\s+не\s", translation[written.end():]):
             continue
         return found.start(), found.end(), written[0].lower()

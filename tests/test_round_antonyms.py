@@ -3,7 +3,7 @@
 import _isolation  # noqa: F401  # keeps the run away from the real cache key
 from unittest import TestCase
 
-from ai_translator.antonyms import _signs, _table
+from ai_translator.antonyms import _contrary, _doubtful, _said, _stated, _table
 from ai_translator.negations import lost_negation
 from ai_translator.numerals import Rows, characters
 from ai_translator.opposites import opposite_doubt
@@ -210,9 +210,8 @@ class AntonymTests(TestCase):
     def test_every_row_can_be_read(self):
         # The signs of a row are compiled only when a book has its original.
         for here, unclear, trace, wrong in _table().rows:
-            with self.subTest(here.pattern):
-                doubtful, said, contrary = _signs(unclear, trace, wrong)
-                self.assertFalse(any(sign.search("") for sign in (here, doubtful, said, contrary)))
+            with self.subTest(here):
+                self.assertFalse(any(sign.search("") for sign in (_stated(here), _doubtful(unclear), _said(trace), _contrary(wrong))))
 
     def test_a_row_waits_for_the_characters_it_needs(self):
         for pattern, needed in (("坐了?下(?!的)|站着", "坐站"), ("(?:很|真)?好(?<!不)", "好"), ("[不没]是", "不没"), ("他{0,2}走{1,2}", "走"), ("[^他]门", "门"),
