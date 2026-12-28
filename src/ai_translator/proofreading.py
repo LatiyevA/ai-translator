@@ -13,7 +13,6 @@ from .familiarity import Familiarity
 from .formats import Unit
 from .markup import HAN
 from .gender import PLACES_SHOWN, GenderUse, noted_gender
-from .grammar import disagreement
 from .known_names import is_known, known_names
 from .names import LearnedNames, Strangers, misspelled
 from .phrases import Phrases
@@ -31,6 +30,8 @@ MEASURED_BLOCK = 40
 MEASURED_BLOCKS = 20
 # Real translations stay well within these bounds of the usual length; a lost or an added sentence does not.
 TOO_SHORT, TOO_LONG = 0.6, 1.7
+# Slips that no reader has to judge: --mend asks for a new text by itself.
+SURE = frozenset(("grammar", "literal"))
 # The share of the usual gender from which the rest are taken for slips.
 SETTLED_GENDER = 0.8
 # What to mend in a paragraph whose translation breaks off.
@@ -64,7 +65,7 @@ class _Wishes:
 class Proofreading:
     # The rows that ask the reader for a look at the text; the others tell what editing and review did.
     ATTENTION: dict[str, str] = {
-        "meaning_changed": "смысл изменился", "number_changed": "числа и единицы", "speech_lost": "речь и вопросы", "grammar": "согласование слов", "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
+        "meaning_changed": "смысл изменился", "number_changed": "числа и единицы", "speech_lost": "речь и вопросы", "grammar": "согласование слов", "literal": "переведено дословно", "unverified": "сверить с оригиналом", "glossary_unused": "термин не по глоссарию", "length_unusual": "необычная длина",
         "gender_changes": "род героя", "name_misspelled": "написание имени", "name_unexpected": "чужое имя", "latin_left": "латиница",
         "title_varies": "разные названия", "address_varies": "«ты» и «вы»",
         "left_untranslated": "остались на китайском", "draft_kept": "оставлен черновик"}
@@ -149,8 +150,7 @@ class Proofreading:
                 self.wish(piece, WHOLE)
                 self.decision(piece, stage, "unverified", reason, WHOLE, place, sure=True)
             else:
-                # Russian alone shows a slip of grammar, so it needs no look at the original.
-                sure = doubt_kind(reason) == "grammar"
+                sure = doubt_kind(reason) in SURE
                 if sure or doubt_kind(reason) in self.mended_kinds:
                     self.wish(piece, reason)
                 self.decision(piece, stage, doubt_kind(reason), reason, reason, place, sure=sure)
@@ -452,9 +452,9 @@ class Proofreading:
         check.spellings([piece], source, [text], {**self.learned, **glossary})
         check.latin_words([piece], source, [text], glossary)
         check.left_latin()
-        if broken_off(source[0], piece.unit.visible_text(text)) or disagreement(piece.unit.visible_text(text)) is not None:
+        if broken_off(source[0], piece.unit.visible_text(text)):
             return True
-        if self.mended_kinds and any(doubt_kind(reason) in self.mended_kinds for reason in paragraph_doubts(source[0], piece.unit.visible_text(text))):
+        if any(doubt_kind(reason) in self.mended_kinds | SURE for reason in paragraph_doubts(source[0], piece.unit.visible_text(text))):
             # The model says the same again, so it may be the check that is wrong.
             return True
         women = self.women.get(id(piece.unit), {})

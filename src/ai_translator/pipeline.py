@@ -1650,7 +1650,7 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if (literal := literal_saying(plain, translation)) is not None:
         start, end, meaning, written = literal
         saying = unicodedata.normalize("NFKC", source)[start:end]
-        yield Doubt(f"В оригинале выражение {saying}, оно говорит про {meaning}, а в переводе дословно «{written}».", "meaning_changed")
+        yield Doubt(f"В оригинале выражение {saying}, оно говорит про {meaning}, а в переводе дословно «{written}».", "literal")
     if (person := wrong_surname(plain, translation)) is not None:
         yield Doubt(f"В оригинале {person[0]}, то есть «{person[1]}», а в переводе «{person[2]}».", "name_unexpected")
     if (slip := disagreement(translation)) is not None:

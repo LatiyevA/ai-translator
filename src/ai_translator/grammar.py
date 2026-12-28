@@ -94,12 +94,16 @@ _ROWS = (
 @lru_cache(maxsize=1)
 def _slips() -> list[re.Pattern[str]]:
     # A dash or a hyphen before the word makes it a part of another one: «кто-то», «мы-то».
-    return [re.compile(rf"(?<![\w-]){row}(?![\w-])", re.IGNORECASE) for row in _ROWS]
+    # The text is made small once, which is much faster than to compare without the case.
+    return [re.compile(rf"(?<![\w-]){row}(?![\w-])") for row in _ROWS]
 
 
 def disagreement(translation: str) -> str | None:
     """The first words of the translation that do not agree."""
     text = translation.replace("\u00a0", " ").replace("\u0301", "")
+    small = text.lower()
+    if len(small) != len(text):
+        return None
     # A name may end as anything.
-    found = [slip for pattern in _slips() for slip in pattern.finditer(text) if not re.search(r"\s[А-ЯЁ]", slip[0])]
-    return " ".join(min(found, key=lambda slip: slip.start())[0].split()) if found else None
+    found = [slip.span() for pattern in _slips() for slip in pattern.finditer(small) if not re.search(r"\s[А-ЯЁ]", text[slip.start():slip.end()])]
+    return " ".join(text[slice(*min(found))].split()) if found else None

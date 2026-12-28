@@ -96,6 +96,17 @@ class MendingTests(TestCase):
         text, remarks = self.run_cli({}, "--mend")
         self.assertEqual((remarks, self.lines()[2]), ([], "Чжань Вэй согласился."), text)
 
+    def test_grammar_and_literal_sayings_go_by_themselves(self):
+        self.book.write_text("他说不去。\n她吃醋了。\n天亮了。", encoding="utf-8")
+        with patch.dict(TEXTS, {"他说不去。": "Он сказала, что не пойдёт.", "她吃醋了。": "Она поела уксуса."}):
+            text, remarks = self.run_cli({"他说不去。": "Он сказал, что не пойдёт.", "她吃醋了。": "Она приревновала."}, "--mend")
+            self.assertEqual(["Слова не согласуются: «Он сказала».", "В оригинале выражение 吃醋, оно говорит про ревность, а в переводе дословно «уксуса»."], remarks)
+            self.assertEqual(["Он сказал, что не пойдёт.", "Она приревновала.", "Рассвело."], self.lines(), text)
+            # The model may insist, and then the reader decides.
+            state = str(self.folder / "other.sqlite3")
+            self.run_cli({"他说不去。": "Он сказала: не пойдёт.", "她吃醋了。": "Она выпила уксус."}, "--mend", "--state", state)
+            self.assertEqual("Он сказала, что не пойдёт.", self.lines()[0])
+
     def test_a_text_that_breaks_off_is_finished(self):
         source = "他在门口站了很久，然后走了。"
         self.book.write_text(f"{source}\n天亮了。", encoding="utf-8")
