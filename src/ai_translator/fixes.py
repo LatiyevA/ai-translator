@@ -87,13 +87,13 @@ def write_wishes(path: Path, entries: list[tuple[str, str]], renames: Mapping[st
     if renames:
         lines += ["# Заменённые имена, их переносит отдельная команда: " + " ".join(f'--rename "{old}={new}"' for old, new in renames.items())]
     for source, text in entries:
-        lines.append(f"{_phrase(source)} := {_typed(text)}")
+        lines.append(f"{phrase_of(source)} := {_typed(text)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def write_list(path: Path, wishes: Iterable[Wish]) -> None:
     """The wishes as ``read_wishes`` takes them, one line each."""
-    lines = [f"{_phrase(wish.phrase)} := {_typed(wish.text)}" if wish.text is not None else f"{_phrase(wish.phrase)} => {_typed(wish.remark)}"
+    lines = [f"{phrase_of(wish.phrase)} := {_typed(wish.text)}" if wish.text is not None else f"{phrase_of(wish.phrase)} => {_typed(wish.remark)}"
              for wish in wishes]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -105,7 +105,7 @@ def write_doubts(path: Path, rows: Iterable[tuple[str, str, str]]) -> None:
     """
     paragraphs: dict[str, tuple[list[str], list[str]]] = {}
     for reason, source, remark in rows:
-        reasons, remarks = paragraphs.setdefault(_phrase(source), ([], []))
+        reasons, remarks = paragraphs.setdefault(phrase_of(source), ([], []))
         reasons.extend(map(_typed, reason.splitlines()))
         remarks.append(_typed(remark))
     lines = ["# Места, которые стоит проверить: оригинал => замечание для модели. Файл для --fix-file.",
@@ -115,7 +115,7 @@ def write_doubts(path: Path, rows: Iterable[tuple[str, str, str]]) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _phrase(source: str) -> str:
+def phrase_of(source: str) -> str:
     """The original as the start of a line. The search for a phrase ignores such marks, so nothing is lost."""
     return _typed(re.sub("=>|:=", " ", source)).lstrip("# ")
 

@@ -474,7 +474,8 @@ class Check:
         """A list to read, a page to tick off, or a table to sort by the kind of the remark and to tick off."""
         if kind == ".html":
             write_page(path, f"Что проверить: {self.translation.name}", self.summary(), (
-                Doubt(kind, f"{pair.chapter or 'Начало книги'} · абзац {pair.place}", reason, pair.translation, pair.source)
+                Doubt(kind, f"{pair.chapter or 'Начало книги'} · абзац {pair.place}", reason, pair.translation, pair.source,
+                      reason if pair.translation else "")
                 for pair, kind, reason in self.found), KIND_NAMES)
             return
         if kind != ".txt":

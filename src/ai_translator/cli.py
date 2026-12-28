@@ -24,7 +24,7 @@ from itertools import filterfalse
 from pathlib import Path
 from tempfile import TemporaryFile
 from time import monotonic, time
-from typing import IO, Iterator, NoReturn, TextIO
+from typing import IO, Any, Iterator, NoReturn, TextIO
 
 from lxml import etree
 
@@ -48,6 +48,7 @@ from .pace import Pace, rough_time
 from .pairs import TABLES, book_pairs, book_paragraphs, read_pairs, translated_title, write_pairs
 from .paths import BOOK_FORMATS, book_suffix, default_output, output_suffixes
 from .phrases import SHOWN as WORN_SHOWN
+from .places_page import Doubt, write_page
 from .posix_job import SUPERVISOR_FLAG
 from .prices import PAID_PROVIDERS, Tokens, cost, dollars, expected_cost, price_note, price_of
 from .pipeline import (
@@ -317,7 +318,7 @@ def _parser() -> argparse.ArgumentParser:
                                  + (" С --partial — по готовой части книги." if command == "translate" else ""))
         if command == "translate":
             quality.add_argument("--save-doubts", type=Path, metavar="ФАЙЛ",
-                             help="Сохранить места, которые стоит проверить, списком для --fix-file. Требуется --proofreading.")
+                             help="Сохранить места, которые стоит проверить, списком для --fix-file или страницей HTML для браузера. Требуется --proofreading.")
             quality.add_argument("--doubts-of", type=_doubt_kinds, metavar="ВИДЫ",
                              help="Оставить в списке --save-doubts только эти виды через запятую: " + ", ".join(Proofreading.ATTENTION) + ".")
             quality.add_argument("--mend", action="store_true",
@@ -392,6 +393,18 @@ def _check_sign_in(provider: str) -> str:
     if provider == "anthropic-api":
         return "Вход в Claude API подтверждён списком моделей без отправки текста."
     return f"Вход через {_PROVIDER_NAMES.get(provider, provider)} подтверждён."
+
+
+def _chapters_by_place(book: Book) -> Callable[[dict[str, Any]], int | None]:
+    """What tells the number of the chapter by the section and the block of a proofreading row."""
+    starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1) for section, start, end in entry.spans)
+
+    def chapter(row: dict[str, Any]) -> int | None:
+        place = bisect_right(starts, (row["section"] - 1, row["block"] - 1, sys.maxsize)) - 1
+        inside = place >= 0 and starts[place][0] == row["section"] - 1 and row["block"] - 1 < starts[place][2]
+        return starts[place][3] if inside else None
+
+    return chapter
 
 
 def _text_of(source: Path, report: Callable[..., None], encoding: str | None = None) -> Path:
@@ -550,8 +563,8 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError("--save-doubts применяется вместе с --proofreading.")
     if (doubts_of := getattr(args, "doubts_of", None)) is not None and save_doubts is None:
         raise UsageError("--doubts-of выбирает места для списка: задайте и --save-doubts.")
-    if save_doubts is not None and save_doubts.suffix.lower() != ".txt":
-        raise UsageError("--save-doubts ждёт путь к файлу с расширением .txt.")
+    if save_doubts is not None and save_doubts.suffix.lower() not in (".txt", ".html"):
+        raise UsageError("--save-doubts ждёт путь к файлу с расширением .txt или .html.")
     save_pairs = getattr(args, "save_pairs", None)
     if save_pairs is not None and save_pairs.suffix.lower() not in TABLES:
         raise UsageError("--save-pairs ждёт путь к файлу с расширением .xlsx, .csv или .tmx.")
@@ -1280,15 +1293,12 @@ def _run(args: argparse.Namespace) -> None:
             report("worn_phrases", f"Обороты, которые книга повторяет слишком часто: {', '.join(f'«{phrase}» ({count})' for phrase, count in worn)}. "
                    "Если они мешают, замените часть из них или попросите в стиле их избегать, пока книга не начата.",
                    error_stream=True, phrases=[{"text": phrase, "count": count} for phrase, count in worn])
-        starts = sorted((section, start, end, number) for number, entry in enumerate(book.chapters, 1)
-                        for section, start, end in entry.spans)
+        chapter_of = _chapters_by_place(book)
         doubtful: Counter[int] = Counter()
         for row in filterfalse(proofreading.outdated, _book_order(spool)):
             address = f"{row['section']}/{row['block']}/{row['part']}"
             # The block numbers count only Chinese text, so the chapter is the quickest way to the place.
-            place = bisect_right(starts, (row["section"] - 1, row["block"] - 1, sys.maxsize)) - 1
-            if place >= 0 and starts[place][0] == row["section"] - 1 and row["block"] - 1 < starts[place][2]:
-                number = starts[place][3]
+            if (number := chapter_of(row)) is not None:
                 title = " ".join(book.chapters[number - 1].title.split())
                 row.update(chapter=number, chapter_title=title)
                 if (russian := translated_title(title, proofreading.titles)) != title:
@@ -1533,10 +1543,15 @@ def _run(args: argparse.Namespace) -> None:
             writers.append((glossary_output, lambda path: write_glossary(path, readable, kind)))
         if save_doubts is not None and proofreading is not None and groups:
             assert spool is not None
+            doubts = [row for row in _book_order(spool) if "remark" in row and not proofreading.outdated(row) and (doubts_of is None or row["status"] in doubts_of)]
             rows = [(f"{row['section']}/{row['block']}/{row['part']} · {row['reason']}"
-                     + (f"\n{row['translation_excerpt']}" if "translation_excerpt" in row else ""), row["original_excerpt"], row["remark"])
-                    for row in _book_order(spool) if "remark" in row and not proofreading.outdated(row) and (doubts_of is None or row["status"] in doubts_of)]
-            if rows:
+                     + (f"\n{row['translation_excerpt']}" if "translation_excerpt" in row else ""), row["original_excerpt"], row["remark"]) for row in doubts]
+            if rows and save_doubts.suffix.lower() == ".html":
+                inside = map(_chapters_by_place(book), doubts)
+                marked = [Doubt(row["status"], (translated_title(" ".join(book.chapters[number - 1].title.split()), proofreading.titles)[:80] + " · " if number else "")
+                                + f"{row['section']}/{row['block']}/{row['part']}", row["reason"], row.get("translation_excerpt", ""), row["original_excerpt"], row["remark"]) for row, number in zip(doubts, inside)]
+                writers.append((save_doubts, lambda path: write_page(path, f"Что проверить: {output.name}", f"Мест: {len(marked)}.", marked, Proofreading.ATTENTION)))
+            elif rows:
                 writers.append((save_doubts, lambda path: write_doubts(path, rows)))
             else:
                 outputs.remove(save_doubts)

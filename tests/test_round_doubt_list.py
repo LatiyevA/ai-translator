@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf
 from unittest.mock import patch
 
+import lxml.html
+
 import test_fixes_desktop as base
 from ai_translator import pipeline
 from ai_translator.cli import main as cli
@@ -82,6 +84,16 @@ class DoubtListTests(TestCase):
         code, output = self.run_cli("--proofreading", "--save-doubts", str(doubts))
         self.assertEqual((code, doubts.exists()), (0, False), output)
 
+    def test_the_list_may_be_a_page(self):
+        page = self.directory / "места.html"
+        code, output = self.run_cli("--proofreading", "--save-doubts", str(page))
+        self.assertEqual(code, 0, output)
+        places = lxml.html.fromstring(page.read_bytes()).findall(".//article")
+        self.assertEqual([place.get("data-of") for place in places], ["speech_lost", "gender_changes"])
+        self.assertEqual({place.get("data-phrase") for place in places}, {"李梅想了很久，她为什么还不回来？"})
+        self.assertEqual([place.get("data-remark") for place in places], ["Оригинал заканчивается вопросом, а в переводе вопроса нет.", "Ли Мэй — женщина."])
+        self.assertIn('id="save"', page.read_text(encoding="utf-8"))
+
     def test_a_list_goes_on_where_a_spent_limit_stopped_it(self):
         self.assertEqual(self.run_cli()[0], 0)
         wishes = self.directory / "list.txt"
@@ -124,7 +136,7 @@ class DoubtListTests(TestCase):
     def test_the_option_needs_the_report_and_a_text_file(self):
         self.assertIn("--doubts-of выбирает места для списка", self.run_cli("--proofreading", "--doubts-of", "speech_lost")[1])
         self.assertIn("--save-doubts применяется вместе с --proofreading", self.run_cli("--save-doubts", "x.txt")[1])
-        self.assertIn("с расширением .txt", self.run_cli("--proofreading", "--save-doubts", "x.json")[1])
+        self.assertIn("с расширением .txt или .html", self.run_cli("--proofreading", "--save-doubts", "x.json")[1])
 
     def test_marks_of_the_list_inside_the_original_do_not_break_the_line(self):
         path = self.directory / "list.txt"
