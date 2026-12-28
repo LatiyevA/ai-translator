@@ -248,6 +248,9 @@ def _parser() -> argparse.ArgumentParser:
             place.add_argument("--until-chapter", type=_positive, metavar="N",
                                help="Взять только первые N глав из списка inspect --list-chapters. Остальное можно перевести потом: "
                                     "готовые главы возьмутся из кеша.")
+            place.add_argument("--from-chapter", type=_positive, metavar="N",
+                               help="Начать с главы N, а не с первой: для книги, которую вы уже дочитали до этого места. Вместе с --until-chapter "
+                                    "берутся главы с N по M.")
         if command in ("sample", "inspect"):
             chapters = place.add_mutually_exclusive_group()
             chapters.add_argument("--chapter", type=_chapter_reference, action="append", metavar="N[@РЕВИЗИЯ]",
@@ -528,7 +531,13 @@ def _run(args: argparse.Namespace) -> None:
     until = getattr(args, "until_chapter", None)
     if until is not None and (preview or list_chapters):
         raise UsageError("--until-chapter нельзя сочетать с пробой и --list-chapters.")
-    with_chapters = list_chapters or bool(numbers) or until is not None
+    from_chapter = getattr(args, "from_chapter", None) or 1
+    if from_chapter > 1 and (preview or list_chapters):
+        raise UsageError("--from-chapter нельзя сочетать с пробой и --list-chapters.")
+    if until is not None and from_chapter > until:
+        raise UsageError(f"--from-chapter {from_chapter} больше, чем --until-chapter {until}.")
+    part = until is not None or from_chapter > 1
+    with_chapters = list_chapters or bool(numbers) or part
     needs_revision = list_chapters or bool(numbers) or proofreading_enabled or args.txt_map is not None
     revision = chapter_revision(args.input, args.encoding, args.txt_map) if needs_revision else None
     if (expected_revision is not None and expected_revision != revision
@@ -573,21 +582,25 @@ def _run(args: argparse.Namespace) -> None:
         if numbers[0] < 1 or numbers[-1] > len(book.chapters):
             raise ValueError(f"{chapter_flag} вне диапазона. Глав с китайским текстом: {len(book.chapters)}.")
         chapter = chapter_selection(book.chapters[number - 1] for number in numbers)
-    if until is not None:
-        if until > len(book.chapters):
-            raise ValueError(f"--until-chapter вне диапазона. Глав с китайским текстом: {len(book.chapters)}." if book.chapters else
-                             "--until-chapter: границы глав в книге не найдены. Для TXT их задаёт карта глав, --txt-map.")
-        report("chapters_taken", f"Берутся первые главы, {until} из {len(book.chapters)}. Последняя: {' '.join(book.chapters[until - 1].title.split())[:80]}.",
-               error_stream=True, chapters=until, total=len(book.chapters), last=book.chapters[until - 1].title)
-        beyond = book.beyond(until)
+    to_chapter = until or 0
+    if part:
+        flag, to_chapter = ("--until-chapter", until) if until is not None else ("--from-chapter", len(book.chapters))
+        if max(from_chapter, to_chapter) > len(book.chapters) or not book.chapters:
+            raise ValueError(f"{flag} вне диапазона. Глав с китайским текстом: {len(book.chapters)}." if book.chapters else
+                             f"{flag}: границы глав в книге не найдены. Для TXT их задаёт карта глав, --txt-map.")
+        names = [" ".join(book.chapters[number - 1].title.split())[:80] for number in (from_chapter, to_chapter)]
+        report("chapters_taken", f"Берутся первые главы, {to_chapter} из {len(book.chapters)}. Последняя: {names[1]}." if from_chapter == 1 else
+               f"Берутся главы с {from_chapter} по {to_chapter} из {len(book.chapters)}. Первая: {names[0]}. Последняя: {names[1]}.",
+               error_stream=True, chapters=to_chapter, total=len(book.chapters), last=book.chapters[to_chapter - 1].title, **({"first": from_chapter} if from_chapter > 1 else {}))
+        beyond = book.beyond(to_chapter, from_chapter)
         if book.cut is not None:
-            book.cut(sum(id(unit) not in beyond for unit in book.sections[0]))
+            book.cut({place for place, unit in enumerate(book.sections[0]) if id(unit) in beyond})
     else:
         beyond = set()
 
     def taken(groups: list[Group]) -> tuple[list[Group], tuple[list[Group], list[int]] | None]:
         """The batches of the chapters that this run translates, with the book around them unless it takes the whole book."""
-        return opening_chapters(book, groups, until) if until is not None and beyond else (groups, None)
+        return opening_chapters(book, groups, to_chapter, from_chapter) if part and beyond else (groups, None)
 
     glossary = load_glossary(args.glossary)
     series_names = None
@@ -863,7 +876,7 @@ def _run(args: argparse.Namespace) -> None:
                    if foreign_count else "")
         report("cache", f"Ответов в базе кеша: {cached_count}.{foreign}", cached_answers=cached_count,
                untrusted_answers=foreign_count)
-        if operation == "translate" and until is None and not cached_count and len(groups) >= LONG_BOOK:
+        if operation == "translate" and not part and not cached_count and len(groups) >= LONG_BOOK:
             amount = len(book.chapters) or len(read_chapters(args.input, args.encoding, args.txt_map))
             suggested = amount * FIRST_BATCHES // len(groups) // 10 * 10
             if 10 <= suggested <= amount // 2:
@@ -923,7 +936,7 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError(f"{'--partial' if partial else '--unfix' if unfix is not None else '--fix' if wishes or fix_table is not None else '--rename'} берёт готовый перевод из "
                          f"кеша: уберите {'' if partial else '--proofreading, '}--mend, --save-doubts, --save-glossary и общий лимит запросов.")
     default = default_output(args.input, "partial" if partial else args.command, chapter=chapter_number,
-                             bilingual=getattr(args, "bilingual", False), until=until)
+                             bilingual=getattr(args, "bilingual", False), until=until, first=from_chapter)
     for option, given in (("--output", args.output), ("--save-glossary", getattr(args, "save_glossary", None))):
         # A folder is not a file name, so the format check below would only confuse.
         if given is not None and given.is_dir():
@@ -1436,9 +1449,13 @@ def _run(args: argparse.Namespace) -> None:
             role = "glossary" if not collect and path == glossary_output else "doubts" if path == save_doubts else "pairs" if path == save_pairs else "result"
             report("output", str(path), path=str(path.resolve()), role=role)
         if until is not None and args.command == "translate" and (left := len(book.chapters) - until) > 0:
+            step = until - from_chapter + 1
+            following = until + step if left > step else None
+            start = f"--from-chapter {until + 1}" if from_chapter > 1 else ""
+            until_there = f"--until-chapter {following}" if following is not None else ""
             report("chapters_left", f"Осталось глав: {left}. Чтобы читать дальше, повторите команду "
-                   + (f"с --until-chapter {2 * until}." if left > until else "без --until-chapter."),
-                   error_stream=True, left=left, next=2 * until if left > until else None)
+                   + (f"с {' '.join(filter(None, (start, until_there)))}." if start or until_there else "без --until-chapter."),
+                   error_stream=True, left=left, next=following)
         if proofreading is not None and spool is not None and groups:
             report_proofreading(proofreading, spool)
 

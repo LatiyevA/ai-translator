@@ -127,7 +127,7 @@ WINDOW_WORDS = (
     (" --rename \"", " и \""),
     ("в поле note глоссария", "в столбце «Пояснение для модели» глоссария"),
     ("--series ждёт путь", "Поле «Имена серии» ждёт путь"),
-    ("первых глав, --until-chapter ", "первых глав, поле «Первые главы»: "),
+    ("первых глав, --until-chapter ", "первых глав, поле «По главу»: "),
     (": таблица [prices] в docs/providers.md", " и загрузите его, или уберите предел цены"),
     ("положите в папку: в одну книгу их соберёт команда ai-translator join", "перетащите в окно: из них соберётся одна книга"),
     ("Архив с главами TXT или HTML соберёт в одну книгу команда ai-translator join", "Архив с главами TXT или HTML перетащите в окно: из него соберётся одна книга"),
@@ -381,9 +381,12 @@ class Window(QMainWindow):
         for key, label in OPERATIONS.items():
             self.operation.addItem(label, key)
         form.addRow("Действие", self.operation)
-        self.until = self._spin(form, "Первые главы", 0, 100000, 0)
-        self.until.setSpecialValueText("Вся книга")
-        self.until.setToolTip("Сколько глав взять с начала книги. Остальное можно перевести потом: увеличьте число и запустите ещё раз, "
+        self.first = self._spin(form, "С главы", 1, 100000, 1)
+        self.first.setToolTip("Если начало книги вы уже читали, начните с главы, на которой остановились. "
+                              "Предисловие в оглавлении считается главой.")
+        self.until = self._spin(form, "По главу", 0, 100000, 0)
+        self.until.setSpecialValueText("Последнюю")
+        self.until.setToolTip("Последняя глава, которую взять. Остальное можно перевести потом: увеличьте число и запустите ещё раз, "
                               "готовые главы возьмутся из кеша. Предисловие в оглавлении считается главой.")
         self.chapter = QComboBox()
         self.chapter_revision = None
@@ -803,6 +806,7 @@ class Window(QMainWindow):
         self.chapter.currentIndexChanged.connect(self._update_form)
         self.start_batch.valueChanged.connect(self._update_form)
         self.until.valueChanged.connect(self._update_form)
+        self.first.valueChanged.connect(self._update_form)
         self.batches.valueChanged.connect(self._update_form)
         self.spread.toggled.connect(self._update_form)
         self.batch_size.valueChanged.connect(self._update_form)
@@ -811,7 +815,7 @@ class Window(QMainWindow):
         for signal_ in (
             self.source.textChanged, self.operation.currentIndexChanged, self.chapter.currentIndexChanged,
             self.encoding.textChanged, self.txt_map.textChanged, self.batches.valueChanged, self.start_batch.valueChanged, self.spread.toggled,
-            self.until.valueChanged, self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
+            self.until.valueChanged, self.first.valueChanged, self.provider.currentIndexChanged, self.fandom.textChanged, self.style_edit.textChanged,
             self.batch_size.valueChanged, self.parallel.valueChanged, self.timeout.valueChanged, self.cache.textChanged,
             self.context_before.valueChanged, self.context_after.valueChanged,
             self.glossary.textChanged, self.series.textChanged,
@@ -1224,7 +1228,7 @@ class Window(QMainWindow):
             "repair_review": self.repair_review, "proofreading": self.proofreading, "txt_map": self.txt_map,
             "batches": self.batches, "start_batch": self.start_batch, "budget": self.budget, "state": self.cache,
             "wait_for_limit": self.wait_for_limit, "leave_failed": self.leave_failed, "bilingual": self.bilingual, "name_list": self.name_list, "footnotes": self.footnotes, "mend": self.mend, "mend_doubts": self.mend_doubts,
-            "cover": self.cover, "title": self.title, "author": self.author, "spread": self.spread, "until": self.until, "max_cost": self.max_cost,
+            "cover": self.cover, "title": self.title, "author": self.author, "spread": self.spread, "until": self.until, "first": self.first, "max_cost": self.max_cost,
         }
 
     def _history(self):
@@ -1422,7 +1426,7 @@ class Window(QMainWindow):
             changes = []
             defaults = {"state": "", "repair_review": False, "txt_map": "", "proofreading": False,
                         "wait_for_limit": False, "leave_failed": False, "bilingual": False, "name_list": False, "footnotes": False, "mend": False, "mend_doubts": False, "cover": "",
-                        "spread": False, "series": "", "until": 0, "max_cost": 0}
+                        "spread": False, "series": "", "until": 0, "first": 1, "max_cost": 0}
             for key, control in self._run_controls().items():
                 value = record.get(key, defaults.get(key))
                 if isinstance(control, QCheckBox) and type(value) is bool:
@@ -1893,6 +1897,7 @@ class Window(QMainWindow):
         self.retry_kept_drafts.setChecked(False)
         # So was the number of chapters: the next book is another length.
         self.until.setValue(0)
+        self.first.setValue(1)
         if self.job_action != "doctor":
             # Discard this worker's view data even if the reader returns to its source before it exits.
             self.job_matches_source = False
@@ -2107,7 +2112,8 @@ class Window(QMainWindow):
                        if action in BOOK_ACTIONS and len(output_suffixes(source)) > 1 else None)
         # The corrected paragraph goes into the translated book itself.
         return default_output(source, "translate" if action in ("fix", "rename") else action, chapter=chapter, book_format=book_format,
-                              bilingual=self.bilingual.isChecked(), until=self.until.value() or None if action != "sample" else None)
+                              bilingual=self.bilingual.isChecked(), until=self.until.value() or None if action != "sample" else None,
+                              first=self.first.value() if action != "sample" else 1)
 
     def _show_output_format(self, text: str) -> None:
         """A typed path names the format itself."""
@@ -2181,7 +2187,8 @@ class Window(QMainWindow):
             self.form.setRowVisible(row, self._cover_wanted())
         for control in (self.book_heading, self.bilingual, self.name_list, self.footnotes):
             self.form.setRowVisible(control, operation in BOOK_ACTIONS)
-        self.form.setRowVisible(self.until, operation != "sample")
+        for control in (self.first, self.until):
+            self.form.setRowVisible(control, operation != "sample")
         for control in (self.fix_phrase, self.fix_remark, self.fix_text, self.fix_undo, self.fix_file_row, self.save_fixes):
             self.form.setRowVisible(control, operation == "fix")
         for control in (self.old_name, self.new_name):
@@ -2520,6 +2527,8 @@ class Window(QMainWindow):
                     args.append("--repair-review" if self.repair_review.isChecked() else "--review-edits")
                 if self.retry_kept_drafts.isChecked() and selection not in (*CACHED_ACTIONS, "read"):
                     args.append("--retry-kept-drafts")
+        if self.first.value() > 1 and selection != "sample":
+            args.append(f"--from-chapter={self.first.value()}")
         if self.until.value() and selection != "sample":
             args.append(f"--until-chapter={self.until.value()}")
         if action in BOOK_ACTIONS and self.bilingual.isChecked():
@@ -3121,7 +3130,8 @@ class Window(QMainWindow):
         taken, total = event["chapters"], event["total"]
         before = self.taken_chapters
         # The reader who took 50 chapters and then the next 50 is offered 50 more, not 100.
-        step = before[2] if before is not None and before[0] + before[2] == taken and before[1] == total else taken
+        step = (taken - event["first"] + 1 if "first" in event else before[2]
+                if before is not None and before[0] + before[2] == taken and before[1] == total else taken)
         self.taken_chapters = taken, total, step
 
     def _finish_summary(self, success):
@@ -3428,6 +3438,9 @@ class Window(QMainWindow):
         if self.taken_chapters is None:
             return
         taken, total, step = self.taken_chapters
+        if self.first.value() > 1:
+            # Whoever began in the middle reads on from there: each part is a file of its own.
+            self.first.setValue(taken + 1)
         self.until.setValue(taken + step if taken + step < total else 0)
         self.start("translate")
 

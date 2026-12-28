@@ -17,7 +17,7 @@ from contextlib import closing, contextmanager
 import dataclasses
 from dataclasses import dataclass
 from functools import partial
-from itertools import accumulate
+from itertools import accumulate, groupby
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic, time
@@ -2113,14 +2113,14 @@ def lane_count(groups: list[Group], breaks: frozenset[int], selected: range) -> 
     return len(_selected_lanes(groups, breaks, selected)) or 1
 
 
-def opening_chapters(book: Book, groups: list[Group], amount: int) -> tuple[list[Group], tuple[list[Group], list[int]]]:
-    """The batches of the first chapters, and what ``translate`` needs to know of the book around them.
+def opening_chapters(book: Book, groups: list[Group], amount: int, first: int = 1) -> tuple[list[Group], tuple[list[Group], list[int]]]:
+    """The batches of the chapters up to ``amount``, beginning with ``first``, and what ``translate`` needs to know of the book around them.
 
     A batch that runs into the next chapter is cut in two, so nothing beyond the chosen chapters is asked for. All the
     others send the requests of the whole book, which later takes their answers from the cache. Text outside the
     chapters, such as the title of the book, belongs to the choice.
     """
-    beyond, owner = book.beyond(amount), _chapter_owners(book)
+    beyond, owner = book.beyond(amount, first), _chapter_owners(book)
     chosen: list[Group] = []
     around: list[Group] = []
     positions: list[int] = []
@@ -2129,6 +2129,15 @@ def opening_chapters(book: Book, groups: list[Group], amount: int) -> tuple[list
         if near and not any(id(piece.unit) in beyond and id(piece.unit) in owner for piece in group):
             # The name of the next page, or an entry of the contents, is cheaper to translate along than to cut out.
             near = group
+        if first > 1 and 0 < len(near) < len(group):
+            # What is left out may stand before the chosen text as well: every run is a batch in its own place.
+            for left_out, run in groupby(group, key=lambda piece: id(piece.unit) in beyond):
+                pieces = list(run)
+                if not left_out:
+                    positions.append(len(around))
+                    chosen.append(pieces)
+                around.append(pieces)
+            continue
         if near:
             positions.append(len(around))
             chosen.append(near)

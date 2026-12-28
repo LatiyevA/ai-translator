@@ -138,7 +138,7 @@ class FirstChaptersInTheWindowTests(TestCase):
             window = Window()
         try:
             window.source.setText(str(book))
-            self.assertEqual((window.until.text(), Path(window.output.placeholderText()).name), ("Вся книга", "book.ru.txt"))
+            self.assertEqual((window.until.text(), Path(window.output.placeholderText()).name), ("Последнюю", "book.ru.txt"))
             self.assertNotIn("--until-chapter", " ".join(window._arguments("translate", config, book, folder / "x.txt", [])))
             window.until.setValue(50)
             self.assertEqual(Path(window.output.placeholderText()).name, "book.1-50.ru.txt")

@@ -34,10 +34,11 @@ def output_suffixes(source: Path) -> tuple[str, ...]:
 
 
 def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ...] | None = None,
-                   book_format: str | None = None, bilingual: bool = False, until: int | None = None) -> Path:
+                   book_format: str | None = None, bilingual: bool = False, until: int | None = None,
+                   first: int = 1) -> Path:
     """The file beside the book; ``book_format`` is an extension from ``output_suffixes`` for a translation.
 
-    ``until`` is the last chapter of a translation that takes only the first ones.
+    ``until`` is the last chapter of a translation that takes only some of them, ``first`` the one it begins with.
     """
     selection = ""
     if isinstance(chapter, tuple):
@@ -50,12 +51,12 @@ def default_output(source: Path, operation: str, *, chapter: int | tuple[int, ..
     compound = source.name.lower().endswith(".fb2.zip")
     stem = source.name[:-len(".fb2.zip")] if compound else source.stem
     extension = book_format or book_suffix(source)
-    first = "" if until is None else ".1" if until == 1 else f".1-{until}"
+    part = ("" if first == 1 else f".{first}-end") if until is None else f".{first}" if until == first else f".{first}-{until}"
     suffix = {
-        "translate": f"{first}.{'zh-ru' if bilingual else 'ru'}{extension}",
-        "partial": f"{first}.part.{'zh-ru' if bilingual else 'ru'}{extension}",
+        "translate": f"{part}.{'zh-ru' if bilingual else 'ru'}{extension}",
+        "partial": f"{part}.part.{'zh-ru' if bilingual else 'ru'}{extension}",
         "sample": f"{selection}.sample.ru.txt",
-        "glossary": f"{first}.glossary.json",
+        "glossary": f"{part}.glossary.json",
     }[operation]
     destination = source.with_name(stem + suffix)
     if not path_too_long(destination):

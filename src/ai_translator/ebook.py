@@ -4,7 +4,7 @@ import base64
 import hashlib
 import re
 import zipfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -115,6 +115,18 @@ def _clean(text: str) -> str:
 
 def _shortened(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def credit_lines(sources: Sequence[str]) -> list[int]:
+    """Which of the Chinese lines before the first chapter name the book and its author, as ``_credits`` reads them."""
+    found: list[int] = []
+    for place, source in enumerate(map(str.strip, sources)):
+        author = _AUTHOR.fullmatch(source) is not None
+        if author and place and place - 1 not in found and len(above := sources[place - 1].strip()) <= _TITLE_LINE and not _SENTENCE.search(above):
+            found.append(place - 1)
+        if author or _LABELLED.fullmatch(source) or (named := _NAMED.match(source)) is not None and named.end() == len(source):
+            found.append(place)
+    return found
 
 
 def _credits(lines: Iterable[Line]) -> tuple[str, str, set[int]]:
