@@ -107,9 +107,13 @@ def characters(pattern: str) -> frozenset[str]:
     return frozenset(re.findall("[\u3400-\u9fff]", pattern))
 
 
+# ``_simplified`` makes the full-width signs ASCII, and the rules about words name them as a Chinese book prints them.
+_PUNCTUATION = str.maketrans(",!?;:", "，！？；：")
+
+
 @lru_cache(maxsize=256)
 def plain_words(text: str) -> str:
-    return text.translate(_WORDS)
+    return text.translate(_WORDS).translate(_PUNCTUATION)
 
 
 def _normalize(text: str) -> str:
