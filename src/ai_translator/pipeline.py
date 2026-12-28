@@ -44,6 +44,7 @@ from .provider import cancellable_sleep as _default_sleep
 from .publication import exclusive_lock
 from .excerpts import Doubt
 from .gender import pronoun_doubt
+from .figures import figures_doubt
 from .leftovers import is_note, not_the_book, without_talk
 from .limits import changed_limit
 from .marks import other_language
@@ -1670,6 +1671,8 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(f"В оригинале {amount[0]}, а в переводе «{amount[1]}».", "number_changed")
     elif (rate := _by_sentences(rate_doubt, plain, translation)) is not None:
         yield Doubt(rate, "number_changed")
+    elif (figures := _by_sentences(figures_doubt, plain, translation)) is not None:
+        yield Doubt(figures, "number_changed")
     told = False
     for check in (opposite_doubt, lost_negation):
         if (changed_sense := _by_sentences(check, source, translation)) is not None:
