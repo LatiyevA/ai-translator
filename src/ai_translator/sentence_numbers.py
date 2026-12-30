@@ -426,6 +426,10 @@ _AGE = re.compile(f"({NUMBER})岁")
 _REACHED = re.compile(r"(?<!\w)(?:исполнил[оа]сь|стукнуло|минуло|сравнялось)\s+((?:\w+\s?){1,2})", re.IGNORECASE)
 
 
+# These have a numeral and count nothing.
+_SET_PHRASES = re.compile("一(?:口气|眼|下|直|起|样|定|会|路|时|边|些|点|切|般|旦)")
+
+
 def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
     if (many := _TEN_WAN.search(source)) and (few := _TEN_THOUSAND.search(translation)) and not re.search(r"(?<!\w)(?:ст[оа]|сот\w*|100)(?!\w)", translation, re.IGNORECASE) \
             and not re.search("(?<!十)万", source):
@@ -448,7 +452,7 @@ def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
     if len(ordered) == len(ordinals) == 1:
         value = _integer(ordered[0][1] or ordered[0][2])
         # 二十岁那年 is «двадцатый год» beside 第一次, which Russian says in many ways without a number.
-        others = {_integer(numeral) for numeral in re.findall(NUMBER, source.replace(ordered[0][0], " ", 1))}
+        others = {_integer(numeral) for numeral in re.findall(NUMBER, _SET_PHRASES.sub(" ", source.replace(ordered[0][0], " ", 1)))}
         if 0 < value <= 20 and ordinals[0].lastindex != value and ordinals[0].lastindex not in others and value not in {number for number, _ in russian_numbers(plain)}:
             return ordered[0][0], ordinals[0][0]
     for here, own, other in _PART_WORDS:
