@@ -48,19 +48,24 @@ def _words() -> dict[str, re.Pattern[str] | None]:
 
 
 @lru_cache(maxsize=1024)
-def told_of(source: str) -> tuple[tuple[str, re.Pattern[str]], ...]:
-    """The words of the simplified ``source`` that the table knows, and any word for each."""
-    words, found, place = _words(), {}, 0
+def places_of(source: str) -> tuple[tuple[int, int, re.Pattern[str]], ...]:
+    """The words of the simplified ``source`` that the table knows: where each stands, its length and any word for it."""
+    words, found, place = _words(), [], 0
     while place < len(source):
         for length in range(_LONGEST, 0, -1):
             if (word := source[place:place + length]) in words and len(word) == length:
                 if (stems := words[word]) is not None:
-                    found[word] = stems
+                    found.append((place, length, stems))
                 place += length
                 break
         else:
             place += 1
-    return tuple(found.items())
+    return tuple(found)
+
+
+def told_of(source: str) -> tuple[tuple[str, re.Pattern[str]], ...]:
+    """The words of the simplified ``source`` that the table knows, and any word for each."""
+    return tuple({source[place:place + length]: stems for place, length, stems in places_of(source)}.items())
 
 
 @lru_cache(maxsize=1)

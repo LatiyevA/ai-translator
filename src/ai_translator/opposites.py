@@ -6,6 +6,7 @@ from functools import cache
 from .antonyms import antonym, happened_after_all
 from .axes import other_end
 from .crossed import crossed
+from .elsewhere import said_elsewhere
 from .numerals import DIGITS, UNITS, Rows, _simplified, plain_words
 from .order import added_negation, changed_order, never_after_all
 from .roles import changed_borrower, changed_owner, changed_roles, changed_turn, crossed_feelings
@@ -318,7 +319,9 @@ def _opposite(source: str, translation: str) -> str | None:
         return f"В оригинале {printed[start:end]} без отрицания, а в переводе «{words}»."
     if (never := never_after_all(source, translation)) is not None:
         return f"В оригинале отрицания нет, а в переводе «{never}»."
-    if (swapped := antonym(source, translation) or swapped_thing(source, translation) or other_end(source, translation)) is not None:
+    for check in (antonym, swapped_thing, other_end):
+        if (swapped := check(source, translation)) is None or said_elsewhere(source, translation, *swapped):
+            continue
         start, end, written_name = swapped
         return f"В оригинале {printed[start:end]}, а в переводе «{written_name}»."
     return None
