@@ -12,6 +12,7 @@ from unittest.mock import patch
 from ai_translator import config, pipeline
 from ai_translator.cli import main
 from ai_translator.mcp_server import Translator, client_words
+from ai_translator.names import name_doubts
 from ai_translator.provider import Usage
 
 
@@ -119,3 +120,15 @@ class CommandTests(TestCase):
         self.assertIn("--style=- Живо", found)
         self.assertFalse([word for word in found if word.startswith("--fandom")])
         self.assertEqual(client_words("--reasoning: должен быть"), "reasoning: должен быть")
+
+    def test_a_slip_in_an_option_is_named_without_a_book_too(self):
+        self.assertIn("не хватает обязательных аргументов: КНИГА. Неизвестные аргументы: --modle. Может быть, --model?", said("translate", "--edit", "--modle")[2])
+        self.assertTrue(said("translate", "--edit")[2].endswith("аргументов: КНИГА\n"))
+
+
+class NameTests(TestCase):
+    def test_a_name_that_lost_a_syllable(self):
+        for term, ru, usual in (("张三丰", "Жанг Сан", "Чжан Саньфэн"), ("李美", "Ли Мей", "Ли Мэй")):
+            with self.subTest(term):
+                self.assertEqual([doubt.second[1] for doubt in name_doubts({term: ru})], [usual])
+                self.assertEqual(name_doubts({term: usual}), [])

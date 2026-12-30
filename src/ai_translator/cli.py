@@ -135,8 +135,15 @@ _FIRST_STEPS = """Литературный перевод книг с китай
 
 class _Parser(argparse.ArgumentParser):
     json_events = False
+    given: Sequence[str] = ()
 
     def error(self, message: str) -> NoReturn:
+        # «translate --hlep» lacks a book, but the slip in the option is what the person has to see.
+        slips = [word for word in _Parser.given if word.startswith("--") and len(word) > 2 and not self._known(word.partition("=")[0])]
+        if message.startswith("не хватает") and slips:
+            message += f". Неизвестные аргументы: {' '.join(slips)}"
+            if close := get_close_matches(slips[0], self._option_string_actions, 1, 0.75):
+                message += f". Может быть, {close[0]}?"
         # Programs reading --json-events get the error as an event; the usage text still goes to stderr.
         if _Parser.json_events:
             try:
@@ -144,6 +151,9 @@ class _Parser(argparse.ArgumentParser):
             except OSError:
                 pass
         super().error(message)
+
+    def _known(self, option: str) -> bool:
+        return any(name.startswith(option) for name in self._option_string_actions)
 
     # The parser of every command, for the hints about options that belong to another one.
     commands: Mapping[str, argparse.ArgumentParser] = {}
@@ -156,6 +166,7 @@ class _Parser(argparse.ArgumentParser):
             given = [*(word for word in given[1:2] if word in self.commands), "--help"]
         if self.commands and not given[0].startswith("-") and given[0] not in self.commands:
             self.error(self._unknown(given[0]))
+        _Parser.given = given[1:]
         found, extra = self.parse_known_args(given, namespace)
         if extra:
             self.error(f"неизвестные аргументы: {' '.join(extra)}" + self._hint(getattr(found, "command", None), extra))
