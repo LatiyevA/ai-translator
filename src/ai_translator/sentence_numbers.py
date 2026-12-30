@@ -455,7 +455,7 @@ def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
         if (found := here.search(source)) and not own.search(translation) and (written := other.search(translation)):
             return found[0], written[0]
     groups = list(_GROUP.finditer(source))
-    together = [(match[0], _TOGETHER[match[0].lower()]) for match in re.finditer(r"[^\W\d_]+", translation) if match[0].lower() in _TOGETHER]
+    together = [(match[0], _TOGETHER[match[0].lower()]) for match in re.finditer(r"[^\W\d_]+(?!\s+сут)", translation) if match[0].lower() in _TOGETHER]
     together += [(match[0], _KIN[match[1].lower()]) for match in _KINSHIP.finditer(translation)]
     if len(groups) == len(together) == 1:
         value = _integer(groups[0][1] or groups[0][2])
