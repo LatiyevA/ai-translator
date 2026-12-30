@@ -317,6 +317,10 @@ class TxtMapEditor(EnterSafeDialog):
         search_row.addWidget(self.search, 1)
         search_row.addWidget(self.find_next)
         layout = QVBoxLayout(self)
+        guide = QLabel("Ромбом ◆ отмечены строки, с которых начинаются главы. Найдите строку, где глава пропущена, и начните её там, "
+                       "а с лишней снимите границу. Карта пригодится, когда книга делится на главы неверно.")
+        guide.setWordWrap(True)
+        layout.addWidget(guide)
         layout.addWidget(self.count)
         layout.addWidget(self.gaps)
         layout.addLayout(search_row)
@@ -353,8 +357,10 @@ class TxtMapEditor(EnterSafeDialog):
         previous = self.rows.blockSignals(True)
         self.rows.clear()
         for number, text in enumerate(self.document.lines[start:start + self.PAGE_SIZE], start + 1):
-            boundary = f"◆ {self.anchors[number]}  |  " if number in self.anchors else ""
             excerpt = text.strip()[:200] or "Пустая строка"
+            title = self.anchors.get(number)
+            # The heading is usually the line itself.
+            boundary = "" if title is None else "◆ " if title[:200] == excerpt else f"◆ {title}  |  "
             item = QListWidgetItem(f"{number} · {boundary}{excerpt}", self.rows)
             item.setData(Qt.ItemDataRole.UserRole, number)
         self.rows.setCurrentRow(line - start - 1)
