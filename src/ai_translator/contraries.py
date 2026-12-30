@@ -222,6 +222,6 @@ def contrary(source: str, translation: str) -> tuple[int, int, str] | None:
 
 
 def _longest(words: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
-    """Without the words that lie across others not shorter than they are: 开 of 离开, and 关门 of 有关门派."""
+    """Without the words that lie across longer ones, or ones as long that begin earlier: 开 of 离开, and 关门 of 有关门派."""
     return [(start, length, meaning) for start, length, meaning in words
-            if not any(size >= length and (place, size) != (start, length) and place < start + length and start < place + size for place, size, _ in words)]
+            if not any((size, start) > (length, place) and place < start + length and start < place + size for place, size, _ in words)]
