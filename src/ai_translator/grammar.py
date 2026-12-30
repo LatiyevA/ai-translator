@@ -5,6 +5,7 @@ from functools import lru_cache
 
 from .agreement import far_verb
 from .declension import wrong_form
+from .governed import ungoverned
 from .predicates import untrue_of
 
 _BETWEEN = r"(?:(?:не|бы|же|ли|уже|тоже|ещё|еще|снова|опять|вдруг|только|лишь|сразу|тихо|быстро|медленно|молча|невольно|тут\s+же|всё|все|сам|сама|сами)\s+){0,2}"
@@ -267,5 +268,5 @@ def disagreement(translation: str) -> str | None:
         found.append(alone)
     if (apart := far_verb(small)) is not None and not re.search(r"\s[А-ЯЁ]", text[slice(*apart)]):
         found.append(apart)
-    found += [span for span in (wrong_form(small), untrue_of(small)) if span is not None]
+    found += [span for span in (wrong_form(small), untrue_of(small), ungoverned(small)) if span is not None]
     return " ".join(text[slice(*min(found))].split()) if found else None
