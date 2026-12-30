@@ -217,8 +217,10 @@ def strange_negation(source: str, translation: str) -> tuple[int, int, str] | No
         return None
     told = [(place, length, main_words(trace)) for place, length, trace in places_of(source) if source[place:place + length] not in WEAK]
     told += _verbs_of(source)
+    # 没饱 is «не наелся» as a whole.
+    whole = [word[:3] for _, _, meaning in words_with_meaning(source) for word in re.findall(r"(?<![а-яё])не ([а-яё]{4,})", meaning)]
     for denied in _NOT_THIS.finditer(translation):
-        if _BEFORE_NOT.search(translation[:denied.start()]) or _RATHER.match(translation, denied.end()):
+        if denied[1].lower().startswith(tuple(whole)) or _BEFORE_NOT.search(translation[:denied.start()]) or _RATHER.match(translation, denied.end()):
             continue
         for place, length, words in told:
             if words.match(denied[1]) and not _HARDLY.search(source, max(0, place - 6), place) and not _AFTER.match(source, place + length):
