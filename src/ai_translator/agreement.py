@@ -2,11 +2,13 @@
 
 import re
 
+from .declension import forms
+
 # Between a subject and its verb these say nothing of another subject.
 _ADVERBS = (
     r"не|и|уже|вс[её]|ещ[её]|так|то|вдруг|тут|там|здесь|лишь|только|сразу|снова|вновь|опять|потом|тогда|теперь|сам[а]?|его|е[её]|ему|ей|их|им|меня|мне|тебя|тебе|нас|нам|вас|вам|себя|себе|"
     r"долго|никогда|всегда|часто|редко|иногда|почти|едва|даже|тоже|также|вс[юе]\s+(?:ночь|жизнь|дорогу|день)|весь\s+(?:день|вечер)|каждый\s+(?:день|раз|вечер|месяц|год)|всякий\s+раз|"
-    r"одним\s+(?:духом|махом|ударом|прыжком)|с\s+(?:трудом|улыбкой|тоской|радостью|испугом|удивлением|первого\s+взгляда)|в\s+(?:ужасе|тишине|одиночку|ответ|темноте)|за\s+(?:ночь|день|минуту)|"
+    r"трижды|дважды|шаг\s+за\s+шагом|понемногу|кое-как|то|при\s+всех|одним\s+(?:духом|махом|ударом|прыжком)|с\s+(?:трудом|улыбкой|тоской|радостью|испугом|удивлением|первого\s+взгляда)|в\s+(?:ужасе|тишине|одиночку|ответ|темноте)|за\s+(?:ночь|день|минуту)|"
     r"наконец|сейчас|сегодня|вчера|утром|вечером|ночью|дн[её]м|молча|нехотя|вполголоса|наскоро|невольно|мигом|тотчас|тайком|украдкой|равно|[а-яё]{3,}(?:енно|анно|тно|дно|вно|рно|лно|льно|чно|жно|шно|мно|сно|зно|нно|ко|во|ло|ро|то|го|мо|бо|по|жо|чо|що|шо|до|зо)"
 )
 # Nouns that end like a verb in the past.
@@ -23,6 +25,11 @@ _NOT_SHE = (
 )
 _HE_DID = rf"(?!(?:{_NOT_HE})(?!\w))[а-яё]{{2,}}[аеиыуяоё]л(?:ся)?|(?:с?мог|[а-яё]*(?:н[её]с|в[её]з|полз|лез|сох|дох|тих|гас|м[её]рз|умер|запер|отпер|замер|вымер|рос|пас|спёк|л[её]г|пр[её]г|ст[её]р|в[её]л|ш[её]л|охрип|пог[иы]б|слеп|глох|мок))(?:ся)?"
 _SHE_DID = rf"(?!(?:{_NOT_SHE})(?!\w))[а-яё]{{2,}}(?:[аеиыуяоё]|[зсгкхрш])ла(?:сь)?"
+_THEY_DID = (
+    r"(?!(?:или|если|мысли|земли|вдали|издали|дали|нули|роли|соли|боли|недели|модели|мели|цели|петли|сабли|капли|корабли|рубли|короли|кегли|пули|туфли|стали|детали|медали|морали|печали|скрижали|вуали|спирали|магистрали|вертикали|горизонтали|мозоли|моли|кули|"
+    r"учители|родители|жители|кисели|отели|ели|щели|колыбели|параллели|кудели|гантели|пастели|качели|метели|бордели|шинели|свирели|картели|артели|форели|трели|постели|пыли|были|мили|нежели|неужели|разве|едва|вряд)(?!\w))"
+    r"[а-яё]{2,}(?:[аеиыуяоё]|[зсгкхрш])ли(?:сь)?"
+)
 _MEN = (
     "старик|мальчик|мальчишка|отец|брат|дед|дедушка|дядя|сын|внук|муж|монах|воин|стражник|король|император|государь|принц|полководец|юноша|парень|мужчина|старейшина|наставник|разбойник|вор|убийца|полицейский|"
     "рыбак|охотник|крестьянин|плотник|кузнец|купец|торговец|лекарь|жених|мужик|незнакомец|слуга|даос|князь|чиновник|возница|старец|толстяк|здоровяк|моряк|матрос|капитан"
@@ -55,18 +62,70 @@ _SOON_SHE = re.compile(r"\s+(?:\w+\s+)?\w+[аеиыуяозсгкхрш]ла(?:�
 _SOON_HE = re.compile(r"\s+(?:\w+\s+)?\w+[аеиыуяоё]л(?:ся)?(?!\w)")
 _HE, _SHE = "он", "она"
 _PATTERNS = (_apart(_HE, _SHE_DID, 1), _apart(_SHE, _HE_DID, 0), _apart(_MEN, _SHE_DID, 0), _apart(_WOMEN, _HE_DID, 0),
-             _of_things(_THINGS_HE, _ITSELF_SHE), _of_things(_THINGS_SHE, _ITSELF_HE))
+             _apart(f"{_HE}|{_SHE}|{_MEN}|{_WOMEN}|начальник|адвокат|врач|учитель|мастер|хозяин|директор|солдат|генерал|никто", _THEY_DID, 0),
+             _apart("они|мы", f"{_HE_DID}|{_SHE_DID}", 1), _apart("(?<!в )(?<!за )(?<!на )оба|(?<!за )двое|(?<!за )трое", f"{_HE_DID}|{_SHE_DID}", 0), _of_things(_THINGS_HE, _ITSELF_SHE), _of_things(_THINGS_SHE, _ITSELF_HE))
+_TOGETHER = (_joined(f"{_HE}|{_MEN}|учитель|судья|врач|начальник", _HE_DID, _THEY_DID), _joined(f"{_SHE}|{_WOMEN}", _SHE_DID, _THEY_DID))
 _JOINED = ((_joined(f"{_HE}|{_MEN}", _HE_DID, _SHE_DID), re.compile(r"(?<!\w)[а-яё]*(?:[ая]|ь|сть)(?!\w)")), (_joined(f"{_SHE}|{_WOMEN}", _SHE_DID, _HE_DID), re.compile(r"(?<!\w)[а-яё]*(?:[бвгджзклмнпрстфхцчшщйь])(?!\w)")))
+
+
+# Verbs that act upon nothing: «колёса скрипел» holds no other subject, «билеты раскупил» may.
+_NO_OBJECT = (
+    "скрипе|молча|стуча|блесте|сверка|дрожа|горе|шуме|гуде|звене|греме|свисте|шелесте|опозда|переста|упа|пропа|замолча|умолка|смолка|стих|затих|погас|исчез|замер|погиб|умер|высох|промок|"
+    "засох|сгоре|наступи|отступи|рухну|вырос|прибы|уе[зх]а|приеха|подъеха|побледне|покрасне|потемне|задрожа|зазвене|загреме|вспыхну|мелькну|сверкну|хрустну|скрипну|тресну|лопну|увя|завя|остыва|осты|стоя|лежа|висе|сиде|спа|торча|беле|темне|плы|лете|полете|взлете|пролете|бежа|побежа"
+)
+_BY_ITSELF = re.compile(
+    rf"(?:(?:^|(?<=[.!?…;:—–«]\s)|(?<=«))|(?<=,\s)|(?<=,\sи\s))(?:(?:даже|лишь|только|и|вот|тут|там|[а-яё]{{3,}}о)\s+)?(?:[а-яё]+(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ины|его|её|их)\s+){{0,2}}(?P<noun>[а-яё]{{3,}})\s+(?:(?:в|на|за|из|под|над|у|от|с)\s+[а-яё]{{3,}}\s+)?(?:(?:{_ADVERBS})\s+){{0,3}}"
+    rf"(?P<verb>[а-яё]{{2,}}[аеиыуяоё]л(?:ся|ась|ось|ись)|(?:{_NO_OBJECT})л?(?:[аои])?)(?![\w-])"
+)
+
+
+# A thing may be feared or touched: «смерти боялся», «дома остался».
+_OF_SOMETHING = re.compile("(?:по)?бо[яи]|опаса|каса|косну|держа|доби|лиши|дожд|стесня|слуша|остерег|чужда|стыди|стои|кос|хвати|сторони|наслуша|напи|нае|начита|нахвата|придерж|избег|набра|ослуша|испуга|пуга")
+_ELSE = frozenset("дома муж жена верх".split())
+
+
+def _by_itself(small: str) -> tuple[int, int] | None:
+    """«Лифт сломались», «колёса скрипел», «туча рассеялся»: a thing that opens a clause and does something by itself."""
+    known = forms()
+    for match in _BY_ITSELF.finditer(small):
+        told = known.get(match["noun"])
+        verb = match["verb"].removesuffix("ся").removesuffix("сь")
+        if told is None or match["noun"] in _ELSE or not verb.endswith(("л", "ла", "ло", "ли")):
+            continue
+        cases = {case for case, _, _ in told}
+        if "nom" not in cases or cases - {"nom", "acc"} and (cases - {"nom", "acc", "gen"} or _OF_SOMETHING.match(verb)):
+            continue
+        does = "many" if verb.endswith("ли") else "she" if verb.endswith("ла") else "it" if verb.endswith("ло") else "he"
+        agree = {"many" if number == "many" else gender for case, number, gender in told if case == "nom"}
+        # «Врач опоздала» may be said of a woman.
+        # «Риса осталось мало».
+        if does in agree or does == "it" and "gen" in cases or agree == {"he"} and does != "many" and "acc" not in cases:
+            continue
+        # «Отец, мать, сын погибли», «на полу лежали мел, нож и ключ остались».
+        before = re.split(r"[.!?…;:—–«]", small[:match.start()])[-1]
+        if before.strip(" ,") and (does == "many" or "many" in agree) and any(len(part.split()) < 3 for part in re.split(r",", before) if part.strip()):
+            continue
+        return match.start("noun"), match.end()
+    return None
 
 
 def far_verb(small: str) -> tuple[int, int] | None:
     """The span of a subject and the verb of the other gender in a text of small letters."""
+    if (alone := _by_itself(small)) is not None:
+        return alone
     for pattern in _PATTERNS:
         for found in pattern.finditer(small):
             # «Что он она знала» and «кого старик любила»: the subject may be another word before.
             # «Она правил не знала»: the verb comes after a noun that looks like one.
+            # «Муж и жена развелись».
+            if re.search(r"ли(?:сь)?$", found[0]) and re.search(r"(?:\w\s+(?:и|со?)|(?:^|[.!?…;:—–«,])\s*(?:\w+\s+)?\w+,)\s+$", small[:found.start()]):
+                continue
             if not (_SOON_SHE if small[found.start():].startswith("она") else _SOON_HE).match(small, found.end()) and not re.search(r"(?:ч[её]м|ч[её]го|кого|что|чем|которого|котор[а-яё]+)\s+$", small[:found.start()]):
                 return found.span()
+    for pattern in _TOGETHER:
+        for found in pattern.finditer(small):
+            if not re.search(r"(?<!\w)[а-яё]+(?:[иыаяе]|о)(?!\w)", found["rest"]) and not re.search(r"(?<!\w)(?:двое|трое|оба|они|все)(?!\w)", found[0]):
+                return found.start(), found.start("rest")
     for pattern, subject in _JOINED:
         for found in pattern.finditer(small):
             if not subject.search(found["rest"]):

@@ -4,6 +4,7 @@ import re
 from functools import lru_cache
 
 from .agreement import far_verb
+from .declension import wrong_form
 
 _BETWEEN = r"(?:(?:не|бы|же|ли|уже|тоже|ещё|еще|снова|опять|вдруг|только|лишь|сразу|тихо|быстро|медленно|молча|невольно|тут\s+же|всё|все|сам|сама|сами)\s+){0,2}"
 # Nouns that end as verbs do: «она стол накрыла», «он сигнала не заметил», «они сил не жалели», «он правила знал».
@@ -212,8 +213,8 @@ def _without_not(small: str) -> tuple[int, int] | None:
     start = 0
     for joint in (*_PARTING.finditer(small), None):
         clause = small[start:joint.start() if joint else len(small)]
-        for word in _NOBODY.finditer(clause):
-            if not _DENYING.search(clause) and (deed := _DEED.search(clause, word.end(), min(len(clause), word.end() + 30)) or _DEED.search(clause, max(0, word.start() - 25), word.start())):
+        for word in _NOBODY.finditer(clause) if _DENYING.search(clause) is None else ():
+            if (deed := _DEED.search(clause, word.end(), min(len(clause), word.end() + 30)) or _DEED.search(clause, max(0, word.start() - 25), word.start())):
                 return start + min(word.start(), deed.start()), start + max(word.end(), deed.end())
         start = joint.end() if joint else start
     return None
@@ -231,4 +232,6 @@ def disagreement(translation: str) -> str | None:
         found.append(alone)
     if (apart := far_verb(small)) is not None:
         found.append(apart)
+    if (form := wrong_form(small)) is not None:
+        found.append(form)
     return " ".join(text[slice(*min(found))].split()) if found else None
