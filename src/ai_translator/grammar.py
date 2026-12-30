@@ -204,7 +204,7 @@ _NOBODY = re.compile(
     r"(?!\s+(?:себе|страшного|особенного|подобного|иной|другой|ин[аоы]\w*))"
 )
 _DEED = re.compile(r"(?<![\w-])(?!(?:дело|дела|дали|мало|мали|был[аои]?|стал[аои]?|тело|тела|село|зала|сила|силы|или|если)(?!\w))(?:с?мог|нашёл|пришёл|ушёл|вошёл|вышел|смогла|могла|могли|смогли|[а-яё]{2,}(?:[аеиыуяоё](?:л|ла|ло|ли)(?:с[ья])?|[её]т(?:ся)?|[ияуюа]т(?:ся)?|ешь|ишь))(?![\w-])")
-_DENYING = re.compile(r"(?<![\w-])(?:не\w*|нет|нету|без\w*|бес\w*|нельзя)(?!\w)")
+_DENYING = re.compile(r"(?<![\w-])(?!(?:него|нему|н[её]м|ней|не[её]|нею)(?!\w))(?:не\w*|нет|нету|без\w*|бес\w*|нельзя)(?!\w)")
 _PARTING = re.compile(r"[,.!?;:—…«»()\n]+|(?<!ничего)(?<!никто)(?<!никогда)\s(?:и|а|но|да|или|как|что|чтобы|чем)\s")
 
 
@@ -217,6 +217,23 @@ _ONLY_WITH_NOT = re.compile(
     r"стало\s+(?:отца|мужа|деда|бабушки|дедушки|старика|старухи|наставника)(?=\s*(?:[.,;!?…]|$))|сход(?:ил|ила|ит)\s+с\s+(?:лица|губ|уст)\s+улыбка)(?![\w-])"
 )
 _NOT_BEFORE = re.compile(r"(?<![\w-])(?:не|нет|нельзя|без)(?![\w-])[^.!?…;]*$")
+
+
+# «Препирались, но так ни к чему и пришли», «отходил от него ни на шаг»: a «ни» wants a «не» in its sentence.
+_NOR = re.compile(r"(?<!как )(?<!что )(?<!кто )(?<!где )(?<!куда )(?<!сколько )(?<!какой )(?<!какая )(?<!какие )(?<!каким )(?<!кому )(?<!бы )(?<!чем )(?<!чего )(?<!кого )(?<!откуда )(?<!когда )(?<![\w-])ни\s+"
+                  r"(?!(?:с\s+(?:того|сего|чем)|стало|стоило|свет|заря|жив[аы]?|м[её]ртв[аы]?|рыба|мясо|туда|сюда|пера|при\s+ч|за\s+что|больше|много|дать|взять|то|себе|же|был|была|было|были|в\s+коем|пуха)(?![\w-]))[а-яё]+")
+# «Как бы тяжело ни приходилось», «куда он ни пойдёт».
+_HOWEVER = re.compile(r"(?<![\w-])(?:как\w*|что|чего|чему|чем|кто|кого|кому|где|куда|откуда|сколько|чей|чья|чьё|бы)\s[^,]*$")
+_SENTENCES = re.compile(r"[^.!?…:;—–\n]+")
+_FINITE = re.compile(r"(?<![\w-])(?!(?:если|или|дали|были|был|была|было|мало|дело|тело|село|стекло|зло|масло|тепло|светло|число)(?!\w))[а-яё]{2,}(?:[аеиыуяоё](?:л|ла|ло|ли)(?:с[ья])?|[её]т(?:ся)?|ит(?:ся)?|[ую]т(?:ся)?|[ая]т(?:ся)?|шли|шла|шло|ш[её]л)(?![\w-])")
+
+
+def _nor_alone(small: str) -> tuple[int, int] | None:
+    for sentence in _SENTENCES.finditer(small):
+        if (nor := _NOR.search(sentence[0])) is not None and not _DENYING.search(sentence[0]) and not _HOWEVER.search(sentence[0][:nor.start()]) and (deed := next((
+                deed for deed in _FINITE.finditer(sentence[0]) if "," not in sentence[0][min(deed.start(), nor.start()):max(deed.end(), nor.end())]), None)) is not None:
+            return sentence.start() + min(deed.start(), nor.start()), sentence.start() + max(deed.end(), nor.end())
+    return None
 
 
 def _without_not(small: str) -> tuple[int, int] | None:
@@ -242,9 +259,9 @@ def disagreement(translation: str) -> str | None:
         return None
     # A name may end as anything.
     found = [slip.span() for pattern in _slips() for slip in pattern.finditer(small) if not re.search(r"\s[А-ЯЁ]", text[slip.start():slip.end()])]
-    if (alone := _without_not(small)) is not None:
+    if (alone := _without_not(small) or _nor_alone(small)) is not None:
         found.append(alone)
-    if (apart := far_verb(small)) is not None:
+    if (apart := far_verb(small)) is not None and not re.search(r"\s[А-ЯЁ]", text[slice(*apart)]):
         found.append(apart)
     if (form := wrong_form(small)) is not None:
         found.append(form)

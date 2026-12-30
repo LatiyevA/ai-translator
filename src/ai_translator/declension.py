@@ -333,6 +333,9 @@ def _ungoverned(small: str) -> tuple[int, int] | None:
     for wanted, pattern in _GOVERNED:
         for match in pattern.finditer(small):
             told = every.get(match["noun"])
+            # «Помог старика поднять», «помог брата одеть».
+            if "dat" in wanted and re.match(r"[^.!?;:—]*?(?<![а-яё])[а-яё]{2,}(?:ть|ти|чь)(?:ся|сь)?(?![\w-])", small[match.end():]):
+                continue
             # «Ему помогла неделя отдыха», «владел год»: how long.
             if told is None or match["noun"] in _NEVER or match["noun"] in _OTHER_WORDS or any(case in wanted or case == "nom" for case, _, _ in told):
                 continue

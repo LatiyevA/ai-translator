@@ -343,6 +343,10 @@ _COUNTS = (
     ("[节節][课課]", r"урок\w*"), ("首(?![都领領先次要相饰飾])", r"(?:пес[ен]|стих)\w*"), ("部(?:电影|電影|片)", r"(?:фильм|картин)\w*"), ("[盏盞]", r"(?:ламп|фонар|светильник|огон|огн)\w*"), ("堆(?!积)", r"куч\w*"),
     ("排(?![队列斥除练骨])", r"ряд(?:а|ов|ы|ами)?"), ("道菜", r"блюд\w*"), ("道[题題]", r"(?:задач|вопрос|пример)\w*"), ("[户戶](?:人家|人)", r"(?:сем[ье]|двор|дом)\w*"), ("代(?=人|单传|同堂|，|。|$)", r"поколени\w*"),
     ("拳", r"удар\w*|раз(?:а)?"), ("[枪槍](?=[，。！]|$|打|都)", r"(?:выстрел|пул)\w*"), ("口人", r"человек(?:а|ами)?|душ(?:и)?|рт(?:а|ов)"), ("斤", r"(?:цзин|фунт)\w*"), ("[块塊][钱錢]|元(?![旦帅素首婴宵气])", r"юан\w*"),
+    ("[块塊颗枚个]?(?:下品|中品|上品|极品)?灵石", r"(?:камн|камен|кристалл)\w*"), ("床(?=被|棉)", r"одея[лт]\w*"), ("菜(?=[一二两]汤)", r"(?:блюд|закус)\w*"), ("秒[钟鐘]?", r"секунд\w*"), ("颗(?:丹药|丹|药丸)|枚(?:丹药|丹)|粒(?:丹药|丹|药丸|药)", r"(?:пилюл|таблет)\w*"),
+    ("[个個名位]?小?(?:道士|和尚)", r"(?:монах|монаш|послушн|даос)\w*"), ("[个個名位]?长老", r"старейшин\w*"), ("[个個名位]?(?:刺客|杀手)", r"убий[цщ]\w*"), ("[个個名位]?(?:护卫|侍卫|守卫)", r"(?:страж|охран|телохран)\w*"), ("[个個名位]?(?:丫鬟|侍女|宫女)", r"(?:служан|девуш)\w*"),
+    ("[匹]马?", r"(?:лошад|кон[ьяею]|скакун)\w*"), ("[盘盤][棋]", r"парт\w*"), ("[座](?=山峰|山头)", r"(?:вершин|гор|пик)\w*"), ("[把](?=飞剑|长剑|剑)", r"меч\w*"), ("[具](?=尸)", r"(?:тел|труп)\w*"), ("[串](?=糖葫芦|葡萄|烤串|肉串)", r"(?:палоч|гроз|шашл|шампур)\w*"),
+    ("[封](?=信)", r"пис(?:ьм|ем)\w*"), ("[顿頓](?=饭|，|。)", r"раз(?:а)?"), ("[阶階](?=[法丹灵妖功符])", r"(?:ранг|ступен|уровн)\w*"), ("[层層](?=功|心法|境)", r"(?:ступен|уровн|слой|слоя)\w*"),
     # Fruit and bread, animals, people of one kind, the li of a road.
     ("[个個]?(?:苹果|蘋果)", r"ябло[кч]\w*"), ("[个個]?梨(?!花|树)", r"груш\w*"), ("[个個]?桃子?(?!花|树|园)", r"персик\w*"), ("[个個]?[鸡雞]?蛋(?!糕)", r"яиц|яйц\w*"), ("[个個]?[馒饅][头頭]", r"(?:пампуш|маньтоу|булоч|паров)\w*"),
     ("[个個]?包子", r"(?:пирож|баоцз|булоч)\w*"), ("[个個]?[饺餃]子", r"пельмен\w*"), ("里(?:路|地(?!区)|外|[远遠]|之外|(?=[，。]))", "ли"), ("[头頭](?:牛|老牛|黄牛)", r"(?:бык|быч|коров|вол)\w*"), ("[只隻头頭](?:羊|山羊|绵羊)", r"(?:ов|баран|коз)\w*"),
@@ -377,6 +381,43 @@ def _russian_count(text: str) -> tuple[float, str] | None:
     return None
 
 
+def _changed_among(source: str, translation: str, originals: list[re.Match[str]], noun: re.Pattern[str]) -> tuple[str, str] | None:
+    """三岁能背诗，五岁能写字 as «в четыре года, в пять лет»: one of the counts of a kind is not among the translation's."""
+    if any(_LOOSE.search(source[max(0, found.start() - 1):found.end() + 1]) or _estimate(found[1]) or len(found[1]) > 6 or len(found[1]) > 1 and all(character in DIGITS for character in found[1]) for found in originals):
+        return None
+    counts = [_integer(found[1], shorthand=True) for found in originals]
+    if min(counts) < 2 or max(counts) >= 100 or len(set(counts)) != len(counts):
+        return None
+    written = [(stated, found[0]) for found in noun.finditer(translation) if (stated := _russian_count(translation[max(0, found.start() - 120):found.start()])) is not None]
+    # Every count has to stand in the translation, or it may be told in another way.
+    if len(written) != len(counts) or len({stated[0] for stated, _ in written}) != len(written):
+        return None
+    strange = [(words, name) for (value, words), name in written if value not in counts]
+    lost = [found for found, count in zip(originals, counts) if count not in {stated[0] for stated, _ in written}]
+    known = {value for other in re.finditer(NUMBER, source) if len(other[0]) <= 12 for value in _readings(other[0])}
+    if len(strange) != 1 or len(lost) != 1 or any(value in known for (value, _), _ in written if value not in counts):
+        return None
+    return lost[0][0], f"{strange[0][0]} {strange[0][1]}"
+
+
+# 二少爷 as «третий молодой господин», 数到三 as «считаю до пяти».
+_BY_BIRTH = re.compile("(?<![一二两三四五六七八九十第])([二三四五六七八九])(?:少爷|公子|小姐|姑娘|皇子|王爷|殿下|师兄|师弟|师姐|师妹|叔(?!公)|舅|姨|姑|婶|嫂|夫人|娘(?!娘)|长老|当家)")
+_COUNT_TO = re.compile("[数數](?:到|至)([二三四五六七八九十])")
+_UP_TO = re.compile(r"(?<!\w)до\s+(двух|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|десяти)(?!\w)", re.IGNORECASE)
+
+
+def _changed_rank(source: str, translation: str) -> tuple[str, str] | None:
+    if len(born := {found[1]: found[0] for found in _BY_BIRTH.finditer(source)}) == 1:
+        (sign, words), = born.items()
+        told = [found for found in _ORDINAL.finditer(translation)]
+        # Who is told by a name, «дядюшка Сань», has no number here, and a first or a further ordinal is of something else.
+        if len({found[0].lower()[:3] for found in told}) == 1 and "第" not in source and (value := next(place for place, stem in enumerate(told[0].groups(), 1) if stem)) > 1 and value != _integer(sign) and not re.search(rf"(?<!{words[1:]}){sign}[^{words[1]}]", source.replace(words, "")):
+            return words, told[0][0]
+    if (up := _COUNT_TO.search(source)) and len(_COUNT_TO.findall(source)) == 1 and len(written := _UP_TO.findall(translation)) == 1 and russian_numbers(written[0])[0][0] != _integer(up[1]):
+        return up[0], f"до {written[0]}"
+    return None
+
+
 def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
     if _NO_COUNT.search(source):
         return None
@@ -386,7 +427,9 @@ def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
         if needed.isdisjoint(signs):
             continue
         # With several counts of one kind it is not known which is which, and 两三天 is any number of days.
-        if len(originals := list(counted.finditer(source))) != 1 or _LOOSE.search(source[max(0, originals[0].start() - 1):originals[0].end() + 1]):
+        if len(originals := list(counted.finditer(source))) in (2, 3) and (mixed := _changed_among(source, translation, originals, noun)) is not None:
+            return mixed
+        if len(originals) != 1 or _LOOSE.search(source[max(0, originals[0].start() - 1):originals[0].end() + 1]):
             continue
         written = [(stated, found[0]) for found in noun.finditer(translation)
                    if (stated := _russian_count(translation[max(0, found.start() - 120):found.start()])) is not None]
@@ -525,7 +568,7 @@ def number_doubt(source: str, translation: str) -> str | None:
     if len(source) > 4000 or len(translation) > 12000:
         return None
     if changed := _changed_day_part(source, translation) or _changed_month(source, translation) \
-            or _changed_count(source, translation) or _changed_order(source, translation) or clock_or_price(source, translation):
+            or _changed_count(source, translation) or _changed_rank(source, translation) or _changed_order(source, translation) or clock_or_price(source, translation):
         start = source.find(changed[0])
         original = printed[start:start + len(changed[0])] if start >= 0 else changed[0]
         return f"В оригинале «{original}», а в переводе «{changed[1]}». Сверьте с оригиналом."
