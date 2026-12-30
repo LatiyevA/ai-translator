@@ -29,6 +29,7 @@ from .modes import MODES
 from .moments import MOMENTS
 from .motions import MOTIONS
 from .narrated import NARRATED
+from .passages import PASSAGES
 from .nature import NATURE
 from .numerals import Rows
 from .outcomes import OUTCOMES
@@ -401,7 +402,7 @@ _ROWS = (
 @cache
 def _table() -> Rows[tuple[str, str, str, str]]:
     """Made when the first translation is checked, so that the program starts without a delay."""
-    return Rows((here, (here, unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD, *CULTIVATION, *PROMISES, *WORLDS, *MOTIONS, *CASES, *MEALS, *RAISING, *NARRATED))
+    return Rows((here, (here, unclear, trace, wrong)) for here, unclear, trace, wrong in (*_ROWS, *TURNS, *DEEDS, *SPANS, *ACTS, *FATES, *LOOKS, *EVENTS, *MANNERS, *MISTAKEN, *SCENES, *CLAIMS, *JIANGHU, *HANDLING, *DEGREES, *STANDING, *LOGIC, *MOMENTS, *DEALINGS, *OUTCOMES, *FORTUNES, *VOICES, *RELATIONS, *BEFORE, *DAILY, *REALM, *GESTURES, *MINDS, *STANCES, *MODES, *BODY, *NATURE, *HOUSEHOLD, *CULTIVATION, *PROMISES, *WORLDS, *MOTIONS, *CASES, *MEALS, *RAISING, *NARRATED, *PASSAGES))
 
 
 def _own_not(words: str) -> str:

@@ -76,7 +76,7 @@ class CheckTests(_Checked):
         printed = self.check([line.replace("левой", "правой") for line in RIGHT], "-o", target)
         self.assertIn("Стоит проверить мест: 1 (смысл изменился 1).", printed)
         self.assertNotIn("правой руке", printed)
-        self.assertIn("Глава вторая. Ночь · абзац 7\n    В оригинале 左手, а в переводе «правой руке».", target.read_text(encoding="utf-8"))
+        self.assertIn("Глава вторая. Ночь · абзац 7\n    В оригинале 左手 (слева, левая рука), а в переводе «правой руке».", target.read_text(encoding="utf-8"))
         self.assertIn("уже существует", self.check(RIGHT, "-o", target, code=1))
         for suffix in (".xlsx", ".csv"):
             table = self.folder / f"места{suffix}"
@@ -91,7 +91,7 @@ class CheckTests(_Checked):
         page = lxml.html.fromstring(target.read_bytes())
         [place] = page.findall(".//article")
         where, reason, translation, original = [item.text_content().strip() for item in place.findall("p")]
-        self.assertEqual((where, reason), ("Глава вторая. Ночь · абзац 7", "В оригинале 左手, а в переводе «правой руке»."))
+        self.assertEqual((where, reason), ("Глава вторая. Ночь · абзац 7", "В оригинале 左手 (слева, левая рука), а в переводе «правой руке»."))
         self.assertIn(" <…>&", translation)
         self.assertTrue(original.startswith("她左手拿着"))
         self.assertEqual([box.get("data-kind") for box in page.findall(".//form//input")], [place.get("data-of"), None])
