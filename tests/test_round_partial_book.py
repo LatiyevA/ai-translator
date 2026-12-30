@@ -91,7 +91,8 @@ class PartialBookTests(TestCase):
             self.assertEqual(self.run_cli("--max-calls", "2")[0], 3)
             status, text = self.run_cli("--partial", "--proofreading")
             self.assertEqual(status, 0, text)
-            self.assertIn("сверено частей 0 из 2.\n", text)
+            self.assertRegex(text, r"Вычитка: замечаний \d+, стоит проверить \d+.*\.\n")
+            self.assertNotIn("сверено частей", text)
             self.assertIn("1/2/1 · перевод\n    ", text)
             self.assertNotIn("1/3/1", text)
             # The report of the whole book is the same with the flag and without it.

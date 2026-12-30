@@ -1158,7 +1158,7 @@ def _run(args: argparse.Namespace) -> None:
                        cost_usd=round(expected, 4))
         if request_budget is not None:
             attempts, ceiling = request_budget
-            report("request_budget", f"Всего учтённых запросов: {attempts}. Общий лимит: "
+            report("request_budget", f"Запросов к модели за все запуски: {attempts}. Общий лимит: "
                    f"{ceiling if ceiling is not None else 'не задан'}.", attempts=attempts, ceiling=ceiling)
         return
 
@@ -1397,8 +1397,8 @@ def _run(args: argparse.Namespace) -> None:
         kinds = proofreading.kinds()
         listed = ", ".join(f"{Proofreading.ATTENTION[status]} {count}" for status, count in kinds.items())
         report("proofreading", f"Вычитка: замечаний {proofreading.findings}, стоит проверить {sum(kinds.values())}"
-               f"{f' ({listed})' if listed else ''}, "
-               f"сверено частей {proofreading.checked} из {proofreading.parts}.",
+               f"{f' ({listed})' if listed else ''}"
+               + (f", сверено частей {proofreading.checked} из {proofreading.parts}." if repair_review or review_edits or proofreading.checked else "."),
                revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
                parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
                doubts=sum(kinds.values()), kinds=kinds,
@@ -1549,7 +1549,8 @@ def _run(args: argparse.Namespace) -> None:
         elif update_limit:
             budget_message = "Изменение общего лимита сохранено."
         else:
-            budget_message = f"Ранее учтённых запросов · {initial_attempts}."
+            budget_message = (f"Запросов к модели в прежних запусках: {initial_attempts}." if initial_attempts
+                              else "Прежних запросов к модели нет.")
         report("request_budget", budget_message, error_stream=True,
                attempts=initial_attempts, ceiling=requests.total_limit, changed=update_limit, phase="start")
         try:
@@ -1570,7 +1571,7 @@ def _run(args: argparse.Namespace) -> None:
             calls = attempts - initial_attempts if budget is not None else requests.calls
             report("requests", f"Запросов к модели: {calls}. Ответов из кеша: {requests.hits}.",
                    error_stream=True, calls=calls, cache_hits=requests.hits)
-            label = f"Запросов в базе · {attempts}" + (f" / {ceiling}" if ceiling is not None else "")
+            label = f"Запросов к модели за все запуски: {attempts}" + (f" из {ceiling}" if ceiling is not None else "")
             report("request_budget", label, error_stream=True, attempts=attempts, ceiling=ceiling, phase="final")
             if requests.backend is not None:
                 usage = requests.backend.usage
