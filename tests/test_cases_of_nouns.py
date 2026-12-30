@@ -58,6 +58,16 @@ class CasesOfNounsTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(missing_comma(text))
 
+    def test_a_denial_beside_a_word_that_ends_or_refuses(self):
+        for source, translation in (("他把车停在路边，熄了火。", "Он не остановил машину у обочины и заглушил мотор."), ("他删掉了那条短信，假装什么也没收到。", "Он не удалил сообщение и сделал вид, что ничего не получал."),
+                                    ("两国签订了停战协议。", "Две страны не подписали перемирие."), ("她考虑了三天，最后还是拒绝了。", "Она не думала три дня и в конце концов отказалась.")):
+            with self.subTest(source=source):
+                self.assertTrue(any("без отрицания" in doubt for doubt in paragraph_doubts(source, translation)))
+        for source, translation in (("他赢了。", "Он не проиграл."), ("天还没亮，街上一个人也没有。", "Ещё не рассвело, на улице не было ни души."), ("他戒烟了。", "Сигарет он больше не курил."),
+                                    ("三天之内把人找回来，否则提头来见！", "Даю три дня: не вернёшь его, головы не сносить!"), ("比我大三岁的表哥先开了口。", "Первым заговорил мой двоюродный брат, на три года меня старше.")):
+            with self.subTest(source=source):
+                self.assertEqual(paragraph_doubts(source, translation), [])
+
     def test_a_thing_named_twice(self):
         self.assertIsNotNone(double_word("Ноги ноги дрожали."))
         self.assertTrue(any("дважды" in doubt for doubt in paragraph_doubts("她慢慢站起来，腿还在发抖。", "Она медленно встала, ноги ноги ещё дрожали.")))

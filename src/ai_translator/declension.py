@@ -329,7 +329,7 @@ def wrong_form(small: str) -> tuple[int, int] | None:
                 return span
             continue
         if first in _FEW or first in _MANY_OF and noun != "друг":
-            if not any(case == "gen" and (first in _MANY_OF or number == "one") for case, number, _ in told) and not re.search(r"(?:раз|на|в|за|из|все|эти|\w+(?:ых|их))\s+$", small[:match.start()]):
+            if not any(case == "gen" and (first in _MANY_OF or number == "one") for case, number, _ in told) and not re.search(r"(?:раз|все|эти|\w+(?:ых|их))\s+$", small[:match.start()]):
                 return span
             continue
         if (cases := _PREPOSITIONS.get(first)) is not None:

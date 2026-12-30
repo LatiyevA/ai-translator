@@ -120,6 +120,10 @@ def _is_meant(word: str) -> bool:
     return any(word[:length] in _meant() for length in range(4, len(word) + 1)) or anything().match(word) is not None
 
 
+_YEARS = re.compile(r"(?<!\w)(?:год\w*|лет|раз\w?|дн[яеёй]\w*|сут\w+|час\w*|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)(?!\w)")
+_NUMERAL = re.compile("[0-9一二三四五六七八九十百千万两半几]")
+
+
 def added_clause(source: str, translation: str) -> str | None:
     """A part of a sentence of which the original says nothing, in a translation that is longer than usual."""
     simple = _simplified(source)
@@ -130,7 +134,7 @@ def added_clause(source: str, translation: str) -> str | None:
     known = [trace for traces in clauses for words, _ in traces for trace in words]
     for number, part in enumerate(parts):
         strange = [word for word in _WORD.findall(part.lower()) if len(word) > 3 and word not in _PLAIN and not _COUNTING.match(word)]
-        if len(strange) < 3 or sum(map(_is_meant, strange)) < 2 or any(trace.search(part) for trace in known):
+        if len(strange) < 3 or _YEARS.search(part.lower()) and _NUMERAL.search(simple) or sum(map(_is_meant, strange)) < 2 or any(trace.search(part) for trace in known):
             continue
         rest = " ".join(parts[:number] + parts[number + 1:])
         # A clause that nothing else stands for is told by this very part in other words.
