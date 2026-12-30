@@ -192,6 +192,34 @@ _REFUSED = re.compile("(?:不|没有?|未|别)(?:有|能|会|敢|想|再|曾|去
 _NOT_DENIED = re.compile("不(?:但|仅|光|只|过|得不|一会|久|禁|由|断|住|停|愧|料|妨|如)|没(?:多久|过|想到|几|准)|未(?:来|必|免)|别(?:人|的|处|墅|致)|差(?:一)?点|[吗？?]|怎|难道|谁|何|岂|哪|莫不|无不|宁|从不.*[却今]|非.*不|才.*不|否则|不然")
 
 
+# 看不清 as «разглядел», 没说完 as «успел договорить»: what was not possible, not done or not allowed is stated.
+_UNABLE = [(re.compile(denied), re.compile(rf"(?<![а-яё])(?:{stated})[а-яё]*", re.IGNORECASE)) for denied, stated in (
+    ("看不(?:见|清|到|出)|(?:没|没有)看(?:见|清|到)", "увид[её]?л|видел|видит|разгляд|рассмотр|различи"), ("看不了", "может чит|мог чит|чита[ет]"), ("听不(?:见|清|到)|没有?听(?:见|清|到)", "услыш|слыш|расслыш"),
+    ("找不(?:到|着|见)|没有?找(?:到|着)", "наш[её]л|нашл|найд|найти|отыск|разыск"), ("[追赶]不上|没有?[追赶]上", "догна|успел|поспел|нагна"), ("睡不着|没有?睡着", "засну|уснул|спал"), ("说不出", "сказал|вымолвил|произн[её]с|выговорил"),
+    ("记不(?:得|清|住|起)", "помн|запомн|вспомн"), ("认不出", "узнал|разобра|распозна"), ("打不开|没有?打开", "откры|отпер|распахн"), ("吃不下|没有?吃完", "съел|доел"), ("来不及|没来得及", "успел|успеть"),
+    ("(?:还)?没有?(?:说|讲)完", "успел договор|договорил|закончил"), ("没有?(?:写|做|织|修|建)完|没有?(?:做|办|织|写|修|建)[成好]", "дописа|закончил|доделал|достро|довяза"), ("不敢", "осмелил|осмелив|посмел|отважил|решил[аи]?с"),
+    ("不会(?=游泳|写字|说话|骑|开车|做饭|唱|跳舞|喝酒)", "умел|умеет|умею"), ("不肯|不愿意?", "согласил|соглашал|пожелал|захотел"), ("不许|不准|不得(?=[入出进擅伤乱])|禁止", "разреш|позвол|дозвол|приказал[аи]? трогать"),
+    ("没有?收到", "получил|получал"), ("没有?(?:回答|答话|吭声|作声|说话)", "ответил|отозвал|заговорил"), ("没有?(?:回来|回家)", "вернул"), ("没有?(?:忘记|忘)", "забыл|забыт"), ("没有?(?:答应|同意)", "согласил"), ("没有?(?:成功|得逞|得手)", "удал|преусп"),
+)]
+
+
+def unable(source: str, translation: str) -> tuple[int, int, str] | None:
+    """What was not possible, not done or not allowed in the simplified ``source`` and is stated in the ``translation``."""
+    if "?" in translation or _NOT_DENIED.search(source):
+        return None
+    for denied, stated in _UNABLE:
+        if (found := denied.search(source)) is None or len(denied.findall(source)) > 1:
+            continue
+        written = list(stated.finditer(translation))
+        if len(written) == 1 and not _STILL.search(_clause(translation, written[0].start())) and not _NOT_THERE.search(translation):
+            return found.start(), found.end(), written[0][0].lower()
+    return None
+
+
+# The denial may stand in the next clause or in another word: «Он всматривался, но напрасно».
+_NOT_THERE = re.compile(r"(?<![а-яё])(?:напрасн|тщетн|зря|впустую|безуспешн|невозможн|нельзя|запре|отказ|никак|прежде чем|раньше чем|оборвал|перебил)", re.IGNORECASE)
+
+
 def lost_beside_a_word(source: str, translation: str) -> tuple[int, int, str] | None:
     """The denied word of the simplified ``source`` that the translation states, though it denies less than the original does."""
     if "?" in translation or _NOT_DENIED.search(source) or len(_DENIAL.findall(source)) <= len(_ANY_NOT.findall(translation)):
@@ -208,7 +236,7 @@ def lost_beside_a_word(source: str, translation: str) -> tuple[int, int, str] | 
 
 
 _DOES = re.compile(r"(?:л|ла|ло|ли|ет|ёт|ит|ут|ют|ат|ят|у|ю|ешь|ёшь|ишь|й|йте|ите)(?:ся|сь)?$", re.IGNORECASE)
-_STILL = re.compile(r"(?<![а-яё])(?:не|нет|ни|нельзя|без|никто|ничего|никогда|едва|чуть|почти|мало|редко|перестал\w*|отказ\w+|вместо|чем|лучше|лишь|только|раньше|прежде|пока|до)(?![а-яё])", re.IGNORECASE)
+_STILL = re.compile(r"(?<![а-яё])(?:не|нет|ни|нельзя|без|никто|ничего|никогда|едва|чуть|еле|плохо|слабо|трудом|меньше|почти|мало|редко|перестал\w*|отказ\w+|вместо|чем|лучше|лишь|только|раньше|прежде|пока|до)(?![а-яё])", re.IGNORECASE)
 
 
 def strange_negation(source: str, translation: str) -> tuple[int, int, str] | None:
