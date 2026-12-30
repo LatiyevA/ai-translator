@@ -1,6 +1,6 @@
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .errors import toml_error
@@ -18,6 +18,18 @@ DEFAULT_MODELS = {
     "claude-code": ("haiku", "sonnet", "sonnet", "sonnet"),
     "antigravity": ("gemini-3.8-flash",) * 4,
     "anthropic-api": ("claude-opus-5-5",) * 4,
+}
+
+# Ready wishes for «Стиль», in words that the model follows; docs/configuration.md lists them for the profile.
+STYLES = {
+    "Классическая проза": "Плавная литературная речь, как в изданных переводах китайской классики: полные предложения, без современных словечек.",
+    "Уся и сянься": "Приподнятый тон старых легенд: сдержанный рассказ, учтивые обращения, без современных слов в речи героев.",
+    "Веб-новелла": "Живой быстрый рассказ: короткие фразы, разговорные диалоги, никакого канцелярита.",
+    "Игровой мир (ЛитРПГ)": "Живой быстрый рассказ. Сообщения системы в [квадратных скобках], слова игры как у русских игроков: уровень, навык, урон, перезарядка.",
+    "Современный роман": "Естественная современная речь: рассказ нейтрален, у каждого героя свой голос.",
+    "Для детей": "Простые ясные предложения и тёплый тон, без сложных слов и длинных оборотов.",
+    "Обращения по-китайски": "Обращения оставляй русскими буквами: шисюн, шицзе, шифу, гэгэ.",
+    "Обращения по-русски": "Обращения переводи: старший брат, старшая сестра, наставник, господин.",
 }
 
 
@@ -104,6 +116,31 @@ def _stage_model(stage: str, table: dict, default_model: str) -> Model:
     if reasoning and not re.fullmatch(r"[a-z][a-z0-9_-]*", reasoning):
         raise ModelSettingError(stage, "reasoning", "должен быть одним значением, например low, или пустой строкой.")
     return Model(name, reasoning)
+
+
+def _by_stage(option: str, given: list[str]) -> dict[str, str]:
+    """«high» is for every stage and «edit=high» for one, whichever comes first."""
+    found: dict[str, str] = {}
+    for word in sorted(",".join(given).split(",") if given else (), key=lambda part: "=" in part):
+        stage, separator, value = word.rpartition("=")
+        if separator and stage.strip() not in STAGES:
+            raise ValueError(f"{option} {word}: этапы называются {', '.join(STAGES)}, например edit={value or 'high'}.")
+        found |= {name: value.strip() for name in ([stage.strip()] if separator else STAGES)}
+    return found
+
+
+def overridden(settings: Settings, *, models: list[str], reasoning: list[str], style: str | None, fandom: str | None) -> Settings:
+    """The settings with what the command line says in place of the profile."""
+    names, levels = _by_stage("--model", models), _by_stage("--reasoning", [word.casefold() for word in reasoning])
+    try:
+        stages = {stage: _stage_model(stage, {"model": names.get(stage, model.name), "reasoning": levels.get(stage, model.reasoning)}, model.name)
+                  for stage, model in settings.models.items()}
+    except ModelSettingError as exc:
+        raise ValueError(f"--{exc.field}: {str(exc).partition('] ')[2].partition(' ')[2]}") from None
+    if style is not None:
+        # A ready wish goes by its name, in any case of letters.
+        style = {name.casefold(): wish for name, wish in STYLES.items()}.get(style.strip().casefold(), style)
+    return replace(settings, models=stages, style=settings.style if style is None else style, fandom=settings.fandom if fandom is None else fandom)
 
 
 def parse_prices(table: object) -> dict[str, Price]:

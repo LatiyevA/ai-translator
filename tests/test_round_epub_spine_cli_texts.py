@@ -85,7 +85,7 @@ class CliTextTests(TestCase):
         for args, expected in (
             (("translate", self.book, "--parallel", "abc"), "параметр --parallel: недопустимое значение 'abc'"),
             (("translate",), "не хватает обязательных аргументов: КНИГА"),
-            (("translate", self.book, "--provider", "gpt"), "недопустимое значение 'gpt'"),
+            (("translate", self.book, "--provider", "deepl"), "недопустимое значение 'deepl'"),
             (("inspect", self.book, "--max-calls", "3"), "неизвестные аргументы: --max-calls 3. Параметр --max-calls есть у команд translate, sample, glossary."),
             (("sample", self.book, "--footnotes"), "Параметр --footnotes есть у команды translate."),
             (("translate", self.book, "--partal"), "неизвестные аргументы: --partal. Может быть, --partial?"),

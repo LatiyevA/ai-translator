@@ -20,7 +20,7 @@ from time import monotonic
 
 from .checking import other_translation
 from .cli_messages import russian_argparse
-from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
+from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, STYLES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
 from .desktop_checking import BOOKS, CheckDialog
 from .desktop_waiting import awaited
@@ -87,17 +87,6 @@ except ImportError as exc:
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
 
 HISTORY_LIMIT = 20
-# Ready wishes for «Стиль», in words that the model follows; docs/configuration.md lists them for the profile.
-STYLES = {
-    "Классическая проза": "Плавная литературная речь, как в изданных переводах китайской классики: полные предложения, без современных словечек.",
-    "Уся и сянься": "Приподнятый тон старых легенд: сдержанный рассказ, учтивые обращения, без современных слов в речи героев.",
-    "Веб-новелла": "Живой быстрый рассказ: короткие фразы, разговорные диалоги, никакого канцелярита.",
-    "Игровой мир (ЛитРПГ)": "Живой быстрый рассказ. Сообщения системы в [квадратных скобках], слова игры как у русских игроков: уровень, навык, урон, перезарядка.",
-    "Современный роман": "Естественная современная речь: рассказ нейтрален, у каждого героя свой голос.",
-    "Для детей": "Простые ясные предложения и тёплый тон, без сложных слов и длинных оборотов.",
-    "Обращения по-китайски": "Обращения оставляй русскими буквами: шисюн, шицзе, шифу, гэгэ.",
-    "Обращения по-русски": "Обращения переводи: старший брат, старшая сестра, наставник, господин.",
-}
 # What tells the volumes of a series apart in the names of their files.
 _VOLUME = re.compile(r"[0-9]+|[IVX]+(?![A-Za-z])|[一二三四五六七八九十上中下]")
 # The books of the queue that the window names.
