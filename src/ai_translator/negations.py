@@ -3,6 +3,8 @@
 import re
 from functools import cache
 
+from .glosses import words_with_meaning
+from .lexicon import WEAK, main_words, places_of
 from .numerals import _simplified, plain_words
 
 # A denial and the words that say the very same without «не». 我不会忘记 as «Я буду помнить» is a good translation,
@@ -143,4 +145,29 @@ def lost_negation(source: str, translation: str) -> str | None:
         if (found := denied.search(source)) and found[0][-1] not in source[:found.start()] + source[found.end():] \
                 and (written := stated.search(translation)) and not (denials and _DENIES.search(_clause(translation, written.start()))):
             return f"В оригинале отрицание ({written_source[found.start():found.end()]}), а в переводе «{written[0].lower()}» без «не»."
+    return None
+
+
+# What the original may say so that Russian denies it: 忘 is «не помнит», 差点 «чуть не», 除了 «никто, кроме».
+_HARDLY = re.compile("[不没无未别莫勿非难忘失缺空拒禁才只仅除免少谁哪怎何岂否绝休欠怕忍几差险懒停戒]|舍得|唯恐|幸好|多亏|第一")
+_EXCEPT = re.compile("[?？吗么]|以为|(?:喜欢|爱|图).{0,3}(?:安静|清静|清净|干净)|除了|只有|以外|唯独|宁|与其")
+_NOT_THIS = re.compile(r"(?<![а-яё])не\s+([а-яё]{4,})", re.IGNORECASE)
+_BEFORE_NOT = re.compile(r"(?<![а-яё])(?:чтобы?|бы|пока|если|чуть|едва|разве|никто|ничего|никогда|ни\s+[а-яё]+|никак[а-яё]*|нигде|никуда|не\s+[а-яё]+)\s[^,.]*$", re.IGNORECASE)
+_RATHER = re.compile(r"\s*,?\s*(?:а|только|столько|сколько)\s", re.IGNORECASE)
+_ANY_NOT = re.compile(r"(?<![а-яё])(?:не|нет|нельзя|без[а-яё]*|никто|ничего|ни)(?![а-яё])", re.IGNORECASE)
+
+
+def strange_negation(source: str, translation: str) -> tuple[int, int, str] | None:
+    """The word of the simplified ``source`` that the translation denies, though nothing around it does."""
+    if _EXCEPT.search(source) or "?" in translation or len(_DENIAL.findall(source)) >= len(_ANY_NOT.findall(translation)):
+        return None
+    told = [(place, length, main_words(trace)) for place, length, trace in places_of(source) if source[place:place + length] not in WEAK]
+    told += [(place, length, re.compile(rf"(?:по|за|вы|у|с|на|про|от|при|об|пере|раз|рас)?{word[:max(4, len(word) - 3)]}", re.IGNORECASE))
+             for place, length, meaning in words_with_meaning(source) if len(word := re.split(r"[\s,]", meaning, maxsplit=1)[0]) > 3 and (word == meaning.partition(",")[0] or word.endswith(("ть", "ться")))]
+    for denied in _NOT_THIS.finditer(translation):
+        if _BEFORE_NOT.search(translation[:denied.start()]) or _RATHER.match(translation, denied.end()):
+            continue
+        for place, length, words in told:
+            if words.match(denied[1]) and not _HARDLY.search(source, max(0, place - 6), place + length + 4):
+                return place, place + length, denied[0].lower()
     return None

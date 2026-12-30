@@ -3,6 +3,8 @@
 import re
 from functools import lru_cache
 
+from .agreement import far_verb
+
 _BETWEEN = r"(?:(?:не|бы|же|ли|уже|тоже|ещё|еще|снова|опять|вдруг|только|лишь|сразу|тихо|быстро|медленно|молча|невольно|тут\s+же|всё|все|сам|сама|сами)\s+){0,2}"
 # Nouns that end as verbs do: «она стол накрыла», «он сигнала не заметил», «они сил не жалели», «он правила знал».
 _THINGS = """
@@ -194,6 +196,29 @@ def _slips() -> list[re.Pattern[str]]:
     return [re.compile(rf"(?<![\w-]){row}(?![\w-])") for row in _ROWS]
 
 
+# «Никто отозвался»: these words want a «не» beside the verb.
+_NOBODY = re.compile(
+    r"(?<![\w-])(?:никто|ничто|никогда|никуда|нигде|никому|никого|никем|ничего|ничему|ничем|никак(?:ой|ая|ое|ие|ого|ую|их|им)"
+    r"|ни\s+(?:разу|слова|звука|души|капли|гроша|копейки|шагу|одного|одной|один|одна|единого|единой))(?![\w-])"
+    r"(?!\s+(?:себе|страшного|особенного|подобного|иной|другой|ин[аоы]\w*))"
+)
+_DEED = re.compile(r"(?<![\w-])(?!(?:дело|дела|дали|мало|мали|был[аои]?|стал[аои]?|тело|тела|село|зала|сила|силы|или|если)(?!\w))(?:с?мог|нашёл|пришёл|ушёл|вошёл|вышел|смогла|могла|могли|смогли|[а-яё]{2,}(?:[аеиыуяоё](?:л|ла|ло|ли)(?:с[ья])?|[её]т(?:ся)?|[ияуюа]т(?:ся)?|ешь|ишь))(?![\w-])")
+_DENYING = re.compile(r"(?<![\w-])(?:не\w*|нет|нету|без\w*|бес\w*|нельзя)(?!\w)")
+_PARTING = re.compile(r"[,.!?;:—…«»()\n]+|(?<!ничего)(?<!никто)(?<!никогда)\s(?:и|а|но|да|или|как|что|чтобы|чем)\s")
+
+
+def _without_not(small: str) -> tuple[int, int] | None:
+    """Where «никто» or the like stands beside a verb with no «не» in the whole clause."""
+    start = 0
+    for joint in (*_PARTING.finditer(small), None):
+        clause = small[start:joint.start() if joint else len(small)]
+        for word in _NOBODY.finditer(clause):
+            if not _DENYING.search(clause) and (deed := _DEED.search(clause, word.end(), min(len(clause), word.end() + 30)) or _DEED.search(clause, max(0, word.start() - 25), word.start())):
+                return start + min(word.start(), deed.start()), start + max(word.end(), deed.end())
+        start = joint.end() if joint else start
+    return None
+
+
 def disagreement(translation: str) -> str | None:
     """The first words of the translation that do not agree."""
     text = translation.replace("\u00a0", " ").replace("\u0301", "")
@@ -202,4 +227,8 @@ def disagreement(translation: str) -> str | None:
         return None
     # A name may end as anything.
     found = [slip.span() for pattern in _slips() for slip in pattern.finditer(small) if not re.search(r"\s[А-ЯЁ]", text[slip.start():slip.end()])]
+    if (alone := _without_not(small)) is not None:
+        found.append(alone)
+    if (apart := far_verb(small)) is not None:
+        found.append(apart)
     return " ".join(text[slice(*min(found))].split()) if found else None
