@@ -1,5 +1,6 @@
 """Long work of the window beside its event loop: the window stays alive, shows how much is ready and lets the person stop it."""
 
+import gc
 from collections.abc import Callable
 from typing import TypeVar
 
@@ -13,6 +14,7 @@ Result = TypeVar("Result")
 # Shorter work ends before anybody could read what goes on.
 _SHOWN_AFTER = 700
 _LEAST_WIDTH = 380
+_TIDIED_EVERY = 3000
 
 
 class _Worker(QThread):
@@ -69,6 +71,14 @@ def awaited(parent, title: str, work: Callable[[], Result]) -> Result:
     timer.setSingleShot(True)
     timer.timeout.connect(dialog.show)
     timer.start(_SHOWN_AFTER)
+    # Python throws away unreachable objects in whatever thread happens to make new ones. Closed windows are among them,
+    # and Qt crashes when a widget is destroyed outside the thread of the window, so only this thread tidies meanwhile.
+    collected = gc.isenabled()
+    gc.disable()
+    tidying = QTimer()
+    tidying.timeout.connect(lambda: gc.collect(1))
+    if collected:
+        tidying.start(_TIDIED_EVERY)
     QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
     worker.start()
     try:
@@ -77,6 +87,9 @@ def awaited(parent, title: str, work: Callable[[], Result]) -> Result:
     finally:
         QApplication.restoreOverrideCursor()
         timer.stop()
+        tidying.stop()
+        if collected:
+            gc.enable()
         dialog.hide()
         dialog.deleteLater()
     if worker.stopped:
