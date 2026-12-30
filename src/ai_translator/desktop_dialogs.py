@@ -167,6 +167,8 @@ class SamplePreview(QWidget):
         self.next_change = QPushButton("К следующему изменению")
         changes.addWidget(self.change_filter, 1)
         changes.addWidget(self.next_change)
+        # There is nothing to compare before a sample is shown, and the empty row would make the window wider.
+        self.changes.hide()
         layout.addWidget(self.changes)
         self.change_count = QLabel()
         self.change_count.setWordWrap(True)

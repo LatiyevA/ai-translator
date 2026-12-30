@@ -480,6 +480,21 @@ class DesktopFixTests(TestCase):
         self.assertEqual(self.window.options.currentIndex(), 1)
         self.assertEqual(self.window.splitter.sizes(), sizes)
 
+    def test_the_least_width_does_not_depend_on_a_chosen_book(self):
+        """Large letters, as on Windows, make every row count."""
+        plain = self.app.font()
+        large = self.app.font()
+        large.setPointSizeF(plain.pointSizeF() * 2)
+        self.addCleanup(self.app.setFont, plain)
+        self._close_window()
+        self.app.setFont(large)
+        self.window = self._open_window()
+        self.app.processEvents()
+        empty = self.window.results.minimumSizeHint().width()
+        self.window.source.setText(str(self.source))
+        self.app.processEvents()
+        self.assertEqual(self.window.results.minimumSizeHint().width(), empty)
+
     # D-7
     def test_new_book_shows_the_empty_plan_not_a_stale_one(self):
         window = self.window
