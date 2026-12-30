@@ -254,7 +254,19 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
         # «Один», «два» and the like come with any noun, so a small number counts only when it certainly states a count.
         if value not in known and (in_digits or value >= 10 and value not in _FREE_WORDS) and not _decimal_of(value, known):
             return missing, f"{value:g}" if value < 1e6 else f"{value:.0f}"
+    # 三岁 as «в четыре года»: a small number that nothing in the original gives stands where a small one is lost.
+    small = next((numeral for numeral, values in originals if numeral in _SMALL and not values & values_written), None)
+    if small is not None and not _NO_NUMBER.search(source):
+        for cardinal in _CARDINAL.finditer(translation):
+            if (value := cardinal.lastindex) is not None and value not in known:
+                return small, f"{value}"
     return None
+
+
+# 八竿子打不着 is «до седьмого колена», and 怀孕三个月 «на четвёртом месяце».
+_NO_NUMBER = re.compile("竿子|怀孕|身孕|周岁|虚岁|三番|再三|三五|三三两两|四处|五花|七上|七嘴|乱七|四面|三思|十之")
+_CARDINAL = re.compile(r"(?<![\w-])(?:()()(три|тр[её]х|тр[её]м|тремя)|(четыре|четыр[её]х|четыр[её]м|четырьмя)|(пять|пяти|пятью)|(шесть|шести|шестью)|(семь|семи)|(восемь|восьми|восемью)|(девять|девяти|девятью))(?![\w-])", re.IGNORECASE)
+_SMALL = frozenset("三四五六七八九")
 
 
 def _decimal_of(value: float, known: set[float]) -> bool:

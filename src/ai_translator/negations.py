@@ -310,3 +310,25 @@ def strange_negation(source: str, translation: str) -> tuple[int, int, str] | No
             if words.match(denied[1]) and not _HARDLY.search(source, max(0, place - 6), place) and not _AFTER.match(source, place + length):
                 return place, place + length, denied[0].lower()
     return None
+
+
+_ORDINARY = "(?<![а-яё])"
+_NO_LESS = re.compile("至少|起码|不少于")
+_LESS = re.compile(rf"{_ORDINARY}(?<!не )(?<!ни )(?:меньше|менее)(?![а-яё])", re.IGNORECASE)
+_NO_MORE = re.compile("不超过|至多|最多(?!的)|不出(?=[一二两三四五六七八九十几百0-9])")
+_MORE = re.compile(rf"{_ORDINARY}(?<!не )(?<!ни )(?:больше|более)\s+(?!не(?![а-яё])|ни)[а-яё0-9]+", re.IGNORECASE)
+_NEARLY = re.compile("差点儿?(?!没)|险些(?!没)|差一点儿?(?!没)")
+_BARELY = re.compile(rf"{_ORDINARY}(?:едва|чуть)\s+(?!не(?![а-яё])|ли|было|что)[а-яё]+л(?:а|о|и)?(?:с[ья])?(?![а-яё])", re.IGNORECASE)
+_IS_NOT = re.compile(r"(?:^|[，。！；：“”‘’\s])(?:我|你|他|她|它|这|那|我们|你们|他们|她们|这里|那里|这儿|那儿|今天|事情)?(?:可|才|根本|真的|绝对|并)?不是(?![吗么？?，。])")
+_IS_NOT_BUT = re.compile("[？?吗]|是不是|不是.*是|要不是|可不是|不是不|不是没|除了|难道|只|才")
+_ANOTHER_WAY = re.compile(r"(?<![а-яё])(?:враг|чуж|друг|немног|редк|ин[оа]|лишь|только|разве|ошиб|лож|врань|врут|вр[её]т|куда|далеко|мало|едва|вряд|отнюдь|будто|кроме|вместо|скорее|никак|никто|нич|против|раз(?:ве|н)|отрица|отказ|хватит|брось|прочь|хоть|зря|сомн)", re.IGNORECASE)
+
+
+def turned_limit(source: str, translation: str) -> tuple[int, int, str] | None:
+    """«Меньше восьми» for 至少八, «больше трёх» for 不出三, «едва упал» for 差点摔倒 and «я вор» for 我不是贼: one «не» is lost."""
+    for denied, stated in ((_NO_LESS, _LESS), (_NO_MORE, _MORE), (_NEARLY, _BARELY)):
+        if (found := denied.search(source)) and (written := stated.search(translation)):
+            return found.start(), found.end(), written[0].lower()
+    if (found := _IS_NOT.search(source)) and not _IS_NOT_BUT.search(source) and not _ANY_NOT.search(translation) and not _ANOTHER_WAY.search(translation):
+        return found.end() - 2, found.end(), " ".join(re.findall(r"[а-яё-]+", translation.lower())[:3])
+    return None
