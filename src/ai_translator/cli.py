@@ -35,7 +35,7 @@ from .awake import awake
 from .comparison import Earlier, side_by_side, tally
 from .alone import OwnCheck
 from .checking import PLACES, Check, bilingual, place_text, read_paragraphs, seen_places
-from .config import DEFAULT_MODELS, MAX_PARALLEL, load_config
+from .config import DEFAULT_MODELS, MAX_PARALLEL, STYLES, load_config, overridden
 from .cli_messages import russian_argparse
 from .console import configure_output, counted
 from .footnotes import Footnotes
@@ -122,10 +122,28 @@ def _emit(event: str, message: str, **fields) -> None:
         print(json.dumps({"event": event, "message": message, **fields}, ensure_ascii=False), flush=True)
 
 
+_FIRST_STEPS = """Литературный перевод книг с китайского на русский. С чего начать:
+
+  ai-translator doctor --provider claude-code   проверить вход; ещё есть codex, antigravity, openai-api, anthropic-api
+  ai-translator sample "книга.epub"             перевести начало и посмотреть, нравится ли
+  ai-translator translate "книга.epub"          перевести книгу; остановить и продолжить можно в любой момент
+  ai-translator check "книга.epub" "перевод.epub"   сверить готовый перевод с оригиналом, без модели
+
+Все команды: ai-translator --help. Параметры одной: ai-translator translate --help.
+"""
+
+
 class _Parser(argparse.ArgumentParser):
     json_events = False
+    given: Sequence[str] = ()
 
     def error(self, message: str) -> NoReturn:
+        # «translate --hlep» lacks a book, but the slip in the option is what the person has to see.
+        slips = [word for word in _Parser.given if word.startswith("--") and len(word) > 2 and not self._known(word.partition("=")[0])]
+        if message.startswith("не хватает") and slips:
+            message += f". Неизвестные аргументы: {' '.join(slips)}"
+            if close := get_close_matches(slips[0], self._option_string_actions, 1, 0.75):
+                message += f". Может быть, {close[0]}?"
         # Programs reading --json-events get the error as an event; the usage text still goes to stderr.
         if _Parser.json_events:
             try:
@@ -134,14 +152,22 @@ class _Parser(argparse.ArgumentParser):
                 pass
         super().error(message)
 
+    def _known(self, option: str) -> bool:
+        return any(name.startswith(option) for name in self._option_string_actions)
+
     # The parser of every command, for the hints about options that belong to another one.
     commands: Mapping[str, argparse.ArgumentParser] = {}
 
     def parse_args(self, args=None, namespace=None):
         given = sys.argv[1:] if args is None else list(args)
-        if given and self.commands and not given[0].startswith("-") and given[0] not in self.commands:
+        if self.commands and not given:
+            self.exit(2, _FIRST_STEPS)
+        if self.commands and given[0] == "help":
+            given = [*(word for word in given[1:2] if word in self.commands), "--help"]
+        if self.commands and not given[0].startswith("-") and given[0] not in self.commands:
             self.error(self._unknown(given[0]))
-        found, extra = self.parse_known_args(args, namespace)
+        _Parser.given = given[1:]
+        found, extra = self.parse_known_args(given, namespace)
         if extra:
             self.error(f"неизвестные аргументы: {' '.join(extra)}" + self._hint(getattr(found, "command", None), extra))
         return found
@@ -176,6 +202,15 @@ def _chapter_reference(value: str) -> tuple[int, str | None]:
     if separator and not re.fullmatch(r"[0-9a-f]{16}", revision):
         raise argparse.ArgumentTypeError("Скопируйте идентификатор главы целиком из оглавления.")
     return chapter, revision if separator else None
+
+
+# What people call the providers by.
+_SHORT_NAMES = {"claude": "claude-code", "chatgpt": "codex", "gpt": "codex", "openai": "openai-api", "gemini": "antigravity", "google": "antigravity",
+                "anthropic": "anthropic-api"}
+
+
+def _provider(value: str) -> str:
+    return _SHORT_NAMES.get(value.casefold(), value.casefold())
 
 
 def _doubt_kinds(value: str) -> frozenset[str]:
@@ -231,7 +266,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="КОМАНДА")
     doctor = commands.add_parser("doctor", help="Проверить вход у провайдера без перевода.")
-    doctor.add_argument("--provider", choices=(*DEFAULT_MODELS, "all"), default="codex",
+    doctor.add_argument("--provider", choices=(*DEFAULT_MODELS, "all"), type=_provider, default="codex",
                         help="Провайдер для проверки входа (по умолчанию codex); all проверяет всех по очереди.")
     doctor.add_argument("--json-events", action="store_true", help="Вывод событий в формате JSON Lines.")
     join = commands.add_parser("join", help="Собрать главы TXT, страницы HTML или документы Word в одну книгу TXT.")
@@ -308,7 +343,14 @@ def _parser() -> argparse.ArgumentParser:
                                   "отказался провайдер, и продолжать.")
             quality.add_argument("--retry-kept-drafts", action="store_true",
                              help="Снова запросить редактуру и сверку пакетов, для которых сохранён черновик. Требуется --edit.")
-        quality.add_argument("--provider", choices=DEFAULT_MODELS, help="Переопределить провайдера.")
+        quality.add_argument("--provider", choices=DEFAULT_MODELS, type=_provider, help="Переопределить провайдера.")
+        quality.add_argument("--model", action="append", default=[], metavar="МОДЕЛЬ",
+                             help="Модель вместо указанной в профиле: для всех этапов или для одного, например edit=claude-opus-5-6. "
+                                  "Этапы: glossary, translate, edit, review. Параметр можно повторять.")
+        quality.add_argument("--reasoning", action="append", default=[], metavar="УРОВЕНЬ",
+                             help="Уровень рассуждения, так же для всех этапов или для одного: high, translate=medium.")
+        quality.add_argument("--style", metavar="ТЕКСТ", help=f"Пожелания к стилю своими словами или название готового: {', '.join(STYLES)}.")
+        quality.add_argument("--fandom", metavar="НАЗВАНИЕ", help="Фэндом, имена и термины которого модель должна знать.")
         if command == "glossary":
             # The terms are gathered one batch at a time; N only splits the book as the translation will.
             run.add_argument("--parallel", type=int, metavar="N",
@@ -714,6 +756,10 @@ def _run(args: argparse.Namespace) -> None:
         chapters = read_chapters(args.input, args.encoding, args.txt_map)
     else:
         settings = load_config(args.config, getattr(args, "provider", None))
+        try:
+            settings = overridden(settings, models=args.model, reasoning=args.reasoning, style=args.style, fandom=args.fandom)
+        except ValueError as exc:
+            raise UsageError(str(exc)) from None
         if parallel is not None:
             settings = replace(settings, parallel=parallel)
         if getattr(args, "character_notes", False):

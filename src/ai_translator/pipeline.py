@@ -63,6 +63,7 @@ from . import seal as seal_key
 from .seal import seal, sealed
 from .term_table import table_entries, text_rows, workbook_rows
 from .spelling import russian_spelling
+from .spoken import spoken_apart
 from .tidy import printed_numbers, russian_dashes, russian_hyphens, russian_letters, russian_punctuation, russian_quotes, russian_spacing, russian_words, uniform_dialogue, uniform_signs, uniform_yo, without_formatting
 
 if TYPE_CHECKING:
@@ -1687,6 +1688,10 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     if not told and (turned := _by_sentences(compared, plain, translation) or _by_sentences(turned_ends, plain, translation)) is not None:
         told = True
         yield Doubt(turned, "meaning_changed")
+    if not told and (apart := next(filter(None, (_by_sentences(check, one, other) for one, other in spoken_apart(source, translation)
+                                                 for check in (opposite_doubt, lost_negation))), None)) is not None:
+        told = True
+        yield Doubt(apart, "meaning_changed")
     if not told and (swap := other_of_its_kind(source, translation)) is not None:
         yield Doubt(f"В оригинале {swap[0]}, а в переводе «{swap[1]}».", "meaning_changed")
     if (another := pronoun_doubt(source, translation)) is not None:

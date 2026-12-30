@@ -48,7 +48,7 @@ class CommandLineEdgeTests(TestCase):
         self.assertIn("циклическая символическая ссылка", json.loads(stdout.splitlines()[-1])["message"])
 
     def test_the_command_placeholder_is_russian(self):
-        for args in ((), ("foo",)):
+        for args in (("--json-event",), ("foo",)):
             with self.subTest(args=args):
                 status, _, stderr = run_cli(*args)
                 self.assertEqual(status, 2)

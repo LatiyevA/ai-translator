@@ -20,7 +20,7 @@ from time import monotonic
 
 from .checking import other_translation
 from .cli_messages import russian_argparse
-from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, ModelSettingError, Settings, load_config, parse_config, parse_prices
+from .config import MAX_CONTEXT_CHARS, MAX_PARALLEL, MAX_TIMEOUT, STAGES, STYLES, ModelSettingError, Settings, load_config, parse_config, parse_prices
 from .console import configure_output
 from .desktop_checking import BOOKS, CheckDialog
 from .desktop_waiting import awaited
@@ -58,13 +58,14 @@ try:
     from PySide6.QtWidgets import (
         QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
         QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
-        QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTabWidget,
+        QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTabWidget, QToolButton,
         QVBoxLayout, QWidget,
     )
     from . import desktop_dialogs as dialogs
     from .desktop_dialogs import GlossaryDialog, SamplePreview
     from .desktop_dialogs import _confirm_replace as _confirm_replace  # re-exported for callers and tests
     from .desktop_dialogs import confirm
+    from .desktop_form import SectionForm
     from .desktop_panels import ChapterListModel, ChapterPicker, Doubt, ProofreadingRows, ProofreadingView, TxtMapEditor, ask_item, chapter_matches
     from .desktop_reading import ReadingView
 except ModuleNotFoundError as exc:
@@ -86,17 +87,6 @@ except ImportError as exc:
         QT_ERROR += "\nНа Ubuntu 24.04 установите пакет libegl1: sudo apt install libegl1."
 
 HISTORY_LIMIT = 20
-# Ready wishes for «Стиль», in words that the model follows; docs/configuration.md lists them for the profile.
-STYLES = {
-    "Классическая проза": "Плавная литературная речь, как в изданных переводах китайской классики: полные предложения, без современных словечек.",
-    "Уся и сянься": "Приподнятый тон старых легенд: сдержанный рассказ, учтивые обращения, без современных слов в речи героев.",
-    "Веб-новелла": "Живой быстрый рассказ: короткие фразы, разговорные диалоги, никакого канцелярита.",
-    "Игровой мир (ЛитРПГ)": "Живой быстрый рассказ. Сообщения системы в [квадратных скобках], слова игры как у русских игроков: уровень, навык, урон, перезарядка.",
-    "Современный роман": "Естественная современная речь: рассказ нейтрален, у каждого героя свой голос.",
-    "Для детей": "Простые ясные предложения и тёплый тон, без сложных слов и длинных оборотов.",
-    "Обращения по-китайски": "Обращения оставляй русскими буквами: шисюн, шицзе, шифу, гэгэ.",
-    "Обращения по-русски": "Обращения переводи: старший брат, старшая сестра, наставник, господин.",
-}
 # What tells the volumes of a series apart in the names of their files.
 _VOLUME = re.compile(r"[0-9]+|[IVX]+(?![A-Za-z])|[一二三四五六七八九十上中下]")
 # The books of the queue that the window names.
@@ -179,6 +169,11 @@ PROVIDERS = {
 }
 FORMATS = "Книги (*.txt *.epub *.fb2 *.fb2.zip);;Главы: архив или страницы (*.zip *.html *.htm *.mhtml *.docx *.doc *.rtf *.odt *.md);;Книги PDF и Kindle (*.pdf *.mobi *.azw3 *.azw *.prc)"
 BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
+
+
+def _wants_text(path: Path) -> bool:
+    """A document, a folder or an archive, which is translated by the TXT made of it."""
+    return path.is_dir() or path.is_file() and (path.suffix.lower() in PAGE_SUFFIXES or is_archive(path))
 
 
 def is_book(path: Path) -> bool:
@@ -353,13 +348,14 @@ class Window(QMainWindow):
         splitter.addWidget(self.options)
         setup = QWidget()
         self._add_form_tab(setup, "Книга")
-        form = self.form = QFormLayout(setup)
+        form = self.form = SectionForm(setup)
         form.setContentsMargins(14, 16, 14, 14)
         form.setSpacing(10)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
         self.source = self._path_field(form, "Исходная книга", FORMATS, choose=self._browse_books)
         self.source.textEdited.connect(self._paste_text)
+        self.source.returnPressed.connect(self._open_typed)
         self.source_browse = self.last_browse_button
         self.source_browse.setToolTip("Выбрать книгу · Ctrl+O. Можно выбрать или перетащить сразу несколько книг EPUB и FB2: они переведутся по очереди")
         # The books that wait for this one, with the settings that the window has now.
@@ -513,7 +509,7 @@ class Window(QMainWindow):
         self.provider_hint.setTextFormat(Qt.TextFormat.PlainText)
         self.provider_hint.setWordWrap(True)
         form.addRow(self.provider_hint)
-        self.terms_heading = self._heading(form, "Имена и термины")
+        self.terms_heading = form.add_section("Имена и термины")
         self.glossary = self._path_field(form, "Готовый глоссарий", "Глоссарий (*.json *.csv *.tsv *.txt *.xlsx)")
         self.edit_glossary = QPushButton("Редактировать глоссарий…")
         self.edit_glossary.clicked.connect(lambda: self._edit_glossary())
@@ -530,7 +526,7 @@ class Window(QMainWindow):
         self.character_notes.setToolTip("Сбор терминов запишет, кто герой: пол, возраст, манера речи. Перевод учтёт это при "
                                         "выборе рода и тона. Термины будут запрошены заново.")
         form.addRow(self.character_notes)
-        self.quality_heading = self._heading(form, "Качество")
+        self.quality_heading = form.add_section("Качество")
         self.edit = QCheckBox("Включить литературную редактуру")
         form.addRow(self.edit)
         self.edit_ready = QCheckBox("Редактировать и готовый перевод")
@@ -564,7 +560,7 @@ class Window(QMainWindow):
         self.mend_doubts.setToolTip("Модель переведёт заново и сомнительные места: потерянное «не», слово наоборот, другое число или единицу.\n"
                                     "По одному запросу на абзац. Новый текст принимается, если сомнение исчезло.")
         form.addRow(self.mend_doubts)
-        self.book_heading = self._heading(form, "Готовая книга")
+        self.book_heading = form.add_section("Готовая книга")
         self.bilingual = QCheckBox("Китайский оригинал под каждым абзацем")
         self.bilingual.setToolTip("Двуязычная книга собирается из готового перевода без новых запросов.")
         form.addRow(self.bilingual)
@@ -580,7 +576,7 @@ class Window(QMainWindow):
         self.skip_site_lines.setToolTip("Строки вроде «本章完», адреса сайтов и просьбы о голосах не переводятся и не попадают "
                                         "в книгу. Отмечайте до начала перевода.")
         form.addRow(self.skip_site_lines)
-        self.text_heading = self._heading(form, "Исходный TXT")
+        self.text_heading = form.add_section("Исходный TXT")
         self.encoding = QLineEdit()
         self.encoding.setAccessibleName("Кодировка TXT")
         self.encoding.setPlaceholderText("Автоопределение")
@@ -591,7 +587,7 @@ class Window(QMainWindow):
         self.txt_map_editor = QPushButton("Редактировать карту TXT…")
         self.txt_map_editor.clicked.connect(self._edit_txt_map)
         form.addRow(self.txt_map_editor)
-        self.run_heading = self._heading(form, "Ход работы")
+        self.run_heading = form.add_section("Ход работы")
         self.leave_failed = QCheckBox("Не останавливаться на неудачном абзаце")
         self.leave_failed.setToolTip("Без отметки перевод остановится на таком абзаце. С отметкой книга будет готова "
                                      "целиком, а оставшиеся абзацы названы во вкладке «Итог».")
@@ -714,6 +710,12 @@ class Window(QMainWindow):
         model_form.addRow(profile_actions)
 
         self.results = QTabWidget()
+        self.wide = QToolButton()
+        self.wide.setText("Скрыть настройки")
+        self.wide.setAutoRaise(True)
+        self.wide.setToolTip("Отдать книге всё окно и вернуть настройки · F9")
+        self.wide.clicked.connect(self._toggle_options)
+        self.results.setCornerWidget(self.wide)
         splitter.addWidget(self.results)
         splitter.setSizes([490, 570])
         # A narrower panel would hide the ends of its rows, the buttons «Обзор…» among them.
@@ -757,7 +759,7 @@ class Window(QMainWindow):
         self.reading.unite.clicked.connect(self._unite_books)
         self.results.addTab(self.reading, "Чтение")
 
-        self.status = QLabel("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
+        self.status = QLabel("Выберите книгу: TXT, EPUB, FB2, Word, PDF или Kindle.")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
@@ -915,6 +917,7 @@ class Window(QMainWindow):
             (("Ctrl+Return", "Ctrl+Enter"), self._run_shortcut),
             (("Ctrl+I",), self._inspect_shortcut),
             (("Escape",), self._stop_shortcut),
+            (("F9",), self._toggle_options),
         ):
             for key in keys:
                 shortcut = QShortcut(QKeySequence(key), self)
@@ -976,11 +979,42 @@ class Window(QMainWindow):
             tab = 0
         if 0 <= tab < self.options.count():
             self.options.setCurrentIndex(tab)
+        try:
+            folded = json.loads(str(self.preferences.value("foldedSections", "[]") or "[]"))
+        except ValueError:
+            folded = []
+        if isinstance(folded, list):
+            self.form.fold(name for name in folded if isinstance(name, str))
+
+    def _show_options(self, tab: int | None = None) -> None:
+        """Bring the settings back beside the book, on this tab."""
+        self.options.setVisible(True)
+        self.wide.setText("Скрыть настройки")
+        if tab is not None:
+            self.options.setCurrentIndex(tab)
+
+    def _toggle_options(self) -> None:
+        """The whole window for the book, and back."""
+        if self.options.isHidden():
+            self._show_options()
+            return
+        self.options.setVisible(False)
+        self.wide.setText("Показать настройки")
+
+    def _point(self, field: QWidget, message: str) -> None:
+        """Say what is wrong and put the cursor into the field, whichever tab or section hides it."""
+        self.status.setText(message)
+        self._show_options(0)
+        self.form.reveal(field)
+        field.setFocus()
 
     def _store_layout(self):
         self.preferences.setValue("geometry", self.saveGeometry())
+        # The sizes are those of both sides: the next window begins with the settings in sight.
+        self.options.setVisible(True)
         self.preferences.setValue("splitter", self.splitter.saveState())
         self.preferences.setValue("optionsTab", self.options.currentIndex())
+        self.preferences.setValue("foldedSections", json.dumps(self.form.folded_sections(), ensure_ascii=False))
 
     def _add_form_tab(self, page, label):
         scroll = QScrollArea()
@@ -993,6 +1027,7 @@ class Window(QMainWindow):
         field = QLineEdit()
         field.setClearButtonEnabled(True)
         field.setAccessibleName(label)
+        field.textEdited.connect(lambda shown: self._plain_path(field, shown))
         # In a narrow window the row wraps under its label before the path shrinks to a few letters.
         field.setMinimumWidth(170)
         button = QPushButton("Обзор…")
@@ -1060,16 +1095,6 @@ class Window(QMainWindow):
     def context_chars(self, values: tuple[int, int]) -> None:
         self.context_before.setValue(values[0])
         self.context_after.setValue(values[1])
-
-    @staticmethod
-    def _heading(form, text) -> QLabel:
-        heading = QLabel(text)
-        font = heading.font()
-        font.setBold(True)
-        heading.setFont(font)
-        heading.setContentsMargins(0, 8, 0, 0)
-        form.addRow(heading)
-        return heading
 
     @staticmethod
     def _spin(form, label, minimum, maximum, value):
@@ -2053,10 +2078,12 @@ class Window(QMainWindow):
         self.results.setCurrentWidget(self.log)
         if self.process is not None and not self.job_matches_source:
             self.status.setText(PREVIOUS_BOOK_RUNNING)
-        elif self.source.text().strip():
+        elif (source := self.source.text().strip()) and _wants_text(Path(source)):
+            self.status.setText("Нажмите Enter: книга сохранится в TXT, и переводиться будет он.")
+        elif source:
             self.status.setText("Выберите действие для текущей книги.")
         else:
-            self.status.setText("Выберите книгу TXT, EPUB, FB2 или FB2.ZIP.")
+            self.status.setText("Выберите книгу: TXT, EPUB, FB2, Word, PDF или Kindle.")
 
     def _renamed_names(self, source: Path) -> list[tuple[str, str]]:
         """What this book's cache renames already."""
@@ -2196,7 +2223,7 @@ class Window(QMainWindow):
         self.fix_remark.clear()
         self.fix_text.clear()
         self.fix_file.setText(str(path))
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         if start:
             self.start("fix")
 
@@ -2223,7 +2250,7 @@ class Window(QMainWindow):
         self.fix_phrase.setText(excerpt)
         self.fix_remark.setText(remark)
         self.fix_text.clear()
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         self.fix_remark.setFocus()
         self.status.setText("Проверьте замечание для модели и нажмите «Исправить абзац»." if remark
                             else "Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
@@ -2487,25 +2514,54 @@ class Window(QMainWindow):
             event.acceptProposedAction()
             self._queue_books(books)
             return
-        if books:
+        if self._open_files(files):
             event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def _open_files(self, files: list[Path]) -> bool:
+        """Take the books that were dropped, typed or named on the command line; a document or a folder becomes a TXT first."""
+        books = [path for path in files if path.is_file() and is_book(path)]
+        if books:
             # The dialog about the name of a joined book must not hold the file manager in the middle of its drop.
             if self._are_chapters(books):
                 QTimer.singleShot(0, lambda: self._join_chapters(books))
             else:
                 self._choose_books(books)
-            return
-        if self.process is None and (pages := [path for path in files if path.is_file() and path.suffix.lower() in PAGE_SUFFIXES]):
-            event.acceptProposedAction()
+            return True
+        if pages := [path for path in files if path.is_file() and path.suffix.lower() in PAGE_SUFFIXES]:
             QTimer.singleShot(0, lambda: self._join_chapters(pages))
-            return
-        if self.process is None and files and (files[0].is_dir() or is_archive(files[0])):
-            event.acceptProposedAction()
+            return True
+        if files and (files[0].is_dir() or is_archive(files[0])):
             QTimer.singleShot(0, lambda: self._open_folder(files[0].resolve()))
-            return
-        event.ignore()
+            return True
         self.status.setText(unsupported_format(files[0]) if files and files[0].is_file()
-                            else "Перетащите книгу TXT, EPUB, FB2 или FB2.ZIP.")
+                            else f"Файл не найден: {files[0]}" if files and not files[0].exists()
+                            else "Перетащите книгу: TXT, EPUB, FB2, Word, PDF или Kindle.")
+        return False
+
+    def _plain_path(self, field: QLineEdit, shown: str) -> None:
+        """A path copied from a file manager may come in quotation marks or as an address: file:///home/…"""
+        text = shown.strip()
+        bare = text[1:-1] if len(text) > 2 and text[0] == text[-1] and text[0] in "\"'" else text
+        if bare.startswith("file://"):
+            bare = QUrl(bare).toLocalFile() or bare
+        if bare != text and Path(bare).is_absolute():
+            field.setText(bare)
+
+    def _open_typed(self) -> None:
+        """Enter in the field of the book opens what the button does not: a document, a folder, an archive."""
+        path = Path(self.source.text().strip()).expanduser()
+        if self.process is None and self.source.text().strip() and not (is_book(path) and path.is_file()):
+            self._open_files([path])
+
+    def open_named(self, name: str) -> None:
+        """The book that the command line or a file manager has given."""
+        path = Path(name)
+        if is_book(path):
+            self.source.setText(str(path))
+        else:
+            self._open_files([path])
 
     @staticmethod
     def _are_chapters(books: list[Path]) -> bool:
@@ -2520,7 +2576,7 @@ class Window(QMainWindow):
 
     def _choose_books(self, books: list[Path]) -> None:
         """Take the first book and let the others wait for it."""
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         self.source.setText(str(books[0]))
         self.source.setFocus()
         if len(books) > 1:
@@ -2589,7 +2645,7 @@ class Window(QMainWindow):
             self.status.setText(window_words(f"Не удалось сохранить текст. {describe(exc)}"))
             return
         self.preferences.setValue("lastDirectory", str(target.parent))
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         self.source.setText(str(target))
         self.status.setText(f"Текст сохранён и выбран: {target.name}")
 
@@ -2632,7 +2688,7 @@ class Window(QMainWindow):
         except (ValueError, OSError) as exc:
             self.status.setText(window_words(f"Не удалось собрать книгу из {source}. {describe(exc)}"))
             return
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         self.source.setText(str(target))
         self.source.setFocus()
         copies = f", повторов пропущено {len(joined.copies)}" if joined.copies else ""
@@ -2764,7 +2820,7 @@ class Window(QMainWindow):
         if self.process is not None:
             return
         if action == "fix" and not self.fix_phrase.text().strip() and not self.fix_file.text().strip():
-            self.options.setCurrentIndex(0)
+            self._show_options(0)
             self.fix_phrase.setFocus()
             self.status.setText("Укажите фразу из абзаца, который нужно исправить.")
             return
@@ -2773,7 +2829,7 @@ class Window(QMainWindow):
                 for pair in self._renames():
                     parse_rename(pair)
             except ValueError as exc:
-                self.options.setCurrentIndex(0)
+                self._show_options(0)
                 self.old_name.setFocus()
                 self.status.setText(str(exc) if self.old_name.text().strip() else "Укажите имя, которое стоит в книге.")
                 return
@@ -2809,7 +2865,7 @@ class Window(QMainWindow):
             try:
                 profile = self._profile_text()
             except ValueError as exc:
-                self.options.setCurrentIndex(1)
+                self._show_options(1)
                 if isinstance(exc, ModelSettingError):
                     model, effort = self.models[STAGES.index(exc.stage)]
                     (model if exc.field == "model" else effort).setFocus()
@@ -2826,7 +2882,7 @@ class Window(QMainWindow):
         # An estimate reads the typed cache too, so it is checked for every action that opens one.
         typed_cache = Path(self.cache.text().strip()) if self.cache.text().strip() else None
         if typed_cache is not None and action not in ("doctor", "chapters") and not typed_cache.parent.is_dir():
-            self.status.setText(f"Папка для файла кеша не существует: {typed_cache.parent}")
+            self._point(self.cache, f"Папка для файла кеша не существует: {typed_cache.parent}")
             return
         output = None
         replacements = []
@@ -2836,15 +2892,13 @@ class Window(QMainWindow):
             output = Path(self.output.text().strip()) if self.output.text().strip() else suggested
             formats = output_suffixes(source) if action in BOOK_ACTIONS else GLOSSARY_FILES if action == "glossary" else (book_suffix(suggested),)
             if book_suffix(output) not in formats:
-                self.status.setText(f"Для этого действия укажите выходной файл {' или '.join(map(str.upper, formats))}.")
+                self._point(self.output, f"Для этого действия укажите выходной файл {' или '.join(map(str.upper, formats))}.")
                 return
             destinations = [output]
             if action not in ("glossary", *CACHED_ACTIONS) and self.save_glossary.text().strip():
                 extra_glossary = Path(self.save_glossary.text().strip())
                 if extra_glossary.suffix.lower() not in GLOSSARY_FILES:
-                    self.status.setText("Выходной глоссарий должен иметь расширение .json, .xlsx или .csv.")
-                    self.options.setCurrentIndex(0)
-                    self.save_glossary.setFocus()
+                    self._point(self.save_glossary, "Выходной глоссарий должен иметь расширение .json, .xlsx или .csv.")
                     return
                 destinations.append(extra_glossary)
             reads = [source]
@@ -3672,7 +3726,7 @@ def main(argv: list[str] | None = None) -> int:
         parser = argparse.ArgumentParser(
             prog="ai-translator-desktop", description="Десктопное приложение для литературного перевода книг.",
         )
-        parser.add_argument("book", nargs="?", metavar="КНИГА", help="Открыть книгу TXT, EPUB, FB2 или FB2.ZIP.")
+        parser.add_argument("book", nargs="?", metavar="КНИГА", help="Открыть книгу или папку с главами.")
         args = parser.parse_args(argv)
     if QApplication is None:
         print(QT_ERROR, file=sys.stderr)
@@ -3703,7 +3757,7 @@ def main(argv: list[str] | None = None) -> int:
     heartbeat.start(200)
     app.aboutToQuit.connect(window.abandon_worker)
     if args.book is not None:
-        window.source.setText(args.book)
+        window.open_named(args.book)
     window.show()
     return app.exec()
 
