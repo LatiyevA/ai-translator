@@ -175,6 +175,10 @@ def _said_short(value: float) -> float:
     return value + rest * 999 if value > 10 ** 6 and rest < 1000 and rest % 50 == 0 else value
 
 
+# 今年七十有三 says no 岁.
+_AGE_TOLD = re.compile("(?:今年|年方|年已|年近|年届|芳龄|高寿|年纪|虚度|享年)(?:都|也|已经|已|刚|整|才|是)*$")
+
+
 def changed_number(source: str, translation: str) -> tuple[str, str] | None:
     """The numeral of the original that is missing and the number written instead, or None when all looks right."""
     # 1,000人 is a thousand people.
@@ -195,7 +199,7 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
             values |= {value + shift for value in values for shift in shifts if value <= 24}
         elif source[match.start() - 1:match.start()] in ("点", "时", ":") and match.start():
             values |= {60 - value for value in values if value < 60}
-        elif following in ("岁", "歲") and _YEAR_RUNS.search(translation):
+        elif (following in ("岁", "歲") or _AGE_TOLD.search(source[:match.start()])) and _YEAR_RUNS.search(translation):
             values |= {value + 1 for value in values}
         elif following == "年" and len(numeral) <= 2:
             values |= {value + century for value in values for century in (1900, 2000)}
