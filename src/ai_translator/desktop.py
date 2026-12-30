@@ -41,7 +41,7 @@ from .renaming import Renames, parse_rename
 from .paths import BOOK_FORMATS, book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
+    STAGE_NAMES, SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
     read_request_budget, state_for_reading,
 )
 from .prices import PAID_PROVIDERS, Price
@@ -66,7 +66,7 @@ try:
     from .desktop_dialogs import _confirm_replace as _confirm_replace  # re-exported for callers and tests
     from .desktop_dialogs import confirm
     from .desktop_form import SectionForm
-    from .desktop_panels import ChapterListModel, ChapterPicker, Doubt, ProofreadingRows, ProofreadingView, TxtMapEditor, ask_item, chapter_matches
+    from .desktop_panels import ChapterListModel, ChapterPicker, Doubt, ProofreadingRows, ProofreadingView, ReportRow, TxtMapEditor, ask_item, chapter_matches
     from .desktop_reading import ReadingView
 except ModuleNotFoundError as exc:
     if exc.name not in {"PySide6", "shiboken6"}:
@@ -3102,7 +3102,7 @@ class Window(QMainWindow):
                     mendable = _mendable(event)
                     self.pending_review.append(message, doubt=event.get("attention") is True, mendable=mendable,
                                                settled=mendable is not None and mendable.key in self.settled_doubts,
-                                               kind=str(event.get("status", "")))
+                                               kind=str(event.get("status", "")), shown=_shown(event, message))
                 except OSError as exc:
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
@@ -3689,6 +3689,17 @@ class Window(QMainWindow):
         self.preferences.setValue("readingPlaces", json.dumps(places, ensure_ascii=False))
         self.review_summary.set_report(None, None)
         event.accept()
+
+
+def _shown(event: dict, message: str) -> ReportRow | None:
+    """What the table of the proofreading shows of a row of the report; None for a report without the parts."""
+    if not isinstance(event.get("reason"), str) or not isinstance(event.get("original_excerpt"), str):
+        return None
+    address = "/".join(str(event.get(part, "")) for part in ("section", "block", "part"))
+    stage = STAGE_NAMES.get(str(event.get("stage", "")), "")
+    chapter = event.get("chapter_translation") or event.get("chapter_title") or ""
+    return ReportRow(message, "\n".join(filter(None, (str(chapter)[:60], " · ".join(filter(None, (stage, address)))))),
+                     " ".join(event["reason"].split()), str(event.get("translation_excerpt", "")), event["original_excerpt"])
 
 
 def _mendable(event: dict) -> "Doubt | None":

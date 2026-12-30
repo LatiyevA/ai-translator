@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .fixes import phrase_of
+from .glosses import explained, plain
 
 _STYLE = """:root{color-scheme:light dark}
 body{max-width:46rem;margin:0 auto;padding:1rem;font:1rem/1.5 system-ui,sans-serif}
@@ -89,7 +90,7 @@ def write_page(path: Path, title: str, summary: str, doubts: Iterable[Doubt], na
     for doubt in doubts:
         kinds[doubt.kind] += 1
         # A place keeps its tick in a list made again after some of the others were mended.
-        name = hashlib.sha256("\n".join((doubt.reason, doubt.translation, doubt.source)).encode("utf-8", "replace")).hexdigest()[:16]
+        name = hashlib.sha256("\n".join((plain(doubt.reason), doubt.translation, doubt.source)).encode("utf-8", "replace")).hexdigest()[:16]
         taken[name] += 1
         texts = "".join(f'<p class="{style}"{language}>{_joined(text)}</p>' for style, language, text in (
             ("translation", "", doubt.translation), ("source", ' lang="zh"', doubt.source)) if text.strip())
@@ -97,7 +98,7 @@ def write_page(path: Path, title: str, summary: str, doubts: Iterable[Doubt], na
         wish = f' data-phrase="{_joined(phrase)}" data-remark="{_joined(doubt.remark)}"' if phrase else ""
         wishes += bool(phrase)
         rows.append(f'<article id="p{name}-{taken[name]}" data-of="{escape(doubt.kind)}"{wish}><p class="where"><label><input type="checkbox"> '
-                    f'{_joined(doubt.where)}</label></p><p class="reason">{_joined(doubt.reason)}</p>{texts}</article>')
+                    f'{_joined(doubt.where)}</label></p><p class="reason">{_joined(explained(doubt.reason))}</p>{texts}</article>')
     boxes = "".join(f'<label><input type="checkbox" data-kind="{escape(kind)}" checked> {_joined(names.get(kind, kind))} ({count})</label>'
                     for kind, count in kinds.most_common())
     store = hashlib.sha256(title.encode("utf-8", "replace")).hexdigest()[:16]

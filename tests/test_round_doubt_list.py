@@ -221,12 +221,12 @@ class DoubtsInTheWindowTests(TestCase):
         with patch.object(DoubtsDialog, "exec", settle), patch.object(window, "start") as start:
             view.fix_all.click()
         start.assert_not_called()
-        self.assertEqual(view.rows.toPlainText(), "1/2/1 · Имя. · 张伟走了。")
+        self.assertEqual([row.text for row in view.shown], ["1/2/1 · Имя. · 张伟走了。"])
         run(row(1, "Чжань"))
         self.assertFalse(view.fix_all.isEnabled())
         self.assertIs(window.results.currentWidget(), window.run_summary)
         self.assertIn("уже отметили как верные: 1.", window.run_summary.toPlainText())
-        self.assertEqual(view.rows.toPlainText(), "1/1/1 · Имя. · 张伟走了。")
+        self.assertEqual([row.text for row in view.shown], ["1/1/1 · Имя. · 张伟走了。"])
         run(row(1, "Чжэнь"))
         self.assertTrue(view.fix_all.isEnabled())
 

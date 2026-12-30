@@ -290,7 +290,7 @@ class ReadingTests(TestCase):
         run("read")
         self.assertEqual(list(window.reading.doubts), [3])
         # From a doubt to its place in the book, and from there to the fix of the paragraph.
-        self.assertIn("他抬起右手", window.review_summary.rows.toPlainText())
+        self.assertEqual([row.original for row in window.review_summary.shown], ["他抬起右手。"])
         window.review_summary.read.click()
         self.assertIs(window.results.currentWidget(), window.reading)
         self.assertEqual(window.reading.original(), "他抬起右手。")

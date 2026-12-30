@@ -40,6 +40,7 @@ from .cli_messages import russian_argparse
 from .console import configure_output, counted
 from .footnotes import Footnotes
 from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, missing_book, read_book, read_chapters, repeated_passages
+from .glosses import explained
 from .languages import other_original, translated_beside, why_no_chinese
 from .markup import HAN
 from .names import name_doubts
@@ -1383,6 +1384,8 @@ def _run(args: argparse.Namespace) -> None:
         def keep(row: dict) -> None:
             # The checks read the names as the glossary has them; the reader sees those of the book. The remark is for the model.
             shown = {key: respelled.apply(row[key], count=False) for key in ("reason", "translation_excerpt") if key in row}
+            if "reason" in shown:
+                shown["reason"] = explained(shown["reason"])
             spool.write(json.dumps({**row, **shown}, ensure_ascii=False) + "\n")
 
         proofreading = Proofreading(keep)
@@ -2146,7 +2149,7 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
     if args.output is None or args.json_events:
         for pair, kind, reason in check.found:
             message = place_text(pair, reason)
-            report("check_item", message if args.json_events else f"\n{message}", chapter=pair.chapter, paragraph=pair.place, status=kind, reason=reason,
+            report("check_item", message if args.json_events else f"\n{message}", chapter=pair.chapter, paragraph=pair.place, status=kind, reason=explained(reason),
                    translation=pair.translation[:1000], original=pair.source[:500])
     outputs = [(path, writer, role) for path, writer, role in (
         (args.output, check.write_places, "check"), (save_pairs, check.write_table, "pairs"), (save_glossary, check.write_names, "glossary"))

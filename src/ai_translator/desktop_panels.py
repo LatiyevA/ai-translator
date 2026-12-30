@@ -1,6 +1,6 @@
 import codecs
 import hashlib
-import shutil
+import json
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -8,9 +8,9 @@ from typing import NamedTuple
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QPoint, QRect, QSize, Qt
 from PySide6.QtWidgets import (
-    QAbstractButton, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QLayout, QLayoutItem, QLineEdit,
-    QListView, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
-    QWidget,
+    QAbstractButton, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QLayoutItem, QLineEdit,
+    QListView, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .errors import describe
@@ -456,7 +456,19 @@ class Doubt(NamedTuple):
         return hashlib.sha256("\0".join((self.original, self.translated, self.remark)).encode()).hexdigest()[:20]
 
 
+class ReportRow(NamedTuple):
+    """A row of the report: the line for a file, and what the table shows of it."""
+
+    text: str
+    place: str = ""
+    reason: str = ""
+    translated: str = ""
+    original: str = ""
+
+
 class ProofreadingRows:
+    """The report of a long book is kept in a file, one row on a line."""
+
     PAGE_SIZE = 100
 
     def __init__(self):
@@ -472,7 +484,7 @@ class ProofreadingRows:
         # Doubts that the user has called right; they stay among all the rows.
         self.settled = 0
 
-    def append(self, row, *, doubt=False, mendable: Doubt | None = None, settled=False, kind=""):
+    def append(self, row, *, doubt=False, mendable: Doubt | None = None, settled=False, kind="", shown: ReportRow | None = None):
         if settled:
             self.settled += 1
         elif mendable is not None:
@@ -482,7 +494,10 @@ class ProofreadingRows:
             self.kinds[self.file.tell()] = kind
         if not self.count % self.PAGE_SIZE:
             self.offsets.append(self.file.tell())
-        self.file.write(row + "\n")
+        if shown is None:
+            told, _, original = row.rpartition(" · ")
+            shown = ReportRow(row, told, original=original) if told else ReportRow(row, row)
+        self.file.write(json.dumps(shown, ensure_ascii=False) + "\n")
         self.count += 1
 
     def settle(self, keys):
@@ -504,23 +519,23 @@ class ProofreadingRows:
     def pages(self, doubts=False, kind=""):
         return -(-len(self.of_kind(kind)) // self.PAGE_SIZE) if doubts else len(self.offsets)
 
-    def page(self, number, doubts=False, kind=""):
+    def page(self, number, doubts=False, kind="") -> list[ReportRow]:
+        lines = []
         if doubts:
-            rows = []
             for offset in self.of_kind(kind)[(number - 1) * self.PAGE_SIZE:number * self.PAGE_SIZE]:
                 self.file.seek(offset)
-                rows.append(self.file.readline())
-            self.file.seek(0, 2)
-            return "".join(rows).rstrip("\n")
-        if not self.offsets:
-            return ""
-        self.file.seek(self.offsets[number - 1])
-        return "".join(self.file.readline() for _ in range(self.PAGE_SIZE)).rstrip("\n")
+                lines.append(self.file.readline())
+        elif self.offsets:
+            self.file.seek(self.offsets[number - 1])
+            lines = [self.file.readline() for _ in range(self.PAGE_SIZE)]
+        self.file.seek(0, 2)
+        return [ReportRow(*json.loads(line)) for line in lines if line]
 
     def write(self, target):
-        """Copy every row to an open text file."""
+        """Write the line of every row to an open text file."""
         self.file.seek(0)
-        shutil.copyfileobj(self.file, target)
+        for line in self.file:
+            target.write(ReportRow(*json.loads(line)).text + "\n")
         self.file.seek(0, 2)
 
     def close(self):
@@ -537,8 +552,21 @@ class ProofreadingView(QWidget):
         self.summary = QLabel(REVIEW_EMPTY)
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
-        self.rows = QPlainTextEdit(readOnly=True)
-        self.rows.setAccessibleName("Адреса фрагментов исходной книги")
+        self.shown: list[ReportRow] = []
+        self.rows = QTableWidget(0, 4)
+        self.rows.setAccessibleName("Замечания вычитки")
+        self.rows.setHorizontalHeaderLabels(("Место", "Замечание", "Перевод", "Оригинал"))
+        self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.rows.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.rows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.rows.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.rows.setTextElideMode(Qt.TextElideMode.ElideNone)
+        heading = self.rows.horizontalHeader()
+        heading.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        heading.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        heading.resizeSection(0, 140)
+        self.rows.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.rows.verticalHeader().hide()
         self.page = QSpinBox()
         self.page.setAccessibleName("Страница вычитки")
         self.page.setPrefix("Страница ")
@@ -558,18 +586,19 @@ class ProofreadingView(QWidget):
         layout.addLayout(top)
         layout.addWidget(self.rows)
         self.fix = QPushButton("Исправить абзац…")
-        self.fix.setToolTip("Перевести заново абзац из строки, где стоит курсор")
+        self.fix.setToolTip("Перевести заново абзац из выбранной строки")
         self.fix_all = QPushButton("Исправить списком…")
         self.fix_all.setToolTip("Выбрать среди мест, которые стоит проверить, и перевести их заново за один запуск")
         bottom = Flow()
         self.read = QPushButton("Показать в книге")
-        self.read.setToolTip("Открыть во вкладке «Чтение» абзац из строки, где стоит курсор")
+        self.read.setToolTip("Открыть во вкладке «Чтение» абзац из выбранной строки. То же делает двойной щелчок")
         bottom.addWidget(self.page)
         bottom.addWidget(self.read)
         bottom.addWidget(self.fix)
         bottom.addWidget(self.fix_all)
         layout.addLayout(bottom)
         self.page.valueChanged.connect(self._render)
+        self.rows.cellDoubleClicked.connect(lambda: self.read.click())
         self.only_doubts.toggled.connect(self._show_pages)
         self.kind.currentIndexChanged.connect(self._show_pages)
         self.items = None
@@ -586,14 +615,13 @@ class ProofreadingView(QWidget):
         if rows is not None:
             self.destroyed.connect(rows.close)
         if header:
-            self.summary.setText(
-                f"{header['message']} Без сверки: {header['parts'] - header['checked']}.\n"
-                f"{header['source']} · ревизия {header['revision']}\n"
-                "Адрес: секция / блок с китайским текстом / часть, затем глава. "
-                "Прежний кеш может не содержать причины повторных запросов."
-            )
+            unread = header["parts"] - header["checked"]
+            self.summary.setText(header["message"] + (f" Без сверки: {unread}." if header["checked"] and unread else ""))
+            self.summary.setToolTip(f"{header['source']}\nТекст книги: {header['revision']}\n"
+                                    "Адрес места: секция книги / абзац с китайским текстом / его часть.")
         else:
             self.summary.setText(REVIEW_EMPTY)
+            self.summary.setToolTip("")
         self.refresh()
 
     def refresh(self) -> None:
@@ -638,13 +666,29 @@ class ProofreadingView(QWidget):
         self._render(1)
 
     def excerpt(self) -> str:
-        """The start of the original paragraph that the line with the cursor is about."""
-        return self.rows.textCursor().block().text().rpartition(" · ")[2].strip()
+        """The start of the original paragraph that the chosen row is about."""
+        row = self._chosen()
+        return row.original.strip() if row is not None else ""
 
     def remark(self) -> str:
         """What the report suggests to tell the model about that paragraph."""
-        row = self.items.mendable.get(self.rows.textCursor().block().text()) if self.items is not None else None
-        return row.remark if row is not None else ""
+        row = self._chosen()
+        doubt = self.items.mendable.get(row.text) if row is not None and self.items is not None else None
+        return doubt.remark if doubt is not None else ""
+
+    def _chosen(self) -> ReportRow | None:
+        place = self.rows.currentRow()
+        return self.shown[place] if 0 <= place < len(self.shown) else None
 
     def _render(self, page):
-        self.rows.setPlainText(self.items.page(page, self.only_doubts.isChecked(), self.chosen_kind()) if self.items is not None else "")
+        self.shown = self.items.page(page, self.only_doubts.isChecked(), self.chosen_kind()) if self.items is not None else []
+        self.rows.setRowCount(len(self.shown))
+        for place, row in enumerate(self.shown):
+            for column, text in enumerate(row[1:]):
+                self.rows.setItem(place, column, QTableWidgetItem(text))
+        # A column with nothing in it takes the room of the others.
+        for column in range(1, 4):
+            self.rows.setColumnHidden(column, not any(row[column + 1] for row in self.shown))
+        self.rows.scrollToTop()
+        if self.shown:
+            self.rows.setCurrentCell(0, 0)

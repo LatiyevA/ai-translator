@@ -443,10 +443,10 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertIn("стоит проверить 0", window.run_summary.toPlainText())
         self.assertIn("сверено частей 102 из 102", report.summary.text())
         self.assertEqual(report.page.maximum(), 2)
-        self.assertEqual(len(report.rows.toPlainText().splitlines()), 100)
+        self.assertEqual(len(report.shown), 100)
         report.page.stepUp()
-        self.assertIn("1/102/1", report.rows.toPlainText())
-        self.assertEqual(len(report.rows.toPlainText().splitlines()), 2)
+        self.assertTrue(any("1/102/1" in row.text and "1/102/1" in row.place for row in report.shown))
+        self.assertEqual(len(report.shown), 2)
         spool = report.items.file
         window.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -471,8 +471,8 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertIn("стоит проверить 0", window.run_summary.toPlainText())
         report.page.setValue(2)
         self.assertEqual(report.page.value(), 2)
-        self.assertIn("1/102/1", report.rows.toPlainText())
-        self.assertIn("她推开门。", report.rows.toPlainText())
+        self.assertTrue(any("1/102/1" in row.text and "1/102/1" in row.place for row in report.shown))
+        self.assertIn("她推开门。", [row.original for row in report.shown])
         spool = report.items.file
         self.assertFalse(spool.closed)
         self.assertIn(str(window.last_output), window.run_summary.toPlainText())
@@ -480,7 +480,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         window.source.setText(str(other))
         self.assertTrue(spool.closed)
         self.assertIsNone(report.items)
-        self.assertEqual(report.rows.toPlainText(), "")
+        self.assertEqual(report.shown, [])
         self.assertEqual((report.page.value(), report.page.maximum()), (1, 1))
         self.assertFalse(report.page.isEnabled())
         self.assertNotIn(str(self.source), report.summary.text())
@@ -494,7 +494,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         window._restore_last_run(restored)
         self.assertEqual(window.source.text(), str(other))
         self.assertEqual(window.run_summary.toPlainText(), "")
-        self.assertEqual(report.rows.toPlainText(), "")
+        self.assertEqual(report.shown, [])
 
     def test_worker_for_previous_source_cannot_publish_results_after_switch(self):
         window = self.window
@@ -522,7 +522,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertTrue(default_output(self.source, "translate").is_file(), window.log.toPlainText())
         self.assertIsNone(window.review_summary.items)
         self.assertIsNone(window.pending_review)
-        self.assertEqual(window.review_summary.rows.toPlainText(), "")
+        self.assertEqual((window.review_summary.shown, window.review_summary.rows.rowCount()), ([], 0))
         self.assertEqual(window.run_summary.toPlainText(), "")
         self.assertFalse(window.open_result.isEnabled())
         self.assertFalse(window.budget_status.isVisible())

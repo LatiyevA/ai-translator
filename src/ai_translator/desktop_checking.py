@@ -13,6 +13,7 @@ from .desktop_panels import EnterSafeDialog
 from .ebook import writer
 from .desktop_waiting import awaited
 from .errors import describe
+from .glosses import explained
 from .publication import validate_job_paths, write_outputs
 from .renaming import Renames
 from .together import Stopped
@@ -129,7 +130,7 @@ class CheckDialog(EnterSafeDialog):
         rows = [(pair, reason) for pair, own, reason in self.check.found if kind in (None, own)][:ROWS_SHOWN]
         self.table.setRowCount(len(rows))
         for row, (pair, reason) in enumerate(rows):
-            for column, text in enumerate((f"{pair.chapter or 'Начало книги'}\nабзац {pair.place}", reason, pair.translation[:400], pair.source[:200])):
+            for column, text in enumerate((f"{pair.chapter or 'Начало книги'}\nабзац {pair.place}", explained(reason), pair.translation[:400], pair.source[:200])):
                 self.table.setItem(row, column, QTableWidgetItem(text))
         self.table.scrollToTop()
 
