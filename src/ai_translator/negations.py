@@ -163,10 +163,52 @@ _DENIED_ITSELF = re.compile(r"(?<![а-яё])(?:не|ни|без)(?![а-яё])|б
 _DOING = re.compile("(?:ть|ти|чь|[аеиыуя]л[аои]?)(?:ся|сь)?$")
 
 
+# Verbs of which the past does not begin like the infinitive.
+_CHANGED = {
+    "уйти": "ушёл|ушел|ушл|уход", "войти": "вошёл|вошел|вошл|вход", "выйти": "вышел|вышл|выход", "прийти": "пришёл|пришел|пришл|приход", "найти": "нашёл|нашел|нашл|наход", "пойти": "пошёл|пошел|пошл|идёт|шёл", "подойти": "подошёл|подошел|подошл|подход",
+    "взять": "взял|возьм|бер[уёе]|брал", "умереть": "умер|умр|умир", "сесть": "сел[аи]?$|сяд|сад", "лечь": "лёг|легл|лож|ляг", "съесть": "съел|съед|съест", "понять": "понял|пойм|поним", "встать": "встал|встан|вста[её]|поднял", "принять": "принял|прим|приним",
+    "открыть": "откр", "купить": "купил|купл|покуп", "увидеть": "увид|видел", "заснуть": "засну|уснул|спал", "проснуться": "просну", "поднять": "подня|подним", "начать": "нача|начн|начин", "ответить": "ответ|отвеч", "спросить": "спрос|спраш", "простить": "прости|проща|прощ",
+    "догнать": "догна|догон", "позвать": "позва|звал|зов", "убежать": "убеж|убег|сбеж", "вернуться": "верну|возвра", "вернуть": "верну|возвра", "отдать": "отдал|отда", "продать": "прода", "надеть": "надел|надев|наден|одет", "послать": "посла|пошл|отправ",
+}
+
+
 def _stem(word: str) -> str:
     """«дум» of «подумать», which «думала» shares."""
+    if word in _CHANGED:
+        return f"(?:{_CHANGED[word]})"
     bare = re.sub(r"^(?:по|за|на)(?=[а-яё]{5})", "", word) if word.endswith(("ть", "ться")) else word
     return bare[:max(4, len(bare) - 3)]
+
+
+def _verbs_of(source: str) -> list[tuple[int, int, re.Pattern[str]]]:
+    """Where the words of the ``source`` stand, and how the verbs of their meanings begin."""
+    return [(place, length, re.compile(rf"(?:по|за|вы|у|с|на|про|от|при|об|пере|раз|рас)?{_stem(word)}", re.IGNORECASE))
+            for place, length, meaning in words_with_meaning(source) for word in re.split(r",?\s+", meaning)
+            if len(word) > 3 and (word == meaning or _DOING.search(word)) and not _DENIED_ITSELF.search(meaning) and not re.search("[不没无未非戒]", source[place:place + length])
+            or word == meaning and len(word) > 3]
+
+
+_REFUSED = re.compile("(?:不|没有?|未|别)(?:有|能|会|敢|想|再|曾|去|来|肯|愿|可|要|人|让|把|被)?")
+_NOT_DENIED = re.compile("不(?:但|仅|光|只|过|得不|一会|久|禁|由|断|住|停|愧|料|妨|如)|没(?:多久|过|想到|几|准)|未(?:来|必|免)|别(?:人|的|处|墅|致)|差(?:一)?点|[吗？?]|怎|难道|谁|何|岂|哪|莫不|无不|宁|从不.*[却今]|非.*不|才.*不|否则|不然")
+
+
+def lost_beside_a_word(source: str, translation: str) -> tuple[int, int, str] | None:
+    """The denied word of the simplified ``source`` that the translation states, though it denies less than the original does."""
+    if "?" in translation or _NOT_DENIED.search(source) or len(_DENIAL.findall(source)) <= len(_ANY_NOT.findall(translation)):
+        return None
+    told = _verbs_of(source)
+    for denied in _REFUSED.finditer(source):
+        for place, length, verb in told:
+            if place != denied.end() and place != denied.end() - 1:
+                continue
+            for written in re.finditer(r"(?<![а-яё])[а-яё]{4,}", translation, re.IGNORECASE):
+                if verb.match(written[0]) and _DOES.search(written[0]) and not _STILL.search(_clause(translation, written.start())):
+                    return denied.start(), place + length, written[0].lower()
+    return None
+
+
+_DOES = re.compile(r"(?:л|ла|ло|ли|ет|ёт|ит|ут|ют|ат|ят|у|ю|ешь|ёшь|ишь|й|йте|ите)(?:ся|сь)?$", re.IGNORECASE)
+_STILL = re.compile(r"(?<![а-яё])(?:не|нет|ни|нельзя|без|никто|ничего|никогда|едва|чуть|почти|мало|редко|перестал\w*|отказ\w+|вместо|чем|лучше|лишь|только|раньше|прежде|пока|до)(?![а-яё])", re.IGNORECASE)
 
 
 def strange_negation(source: str, translation: str) -> tuple[int, int, str] | None:
@@ -174,10 +216,7 @@ def strange_negation(source: str, translation: str) -> tuple[int, int, str] | No
     if _EXCEPT.search(source) or "?" in translation or len(_DENIAL.findall(source)) >= len(_ANY_NOT.findall(translation)):
         return None
     told = [(place, length, main_words(trace)) for place, length, trace in places_of(source) if source[place:place + length] not in WEAK]
-    told += [(place, length, re.compile(rf"(?:по|за|вы|у|с|на|про|от|при|об|пере|раз|рас)?{_stem(word)}", re.IGNORECASE))
-             for place, length, meaning in words_with_meaning(source) for word in re.split(r",?\s+", meaning)
-             if len(word) > 3 and (word == meaning or _DOING.search(word)) and not _DENIED_ITSELF.search(meaning) and not re.search("[不没无未非戒]", source[place:place + length])
-             or word == meaning and len(word) > 3]
+    told += _verbs_of(source)
     for denied in _NOT_THIS.finditer(translation):
         if _BEFORE_NOT.search(translation[:denied.start()]) or _RATHER.match(translation, denied.end()):
             continue

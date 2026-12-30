@@ -2,7 +2,7 @@
 
 import re
 
-from .declension import forms
+from .declension import every_form, forms
 
 # Between a subject and its verb these say nothing of another subject.
 _ADVERBS = (
@@ -70,18 +70,26 @@ _JOINED = ((_joined(f"{_HE}|{_MEN}", _HE_DID, _SHE_DID), re.compile(r"(?<!\w)[а
 
 # Verbs that act upon nothing: «колёса скрипел» holds no other subject, «билеты раскупил» may.
 _NO_OBJECT = (
-    "скрипе|молча|стуча|блесте|сверка|дрожа|горе|шуме|гуде|звене|греме|свисте|шелесте|опозда|переста|упа|пропа|замолча|умолка|смолка|стих|затих|погас|исчез|замер|погиб|умер|высох|промок|"
+    "залая|лая|завы|заворча|мяука|скрипе|молча|стуча|блесте|сверка|дрожа|горе|шуме|гуде|звене|греме|свисте|шелесте|опозда|переста|упа|пропа|замолча|умолка|смолка|стих|затих|погас|исчез|замер|погиб|умер|высох|промок|"
     "засох|сгоре|наступи|отступи|рухну|вырос|прибы|уе[зх]а|приеха|подъеха|побледне|покрасне|потемне|задрожа|зазвене|загреме|вспыхну|мелькну|сверкну|хрустну|скрипну|тресну|лопну|увя|завя|остыва|осты|стоя|лежа|висе|сиде|спа|торча|беле|темне|плы|лете|полете|взлете|пролете|бежа|побежа"
 )
 _BY_ITSELF = re.compile(
     rf"(?:(?:^|(?<=[.!?…;:—–«]\s)|(?<=«))|(?<=,\s)|(?<=,\sи\s))(?:(?:даже|лишь|только|и|вот|тут|там|[а-яё]{{3,}}о)\s+)?(?:[а-яё]+(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ины|его|её|их)\s+){{0,2}}(?P<noun>[а-яё]{{3,}})\s+(?:(?:в|на|за|из|под|над|у|от|с)\s+[а-яё]{{3,}}\s+)?(?:(?:{_ADVERBS})\s+){{0,3}}"
-    rf"(?P<verb>[а-яё]{{2,}}[аеиыуяоё]л(?:ся|ась|ось|ись)|(?:{_NO_OBJECT})л?(?:[аои])?)(?![\w-])"
+    rf"(?:(?P<verb>[а-яё]{{2,}}[аеиыуяоё]л(?:ся|ась|ось|ись)|(?:{_NO_OBJECT})л?(?:[аои])?)|(?P<acts>{_HE_DID}|{_SHE_DID}|{_THEY_DID}))(?![\w-])(?P<rest>[^.!?…;:—–]*)"
 )
+# What may be the subject of such a verb further on: «меч держала старуха».
+_MAY_ACT = {
+    "he": re.compile(r"(?<![\w-])(?:он|кто|никто|[а-яё]*[бвгджзклмнпрстфхцчшщйь])(?![\w-])"),
+    "she": re.compile(r"(?<![\w-])(?:она|[а-яё]*[аяь])(?![\w-])"),
+    "many": re.compile(r"(?<![\w-])(?:они|все|мы|вы|[а-яё]*[иыаяе])(?![\w-])"),
+}
 
 
 # A thing may be feared or touched: «смерти боялся», «дома остался».
 _OF_SOMETHING = re.compile("(?:по)?бо[яи]|опаса|каса|косну|держа|доби|лиши|дожд|стесня|слуша|остерег|чужда|стыди|стои|кос|хвати|сторони|наслуша|напи|нае|начита|нахвата|придерж|избег|набра|ослуша|испуга|пуга")
-_ELSE = frozenset("дома муж жена верх".split())
+_ELSE = frozenset("дома муж жена верх правда".split())
+# «Суп съела, посуду помыла»: a thing at the start is mostly acted upon, but these act themselves.
+_FORCES = frozenset("ветер вихрь ураган снег дождь град гром огонь мороз холод страх гнев ужас стыд голос взгляд звук шум свет туман дым удар взрыв поезд автобус самолёт корабль лифт поток водопад сон ночь боль смерть болезнь жизнь кровь тень тьма судьба".split())
 
 
 def _by_itself(small: str) -> tuple[int, int] | None:
@@ -89,11 +97,14 @@ def _by_itself(small: str) -> tuple[int, int] | None:
     known = forms()
     for match in _BY_ITSELF.finditer(small):
         told = known.get(match["noun"])
-        verb = match["verb"].removesuffix("ся").removesuffix("сь")
+        verb = (match["verb"] or match["acts"]).removesuffix("ся").removesuffix("сь")
         if told is None or match["noun"] in _ELSE or not verb.endswith(("л", "ла", "ло", "ли")):
             continue
         cases = {case for case, _, _ in told}
         if "nom" not in cases or cases - {"nom", "acc"} and (cases - {"nom", "acc", "gen"} or _OF_SOMETHING.match(verb)):
+            continue
+        # Something that may be acted upon as well leaves room for another subject: «меч держала она».
+        if match["acts"] and cases != {"nom"} and cases != {"nom", "acc"}:
             continue
         # «Снял фартук и взялась», «стая за стаей тянулись».
         between = small[match.end("noun"):match.start("verb")]
@@ -105,17 +116,65 @@ def _by_itself(small: str) -> tuple[int, int] | None:
         # «Риса осталось мало».
         if does in agree or does == "it" and "gen" in cases or agree == {"he"} and does != "many" and "acc" not in cases:
             continue
+        if match["acts"] and cases != {"nom"} and (does in ("it", "many") or match["noun"] not in _FORCES or _MAY_ACT[does].search(match["rest"])):
+            continue
         # «Отец, мать, сын погибли», «на полу лежали мел, нож и ключ остались».
         before = re.split(r"[.!?…;:—–«]", small[:match.start()])[-1]
         if before.strip(" ,") and (does == "many" or "many" in agree) and any(len(part.split()) < 3 for part in re.split(r",", before) if part.strip()):
             continue
-        return match.start("noun"), match.end()
+        return match.start("noun"), match.start("rest")
     return None
+
+
+# «Писал она», «шла он», «он села»: the rest of the clause has no verb that would agree.
+_BEFORE_IT = ((re.compile(rf"{_START}(?:{_SHE_DID}|шла|пела|ела)\s+он(?![\w-])|{_START}он\s+села(?![\w-])"), re.compile(rf"(?<![\w-])(?:{_HE_DID})(?![\w-])")),
+              (re.compile(rf"{_START}(?:{_HE_DID})\s+она(?![\w-])"), re.compile(rf"(?<![\w-])(?:{_SHE_DID})(?![\w-])")))
+_STANDS = re.compile(
+    rf"(?<![\w-])(?P<verb>[а-яё]{{2,}}[аеиыуяоё]л(?:ся|ась|ось|ись)|(?:{_NO_OBJECT}|прозвуча|раздал|шл)л?(?:[аои])?)\s+(?:(?:лишь|только|уже|ещё|всё|там|тут|вдруг)\s+)?(?:[а-яё]+(?:ый|ий|ой|ая|яя|ое|ее|ые|ие)\s+){{0,2}}(?P<noun>[а-яё]{{3,}})(?![\w-])"
+)
+# How long and how far: «проспал ночь», «пробежала метр».
+_HOW_LONG = frozenset("ночь минута минуту неделя неделю час день год месяц век вечер метр километр шаг круг этаж раз секунда жизнь путь миг гектар дорога верх стена тень половина".split())
+
+
+def _after_it(small: str) -> tuple[int, int] | None:
+    for pattern, agrees in _BEFORE_IT:
+        for match in pattern.finditer(small):
+            clause = _MARKS.split(small[match.end():], maxsplit=1)[0]
+            before = _MARKS.split(small[:match.start()])[-1]
+            if not agrees.search(clause) and not agrees.search(before):
+                return match.span()
+    known = every_form()
+    for match in _STANDS.finditer(small):
+        noun, verb = match["noun"], match["verb"].removesuffix("ся").removesuffix("сь")
+        told = known.get(noun)
+        if told is None or noun in _HOW_LONG or noun in _ELSE or not verb.endswith(("л", "ла", "ли")):
+            continue
+        cases = {case for case, _, _ in told}
+        if "nom" not in cases or cases - {"nom", "acc", "gen"} or "gen" in cases and _OF_SOMETHING.match(verb):
+            continue
+        does = "many" if verb.endswith("ли") else "she" if verb.endswith("ла") else "he"
+        agree = {"many" if number == "many" else gender for case, number, gender in told if case == "nom"}
+        # «Стояли дом и сарай», «врач пришла», «Маша, где стоял дом»: another subject may come before or after.
+        if does in agree or agree == {"he"} and "acc" not in cases or does == "many" and re.match(r"\s*(?:,|и\s|с\s|со\s)", small[match.end():]):
+            continue
+        before = _MARKS.split(small[:match.start()])[-1]
+        if _PLACED.fullmatch(before) is None:
+            continue
+        return match.span()
+    return None
+
+
+_MARKS = re.compile(r"[,.!?…;:—–«»()\n]|\s(?:и|а|но)\s")
+# In front of the verb only a place, a time or an adverb may stand, no subject of its own.
+_PLACED = re.compile(
+    r"\s*(?:(?:(?:в|во|на|за|под|над|у|с|со|из|от|до|по|к|ко|при|перед|около|возле|среди|между|через|после|посреди|вокруг|напротив|из-за|из-под)\s+(?:(?:[а-яё]+(?:ом|ем|ой|ей|ых|их|ым|им|ого|его|ую|юю|ый|ий|ые|ие)|его|её|их)\s+){0,2}[а-яё]+"
+    rf"|{_ADVERBS}|и|а|но|вот|там|тут|где-то|уже|всё)\s+)*"
+)
 
 
 def far_verb(small: str) -> tuple[int, int] | None:
     """The span of a subject and the verb of the other gender in a text of small letters."""
-    if (alone := _by_itself(small)) is not None:
+    if (alone := _by_itself(small) or _after_it(small)) is not None:
         return alone
     for pattern in _PATTERNS:
         for found in pattern.finditer(small):
