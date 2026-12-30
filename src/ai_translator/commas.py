@@ -47,8 +47,14 @@ _WHILE = re.compile(rf"{_START}(?!(?:не )?(?:зна|спроси|реши|уз
 _TO_DO = re.compile("(?:ть|ти|ться|чь)$", re.IGNORECASE)
 
 
+def _unless_a_way(match: re.Match[str]) -> str:
+    """«К символу, начиная с которого», «на человека, глядя на которого»: the clause has begun before."""
+    begun = match.string[max(0, match.start() - 2):match.start()] == ", " and match[1].lower().endswith(("я", "в", "сь", "ть", "ти"))
+    return match[0] if begun else f"{match[1]}, "
+
+
 def russian_commas(text: str) -> str:
-    text = _WHILE.sub(r"\1, ", _SUCH.sub(r"\1, ", _IN_WHICH.sub(r"\1, ", text)))
+    text = _WHILE.sub(r"\1, ", _SUCH.sub(r"\1, ", _IN_WHICH.sub(_unless_a_way, text)))
     text = _WHEN.sub(r"\1, ", _SAW.sub(r"\1, ", text))
     text = _WHAT.sub(r"\1, ", _THAT.sub(r"\1, ", text))
     text = _BUT.sub(lambda match: match[0] if match[1].lower() in _BEFORE_BUT[match[2]] else f"{match[1]}, ", text)

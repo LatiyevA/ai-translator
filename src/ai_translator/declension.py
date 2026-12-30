@@ -290,6 +290,7 @@ _STEM = re.compile(
 )
 _MADE_OF = re.compile("камен|деревян|стеклян|соломен|олов|единствен|собствен|торжествен|таинствен|обыкновен|длинн|старин|глинян|кожан|медн|железн|мгновен|степен|внутрен|утрен|осен|весен|военн")
 _TO_WHOM = re.compile("послушн|покорн|понятн|известн|приятн|чужд|родн|дорог|привычн|подвластн|угодн|полезн|вредн|опасн|неведом|неизвестн|ненужн|непонятн|враждебн|предан|параллельн|противн|смешн|жал|нуж")
+_SOFT_ONES = re.compile("син|последн|ранн|поздн|древн|соседн|верхн|нижн|средн|зимн|летн|осенн|весенн|утренн|вечерн|крайн|лишн|внутренн|внешн|давн|прежн|нынешн|тогдашн|сегодняшн|вчерашн|здешн|домашн|передн|задн|дальн|ближн|искренн|полночн|порожн")
 _NOT_THESE = frozenset("острие лишним лишнего вкусное вручную водяной главное нужное военный военного военному данные данных данным подданный пленный пленного служебный единственное важное следственный поэтому съестное насекомое сонной ванной ванную лесной связной дозорный знатный".split())
 
 
@@ -311,12 +312,65 @@ _DETERMINERS["каждое"] = frozenset({("nom", "one", "it"), ("acc", "one", "
 _FEW = frozenset("два три четыре две".split())
 _MANY_OF = frozenset("пять шесть семь восемь девять десять одиннадцать двенадцать пятнадцать двадцать тридцать сорок пятьдесят несколько".split())
 # Forms that are met as other words even there: «после», «три дня».
-_NEVER = frozenset("после уже стали дали три дня пути духи пол другом тем лету шею мыла жала пила сорока практик том потом потому тайной дорогой вдовой добром злом шестом чуть семью рядом кругом следом утром днём днем вечером ночью летом зимой весной осенью силой шагом дома".split())
+_NEVER = frozenset("после уже стали дали три дня пути духи пол другом тем лету шею мыла жала пила сорока практик том потом потому тайной дорогой вдовой добром злом шестом чуть сорок семью рядом кругом следом утром днём днем вечером ночью летом зимой весной осенью силой шагом дома".split())
 _INSIDE = re.compile(r"(?<!\w)(?:в|на|о|об) $")
+
+
+# What a verb wants beside it. The nominative is always allowed: «помог старик».
+_WANTS = (
+    ("dat ins", r"помог(?:ла|ли|ло|ут)?|помо(?:чь|жет|гу|гал\w*|гает|гают|гать)|мешал\w*|помешал\w*|завидовал\w*|позавидовал\w*|угрожал\w*|подчинял(?:ся|ась|ись)|подчинил(?:ся|ась|ись)|улыбнул(?:ся|ась|ись)|улыбал(?:ся|ась|ись)|поклонил(?:ся|ась|ись)|"
+                r"кланял(?:ся|ась|ись)|отомстил\w*|мстил\w*|подражал\w*|принадлежал\w*|принадлежит|принадлежат|радовал(?:ся|ась|ись)|обрадовал(?:ся|ась|ись)|удивил(?:ся|ась|ись)|удивлял(?:ся|ась|ись)|повиновал(?:ся|ась|ись)|служил\w*|приснил(?:ся|ась|ось|ись)|изменял[аи]?|аплодировал\w*|противостоял\w*|соответствовал\w*|сочувствовал\w*|посочувствовал\w*"),
+    ("ins", r"владел\w*|владеет|владеют|владеть|завладел\w*|овладел\w*|управлял\w*|управляет|управлять|командовал\w*|командует|командовать|руководил\w*|руководит|гордил(?:ся|ась|ись)|гордит(?:ся|есь)|пользовал(?:ся|ась|ись)|воспользовал(?:ся|ась|ись)|занимал(?:ся|ась|ись)|занимается|"
+            r"интересовал(?:ся|ась|ись)|любовал(?:ся|ась|ись)|восхищал(?:ся|ась|ись)|наслаждал(?:ся|ась|ись)|увлёкся|увлекл(?:ась|ись)|пожертвовал\w*|рисковал\w*|рискнул\w*|размахивал\w*|взмахнул\w*|махнул\w*|притворил(?:ся|ась|ись)|питал(?:ся|ась|ись)|торговал\w*|торгует|дорожил\w*|обладал\w*|обладает"),
+    ("gen", r"избегал\w*|избежал\w*|избегает|достиг(?:ла|ли|ло)?|добил(?:ся|ась|ись)|лишил(?:ся|ась|ись)|касал(?:ся|ась|ись|ось)|коснул(?:ся|ась|ись|ось)|придерживал(?:ся|ась|ись)|опасал(?:ся|ась|ись)|остерегал(?:ся|ась|ись)"),
+)
+_GOVERNED = [(frozenset(cases.split()), re.compile(rf"(?<![\w-])(?:{verbs})\s+(?:(?:свою|свое|своё|своего|своему|своим|своей|свои|своих|его|её|их|этот|эту|этого|этому|этой)\s+)?(?P<noun>[а-яё]{{3,}})(?![\w-])")) for cases, verbs in _WANTS]
+
+
+def _ungoverned(small: str) -> tuple[int, int] | None:
+    """«Помог старика», «владел меч» with an object in the wrong case."""
+    every = every_form()
+    for wanted, pattern in _GOVERNED:
+        for match in pattern.finditer(small):
+            told = every.get(match["noun"])
+            # «Помог старика поднять», «помог брата одеть».
+            if "dat" in wanted and re.match(r"[^.!?;:—]*?(?<![а-яё])[а-яё]{2,}(?:ть|ти|чь)(?:ся|сь)?(?![\w-])", small[match.end():]):
+                continue
+            # «Ему помогла неделя отдыха», «владел год»: how long.
+            if told is None or match["noun"] in _NEVER or match["noun"] in _OTHER_WORDS or any(case in wanted or case == "nom" for case, _, _ in told):
+                continue
+            return match.span()
+    return None
+
+
+_FAR = re.compile(
+    rf"(?<![\w-])(?P<before>{'|'.join(sorted(_PREPOSITIONS, key=len, reverse=True))})\s+(?P<between>(?:(?:[а-яё]+(?:ый|ий|ой|ая|яя|ую|юю|ое|ого|ому|ом|ем|ым|им|ые|ие|ых|их|ыми|ими)|его|её|их|мой|моя|моё|мою|моей|моего|моему|моим|твой|свой|свою|своей|своего|своему|своим|своём|этот|эту|этой|этом|этим)\s+){{1,2}})(?P<noun>[а-яё]{{3,}})(?![\w-])"
+)
+
+
+def _far_preposition(small: str) -> tuple[int, int] | None:
+    """«К старый дом», «без новой крышу»: an adjective stands between."""
+    every = every_form()
+    for match in _FAR.finditer(small):
+        told, before = every.get(match["noun"]), match["before"]
+        words = match["between"].split()
+        if told is None or match["noun"] in _NEVER or match["noun"] in _OTHER_WORDS or any(word in _NOT_THESE or word in every or not (_STEM.fullmatch(word[:-2]) or _STEM.fullmatch(word[:-3]) or word in _POINTING) for word in words):
+            continue
+        cases = _PREPOSITIONS[before].split()
+        # «Мимо старая птица пролетела», «о великий император», «в новые гости».
+        if any(case in cases for case, _, _ in told) or before in ("о", "мимо", "после", "около", "вокруг", "возле", "вдоль", "против", "про", "в") and any(case == "nom" for case, _, _ in told) or any(case in ("ins", "dat") for case, _, _ in told) and re.search("нн|т(?:ый|ая|ую|ое|ого|ой|ому|ым|ые|ых)$", words[-1]):
+            continue
+        return match.span()
+    return None
+
+
+_POINTING = frozenset("его её их мой моя моё мою моей моего моему моим твой свой свою своей своего своему своим своём этот эту этой этом этим".split())
 
 
 def wrong_form(small: str) -> tuple[int, int] | None:
     """The span of two words of a text of small letters of which the second is a noun in a form that the first does not allow."""
+    if (far := _ungoverned(small) or _far_preposition(small)) is not None:
+        return far
     known, every = forms(), every_form()
     for match in re.finditer(r"(?<![\w-])(?=([а-яё]+(?:-[а-яё]+)?) ([а-яё]+)(?![\w-]))", small):
         first, noun = match[1], match[2]
@@ -340,6 +394,9 @@ def wrong_form(small: str) -> tuple[int, int] | None:
         if len(first) < 5 or first in _NOT_THESE or first in known or _NO_ADJECTIVE.match(first):
             continue
         ending = next((ending for ending in (first[-3:], first[-2:]) if ending in _ADJECTIVES), None)
+        # «Выполняя задания» is no «синяя».
+        if ending == "яя" and not _SOFT_ONES.match(first):
+            continue
         if ending is not None and (ending != "ом" or _INSIDE.search(small, max(0, match.start() - 4), match.start())) and _STEM.fullmatch(first[:-len(ending)]) and not _ADJECTIVES[ending] & told:
             # «Построенный отцом», «слабый здоровьем», «приятное глазу».
             may = {case for case, _, _ in told}

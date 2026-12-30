@@ -172,9 +172,38 @@ _PLACED = re.compile(
 )
 
 
+# «Она на одном дыхании взлетел», «она ни у кого ничего не просил»: everything between a pronoun and its verb belongs to the verb.
+_PLAIN_HE = rf"{_HE_DID}|(?:вы|при|у|от|за|раз|по|под|с|о|до|про|рас|ис|из|воз|вз|на|пере|об)?(?:шиб|н[её]с|в[её]з|в[её]л|полз|сох|мок|вык|ник|стиг|верг|молк|толк|дох|чах|блёк|гр[её]б|скр[её]б|тр[её]с|бр[её]л|пл[её]л|цв[её]л|ш[её]л|м[её]рз|пёк|т[её]к|рос)(?:ся)?"
+_FAR_PRONOUN = [
+    (re.compile(rf"{_START}{who}(?P<between>(?:\s+[а-яё-]+){{0,6}}?)\s+(?P<verb>{wrong})(?![\w-])"), re.compile(rf"(?:{right})")) for who, wrong, right in (
+        (_SHE, _PLAIN_HE, _SHE_DID), (_HE, _SHE_DID, _PLAIN_HE), (_HE, _THEY_DID, _PLAIN_HE), (_SHE, _THEY_DID, _SHE_DID), ("(?:они|мы)", f"{_PLAIN_HE}|{_SHE_DID}", _THEY_DID))
+]
+_ENDS_CLAUSE = re.compile(r"и|а|но|да|или|что|чтобы|как|когда|если|где|куда|кто|чем|будто|словно|пока|хотя|я|ты|он|она|оно|мы|вы|они|это|то|котор\w+|чей|чья|кого|чего|один|одна|сам|сама|весь|вся")
+_BESIDE = frozenset("в во на с со к ко из от за под над у о об по до без через перед при после для между мимо".split())
+
+
+def _far_pronoun(small: str) -> tuple[int, int] | None:
+    known = every_form()
+    for pattern, right in _FAR_PRONOUN:
+        for match in pattern.finditer(small):
+            words, taken = match["between"].split(), False
+            for before, word in zip(["", *words], words):
+                # Another nominative in front of the verb may be its subject: «она знала отец пришёл».
+                if _ENDS_CLAUSE.fullmatch(word) and not (before in _BESIDE and word in ("кого", "чего", "кому", "чём", "ком", "чем")) or right.fullmatch(word) or before not in _BESIDE and (readings := {case for case, _, _ in known.get(word, ())}) and "nom" in readings and "acc" not in readings:
+                    taken = True
+                    break
+            clause = _MARKS.split(small[match.end():], maxsplit=1)[0]
+            # «Она и он пришли», «он с ней пришли».
+            if re.search(r"ли(?:сь)?$", match["verb"]) and (re.search(r"(?:^|\W)(?:и|со?|ни)\s+$", small[:match.start()]) or {"с", "со"} & set(words)):
+                continue
+            if not taken and match["verb"] not in known and not any(right.fullmatch(word) for word in clause.split()) and not re.search(r"(?:ч[её]м|ч[её]го|кого|что|чем|кому|котор[а-яё]+)\s+$", small[:match.start()]):
+                return match.span()
+    return None
+
+
 def far_verb(small: str) -> tuple[int, int] | None:
     """The span of a subject and the verb of the other gender in a text of small letters."""
-    if (alone := _by_itself(small) or _after_it(small)) is not None:
+    if (alone := _by_itself(small) or _after_it(small) or _far_pronoun(small)) is not None:
         return alone
     for pattern in _PATTERNS:
         for found in pattern.finditer(small):

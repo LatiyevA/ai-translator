@@ -8,7 +8,7 @@ from .axes import other_end
 from .contraries import contrary
 from .crossed import crossed
 from .elsewhere import said_elsewhere
-from .negations import lost_beside_a_word, strange_negation
+from .negations import denied_deed, lost_beside_a_word, strange_negation, unable
 from .numerals import DIGITS, UNITS, Rows, _simplified, plain_words
 from .order import added_negation, changed_order, never_after_all
 from .roles import changed_borrower, changed_owner, changed_roles, changed_turn, crossed_feelings
@@ -287,7 +287,9 @@ def opposite_doubt(source: str, translation: str) -> str | None:
     if (denied := strange_negation(plain_words(printed), translation)) is not None:
         start, end, written = denied
         return f"В оригинале {printed[start:end]} без отрицания, а в переводе «{written}»."
-    if (stated := lost_beside_a_word(plain_words(printed), translation)) is not None:
+    if (deed := denied_deed(plain_words(printed), translation)) is not None:
+        return f"В оригинале отрицания нет, а в переводе «{deed}»."
+    if (stated := lost_beside_a_word(plain_words(printed), translation) or unable(plain_words(printed), translation)) is not None:
         start, end, written = stated
         return f"В оригинале отрицание ({printed[start:end]}), а в переводе «{written}» без «не»."
     # 父亲反对，母亲支持 as «мать против, а отец за»: both words are there, but each in the other's place.
