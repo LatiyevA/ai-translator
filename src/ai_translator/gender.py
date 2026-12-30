@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Generic, NamedTuple, TypeVar
 
+from .declension import forms
 from .excerpts import snippet
 
 Place = TypeVar("Place")
@@ -185,6 +186,19 @@ _MAY_BE_HE = re.compile(r"[а-яё]{2}(?!\w)", re.IGNORECASE)
 _LONGEST = 200
 
 
+_OTHER_ENDINGS = {"she": re.compile(r"(?<![\w-])[а-яё]{2,}(?:ого|его|ому|ему|ые|ие|ых|их|ыми|ими)(?![\w-])", re.IGNORECASE),
+                  "he": re.compile(r"(?<![\w-])[а-яё]{2,}(?:ых|их|ой|ей)(?![\w-])", re.IGNORECASE)}
+
+
+def _without_others(text: str, sex: str) -> str:
+    """The text without the nouns and the adjectives that «она» («он») can't stand for: «от отца» has no woman."""
+    def kept(found: re.Match[str]) -> str:
+        known = forms().get(found[0].lower())
+        return " " if known and not any(sex in told for told in known) else found[0]
+
+    return re.sub(r"[а-яё]{3,}", kept, _OTHER_ENDINGS[sex].sub(" ", text), flags=re.IGNORECASE)
+
+
 def pronoun_doubt(source: str, translation: str) -> str | None:
     """Why the one who acts should be compared with the original: 她 is «он», or 他 is «она», and nothing says otherwise."""
     if len(source) > _LONGEST:
@@ -197,7 +211,7 @@ def pronoun_doubt(source: str, translation: str) -> str | None:
     for sign, others, written_as, maybe, told in (("他", _NO_WOMAN, _OF_HER, _MAY_BE_SHE, _ANY_HE), ("她", _NO_MAN, _OF_HIM, _MAY_BE_HE, _ANY_SHE)):
         # Somebody whom the original leaves unnamed may be of the other sex: 他对此感激不尽 as «Он был ей благодарен».
         if source.count(sign) > len(told.findall(translation)) and not others.search(source) and (found := written_as.search(translation)) \
-                and not maybe.search(_NO_NOUNS.sub(" ", translation[:found.start()])):
+                and not maybe.search(_without_others(_NO_NOUNS.sub(" ", translation[:found.start()]), "she" if sign == "他" else "he")):
             return f"В оригинале только {sign}, а в переводе «{found[0].lower()}»."
     # 我赶到渡口时…她站在船尾 as «Когда он добежал до переправы… Она махала»: more people are «он» or «она» than there are 他 and 她.
     if "我" in source and _HE_OR_SHE.search(source) and not _FIRST.search(translation) and not _MY_DEED.search(translation):

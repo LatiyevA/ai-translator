@@ -232,7 +232,7 @@ def _verbs_of(source: str) -> list[tuple[int, int, re.Pattern[str]]]:
 
 
 _REFUSED = re.compile("(?:不|没有?|未|别)(?:有|能|会|敢|想|再|曾|去|来|肯|愿|可|要|人|让|把|被)?")
-_NOT_DENIED = re.compile("除了|[没无]有?.{0,2}不|不[^，。,]{0,3}不|不(?:但|仅|光|只|过|得不|一会|久|禁|由|断|住|停|愧|料|妨|如)|没(?:多久|过|想到|几|准)|未(?:来|必|免)|别(?:人|的|处|墅|致)|差(?:一)?点|[吗？?]|怎|难道|谁|何|岂|哪|莫不|无不|宁|从不.*[却今]|非.*不|才.*不|否则|不然")
+_NOT_DENIED = re.compile("除了|[没无]有?.{0,2}不|不[^，。,]{0,3}不|不(?:但|仅|光|只|过|得不|一会|久|禁|由|断|(?<=[忍禁靠挺])住|停|愧|料|妨|如)|没(?:多久|过|想到|几|准)|未(?:来|必|免)|别(?:人|的|处|墅|致)|差(?:一)?点|[吗？?]|怎|难道|谁|何|岂|哪|莫不|无不|宁|从不.*[却今]|非.*不|才.*不|否则|不然")
 
 
 # 看不清 as «разглядел», 没说完 as «успел договорить»: what was not possible, not done or not allowed is stated.
@@ -264,7 +264,7 @@ def unable(source: str, translation: str) -> tuple[int, int, str] | None:
     if "?" in translation or _NOT_DENIED.search(source):
         return None
     for denied, stated in _UNABLE:
-        if (found := denied.search(source)) is None or len(denied.findall(source)) > 1:
+        if (found := denied.search(source)) is None or len(denied.findall(source)) > 1 or found[0][-1] in source[:found.start()] + source[found.end():]:
             continue
         written = list(stated.finditer(translation))
         if len(written) == 1 and not re.search(rf"(?<![а-яё])(?:нет(?![а-яё])|(?:не|ни)\s+(?:\w+\s+)?{written[0][0][:4]})", translation, re.IGNORECASE) and not _STILL.search(_clause(translation, written[0].start())) and not _NOT_THERE.search(translation):

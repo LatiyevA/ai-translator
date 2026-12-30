@@ -61,7 +61,7 @@ _THOUSANDS = re.compile(r"(?<=[0-9])[,，](?=[0-9]{3}(?![0-9]))")
 _YEAR_RUNS = re.compile(r"(?:ш[её]л|пошёл|пошел|ид[её]т)(?![а-яё])", re.IGNORECASE)
 _AFTER_UNIT = re.compile(rf"({NUMBER})[米块塊元度]([{''.join(DIGITS)}0-9]{{1,2}})(?![{''.join(UNITS)}])")
 # 九十分钟 is «полтора часа» and 一天 «двадцать четыре часа».
-_CONVERTED = {"分钟": 1 / 60, "分鐘": 1 / 60, "秒": 1 / 60, "小时": 60, "个小时": 60, "个钟头": 60, "天": 24, "个月": 1 / 12,
+_CONVERTED = {"个季度": 3, "分钟": 1 / 60, "分鐘": 1 / 60, "秒": 1 / 60, "小时": 60, "个小时": 60, "个钟头": 60, "天": 24, "个月": 1 / 12,
               "年": 12}
 # 五公里 is «пять тысяч метров» only with the metres: «пять тысяч километров» is a mistake.
 _RESCALED = [(units, factor, re.compile(rf"(?<!\w)(?:{written})(?!\w)", re.IGNORECASE)) for units, factor, written in (
@@ -196,8 +196,11 @@ def _said_short(value: float) -> float:
 _AGE_TOLD = re.compile("(?:今年|年方|年已|年近|年届|芳龄|高寿|年纪|虚度|享年)(?:都|也|已经|已|刚|整|才|是)*$")
 
 
-def changed_number(source: str, translation: str) -> tuple[str, str] | None:
-    """The numeral of the original that is missing and the number written instead, or None when all looks right."""
+def changed_number(source: str, translation: str, small_too: bool = False) -> tuple[str, str] | None:
+    """The numeral of the original that is missing and the number written instead, or None when all looks right.
+
+    With ``small_too`` the numbers from three to nine count as well, which come with any noun.
+    """
     # 1,000人 is a thousand people.
     source = _DECIMAL_SOURCE.sub(_whole, _THOUSANDS.sub("", _CLASSICAL.sub("", _simplified(source))))
     if len(source) > 4000 or len(translation) > 12000 or _LOOSE.search(source):
@@ -255,11 +258,11 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
         if value not in known and (in_digits or value >= 10 and value not in _FREE_WORDS) and not _decimal_of(value, known):
             return missing, f"{value:g}" if value < 1e6 else f"{value:.0f}"
     # 三岁 as «в четыре года»: a small number that nothing in the original gives stands where a small one is lost.
-    small = next((numeral for numeral, values in originals if numeral in _SMALL and not values & values_written), None)
+    small = None if not small_too else next((numeral for numeral, values in originals if numeral in _SMALL and not values & values_written), None)
     if small is not None and not _NO_NUMBER.search(source):
         for cardinal in _CARDINAL.finditer(translation):
-            if (value := cardinal.lastindex) is not None and value not in known:
-                return small, f"{value}"
+            if (stands_for := cardinal.lastindex) is not None and stands_for not in known:
+                return small, f"{stands_for}"
     return None
 
 
@@ -330,7 +333,7 @@ _COUNTS = (
     ("[条條只個个块塊张張](?=[，。！；了]|$)", r"штук\w*"), ("[国國](?![庆慶志籍人语語产產画畫])", r"(?:стран|государств|держав)\w*"),
     ("岁|歲|年(?![级級代纪紀])", r"лет|год(?:а|ов|у|ом|ами|ах|ам)?"), ("天", r"д(?:ень|ня|ней|нями|ням|нях)|сут(?:ки|ок|кам|ками)"),
     ("个月|個月", r"месяц(?:а|ев|ем|ам|ами|ах)?"), ("个?小时|個?小時|个?钟头|個?鐘頭|点|點|时(?![候辰])|時(?![候辰])", r"час(?:а|ов|ам|ами|у)?"),
-    ("分钟|分鐘", r"минут(?:а|ы|у|ам|ами)?"), ("[个個名位]?人", r"человек(?:а|у|ом)?|люд(?:и|ей|ям|ьми)"),
+    ("[个個]?时辰", r"час(?:а|ов|ам|ами)?"), ("分钟|分鐘", r"минут(?:а|ы|у|ам|ами)?"), ("[个個名位]?人", r"человек(?:а|у|ом)?|люд(?:и|ей|ям|ьми)"),
     ("[个個]?儿子|[个個]?兒子", r"сын(?:а|овей|овья|овьям|овьями)?"), ("[个個]?女儿|[个個]?女兒", r"доч(?:ь|ери|ерей|ерям|ерьми|ка|ки|ек|кам)"),
     ("[个個]?孩子", r"дет(?:и|ей|ям|ьми)|реб[её]нка|ребят(?:а|ишек)?"), ("[次回遍趟下](?![雨雪来去面午个車车])", r"раз(?:а|у)?"), ("步", r"шаг(?:а|ов|и|ам|ами)?"),
     # Things with a count word of their own: 三杯酒 as «две рюмки».
@@ -441,7 +444,7 @@ def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
         # With several counts of one kind it is not known which is which, and 两三天 is any number of days.
         if len(originals := list(counted.finditer(source))) in (2, 3) and (mixed := _changed_among(source, translation, originals, noun)) is not None:
             return mixed
-        if len(originals) != 1 or _LOOSE.search(source[max(0, originals[0].start() - 1):originals[0].end() + 1]):
+        if len(originals) != 1 or _LOOSE.search(source[max(0, originals[0].start() - 1):originals[0].end() + 1].replace("时辰", "天")):
             continue
         written = [(stated, found[0]) for found in noun.finditer(translation)
                    if (stated := _russian_count(translation[max(0, found.start() - 120):found.start()])) is not None]
@@ -460,8 +463,14 @@ def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
         if count >= 100 and unit in "次回遍趟下":
             # 一万遍 as «тысячу раз»: a great many either way.
             continue
-        if any(value in _readings(other[0]) for other in re.finditer(NUMBER, source) if len(other[0]) <= 12 and other.start() != originals[0].start(1)):
+        if any(value in _readings(other[0]) for other in re.finditer(NUMBER, source) if len(other[0]) <= 12 and other.start() != originals[0].start(1)) \
+                and sum(stated == value for stated, _ in russian_numbers(translation)) < 2:
             # 寿元五百，另一个有千年: the noun may go with the other number.
+            continue
+        if unit.endswith("时辰"):
+            # Two of our hours, though many write «час».
+            if value > 2 and value not in (count, 2 * count) and value == int(value):
+                return originals[0][0], f"{words} {name}"
             continue
         if count > 1 and value > 1 and value != count and value == int(value):
             return originals[0][0], f"{words} {name}"
@@ -584,6 +593,8 @@ def number_doubt(source: str, translation: str) -> str | None:
         start = source.find(changed[0])
         original = printed[start:start + len(changed[0])] if start >= 0 else changed[0]
         return f"В оригинале «{original}», а в переводе «{changed[1]}». Сверьте с оригиналом."
+    if small := changed_number(source, translation, small_too=True):
+        return f"Число «{small[0]}» из оригинала не найдено в переводе, зато есть {small[1]}. Сверьте с оригиналом."
     if (cold := _BELOW_ZERO.search(source)) and not _COLD.search(translation):
         return f"В оригинале температура ниже нуля («{cold[0]}»), а в переводе этого не видно. Сверьте с оригиналом."
     return None
