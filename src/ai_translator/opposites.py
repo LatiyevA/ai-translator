@@ -5,6 +5,7 @@ from functools import cache
 
 from .antonyms import antonym, happened_after_all
 from .axes import other_end
+from .contraries import contrary
 from .crossed import crossed
 from .elsewhere import said_elsewhere
 from .numerals import DIGITS, UNITS, Rows, _simplified, plain_words
@@ -278,11 +279,15 @@ def opposite_doubt(source: str, translation: str) -> str | None:
     """Why a word should be compared with the original: the translation has its opposite."""
     if (told := _opposite(source, translation)) is not None:
         return told
+    # Only the whole says whether the other end is named too: 继续往前走，直到天黑才停下.
+    if (found := contrary(plain_words(printed := _simplified(source)), translation)) is not None:
+        start, end, written = found
+        return f"В оригинале {printed[start:end]}, а в переводе «{written}»."
     # 父亲反对，母亲支持 as «мать против, а отец за»: both words are there, but each in the other's place.
-    return next(filter(None, (_opposite(one, other) for _, one, other in paired_clauses(_simplified(source), translation))), None)
+    return next(filter(None, (_opposite(one, other, source) for _, one, other in paired_clauses(_simplified(source), translation))), None)
 
 
-def _opposite(source: str, translation: str) -> str | None:
+def _opposite(source: str, translation: str, whole: str = "") -> str | None:
     printed = _simplified(source)
     if (day := _changed_weekday(printed, translation)) is not None:
         return day
@@ -317,7 +322,7 @@ def _opposite(source: str, translation: str) -> str | None:
     if (denied := added_negation(source, translation)) is not None:
         start, end, words = denied
         return f"В оригинале {printed[start:end]} без отрицания, а в переводе «{words}»."
-    if (never := never_after_all(source, translation)) is not None:
+    if (never := never_after_all(whole or source, translation)) is not None:
         return f"В оригинале отрицания нет, а в переводе «{never}»."
     for check in (antonym, swapped_thing, other_end):
         if (swapped := check(source, translation)) is None or said_elsewhere(source, translation, *swapped):

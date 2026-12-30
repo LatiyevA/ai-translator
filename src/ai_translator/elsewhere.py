@@ -46,7 +46,7 @@ def _named(source: str, word: str) -> Iterator[int]:
     for here, words in _signs().of(source):
         if _long_enough(_begun(words).match(word)):
             yield from (found.start() for found in here.finditer(source))
-    for place, meaning in words_with_meaning(source):
+    for place, _, meaning in words_with_meaning(source):
         if any(_alike(word, other) for other in _WORD.findall(meaning)[:1]):
             yield place
 
