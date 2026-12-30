@@ -81,10 +81,27 @@ def _inside(word: str) -> int | None:
     return None
 
 
+# «Трёхсоттысячная армия», «двадцатипятитысячный поход».
+_ONE_WORD = re.compile(r"([а-яё]+?)(тысяч|миллион|миллиард)н(?:ый|ая|ое|ого|ой|ую|ым|ом|ому|ые|ых|ыми?)")
+_STEMS_INSIDE = (("девятисот", 900), ("восьмисот", 800), ("семисот", 700), ("шестисот", 600), ("пятисот", 500), ("четырёхсот", 400), ("четырехсот", 400), ("трёхсот", 300), ("трехсот", 300), ("двухсот", 200), ("полуторасот", 150), ("сто", 100),
+                 ("десяти", 10), ("одиннадцати", 11), ("двенадцати", 12), ("тринадцати", 13), ("четырнадцати", 14), ("пятнадцати", 15), *_TENS_INSIDE, *_UNITS_INSIDE, ("полутора", 1.5))
+
+
+def _many_thousands(word: str) -> int | None:
+    if (parts := _ONE_WORD.fullmatch(word)) is None:
+        return None
+    rest, value = parts[1], 0.0
+    while rest:
+        if (stem := max((stem for stem in _STEMS_INSIDE if rest.startswith(stem[0])), key=lambda stem: len(stem[0]), default=None)) is None:
+            return None
+        rest, value = rest[len(stem[0]):], value + stem[1]
+    return int(value * {"тысяч": 1000, "миллион": 10 ** 6, "миллиард": 10 ** 9}[parts[2]])
+
+
 # A book repeats its words, and every word is held against each numeral.
 @lru_cache(maxsize=65536)
 def _word(word: str) -> int | None:
-    if (value := _inside(word)) is not None:
+    if (value := _many_thousands(word) or _inside(word)) is not None:
         return value
     return next((value for pattern, value in _WORD_VALUES if pattern.fullmatch(word)), None)
 

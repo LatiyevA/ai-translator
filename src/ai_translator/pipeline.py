@@ -1559,6 +1559,8 @@ def _normalize_form(text: str) -> str:
 
 # Speech in the original, “走吧。” or 「走吧。」, and the marks that show it in Russian.
 _SPEECH = re.compile(r"^[“「『\"]|[：:]\s*[“「『]")
+# “轰隆”一声巨响: a noise in quotation marks is no speech.
+_NOISE = re.compile("[“「『\"][^”」』\"，。]{1,4}[！!]?[”」』\"](?:的|地)?(?:一声|一下|几声|两声|作响|直响|声响|声)")
 _SPEECH_MARKS = re.compile("[«„“”\"—–]|(?:^|\n)\\s*-")
 
 
@@ -1651,7 +1653,7 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
     """What a reader should compare with the original: speech or a question that seems to be gone, a phrase said twice."""
     # The tables are written in simplified characters.
     plain = plain_words(_simplified(source))
-    if _SPEECH.search(source) and not _SPEECH_MARKS.search(translation) and not _RETOLD_SPEECH.search(translation):
+    if _SPEECH.search(_NOISE.sub("", source)) and not _SPEECH_MARKS.search(translation) and not _RETOLD_SPEECH.search(translation):
         yield Doubt("В оригинале прямая речь, а в переводе её не выделяют ни кавычки, ни тире. Проверьте, кто говорит.", "speech_lost")
     if source.rstrip("”」』\"’ ").endswith(("？", "?")) and "?" not in translation \
             and not _RETOLD_QUESTION.search(translation) and not _STATES.search(re.split("[。！!…](?=.)", source)[-1]):

@@ -120,6 +120,18 @@ def _is_meant(word: str) -> bool:
     return any(word[:length] in _meant() for length in range(4, len(word) + 1)) or anything().match(word) is not None
 
 
+_SMALL = re.compile("[的了是在我你他她它们这那有和与就都也还又把被让给对从到上下里中一二三四五六七八九十两几个只不没无过着地得很太最更再才刚已会能要想说道来去起出进回开之其而但却所以于可若则且或吗呢吧啊大小多少好人天年月日时候后前面头子儿些样种次点向往跟比等每各某此自己位名条件块口张把根座间家]")
+_MAY_BE_UNKNOWN = 3
+
+
+def _unknown(source: str) -> str:
+    """The ``source`` without the words of which the meaning is known."""
+    left = list(source)
+    for place, length, _ in [*places_of(source), *words_with_meaning(source)]:
+        left[place:place + length] = " " * length
+    return "".join(left)
+
+
 _YEARS = re.compile(r"(?<!\w)(?:год\w*|лет|раз\w?|дн[яеёй]\w*|сут\w+|час\w*|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)(?!\w)")
 _NUMERAL = re.compile("[0-9一二三四五六七八九十百千万两半几]")
 
@@ -132,6 +144,9 @@ def added_clause(source: str, translation: str) -> str | None:
         return None
     clauses = [_traces(clause) for clause in _CLAUSES.split(simple) if len(_HAN.findall(clause)) > 2]
     known = [trace for traces in clauses for words, _ in traces for trace in words]
+    # A word that is not known may be the very one that the clause renders: 求 of 都来求她.
+    if len(_HAN.findall(_SMALL.sub("", _unknown(simple)))) > _MAY_BE_UNKNOWN:
+        return None
     for number, part in enumerate(parts):
         strange = [word for word in _WORD.findall(part.lower()) if len(word) > 3 and word not in _PLAIN and not _COUNTING.match(word)]
         if len(strange) < 3 or _YEARS.search(part.lower()) and _NUMERAL.search(simple) or sum(map(_is_meant, strange)) < 2 or any(trace.search(part) for trace in known):
@@ -166,7 +181,8 @@ def another_text(source: str, translation: str) -> str | None:
         return None
     for ours, theirs in ((source, translation), *paired_sentences(source, translation)):
         words = told_of(_simplified(ours))
-        if _weight(words) >= _SURE and not any(trace.search(translation) for _, trace in words):
+        if _weight(words) >= _SURE and not any(trace.search(translation) for _, trace in words) \
+                and not any(trace.search(translation) for traces, _ in _traces(_simplified(ours)) for trace in traces):
             return _cut(theirs)
     return None
 

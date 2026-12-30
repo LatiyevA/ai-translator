@@ -166,6 +166,12 @@ _OF_HER = re.compile(r"(?<![\w-])(?:е[её]|ей|не[её]|ней|нею)(?![\
 _OF_HIM = re.compile(r"(?<![\w-])(?:его|ему|него|нему|ним|н[её]м)(?![\w-])", re.IGNORECASE)
 _ANY_HE = re.compile(r"(?<![\w-])(?:он|его|ему|него|нему|им|ним|н[её]м)(?![\w-])", re.IGNORECASE)
 _ANY_SHE = re.compile(r"(?<![\w-])(?:она|е[её]|ей|не[её]|ней|нею)(?![\w-])", re.IGNORECASE)
+_HE_OR_SHE = re.compile("[他她]")
+_HE_ALONE, _SHE_ALONE = (re.compile(rf"(?<![\w-]){word}(?![\w-])", re.IGNORECASE) for word in ("он", "она"))
+# Whom or what «он» may stand for: a word that ends in a consonant, or a man whose name does not.
+_NO_HE = re.compile("[他它牠男父爸爹哥弟爷爺叔伯舅公郎夫侄孙孫王帝皇僧道师師徒谁誰]|人家|先生|老[头頭板]|那家伙|小子|孩子|儿子")
+_A_HE = re.compile(r"[а-яё]*[бвгджзклмнпрстфхцчшщйь](?![\w-])|(?<!\w)(?:мужчин|дедушк|дяд|пап|юнош|судь|слуг|старост|хозя)\w+|(?<=[а-яё,] )(?-i:[А-ЯЁ][а-яё]+)", re.IGNORECASE)
+_MY_DEED = re.compile(r"(?<![\w-])[а-яё]{2,}(?:ю|юсь|усь|жу|шу|чу|щу|гу|ку|ду|му)(?![\w-])", re.IGNORECASE)
 _ANYBODY_ELSE = re.compile("[她他它牠谁誰]|人家|对方|對方|那家伙")
 _THIRD = re.compile(r"(?<![\w-])(?:он|она|они)(?![\w-])", re.IGNORECASE)
 _FIRST = re.compile(r"(?<![\w-])(?:я|меня|мне|мной|мною|мо[йяеёюи]\w*|мы|нас|нам|нами|наш\w*)(?![\w-])", re.IGNORECASE)
@@ -193,6 +199,16 @@ def pronoun_doubt(source: str, translation: str) -> str | None:
         if source.count(sign) > len(told.findall(translation)) and not others.search(source) and (found := written_as.search(translation)) \
                 and not maybe.search(_NO_NOUNS.sub(" ", translation[:found.start()])):
             return f"В оригинале только {sign}, а в переводе «{found[0].lower()}»."
+    # 我赶到渡口时…她站在船尾 as «Когда он добежал до переправы… Она махала»: more people are «он» or «она» than there are 他 and 她.
+    if "我" in source and _HE_OR_SHE.search(source) and not _FIRST.search(translation) and not _MY_DEED.search(translation):
+        for sign, pattern in (("他它牠", _HE_ALONE), ("她", _SHE_ALONE)):
+            if (more := pattern.findall(translation)) and len(more) > sum(source.count(one) for one in sign) and not any(one in source for one in sign):
+                return f"В оригинале 我 («я»), а в переводе «{more[0].lower()}»."
+    # «Мне было восемнадцать, когда он впервые уехал» for 十八岁那年，我第一次离开家: nobody and nothing before «он» may be meant by it.
+    for sign, word in (("我", "я"), ("你", "ты")):
+        if sign in source and _NO_HE.search(source) is None and (found := _HE_ALONE.search(translation)) is not None \
+                and _A_HE.search(_NO_NOUNS.sub(" ", translation[:found.start()])) is None:
+            return f"В оригинале {sign} («{word}»), а в переводе «он»."
     if _ANYBODY_ELSE.search(source) is None and (third := _THIRD.search(translation)) is not None:
         for sign, word, person in (("我", "я", _FIRST), ("你", "ты", _SECOND)):
             if sign in source and not person.search(translation):
