@@ -52,7 +52,7 @@ from .limits import changed_limit
 from .marks import other_language
 from .measures import changed_measure, measure_doubt, unit_doubt
 from .negations import lost_negation
-from .omitted import added_sentence, another_text, omitted_sentence
+from .omitted import added_clause, added_sentence, another_text, much_shorter, omitted_clause, omitted_sentence
 from .opposites import opposite_doubt
 from .rates import rate_doubt
 from .sayings import literal_saying
@@ -1702,6 +1702,12 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(f"В переводе «{strange}» нет ни одного слова из этого места оригинала. Возможно, это перевод другого абзаца.", "meaning_changed")
     elif (extra := added_sentence(source, translation)) is not None:
         yield Doubt(f"Похоже, предложения «{extra}» в оригинале нет.", "meaning_changed")
+    elif (part := omitted_clause(source, translation)) is not None:
+        yield Doubt(f"Перевод короче обычного: похоже, в нём нет слов «{part}».", "meaning_changed")
+    elif (extra := added_clause(source, translation)) is not None:
+        yield Doubt(f"Перевод длиннее обычного: похоже, слов «{extra}» в оригинале нет.", "meaning_changed")
+    elif much_shorter(source, translation):
+        yield Doubt("Перевод намного короче обычного. Проверьте, всё ли в нём есть.", "meaning_changed")
     if (literal := _by_sentences(_literal, source, translation)) is not None:
         yield Doubt(literal, "literal")
     if (person := wrong_surname(plain, translation)) is not None:

@@ -2,9 +2,11 @@
 
 import re
 from collections.abc import Sequence
+from functools import cache
 from math import log
 
-from .lexicon import WEAK, anything, told_of
+from .glosses import meanings, words_with_meaning
+from .lexicon import WEAK, anything, places_of, told_of
 from .numerals import _simplified
 from .sentences import chinese_sentences, paired_sentences, russian_sentences
 
@@ -51,6 +53,99 @@ def omitted_sentence(source: str, translation: str) -> str | None:
     if (rest := here - len(_HAN.findall(lost))) < 1 or abs(log(there / rest / _USUAL)) > abs(log(there / here / _USUAL)) if there else True:
         return None
     return _cut(lost)
+
+
+_CLAUSES = re.compile("[，。！？；：…,.!?;:“”]+[”’」』]*")
+_RUSSIAN_CLAUSES = re.compile(r"[,.!?;:—…«»]+|\s(?:и|а|но)\s", re.IGNORECASE)
+_WORD = re.compile(r"[а-яё]{3,}")
+_PLAIN = frozenset("это что как так была был были было его она они ему все всё уже ещё тоже там тут где когда если себя себе сам сама нет для при под над без тот та те той том них ним них чем кто".split())
+# A translation with fewer letters for a character than the first number is short enough to look for a loss in, and with fewer than the others it has surely lost something.
+_SHORT, _TOO_SHORT, _FAR_TOO_SHORT, _WHOLE = 2.7, 2.12, 1.5, 3.0
+
+
+def _traces(clause: str) -> list[tuple[list[re.Pattern[str]], float]]:
+    """How the words of the ``clause`` that are known look in Russian, and what each of them weighs."""
+    found: dict[tuple[int, int], tuple[list[re.Pattern[str]], float]] = {}
+    for place, length, trace in places_of(clause):
+        found[place, length] = [trace], 0.4 if clause[place:place + length] in WEAK else 1.0
+    for place, length, meaning in words_with_meaning(clause):
+        if stems := [word[:max(4, len(word) - 4)] for word in _WORD.findall(meaning.lower()) if len(word) > 3][:3]:
+            known, weight = found.get((place, length), ([], 0.8))
+            found[place, length] = [*known, re.compile(rf"(?<!\w)(?:{'|'.join(stems)})", re.IGNORECASE)], max(weight, 0.8)
+    # The longer word holds the shorter ones in it, and they are traces of it as well.
+    whole = [span for span in found if not any(other[1] > span[1] and other[0] <= span[0] and sum(span) <= sum(other) for other in found)]
+    return [([trace for inner, (traces, _) in found.items() if span[0] <= inner[0] and sum(inner) <= sum(span) for trace in traces], found[span][1]) for span in whole]
+
+
+def omitted_clause(source: str, translation: str) -> str | None:
+    """A part of a sentence of which a translation that is too short says nothing."""
+    simple = _simplified(source)
+    here = len(_HAN.findall(simple))
+    if not 16 <= here <= _LONGEST or (share := len(_LETTER.findall(translation)) / here) > _SHORT:
+        return None
+    clauses = [(clause, len(_HAN.findall(clause)), _traces(clause)) for clause in _CLAUSES.split(simple) if len(_HAN.findall(clause)) > 2]
+    if len(clauses) < 2:
+        return None
+    least = 1.8 if share > 2.6 else 1.2 if share > 2.2 else 0.6 if share > 1.8 else 0
+    lost, most = "", -1.0
+    for clause, size, traces in clauses:
+        weight, told = sum(weight for _, weight in traces), sum(weight for words, weight in traces if any(trace.search(translation) for trace in words))
+        if weight >= least and told <= _CHANCE * weight and size < 0.75 * here and weight - told > most \
+                and abs(log(share * here / (here - size) / _WHOLE)) < abs(log(max(share, 0.1) / _WHOLE)) + 0.1:
+            lost, most = clause, weight - told
+    if not lost:
+        return None
+    if here < 18 or share > _TOO_SHORT:
+        # Words that nothing in the original explains may be those of the clause.
+        known = [trace for _, _, traces in clauses for words, _ in traces for trace in words]
+        for part in _RUSSIAN_CLAUSES.split(translation):
+            if any(word not in _PLAIN for word in _WORD.findall(part.lower())) and not any(trace.search(part) for trace in known):
+                return None
+    start = simple.find(lost)
+    return _cut(source[start:start + len(lost)] if len(simple) == len(source) else lost)
+
+
+_PIECES = re.compile(r"(?<=[,.!?;:…])»?\s+(?:—\s)?|\s—\s")
+_COUNTING = re.compile("перв|втор|трет|четв|четыр|пят|шест|сем|восем|вось|девят|десят|сорок|сто|тысяч|двадц|тридц|одинн|двен|раз")
+_LONG = 3.2
+
+
+@cache
+def _meant() -> frozenset[str]:
+    """How the Russian words begin that are the meaning of some Chinese one."""
+    return frozenset(word[:max(4, len(word) - 3)] for meaning in meanings() for word in _WORD.findall(meaning.lower()) if len(word) > 3)
+
+
+def _is_meant(word: str) -> bool:
+    return any(word[:length] in _meant() for length in range(4, len(word) + 1)) or anything().match(word) is not None
+
+
+def added_clause(source: str, translation: str) -> str | None:
+    """A part of a sentence of which the original says nothing, in a translation that is longer than usual."""
+    simple = _simplified(source)
+    here, there = len(_HAN.findall(simple)), len(_LETTER.findall(translation))
+    if not 10 <= here <= _LONGEST or there < _LONG * here or len(parts := [part for part in _PIECES.split(translation) if part.strip()]) < 2:
+        return None
+    clauses = [_traces(clause) for clause in _CLAUSES.split(simple) if len(_HAN.findall(clause)) > 2]
+    known = [trace for traces in clauses for words, _ in traces for trace in words]
+    for number, part in enumerate(parts):
+        strange = [word for word in _WORD.findall(part.lower()) if len(word) > 3 and word not in _PLAIN and not _COUNTING.match(word)]
+        if len(strange) < 3 or sum(map(_is_meant, strange)) < 2 or any(trace.search(part) for trace in known):
+            continue
+        rest = " ".join(parts[:number] + parts[number + 1:])
+        # A clause that nothing else stands for is told by this very part in other words.
+        if abs(log(max(len(_LETTER.findall(rest)) / here, 0.1) / _WHOLE)) < abs(log(there / here / _WHOLE)) \
+                and all(sum(weight for _, weight in traces) >= 0.8 and any(trace.search(rest) for words, _ in traces for trace in words) for traces in clauses):
+            return _cut(part.strip(" «»,.:;—"))
+    return None
+
+
+def much_shorter(source: str, translation: str) -> bool:
+    """Whether a translation has so few letters that a part of the original is surely missing, though it cannot be told which."""
+    signs = _HAN.findall(source)
+    # A number is short in figures, and a long laugh is short in any language.
+    return len(signs) >= 20 and len(set(signs)) > 0.6 * min(len(signs), 60) and not re.search("[0-9]", translation) \
+        and len(_LETTER.findall(translation)) < _FAR_TOO_SHORT * len(signs)
 
 
 def _weight(words: Sequence[tuple[str, re.Pattern[str]]]) -> float:
