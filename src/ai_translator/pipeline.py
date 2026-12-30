@@ -53,6 +53,7 @@ from .figures import figures_doubt
 from .leftovers import is_note, not_the_book, without_talk
 from .limits import changed_limit
 from .measures import changed_measure, measure_doubt, unit_doubt
+from .named import misnamed
 from .negations import lost_negation
 from .omitted import added_clause, added_sentence, another_text, much_shorter, omitted_clause, omitted_sentence
 from .opposites import opposite_doubt
@@ -1699,7 +1700,7 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
                                                  for check in (opposite_doubt, lost_negation))), None)) is not None:
         told = True
         yield Doubt(apart, "meaning_changed")
-    if not told and (swap := other_of_its_kind(source, translation)) is not None:
+    if not told and (swap := other_of_its_kind(source, translation) or misnamed(source, translation)) is not None:
         yield Doubt(f"В оригинале {swap[0]}, а в переводе «{swap[1]}».", "meaning_changed")
     if (another := pronoun_doubt(source, translation)) is not None:
         yield Doubt(another, "meaning_changed")
