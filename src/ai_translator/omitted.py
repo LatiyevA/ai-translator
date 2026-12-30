@@ -72,6 +72,11 @@ def another_text(source: str, translation: str) -> str | None:
     return None
 
 
+# 没想到 turns into a sentence of its own: «Кто бы мог подумать, что их расхватают за утро».
+_SURPRISE = re.compile("没想到|想不到|谁知|谁料|不料|岂料|哪知|哪晓得|谁曾想|不曾想|竟|出乎意料")
+_SURPRISED = re.compile(r"кто\s+(?:бы|ж|же|мог)|не\s+тут-то|никто\s+(?:и\s+)?не\s+(?:ожид|дума|предпол)|как\s+оказалось|неожидан|вопреки|к\s+(?:его|её|их|всеобщему)\s+\w*удивл|подумать\s+только|вот\s+только", re.IGNORECASE)
+
+
 def added_sentence(source: str, translation: str) -> str | None:
     """A sentence of the translation about things of which the original says nothing."""
     if len(source) > _LONGEST or len(parts := russian_sentences(translation)) < 2:
@@ -85,7 +90,7 @@ def added_sentence(source: str, translation: str) -> str | None:
     for part in parts:
         # A weak word may be there by chance: «читала» of the letter has nothing to do with 看 of the snow.
         known = sum(0.4 if word in WEAK else 1 for word, trace in words if trace.search(part))
-        if known < 0.5 and len({match[0].lower() for match in anything().finditer(part)}) >= _STRANGE + 5 * known:
+        if known < 0.5 and not (_SURPRISED.search(part) and _SURPRISE.search(source)) and len({match[0].lower() for match in anything().finditer(part)}) >= _STRANGE + 5 * known:
             strange.append(part)
         elif known:
             explained += 1

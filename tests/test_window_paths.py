@@ -112,3 +112,35 @@ class SectionTests(WindowCase):
         window.start("translate")
         self.assertIn("Папка для файла кеша", window.status.text())
         self.assertEqual(window.form.folded_sections(), [])
+
+
+@skipIf(QApplication is None, "Нужен Qt для десктопных тестов")
+class WideTests(WindowCase):
+    def test_the_book_takes_the_whole_window(self):
+        window = self.window
+        window.show()
+        before = window.results.width()
+        window.wide.click()
+        QTest.qWait(20)
+        self.assertTrue(window.options.isHidden())
+        self.assertGreater(window.results.width(), before + 200)
+        self.assertEqual(window.wide.text(), "Показать настройки")
+        window.wide.click()
+        QTest.qWait(20)
+        self.assertEqual((window.options.isHidden(), window.wide.text(), window.results.width()), (False, "Скрыть настройки", before))
+
+    def test_a_field_to_fill_brings_the_settings_back(self):
+        window = self.window
+        window._toggle_options()
+        window.source.setText(str(self.file("book.txt")))
+        window.start("fix")
+        self.assertFalse(window.options.isHidden())
+        self.assertIn("Укажите фразу", window.status.text())
+
+    def test_the_next_window_shows_the_settings(self):
+        self.window._toggle_options()
+        self.window._store_layout()
+        other = self._open_window()
+        self.assertFalse(other.options.isHidden())
+        other.show()
+        self.assertGreater(other.options.width(), 200)

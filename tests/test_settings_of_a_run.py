@@ -62,7 +62,7 @@ class CommandTests(TestCase):
     def test_the_run_takes_them(self):
         code, out, _ = said("inspect", self.book, "--provider", "Claude", "--model", "opus", "--model", "edit=sonnet", "--edit")
         self.assertEqual(code, 0)
-        self.assertIn("claude-code: глоссарий · opus", out)
+        self.assertIn("Claude Code: глоссарий · opus", out)
         self.assertIn("редактура · sonnet", out)
         code, _, err = said("inspect", self.book, "--model", "draft=opus")
         self.assertEqual(code, 2)

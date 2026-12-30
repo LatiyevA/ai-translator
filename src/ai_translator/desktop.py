@@ -58,7 +58,7 @@ try:
     from PySide6.QtWidgets import (
         QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
         QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
-        QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTabWidget,
+        QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTabWidget, QToolButton,
         QVBoxLayout, QWidget,
     )
     from . import desktop_dialogs as dialogs
@@ -710,6 +710,12 @@ class Window(QMainWindow):
         model_form.addRow(profile_actions)
 
         self.results = QTabWidget()
+        self.wide = QToolButton()
+        self.wide.setText("Скрыть настройки")
+        self.wide.setAutoRaise(True)
+        self.wide.setToolTip("Отдать книге всё окно и вернуть настройки · F9")
+        self.wide.clicked.connect(self._toggle_options)
+        self.results.setCornerWidget(self.wide)
         splitter.addWidget(self.results)
         splitter.setSizes([490, 570])
         # A narrower panel would hide the ends of its rows, the buttons «Обзор…» among them.
@@ -911,6 +917,7 @@ class Window(QMainWindow):
             (("Ctrl+Return", "Ctrl+Enter"), self._run_shortcut),
             (("Ctrl+I",), self._inspect_shortcut),
             (("Escape",), self._stop_shortcut),
+            (("F9",), self._toggle_options),
         ):
             for key in keys:
                 shortcut = QShortcut(QKeySequence(key), self)
@@ -979,15 +986,32 @@ class Window(QMainWindow):
         if isinstance(folded, list):
             self.form.fold(name for name in folded if isinstance(name, str))
 
+    def _show_options(self, tab: int | None = None) -> None:
+        """Bring the settings back beside the book, on this tab."""
+        self.options.setVisible(True)
+        self.wide.setText("Скрыть настройки")
+        if tab is not None:
+            self.options.setCurrentIndex(tab)
+
+    def _toggle_options(self) -> None:
+        """The whole window for the book, and back."""
+        if self.options.isHidden():
+            self._show_options()
+            return
+        self.options.setVisible(False)
+        self.wide.setText("Показать настройки")
+
     def _point(self, field: QWidget, message: str) -> None:
         """Say what is wrong and put the cursor into the field, whichever tab or section hides it."""
         self.status.setText(message)
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         self.form.reveal(field)
         field.setFocus()
 
     def _store_layout(self):
         self.preferences.setValue("geometry", self.saveGeometry())
+        # The sizes are those of both sides: the next window begins with the settings in sight.
+        self.options.setVisible(True)
         self.preferences.setValue("splitter", self.splitter.saveState())
         self.preferences.setValue("optionsTab", self.options.currentIndex())
         self.preferences.setValue("foldedSections", json.dumps(self.form.folded_sections(), ensure_ascii=False))
@@ -2199,7 +2223,7 @@ class Window(QMainWindow):
         self.fix_remark.clear()
         self.fix_text.clear()
         self.fix_file.setText(str(path))
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         if start:
             self.start("fix")
 
@@ -2226,7 +2250,7 @@ class Window(QMainWindow):
         self.fix_phrase.setText(excerpt)
         self.fix_remark.setText(remark)
         self.fix_text.clear()
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         self.fix_remark.setFocus()
         self.status.setText("Проверьте замечание для модели и нажмите «Исправить абзац»." if remark
                             else "Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
@@ -2552,7 +2576,7 @@ class Window(QMainWindow):
 
     def _choose_books(self, books: list[Path]) -> None:
         """Take the first book and let the others wait for it."""
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         self.source.setText(str(books[0]))
         self.source.setFocus()
         if len(books) > 1:
@@ -2621,7 +2645,7 @@ class Window(QMainWindow):
             self.status.setText(window_words(f"Не удалось сохранить текст. {describe(exc)}"))
             return
         self.preferences.setValue("lastDirectory", str(target.parent))
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         self.source.setText(str(target))
         self.status.setText(f"Текст сохранён и выбран: {target.name}")
 
@@ -2664,7 +2688,7 @@ class Window(QMainWindow):
         except (ValueError, OSError) as exc:
             self.status.setText(window_words(f"Не удалось собрать книгу из {source}. {describe(exc)}"))
             return
-        self.options.setCurrentIndex(0)
+        self._show_options(0)
         self.source.setText(str(target))
         self.source.setFocus()
         copies = f", повторов пропущено {len(joined.copies)}" if joined.copies else ""
@@ -2796,7 +2820,7 @@ class Window(QMainWindow):
         if self.process is not None:
             return
         if action == "fix" and not self.fix_phrase.text().strip() and not self.fix_file.text().strip():
-            self.options.setCurrentIndex(0)
+            self._show_options(0)
             self.fix_phrase.setFocus()
             self.status.setText("Укажите фразу из абзаца, который нужно исправить.")
             return
@@ -2805,7 +2829,7 @@ class Window(QMainWindow):
                 for pair in self._renames():
                     parse_rename(pair)
             except ValueError as exc:
-                self.options.setCurrentIndex(0)
+                self._show_options(0)
                 self.old_name.setFocus()
                 self.status.setText(str(exc) if self.old_name.text().strip() else "Укажите имя, которое стоит в книге.")
                 return
@@ -2841,7 +2865,7 @@ class Window(QMainWindow):
             try:
                 profile = self._profile_text()
             except ValueError as exc:
-                self.options.setCurrentIndex(1)
+                self._show_options(1)
                 if isinstance(exc, ModelSettingError):
                     model, effort = self.models[STAGES.index(exc.stage)]
                     (model if exc.field == "model" else effort).setFocus()

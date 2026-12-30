@@ -13,6 +13,8 @@ _SPEAKER = re.compile("^[^，。！？“「]{0,12}(?:说|道|问|喊|叫|答|�
 _GOES_ON = re.compile(r"^\s*(?:[—–-]\s*)?[а-яё]")
 _LONGEST, _MOST = 2000, 40
 _LETTERS = re.compile(r"[^\W\d_]|\d")
+# The same figures in both say where a sentence went as surely as the same things.
+_FIGURES = re.compile("[0-9]+")
 # Merging two sentences into one is less likely than keeping them; a pair of other lengths is less likely still.
 _MERGED = 0.35
 _UNLIKE = 2.2
@@ -56,7 +58,8 @@ def paired_sentences(source: str, translation: str) -> tuple[tuple[str, str], ..
     # A character of Chinese makes so many letters of Russian in this paragraph.
     rate = sum(there) / sum(here)
 
-    our_things, their_things = [things_here(_simplified(part)) for part in ours], [things_there(part) for part in theirs]
+    our_things = [things_here(_simplified(part)) | set(_FIGURES.findall(part)) for part in ours]
+    their_things = [things_there(part) | set(_FIGURES.findall(part)) for part in theirs]
 
     def cost(first: int, down: int, second: int, across: int) -> float:
         wanted, other = sum(here[first:first + down]) * rate, sum(there[second:second + across])
