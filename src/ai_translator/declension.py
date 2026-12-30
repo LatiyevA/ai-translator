@@ -229,6 +229,38 @@ def every_form() -> dict[str, frozenset[tuple[str, str, str]]]:
 
 
 @cache
+def _forms_by_name() -> dict[str, frozenset[str]]:
+    found: dict[str, frozenset[str]] = {}
+    for names, living in ((_HE_THINGS, False), (_HE_LIVING, True)):
+        for entry in names.split():
+            if "_" not in entry:
+                found.setdefault(entry.partition(":")[0], frozenset(_he(entry, living)))
+    for entry in _SHE.split():
+        found.setdefault(entry.rstrip("_"), frozenset(_she(entry.rstrip("_"))))
+    for entry in _IT.split():
+        if "_" not in entry:
+            found.setdefault(entry, frozenset(_it(entry)))
+    return found
+
+
+def forms_of(entry: str) -> frozenset[str]:
+    """Every form of a noun that is no other word.
+
+    One that the tables don't have is declined by its ending, «щенок:щенк» with the stem that its vowel leaves, and «брюк-» has only the plural.
+    """
+    if (known := _forms_by_name().get(entry)) is None:
+        if entry.endswith("-"):
+            known = frozenset(entry[:-1] + ending for ending in ("", "и", "ы", "а", "ов", "ам", "ами", "ах"))
+        elif entry[-1] in "ая":
+            known = frozenset(_she(entry))
+        elif entry[-1] in "оеё":
+            known = frozenset(_it(entry))
+        else:
+            known = frozenset(_he(entry, True)) | (frozenset(_she(entry)) if entry[-1] == "ь" else frozenset())
+    return known - _OTHER_WORDS - _NEVER
+
+
+@cache
 def forms() -> dict[str, frozenset[tuple[str, str, str]]]:
     """The same without the forms that are other words as well."""
     return {form: meanings for form, meanings in every_form().items() if form not in _OTHER_WORDS}
@@ -236,7 +268,7 @@ def forms() -> dict[str, frozenset[tuple[str, str, str]]]:
 
 # Forms that are other words as well: «стали», «дали», «пола», «уже».
 _OTHER_WORDS = frozenset("""
-ключом душу душа крика стены стали три шею шей пять мести месте мех мыл мой пары пара рад ран рано слив суд суда суде дел дела делу дело дух духи дует жал жить зло зол корм лег мало мать миг мира мире миром мол
+горел ключом душу душа крика стены стали три шею шей пять мести месте мех мыл мой пары пара рад ран рано слив суд суда суде дел дела делу дело дух духи дует жал жить зло зол корм лег мало мать миг мира мире миром мол
 моря море мука ноги нос носа носу носом носи носим пали пила пол пола полу полей поле полом пола права право прав рот рой рук род рода роде роду родом роди село села сел слова словом сон спор срок стать стих стихи суши сук
 те тем то том тома тон утра утром ум ума уме уму устали чем чай час часа часу часе часом часами час чаем чаю чуть шаг шею шел шёл язык яд края крае краю краем край вина вином вине вину вин винам конец конца конце концом концу
 круг кругом круга ряд рядом ряда ряду ряде раз раза разу лет лета летом лето лету год года году годом годе годам год день дня дню днем днём дне дни дней вечером вечера вечер ночью ночи ночь утро зимой зима весной осенью
