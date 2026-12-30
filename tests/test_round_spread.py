@@ -86,7 +86,7 @@ class SpreadTests(TestCase):
         self.assertEqual((events["inspection"]["selected_batches"], events["inspection"]["batches"]), (3, 9))
         self.run_book("sample", "--spread")
         output = self.run_book("inspect", "--for", "sample", "--spread")[1]
-        self.assertIn("Кеш покрывает весь выбранный запуск", output)
+        self.assertIn("Всё уже переведено: новых запросов не будет", output)
 
     def test_places_chosen_by_hand_do_not_go_with_it(self):
         for arguments in (("--start-batch", "2"), ("--chapter", "1")):

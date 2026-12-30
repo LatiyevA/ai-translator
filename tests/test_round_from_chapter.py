@@ -21,7 +21,7 @@ class FromChapterTests(base.TestCase):
         self.assertEqual(self.backend.asked, ["第二章雨二。雪二。"])
         self.assertEqual(self.read("book.2.ru.txt"), "Глава вторая\n\nСтрока вторая.\nСтрока вторая.\n\n")
         status, text = self.run_cli("--from-chapter", 2, "--until-chapter", 2, command="inspect")
-        self.assertIn("Кеш покрывает весь выбранный запуск", text)
+        self.assertIn("Всё уже переведено: новых запросов не будет", text)
         self.assertEqual(self.run_cli("--from-chapter", 3)[0], 0)
         self.assertEqual(self.backend.asked, ["第三章雨三。雪三。"])
         self.assertEqual(self.read("book.3-end.ru.txt"), "Глава третья\n\nСтрока третья.\nСтрока третья.\n\n")

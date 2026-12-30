@@ -78,7 +78,7 @@ class SplitBatchTests(TestCase):
         status, text = self.run_cli(repeat := Backend(0, most=2), "--force")
         self.assertEqual((status, repeat.asked), (0, []), text)
         status, text = self.run_cli(Backend(0), command="inspect")
-        self.assertIn("Кеш покрывает весь выбранный запуск", text)
+        self.assertIn("Всё уже переведено: новых запросов не будет", text)
 
     def test_editing_still_reads_the_whole_batch(self):
         backend = Backend(0, most=2)
