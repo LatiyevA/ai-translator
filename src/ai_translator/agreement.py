@@ -95,6 +95,10 @@ def _by_itself(small: str) -> tuple[int, int] | None:
         cases = {case for case, _, _ in told}
         if "nom" not in cases or cases - {"nom", "acc"} and (cases - {"nom", "acc", "gen"} or _OF_SOMETHING.match(verb)):
             continue
+        # «Снял фартук и взялась», «стая за стаей тянулись».
+        between = small[match.end("noun"):match.start("verb")]
+        if " и " in between or (after := re.match(r"\s+(?:за|от|с|из)\s+(\w+)", between)) and after[1][:3] == match["noun"][:3]:
+            continue
         does = "many" if verb.endswith("ли") else "she" if verb.endswith("ла") else "it" if verb.endswith("ло") else "he"
         agree = {"many" if number == "many" else gender for case, number, gender in told if case == "nom"}
         # «Врач опоздала» may be said of a woman.
@@ -118,13 +122,13 @@ def far_verb(small: str) -> tuple[int, int] | None:
             # «Что он она знала» and «кого старик любила»: the subject may be another word before.
             # «Она правил не знала»: the verb comes after a noun that looks like one.
             # «Муж и жена развелись».
-            if re.search(r"ли(?:сь)?$", found[0]) and re.search(r"(?:\w\s+(?:и|со?)|(?:^|[.!?…;:—–«,])\s*(?:\w+\s+)?\w+,)\s+$", small[:found.start()]):
+            if re.search(r"ли(?:сь)?$", found[0]) and re.search(r"(?:(?:^|\W)(?:и|со?|ни)|(?:^|[.!?…;:—–«,])\s*(?:\w+\s+)?\w+,)\s+$", small[:found.start()]):
                 continue
             if not (_SOON_SHE if small[found.start():].startswith("она") else _SOON_HE).match(small, found.end()) and not re.search(r"(?:ч[её]м|ч[её]го|кого|что|чем|которого|котор[а-яё]+)\s+$", small[:found.start()]):
                 return found.span()
     for pattern in _TOGETHER:
         for found in pattern.finditer(small):
-            if not re.search(r"(?<!\w)[а-яё]+(?:[иыаяе]|о)(?!\w)", found["rest"]) and not re.search(r"(?<!\w)(?:двое|трое|оба|они|все)(?!\w)", found[0]):
+            if not re.search(r"(?<!\w)(?!(?:только|тихо|быстро|вчера|затем|сразу|вместе)(?!\w))[а-яё]{2,}(?:[иыаяе]|о)(?!\w)", found["rest"]) and not re.search(r"(?<!\w)(?:двое|трое|оба|они|все)(?!\w)", found[0]):
                 return found.start(), found.start("rest")
     for pattern, subject in _JOINED:
         for found in pattern.finditer(small):

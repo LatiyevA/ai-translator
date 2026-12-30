@@ -25,10 +25,13 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from .amounts import amount_doubt
 from .config import Settings
+from .commas import missing_comma
 from .compared import compared
+from .declension import every_form
 from .ends import turned_ends
 from .errors import describe, json_error
 from .formats import ANCHOR, Book, Chapter, Unit
+from .marks import other_language
 from .markup import HAN
 from .grammar import disagreement
 from .headings import parse_heading, uniform_headings
@@ -49,7 +52,6 @@ from .gender import pronoun_doubt
 from .figures import figures_doubt
 from .leftovers import is_note, not_the_book, without_talk
 from .limits import changed_limit
-from .marks import other_language
 from .measures import changed_measure, measure_doubt, unit_doubt
 from .negations import lost_negation
 from .omitted import added_clause, added_sentence, another_text, much_shorter, omitted_clause, omitted_sentence
@@ -1622,6 +1624,9 @@ _STATES = re.compile("[谁誰](?:不|会|會|能|敢|还|還|知道|[让讓叫])
                      "|还用|還用|有什[么麼](?:好|可)|(?:不是|不就|不都|没|沒).*[吗嗎][？?]")
 
 
+_SAID_TWICE = re.compile(r"(?<!\w)(?:\w+(?:[оейиьуюш]|л[аои]?|т|м)|чуть|нет|да|как|так|так|ах|ох|эх|раз|вот|ну)$", re.IGNORECASE)
+
+
 def double_word(translation: str) -> str | None:
     """A word that stands twice in a row. «Цао Цао» is a name: 曹操."""
     return next((found[0] for found in _DOUBLE_WORD.finditer(translation)
@@ -1714,8 +1719,11 @@ def _doubts(source: str, translation: str) -> Iterator[str]:
         yield Doubt(f"В оригинале {person[0]}, то есть «{person[1]}», а в переводе «{person[2]}».", "name_unexpected")
     if (slip := disagreement(translation)) is not None:
         yield Doubt(f"Слова не согласуются: «{slip}».", "grammar")
+    if (joint := missing_comma(translation)) is not None:
+        yield Doubt(f"Пропущена запятая: «{joint}».", "grammar")
     double = double_word(translation)
-    if double is not None and _DOUBLE_HAN.search(source) is None:
+    # 慢慢 is «медленно-медленно», 好了好了 «хватит, хватит»: a thing or a person is not named twice so.
+    if double is not None and (_DOUBLE_HAN.search(source) is None or double.split()[-1].lower() in every_form() or not _SAID_TWICE.search(double)):
         yield f"В переводе слово написано дважды: «{double}»."
     if (repeated := said_twice(translation, source)) is not None:
         yield f"В переводе дважды подряд одна и та же фраза: «{repeated[:60]}». В оригинале повтора нет."
