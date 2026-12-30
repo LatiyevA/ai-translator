@@ -573,12 +573,22 @@ class GlossaryDialog(EnterSafeDialog):
                     break
         layout.addWidget(self.search)
         layout.addWidget(self.table)
+        self.empty = QLabel("Терминов пока нет. Добавьте строку, вставьте таблицу из Excel или закройте окно: при переводе термины соберутся сами, "
+                            "если включён автосбор.")
+        self.empty.setWordWrap(True)
+        layout.addWidget(self.empty)
         layout.addWidget(self.places)
         layout.addWidget(self.message)
         layout.addLayout(buttons)
         self._offer_repair()
+        self._show_emptiness()
+        self.table.model().rowsInserted.connect(self._show_emptiness)
+        self.table.model().rowsRemoved.connect(self._show_emptiness)
         self.initial = self._snapshot()
         self.table.itemSelectionChanged.connect(self._show_places)
+
+    def _show_emptiness(self) -> None:
+        self.empty.setVisible(self.table.rowCount() == 0)
 
     def _show_places(self) -> None:
         """How often the original has the term of the current row, and the first lines that hold it."""

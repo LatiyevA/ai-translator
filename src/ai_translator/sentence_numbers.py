@@ -175,6 +175,10 @@ def _said_short(value: float) -> float:
     return value + rest * 999 if value > 10 ** 6 and rest < 1000 and rest % 50 == 0 else value
 
 
+# 今年七十有三 says no 岁.
+_AGE_TOLD = re.compile("(?:今年|年方|年已|年近|年届|芳龄|高寿|年纪|虚度|享年)(?:都|也|已经|已|刚|整|才|是)*$")
+
+
 def changed_number(source: str, translation: str) -> tuple[str, str] | None:
     """The numeral of the original that is missing and the number written instead, or None when all looks right."""
     # 1,000人 is a thousand people.
@@ -195,7 +199,7 @@ def changed_number(source: str, translation: str) -> tuple[str, str] | None:
             values |= {value + shift for value in values for shift in shifts if value <= 24}
         elif source[match.start() - 1:match.start()] in ("点", "时", ":") and match.start():
             values |= {60 - value for value in values if value < 60}
-        elif following in ("岁", "歲") and _YEAR_RUNS.search(translation):
+        elif (following in ("岁", "歲") or _AGE_TOLD.search(source[:match.start()])) and _YEAR_RUNS.search(translation):
             values |= {value + 1 for value in values}
         elif following == "年" and len(numeral) <= 2:
             values |= {value + century for value in values for century in (1900, 2000)}
@@ -313,7 +317,8 @@ _COUNTS = (
     ("公里|千米", r"километр(?:а|ов|ам|ами)?|км"), ("平米|平方米|平方", r"квадратн\w*\s+метр\w*|кв\.?\s?м|квадрат(?:а|ов)"), ("米(?![饭粥粒线粉缸汤一二三四五六七八九0-9])", r"метр(?:а|ов|ам|ами|е|ах)?"),
     ("公斤|千克", r"кило(?:грамм\w*)?|кг"), ("吨|噸", r"тонн(?:а|ы|у|ами)?"), ("厘米|公分", r"сантиметр(?:а|ов|ам|ами|ах)?|см"), ("度(?![假过])", r"градус(?:а|ов|ам|ами)?"),
     ("局(?!长)", r"парт(?:ия|ии|ий|ию|иями)|раунд(?:а|ов|ы)?"), ("夜(?![里晚])", r"ноч(?:ь|и|ей|ам|ами|ах)"), ("页|頁", r"страниц(?:а|ы|у|ам|ами)?"), ("集(?!团|市|合)", r"сери(?:я|и|й|ю|ям)"),
-    ("圈", r"круг(?:а|ов|и)?|кр[её]г"), ("朵", r"цвет(?:ка|ков|ок|ов|ы)"), ("分(?![钟鐘之一二三四五六七八九十0-9])", r"балл(?:а|ов|ы)?|очк(?:о|а|ов)|очков"), ("级台阶|個台阶|个台阶", r"ступен(?:ь|и|ек|ей|ьки)"),
+    ("[声聲](?![音调響响势息望誉])", r"(?:раз(?:а|у)?|удар\w*|выстрел\w*|гудк\w*|крик\w*|хлопк\w*)"), ("[头頭](?=[，。！？；了]|$|[^发發顶頂上里目脑绪]{0,2}(?:骆驼|駱駝|牛|猪|豬|羊|狮|獅|象|驴|驢|狼|熊|鹿))", r"(?:верблюд|бык|быч|коров|вол|свин|ов[ец]|баран|слон|льв|лев|осл|волк|медвед|олен|голов|кабан)\w*"),
+    ("[根個个](?:手指|指头|手指头)", r"пал(?:ец|ьц|ьч)\w*"), ("[个個枚]?(?:硬币|硬幣|铜钱|銅錢|铜板|銅板)", r"(?:монет|медяк|грош)\w*"), ("招(?![数式呼待牌手聘惹])", r"(?:при[её]м|удар|выпад)\w*"), ("圈", r"круг(?:а|ов|и)?|кр[её]г"), ("朵", r"цвет(?:ка|ков|ок|ов|ы)"), ("分(?![钟鐘之一二三四五六七八九十0-9])", r"балл(?:а|ов|ы)?|очк(?:о|а|ов)|очков"), ("级台阶|個台阶|个台阶", r"ступен(?:ь|и|ек|ей|ьки)"),
     ("[只隻](?:鸟|鳥|鸡|雞)", r"(?:птиц|птах|кур|петух)\w*"), ("[条條]鱼|[条條]魚|尾", r"(?:рыб)\w*"), ("[个個](?:男孩|少年)", r"(?:мальчи|юнош|парн)\w*"), ("[个個](?:女孩|少女|姑娘)", r"(?:девоч|девуш|девиц)\w*"),
     # Fruit and bread, animals, people of one kind, the li of a road.
     ("[个個]?(?:苹果|蘋果)", r"ябло[кч]\w*"), ("[个個]?梨(?!花|树)", r"груш\w*"), ("[个個]?桃子?(?!花|树|园)", r"персик\w*"), ("[个個]?[鸡雞]?蛋(?!糕)", r"яиц|яйц\w*"), ("[个個]?[馒饅][头頭]", r"(?:пампуш|маньтоу|булоч|паров)\w*"),
@@ -330,7 +335,7 @@ _BETWEEN = re.compile(r"(?:^|\s)(?:его|её|ее|их|мои|твои|наш�
 _COUNT_WORDS = re.compile(r"(?:[а-яё]+|[0-9]+)(?:[ \u00a0](?:[а-яё]+|[0-9]+)){0,5}[ \u00a0]*$", re.IGNORECASE)
 _ORDER = re.compile(r"(?:перв|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят|десят|дцат|сот)(?:ый|ий|ой|ая|ое|ого|ому|ую|ым|ом|ые|ых|ыми|ье|ья|ьего|ью|ьей)$", re.IGNORECASE)
 # Someone's age by the old count is a year or two more, and 三天两头 is «то и дело».
-_NO_COUNT = re.compile("虚岁|虛歲|两头|兩頭")
+_NO_COUNT = re.compile("虚岁|虛歲|(?:三天|隔三差五).{0,2}[两兩][头頭]|[两兩][头頭](?=[跑受为為不落都儿兒忙])")
 
 
 def _russian_count(text: str) -> tuple[float, str] | None:
@@ -350,15 +355,15 @@ def _russian_count(text: str) -> tuple[float, str] | None:
 
 
 def _changed_count(source: str, translation: str) -> tuple[str, str] | None:
-    if _LOOSE.search(source) or _NO_COUNT.search(source):
+    if _NO_COUNT.search(source):
         return None
     translation = _ADVERBS.sub(lambda match: _TWICE[match[0].lower()], without_clock(translation)[0])
     signs = frozenset(source)
     for needed, counted, noun in _COUNTED_SOURCE:
         if needed.isdisjoint(signs):
             continue
-        # With several counts of one kind it is not known which is which.
-        if len(originals := list(counted.finditer(source))) != 1:
+        # With several counts of one kind it is not known which is which, and 两三天 is any number of days.
+        if len(originals := list(counted.finditer(source))) != 1 or _LOOSE.search(source[max(0, originals[0].start() - 1):originals[0].end() + 1]):
             continue
         written = [(stated, found[0]) for found in noun.finditer(translation)
                    if (stated := _russian_count(translation[max(0, found.start() - 120):found.start()])) is not None]
@@ -409,6 +414,9 @@ _PAST_TENS = re.compile("([二三四五六七八九])十(?:多|来|几|出头)�
 _PAST = {"двадцать": 2, "тридцать": 3, "сорок": 4, "пятьдесят": 5, "шестьдесят": 6, "семьдесят": 7, "восемьдесят": 8, "девяносто": 9}
 _PAST_WORDS = re.compile(rf"(?<!\w)(?:за|под|лет)\s+({'|'.join(_PAST)})(?!\w)", re.IGNORECASE)
 
+_TENS_OVER = re.compile("(?<![一二两三四五六七八九百千万第])([二三四五六七八九])十(?:多|几|余|来)(?!年代|岁|里|斤|尺|丈|亩|两)")
+_TENS = re.compile(r"(?<!\w)(?!\w+(?:надцат))(?:(десят(?:и|ью|ь))|(двадцат\w*)|(тридцат\w*)|(сорок[а]?)|(пятьдесят|пятидесят\w*|полсотни)|(шестьдесят|шестидесят\w*)|"
+                   r"(семьдесят|семидесят\w*)|(восемьдесят|восьмидесят\w*)|(девяност\w*))(?!\w)", re.IGNORECASE)
 _JUST_OVER = re.compile("([二三四五六七八九])十(?:多岁|出头|开外)")
 _NOT_YET = re.compile("(?:快|年近|将近|不到|未满)([二三四五六七八九])十(?=岁|了|的人|[，。！])")
 
@@ -426,6 +434,10 @@ _AGE = re.compile(f"({NUMBER})岁")
 _REACHED = re.compile(r"(?<!\w)(?:исполнил[оа]сь|стукнуло|минуло|сравнялось)\s+((?:\w+\s?){1,2})", re.IGNORECASE)
 
 
+# These have a numeral and count nothing.
+_SET_PHRASES = re.compile("一(?:口气|眼|下|直|起|样|定|会|路|时|边|些|点|切|般|旦)")
+
+
 def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
     if (many := _TEN_WAN.search(source)) and (few := _TEN_THOUSAND.search(translation)) and not re.search(r"(?<!\w)(?:ст[оа]|сот\w*|100)(?!\w)", translation, re.IGNORECASE) \
             and not re.search("(?<!十)万", source):
@@ -433,7 +445,7 @@ def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
     if len(told := _ANNIVERSARY.findall(source)) == 1 and re.search(r"(?<!\w)(?:годовщин|юбиле|\w+лети)", translation, re.IGNORECASE) \
             and len(years_written := russian_numbers(translation)) == 1 and years_written[0][0] != _integer(told[0]) and len(re.findall(NUMBER, source)) == 1:
         return f"{told[0]}周年", f"{years_written[0][0]:g}"
-    if len(told := _SILVER.findall(source)) == 1 and len(liangs := list(_LIANGS.finditer(translation))) == 1 and source.count("两") == 1 \
+    if len(told := _SILVER.findall(source)) == 1 and len(liangs := list(_LIANGS.finditer(translation))) == 1 and len(re.findall("两(?=银|白银|黄金|纹银|金子)", source)) == 1 \
             and (paid := _russian_count(translation[max(0, liangs[0].start() - 120):liangs[0].start()])) is not None and paid[0] != _integer(told[0]):
         return f"{told[0]}两", f"{paid[1]} {liangs[0][0]}"
     ages, reached = _AGE.findall(source), _REACHED.findall(translation)
@@ -448,7 +460,7 @@ def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
     if len(ordered) == len(ordinals) == 1:
         value = _integer(ordered[0][1] or ordered[0][2])
         # 二十岁那年 is «двадцатый год» beside 第一次, which Russian says in many ways without a number.
-        others = {_integer(numeral) for numeral in re.findall(NUMBER, source.replace(ordered[0][0], " ", 1))}
+        others = {_integer(numeral) for numeral in re.findall(NUMBER, _SET_PHRASES.sub(" ", source.replace(ordered[0][0], " ", 1)))}
         if 0 < value <= 20 and ordinals[0].lastindex != value and ordinals[0].lastindex not in others and value not in {number for number, _ in russian_numbers(plain)}:
             return ordered[0][0], ordinals[0][0]
     for here, own, other in _PART_WORDS:
@@ -461,6 +473,12 @@ def _changed_order(source: str, translation: str) -> tuple[str, str] | None:
         value = _integer(groups[0][1] or groups[0][2])
         if together[0][1] != value and value not in {number for number, _ in russian_numbers(translation)}:
             return groups[0][0], together[0][0]
+    if (over := _TENS_OVER.search(source)) and (tens := [match for match in _TENS.finditer(translation)]) and not re.search(r"[0-9]|десятк|десяток|дюжин", translation, re.IGNORECASE):
+        # 二十多个人 as «сорок с лишним человек»; «почти тридцать» is twenty-something as well.
+        said = {next(place for place, stem in enumerate(match.groups(), start=1) if stem) for match in tens}
+        near = _integer(over[1]) + 1 in said
+        if _integer(over[1]) not in said and not near and not re.search("[二两三四五六七八九]十", source.replace(over[0], " ", 1)):
+            return over[0], tens[0][0]
     if (age := _PAST_TENS.search(source)) and (past := _PAST_WORDS.search(translation)) and _PAST[past[1].lower()] != _integer(age[1]):
         # «Под сорок» is thirty-something as well.
         if not (past[0].lower().startswith("под") and _PAST[past[1].lower()] == _integer(age[1]) + 1):

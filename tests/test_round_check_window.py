@@ -56,7 +56,7 @@ class CheckWindowTests(TestCase):
         dialog = CheckDialog(self.original, self.translation, None, None)
         self.addCleanup(dialog.deleteLater)
         self.assertEqual([dialog.table.item(0, column).text() for column in range(4)],
-                         ["Глава 1. Снег\nабзац 2", "В оригинале 左手, а в переводе «правой руке».", TRANSLATION[1], ORIGINAL[1]])
+                         ["Глава 1. Снег\nабзац 2", "В оригинале 左手 (слева, левая рука), а в переводе «правой руке».", TRANSLATION[1], ORIGINAL[1]])
 
         def save(button, path, chosen=""):
             with patch("ai_translator.desktop_checking.QFileDialog.getSaveFileName", return_value=(str(path), chosen)):

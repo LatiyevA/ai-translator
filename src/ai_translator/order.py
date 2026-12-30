@@ -75,7 +75,7 @@ def _statements() -> list[tuple[frozenset[str], re.Pattern[str], re.Pattern[str]
             for stated, verb in _STATED]
 
 
-_NEVER = re.compile(r"(?<!\w)(?:так\s+(?:\w+\s+){0,2}и\s+не|ни\s+разу\s+(?:\w+\s+){0,2}не)\s+\w+", re.IGNORECASE)
+_NEVER = re.compile(r"(?<!\w)(?:так\s+(?:\w+\s+){0,2}и\s+не|ни\s+разу\s+(?:\w+\s+){0,2}не)\s+(?!\w+(?:в|вши|вшись|ясь|яя?)(?!\w))\w+", re.IGNORECASE)
 _NOTHING_CAME = re.compile("[不没沒无無未非别別莫勿难難忘失空缺绝絕拒禁瞒瞞只仍还還白徒休免欠丢丟默黄败敗否甭？?吗]")
 
 

@@ -70,13 +70,13 @@ class ReusedContextTests(TestCase):
     def test_a_changed_name_asks_only_for_its_own_batch(self):
         self.assertEqual(len(self.run_cli("--edit")[0]), 8)
         self.set_glossary(**{"哈利": "Харри"})
-        self.assertIn("использовано ответов из кеша: 0", self.run_cli("--edit", command="inspect")[1])
+        self.assertIn("до первого нового запроса: 0", self.run_cli("--edit", command="inspect")[1])
         self.assertEqual(self.run_cli("--edit")[0], ["translate 哈利", "edit 哈利"])
         self.assertEqual(self.output.read_text(encoding="utf-8").splitlines(),
                          ["Харри удалился.", "Гермиона удалился.", "Рон удалился.", "Хагрид удалился."])
         # The reused answers now belong to the new context too, so the next run is an ordinary replay.
         self.assertEqual(self.run_cli("--edit", "--fresh-context")[0], [])
-        self.assertIn("Кеш покрывает весь выбранный запуск", self.run_cli("--edit", command="inspect")[1])
+        self.assertIn("Всё уже переведено: новых запросов не будет", self.run_cli("--edit", command="inspect")[1])
 
     def test_a_fresh_context_is_asked_for_when_wanted(self):
         self.run_cli()

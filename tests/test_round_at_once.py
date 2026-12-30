@@ -36,7 +36,7 @@ class AtOnceTests(TestCase):
         self.chapter(1)
         printed = self.inspect(self.folder / "雪夜")
         self.assertIn("Собрано файлов: 2, от «第1章.txt» до «第2章.txt». Книга сохранена рядом: 雪夜.txt.", printed)
-        self.assertIn("Блоков с китайским текстом: 4.", printed)
+        self.assertIn("Абзацев с китайским текстом: 4.", printed)
         self.assertNotIn("Собрано", self.inspect(self.folder / "雪夜"))
         self.chapter(10)
         self.assertIn("Добавлены новые главы: 雪夜.txt. Файлов теперь 3, последний «第10章.txt».", self.inspect(self.folder / "雪夜"))

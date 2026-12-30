@@ -1025,7 +1025,7 @@ def _run(args: argparse.Namespace) -> None:
         # A character becomes about three letters, and a printed page holds 1800 signs.
         pages = round(characters * 3.2 / 1800, -1 if characters < 560_000 else -2) if characters >= 5000 and not preview else 0
         amount += f" В переводе примерно {pages:,.0f} страниц.".replace(",", " ") if pages else ""
-        report("inspection", f"Блоков с китайским текстом: {units}.{amount} {group_label}: {len(book_groups)}.{encoding_note}",
+        report("inspection", f"Абзацев с китайским текстом: {units}.{amount} {group_label}: {len(book_groups)}.{encoding_note}",
                units=units, characters=characters, pages=int(pages), batches=len(book_groups), operation=operation, selected_batches=initial_count,
                chapters=list(numbers), encoding=book.encoding)
         if preview and initial_count:
@@ -1105,16 +1105,16 @@ def _run(args: argparse.Namespace) -> None:
             review_detail = f", сверка с исправлениями: {review_calls}"
         elif review_edits:
             review_detail = f", сверка: до {review_calls}"
-        estimate = "Предварительный план без кеша и повторов" if provisional else "Запросов без кеша и повторов"
+        estimate = "Если начинать с нуля, запросов понадобится примерно" if provisional else "Если начинать с нуля, запросов понадобится"
         maximum = "до " if review_edits and not provisional else ""
-        detail = " Разбиение может измениться после глоссария." if provisional else ""
+        detail = " После глоссария число может измениться." if provisional else ""
         auto_glossary = operation == "glossary" or not args.no_auto_glossary
         stages = [f"глоссарий: {glossary_calls}"] if auto_glossary or glossary_calls else []
         if operation != "glossary":
             stages.append(f"перевод: {translated}")
         if args.edit and operation != "glossary":
             stages.append(f"редактура: {edit_calls}")
-        report("plan", f"{estimate}: {maximum}{glossary_calls + translated + edit_calls + review_calls} "
+        report("plan", f"{estimate} {maximum}{glossary_calls + translated + edit_calls + review_calls} "
                f"({', '.join(stages)}{review_detail}).{detail}",
                glossary=glossary_calls, translate=translated, edit=edit_calls, review=review_calls,
                provisional=provisional, conditional_review=review_edits, repair_review=repair_review,
@@ -1122,7 +1122,7 @@ def _run(args: argparse.Namespace) -> None:
                edit_enabled=bool(edit_calls) or getattr(args, "edit", False) and operation != "glossary")
         foreign = (f" Ещё {foreign_count} сохранены не на этом компьютере или старой версией и будут запрошены заново."
                    if foreign_count else "")
-        report("cache", f"Ответов в базе кеша: {cached_count}.{foreign}", cached_answers=cached_count,
+        report("cache", f"Готовых ответов в кеше этой книги: {cached_count}.{foreign}", cached_answers=cached_count,
                untrusted_answers=foreign_count)
         if operation == "translate" and not part and not cached_count and len(groups) >= LONG_BOOK:
             amount = len(book.chapters) or len(read_chapters(args.input, args.encoding, args.txt_map))
@@ -1134,12 +1134,12 @@ def _run(args: argparse.Namespace) -> None:
             report("cache_replay", f"Китайский текст для обработки не найден. Запросов к модели не будет.{no_chinese(args)}",
                    reusable_answers=0, complete=True, first_missing_stage=None)
         elif first_missing is None:
-            report("cache_replay", f"Кеш покрывает весь выбранный запуск. Будет использовано ответов: {cached_hits}.",
+            report("cache_replay", f"Всё уже переведено: новых запросов не будет, готовых ответов в кеше {cached_hits}.",
                    reusable_answers=cached_hits, complete=True, first_missing_stage=None)
         else:
             scope = " в каждой главе" if per_chapter else ""
-            report("cache_replay", f"До первого нового запроса{scope} будет использовано ответов из кеша: "
-                   f"{cached_hits}. Следующий этап · {STAGE_NAMES[first_missing]}.",
+            report("cache_replay", f"Готовых ответов{scope} до первого нового запроса: {cached_hits}. "
+                   f"Дальше новые запросы: {STAGE_NAMES[first_missing]}.",
                    reusable_answers=cached_hits, complete=False, first_missing_stage=first_missing)
             fresh = {"glossary": glossary_calls, "translate": translated, "edit": edit_calls, "review": review_calls}
             if survey is not None:

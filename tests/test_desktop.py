@@ -798,7 +798,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         snapshot = cache.read_bytes()
         self.window.inspect.click()
         self._until(lambda: self.window.process is None)
-        self.assertIn("Кеш покрывает весь выбранный запуск", self.window.log.toPlainText())
+        self.assertIn("Всё уже переведено: новых запросов не будет", self.window.log.toPlainText())
         self.assertIn("1 из 1", self.window.budget_status.text())
         self.assertEqual(cache.read_bytes(), snapshot)
 
@@ -884,7 +884,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertIsNone(self.window.process)
         self.window.start("inspect")
         self._until(lambda: self.window.process is None)
-        self.assertIn("Кеш покрывает весь выбранный запуск", self.window.log.toPlainText())
+        self.assertIn("Всё уже переведено: новых запросов не будет", self.window.log.toPlainText())
 
     def test_preview_navigates_pairs_and_clears_when_no_blocks_are_found(self):
         self.source.write_text("她轻轻地推开门。\n他看见窗外的雨。\n", encoding="utf-8")
@@ -1607,7 +1607,7 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured
         self.window.start("inspect")
         self._until(lambda: self.window.process is None)
         self.assertIn("перевод · gemini-3.8-flash, рассуждение high", self.window.log.toPlainText())
-        self.assertIn("Кеш покрывает весь выбранный запуск", self.window.log.toPlainText())
+        self.assertIn("Всё уже переведено: новых запросов не будет", self.window.log.toPlainText())
         output = self.directory / "antigravity-replay.txt"
         self.window.output.setText(str(output))
         self.window.budget.setValue(0)

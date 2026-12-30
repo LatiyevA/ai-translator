@@ -342,7 +342,7 @@ class TranslatorTests(TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         events = {event["event"]: event for event in map(json.loads, run.stdout.splitlines())}
         self.assertEqual(events["sample_range"]["opening"], "雨夜。")
-        self.assertIn("Блоков с китайским текстом", events["inspection"]["message"])
+        self.assertIn("Абзацев с китайским текстом", events["inspection"]["message"])
 
     def test_glossary_gb18030_layout_and_edit(self):
         self.source.write_bytes("  哈利来了。\r\n\r\n赫敏问好。\r\n".encode("gb18030"))

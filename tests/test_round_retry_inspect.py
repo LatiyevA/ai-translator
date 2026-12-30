@@ -72,7 +72,7 @@ class RetryAndInspectTests(TestCase):
         with patch.object(cli_module, "cached_answers", cached_answers):
             output, _ = self.invoke("inspect", self.source, "--no-auto-glossary")
         self.assertEqual(stored, [True])
-        self.assertIn("Кеш покрывает весь выбранный запуск", output)
+        self.assertIn("Всё уже переведено: новых запросов не будет", output)
 
     def test_a_lane_waiting_to_retry_stops_when_another_lane_fails(self):
         self.write_chapters("哈利来了。", "赫敏来了。")

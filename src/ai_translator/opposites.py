@@ -6,6 +6,7 @@ from functools import cache
 from .antonyms import antonym, happened_after_all
 from .axes import other_end
 from .crossed import crossed
+from .elsewhere import said_elsewhere
 from .numerals import DIGITS, UNITS, Rows, _simplified, plain_words
 from .order import added_negation, changed_order, never_after_all
 from .roles import changed_borrower, changed_owner, changed_roles, changed_turn, crossed_feelings
@@ -40,7 +41,8 @@ _COLOURED = [
 
 
 # A colour of anything at all, where the paragraph has one: 红色按钮 as «синяя кнопка», 黑烟 as «белый дым».
-_COLOUR_OF = re.compile("([红紅蓝藍绿綠黄黃紫灰黑白])(?:色|(?=[烟煙光布纸紙旗灯燈袋盒]))(?!情|恐|幽)")
+# 月白 is a pale blue, 灰白 a grey.
+_COLOUR_OF = re.compile("(?<![月灰苍蒼惨慘花杏米土蜡蠟乌烏青红紅黑蓝藍黄黃紫])([红紅蓝藍绿綠黄黃紫灰黑白])(?:色|(?=[烟煙光布纸紙旗灯燈袋盒]))(?!情|恐|幽)")
 _MIXED = re.compile("[青橙粉棕褐彩花金银銀]|颜色|顏色|变色|變色|黑白")
 _PAINTED = {"красн": "红紅", "син": "蓝藍", "голуб": "蓝藍", "зел[её]н": "绿綠", "ж[её]лт": "黄黃", "фиолетов": "紫", "ч[её]рн": "黑", "бел": "白"}
 _PAINT = re.compile(rf"(?<!\w)(?:{'|'.join(f'({stem})' for stem in _PAINTED)})(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ую|юю|ым|им|ом|ем|ых|их|ыми|ими|ей)(?!\w)", re.IGNORECASE)
@@ -317,7 +319,9 @@ def _opposite(source: str, translation: str) -> str | None:
         return f"В оригинале {printed[start:end]} без отрицания, а в переводе «{words}»."
     if (never := never_after_all(source, translation)) is not None:
         return f"В оригинале отрицания нет, а в переводе «{never}»."
-    if (swapped := antonym(source, translation) or swapped_thing(source, translation) or other_end(source, translation)) is not None:
+    for check in (antonym, swapped_thing, other_end):
+        if (swapped := check(source, translation)) is None or said_elsewhere(source, translation, *swapped):
+            continue
         start, end, written_name = swapped
         return f"В оригинале {printed[start:end]}, а в переводе «{written_name}»."
     return None

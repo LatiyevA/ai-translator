@@ -188,12 +188,12 @@ class PdfTests(TestCase):
         path, text = self.write(typeset(BOOK)), self.folder / "雪夜.txt"
         printed = self.run_cli("inspect", path)
         self.assertIn("Текст взят из файла «雪夜.pdf» и сохранён рядом: 雪夜.txt. Переводиться будет он.", printed)
-        self.assertIn("Блоков с китайским текстом", printed)
+        self.assertIn("Абзацев с китайским текстом", printed)
         # The reader corrected the text by hand: it is not taken from the PDF again.
         text.write_text("第一章\n他走了。\n", encoding="utf-8")
         printed = self.run_cli("inspect", path)
         self.assertIn("Взят текст, сохранённый раньше: 雪夜.txt.", printed)
-        self.assertIn("Блоков с китайским текстом: 2.", printed)
+        self.assertIn("Абзацев с китайским текстом: 2.", printed)
         self.assertEqual(text.read_text(encoding="utf-8"), "第一章\n他走了。\n")
         text.write_text("Перевод этой книги.\n", encoding="utf-8")
         self.assertIn("рядом уже лежит другой с этим именем", self.run_cli("inspect", path, code=1))

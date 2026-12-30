@@ -71,8 +71,8 @@ class UntilChapterTests(TestCase):
         with (self.directory / "pairs.csv").open(encoding="utf-8-sig", newline="") as table:
             self.assertEqual(len(list(csv.reader(table))), 7)
         status, text = self.run_cli("--until-chapter", 2, command="inspect")
-        self.assertIn("Кеш покрывает весь выбранный запуск", text)
-        self.assertIn("Блоков с китайским текстом: 6. Иероглифов: 14.", text.replace("иероглифов", "Иероглифов"))
+        self.assertIn("Всё уже переведено: новых запросов не будет", text)
+        self.assertIn("Абзацев с китайским текстом: 6. Иероглифов: 14.", text.replace("иероглифов", "Иероглифов"))
         self.assertEqual(self.run_cli()[0], 0)
         self.assertEqual(self.read("book.ru.txt").count("Глава"), 3)
         # A fix works on the chosen chapters too, and reaches the whole book.
