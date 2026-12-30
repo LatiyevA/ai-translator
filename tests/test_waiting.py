@@ -1,5 +1,7 @@
 """The window stays alive during long work, shows how much is ready and lets the person stop it."""
 
+import gc
+import threading
 import time
 from io import StringIO
 from pathlib import Path
@@ -64,6 +66,28 @@ class WaitingTests(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_closed_windows_are_thrown_away_by_the_thread_of_the_window(self):
+        """Qt crashes when a widget is destroyed in the thread of the work, where Python would tidy after it."""
+        thrown: list[threading.Thread] = []
+
+        class Closed:
+            def __init__(self) -> None:
+                self.itself = self
+
+            def __del__(self) -> None:
+                thrown.append(threading.current_thread())
+
+        gc.collect()
+        Closed()
+        kept = awaited(None, "Проверка…", lambda: [[] for _ in range(300_000)])
+        self.assertEqual(len(kept), 300_000)
+        self.assertTrue(gc.isenabled())
+        gc.collect()
+        self.assertEqual(thrown, [threading.main_thread()])
+        with self.assertRaises(ValueError):
+            awaited(None, "Проверка…", lambda: int("не число"))
+        self.assertTrue(gc.isenabled())
 
     def test_the_result_and_the_error(self):
         self.assertEqual(awaited(None, "Работа…", lambda: 5), 5)
