@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .desktop_panels import Doubt, EnterSafeDialog
+from .desktop_panels import Doubt, EnterSafeDialog, table_of_places
 from .errors import describe
 from .excerpts import snippet
 from .names import NameDoubt, name_doubts
@@ -64,6 +64,8 @@ def sample_overview_html(pairs: list[SamplePair], versions: bool, earlier: dict[
                 cells.extend((_html_text(draft), _html_text(pair.translation)))
             if pair.review_choice == "repaired":
                 cells[-1] += "<br><i>Сверка исправила текст.</i>"
+            elif pair.draft is not None and pair.edited is None:
+                cells[-1] += "<br><i>Редактура или сверка не удалась, в файле черновик.</i>"
         else:
             cells.append(_html_text(pair.translation))
         if earlier:
@@ -138,7 +140,9 @@ class SamplePreview(QWidget):
         self.pages.addWidget(self.overview)
         layout.addWidget(self.pages, 1)
         self.whole = QCheckBox("Вся проба")
-        self.whole.setToolTip("Показать все фрагменты параллельными колонками с изменениями редактуры.")
+        self.whole.setToolTip("Показать все фрагменты параллельными колонками с изменениями редактуры. Без флажка видно по одному абзацу, с черновиком и редактурой.")
+        # A sample is read first and taken apart afterwards.
+        self.whole.setChecked(True)
         self.whole.toggled.connect(self._show_mode)
 
         navigation = QHBoxLayout()
@@ -153,7 +157,9 @@ class SamplePreview(QWidget):
         navigation.addWidget(self.next)
         navigation.addWidget(self.whole)
         layout.addLayout(navigation)
-        changes = QHBoxLayout()
+        self.changes = QWidget()
+        changes = QHBoxLayout(self.changes)
+        changes.setContentsMargins(0, 0, 0, 0)
         self.change_filter = QComboBox()
         self.change_filter.setAccessibleName("Вид изменений в пробе")
         self.change_filter.addItem("Редактура изменила текст", "edit")
@@ -161,7 +167,9 @@ class SamplePreview(QWidget):
         self.next_change = QPushButton("К следующему изменению")
         changes.addWidget(self.change_filter, 1)
         changes.addWidget(self.next_change)
-        layout.addLayout(changes)
+        # There is nothing to compare before a sample is shown, and the empty row would make the window wider.
+        self.changes.hide()
+        layout.addWidget(self.changes)
         self.change_count = QLabel()
         self.change_count.setWordWrap(True)
         self.term = QPushButton("Открыть термин в словаре…")
@@ -186,6 +194,7 @@ class SamplePreview(QWidget):
         self.previous.clicked.connect(self.position.stepDown)
         self.next.clicked.connect(self.position.stepUp)
         self.position.valueChanged.connect(self._show_pair)
+        self.position.valueChanged.connect(self._leave_whole)
         self.version.currentIndexChanged.connect(self._show_version)
         self._show_pair(0)
         self._show_mode()
@@ -237,12 +246,19 @@ class SamplePreview(QWidget):
         # Before the position moves, which shows the first pair at once.
         self._list_versions()
         self._filter_changes()
+        self.changes.setVisible(self.versions_enabled)
         self.position.setSuffix(f" из {len(pairs)}" if pairs else "")
         self.position.setSpecialValueText("" if pairs else "Нет фрагментов")
+        blocked = self.position.blockSignals(True)
         self.position.setRange(1 if pairs else 0, len(pairs))
         self.position.setValue(self.position.minimum())
+        self.position.blockSignals(blocked)
         self._show_pair(self.position.value())
         self._show_mode()
+
+    def _leave_whole(self) -> None:
+        """Whoever goes to a paragraph wants to see that one."""
+        self.whole.setChecked(False)
 
     def _show_mode(self) -> None:
         whole = self.whole.isChecked() and bool(self.pairs)
@@ -254,6 +270,7 @@ class SamplePreview(QWidget):
             self.overview.clear()
         pair = self._current_pair()
         self.version_row.setVisible(not whole and self._has_versions(pair))
+        self.review_choice.setVisible(not whole and bool(self.review_choice.text()))
 
     def _show_pair(self, index):
         pair = self._current_pair()
@@ -265,7 +282,7 @@ class SamplePreview(QWidget):
         if pair is not None and not label and pair.draft is not None and pair.edited is None:
             label = "Редактура или сверка этого фрагмента не удалась, в файле черновик."
         self.review_choice.setText(label)
-        self.review_choice.setVisible(bool(label))
+        self.review_choice.setVisible(bool(label) and not self.whole.isChecked())
         self.position.setEnabled(bool(self.pairs))
         self.previous.setEnabled(index > 1)
         self.next.setEnabled(index < len(self.pairs))
@@ -317,6 +334,7 @@ class SamplePreview(QWidget):
     def _next_change(self):
         index = bisect_right(self.matches, self.position.value())
         if self.matches:
+            self._leave_whole()
             self.position.setValue(self.matches[index % len(self.matches)])
             self.version.setCurrentIndex(0)
 
@@ -360,10 +378,7 @@ class DoubtsDialog(EnterSafeDialog):
         self.table.setHorizontalHeaderLabels(["Глава", "Замечание", "Перевод сейчас", "Что сказать модели"])
         self.table.setAccessibleName("Места, которые стоит проверить")
         self.table.setWordWrap(True)
-        header = self.table.horizontalHeader()
-        for column in range(4):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table_of_places(self.table)
         for row, doubt in enumerate(doubts):
             for column, text in enumerate((doubt.place, doubt.reason, doubt.translated or doubt.original, doubt.remark)):
                 item = QTableWidgetItem(text)

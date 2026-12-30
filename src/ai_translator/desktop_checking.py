@@ -4,15 +4,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from . import desktop_dialogs as dialogs
 from .alone import OwnCheck
 from .checking import Check, seen_places
-from .desktop_panels import EnterSafeDialog
+from .desktop_panels import EnterSafeDialog, table_of_places
 from .ebook import writer
 from .desktop_waiting import awaited
 from .errors import describe
+from .glosses import explained
 from .publication import validate_job_paths, write_outputs
 from .renaming import Renames
 from .together import Stopped
@@ -45,8 +46,7 @@ class CheckDialog(EnterSafeDialog):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setWordWrap(True)
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table_of_places(self.table)
         self.table.setColumnHidden(3, original is None)
         self.save_places, self.save_names, self.save_table = QPushButton("Сохранить список…"), QPushButton("Сохранить имена…"), QPushButton("Сохранить таблицей…")
         self.known = QPushButton("Скрыть прежние…")
@@ -129,7 +129,7 @@ class CheckDialog(EnterSafeDialog):
         rows = [(pair, reason) for pair, own, reason in self.check.found if kind in (None, own)][:ROWS_SHOWN]
         self.table.setRowCount(len(rows))
         for row, (pair, reason) in enumerate(rows):
-            for column, text in enumerate((f"{pair.chapter or 'Начало книги'}\nабзац {pair.place}", reason, pair.translation[:400], pair.source[:200])):
+            for column, text in enumerate((f"{pair.chapter or 'Начало книги'}\nабзац {pair.place}", explained(reason), pair.translation[:400], pair.source[:200])):
                 self.table.setItem(row, column, QTableWidgetItem(text))
         self.table.scrollToTop()
 

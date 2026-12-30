@@ -40,6 +40,7 @@ from .cli_messages import russian_argparse
 from .console import configure_output, counted
 from .footnotes import Footnotes
 from .formats import Book, chapter_breaks_in_numbers, chapter_revision, chapter_selection, missing_book, read_book, read_chapters, repeated_passages
+from .glosses import explained
 from .languages import other_original, translated_beside, why_no_chinese
 from .markup import HAN
 from .names import name_doubts
@@ -1157,7 +1158,7 @@ def _run(args: argparse.Namespace) -> None:
                        cost_usd=round(expected, 4))
         if request_budget is not None:
             attempts, ceiling = request_budget
-            report("request_budget", f"Всего учтённых запросов: {attempts}. Общий лимит: "
+            report("request_budget", f"Запросов к модели за все запуски: {attempts}. Общий лимит: "
                    f"{ceiling if ceiling is not None else 'не задан'}.", attempts=attempts, ceiling=ceiling)
         return
 
@@ -1383,6 +1384,8 @@ def _run(args: argparse.Namespace) -> None:
         def keep(row: dict) -> None:
             # The checks read the names as the glossary has them; the reader sees those of the book. The remark is for the model.
             shown = {key: respelled.apply(row[key], count=False) for key in ("reason", "translation_excerpt") if key in row}
+            if "reason" in shown:
+                shown["reason"] = explained(shown["reason"])
             spool.write(json.dumps({**row, **shown}, ensure_ascii=False) + "\n")
 
         proofreading = Proofreading(keep)
@@ -1394,8 +1397,8 @@ def _run(args: argparse.Namespace) -> None:
         kinds = proofreading.kinds()
         listed = ", ".join(f"{Proofreading.ATTENTION[status]} {count}" for status, count in kinds.items())
         report("proofreading", f"Вычитка: замечаний {proofreading.findings}, стоит проверить {sum(kinds.values())}"
-               f"{f' ({listed})' if listed else ''}, "
-               f"сверено частей {proofreading.checked} из {proofreading.parts}.",
+               f"{f' ({listed})' if listed else ''}"
+               + (f", сверено частей {proofreading.checked} из {proofreading.parts}." if repair_review or review_edits or proofreading.checked else "."),
                revision=revision, source=str(args.input.resolve()), path=str(output.resolve()),
                parts=proofreading.parts, checked=proofreading.checked, findings=proofreading.findings,
                doubts=sum(kinds.values()), kinds=kinds,
@@ -1546,7 +1549,8 @@ def _run(args: argparse.Namespace) -> None:
         elif update_limit:
             budget_message = "Изменение общего лимита сохранено."
         else:
-            budget_message = f"Ранее учтённых запросов · {initial_attempts}."
+            budget_message = (f"Запросов к модели в прежних запусках: {initial_attempts}." if initial_attempts
+                              else "Прежних запросов к модели нет.")
         report("request_budget", budget_message, error_stream=True,
                attempts=initial_attempts, ceiling=requests.total_limit, changed=update_limit, phase="start")
         try:
@@ -1567,7 +1571,7 @@ def _run(args: argparse.Namespace) -> None:
             calls = attempts - initial_attempts if budget is not None else requests.calls
             report("requests", f"Запросов к модели: {calls}. Ответов из кеша: {requests.hits}.",
                    error_stream=True, calls=calls, cache_hits=requests.hits)
-            label = f"Запросов в базе · {attempts}" + (f" / {ceiling}" if ceiling is not None else "")
+            label = f"Запросов к модели за все запуски: {attempts}" + (f" из {ceiling}" if ceiling is not None else "")
             report("request_budget", label, error_stream=True, attempts=attempts, ceiling=ceiling, phase="final")
             if requests.backend is not None:
                 usage = requests.backend.usage
@@ -2146,7 +2150,7 @@ def _check_translation(args: argparse.Namespace, report: Callable[..., None]) ->
     if args.output is None or args.json_events:
         for pair, kind, reason in check.found:
             message = place_text(pair, reason)
-            report("check_item", message if args.json_events else f"\n{message}", chapter=pair.chapter, paragraph=pair.place, status=kind, reason=reason,
+            report("check_item", message if args.json_events else f"\n{message}", chapter=pair.chapter, paragraph=pair.place, status=kind, reason=explained(reason),
                    translation=pair.translation[:1000], original=pair.source[:500])
     outputs = [(path, writer, role) for path, writer, role in (
         (args.output, check.write_places, "check"), (save_pairs, check.write_table, "pairs"), (save_glossary, check.write_names, "glossary"))

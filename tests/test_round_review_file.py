@@ -81,7 +81,7 @@ class SaveReviewTests(TestCase):
         self.assertEqual(saved.count("замечание\n"), 250)
         # The page on screen still reads from the same rows.
         view.page.setValue(3)
-        self.assertTrue(view.rows.toPlainText().startswith("1/201/1"))
+        self.assertTrue(view.shown[0].text.startswith("1/201/1"))
         before = self.source.read_bytes()
         self._save(self.source)
         self.assertEqual(self.source.read_bytes(), before)
@@ -96,16 +96,16 @@ class SaveReviewTests(TestCase):
             rows.append(f"строка {number}", doubt=number % 3 == 0)
         view.set_report(header, rows)
         self.assertTrue(view.only_doubts.isChecked())
-        self.assertEqual((view.page.maximum(), view.rows.toPlainText().splitlines()[:2]), (2, ["строка 0", "строка 3"]))
+        self.assertEqual((view.page.maximum(), [row.text for row in view.shown[:2]]), (2, ["строка 0", "строка 3"]))
         view.page.setValue(2)
-        self.assertEqual(view.rows.toPlainText().splitlines()[-1], "строка 348")
+        self.assertEqual(view.shown[-1].text, "строка 348")
         view.only_doubts.setChecked(False)
-        self.assertEqual((view.page.maximum(), view.rows.toPlainText().splitlines()[:2]), (4, ["строка 0", "строка 1"]))
+        self.assertEqual((view.page.maximum(), [row.text for row in view.shown[:2]]), (4, ["строка 0", "строка 1"]))
         # Without such places the whole report is shown.
         rows = ProofreadingRows()
         rows.append("строка")
         view.set_report(header, rows)
-        self.assertEqual((view.only_doubts.isEnabled(), view.rows.toPlainText()), (False, "строка"))
+        self.assertEqual((view.only_doubts.isEnabled(), [row.text for row in view.shown]), (False, ["строка"]))
 
     def test_one_kind_of_places_at_a_time(self):
         from ai_translator.desktop_panels import Doubt, ProofreadingRows
@@ -125,7 +125,7 @@ class SaveReviewTests(TestCase):
         self.assertEqual([view.kind.itemText(place) for place in range(view.kind.count())],
                          ["Все виды · 240", "Род героя · 120", "Написание имени · 120"])
         view.kind.setCurrentIndex(1)
-        self.assertEqual((view.page.maximum(), view.rows.toPlainText().splitlines()[:2]), (2, ["строка 1", "строка 3"]))
+        self.assertEqual((view.page.maximum(), [row.text for row in view.shown[:2]]), (2, ["строка 1", "строка 3"]))
         chosen = []
 
         def listed(dialog):
@@ -139,7 +139,7 @@ class SaveReviewTests(TestCase):
         rows.settle({doubts[number].key for number in range(1, 240, 2)})
         view.refresh()
         self.assertFalse(view.kind.isVisibleTo(view))
-        self.assertEqual((view.chosen_kind(), view.rows.toPlainText().splitlines()[0]), ("", "строка 0"))
+        self.assertEqual((view.chosen_kind(), view.shown[0].text), ("", "строка 0"))
         view.only_doubts.setChecked(False)
         self.assertFalse(view.kind.isEnabled())
         self.assertEqual(view.page.maximum(), 3)

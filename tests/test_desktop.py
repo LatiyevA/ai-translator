@@ -152,8 +152,9 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         window.inspect.click()
         self._until(lambda: window.process is None)
         self.assertIs(window.results.currentWidget(), window.plan_summary)
-        self.assertIn("Доступно новых запросов · 0", window.plan_summary.toPlainText())
-        self.assertIn("сверка изменённых пакетов", window.plan_summary.toPlainText())
+        self.assertIn("Новых запросов к модели понадобится не больше", window.plan_summary.toPlainText())
+        self.assertIn("Новые запросы сейчас не разрешены", window.plan_summary.toPlainText())
+        self.assertIn("Сверка понадобится только там, где редактура что-то изменит.", window.plan_summary.toPlainText())
         state = default_state_path(self.source)
         self.assertFalse(state.exists())
 
@@ -163,7 +164,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self._until(lambda: window.process is None)
         window.inspect.click()
         self._until(lambda: window.process is None)
-        self.assertIn("ответов из кеша: 1", window.plan_summary.toPlainText())
+        self.assertIn("Готовых ответов из прежних запусков: 1", window.plan_summary.toPlainText())
         self.assertIn("Запросов к модели: 1", window.run_summary.toPlainText())
         self.assertIn("20 на входе", window.run_summary.toPlainText())
         with open_state(state) as db:
@@ -175,14 +176,14 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         window.budget.setValue(0)
         window.inspect.click()
         self._until(lambda: window.process is None)
-        self.assertIn("Кеш покрывает весь выбранный запуск", window.plan_summary.toPlainText())
+        self.assertIn("Всё уже переведено: новых запросов к модели не будет", window.plan_summary.toPlainText())
         with open_state(state) as db:
             db.execute("UPDATE request_budget SET ceiling = 3")
             db.commit()
         self._until(lambda: "Оценка устарела" in window.plan_summary.toPlainText())
         window.inspect.click()
         self._until(lambda: window.process is None)
-        self.assertIn("В базе · 3 / 3", window.plan_summary.toPlainText())
+        self.assertIn("За все запуски сделано 3 из 3.", window.plan_summary.toPlainText())
         profile = self.directory / "new.toml"
         profile.write_text('style = "Простой стиль"\n', encoding="utf-8")
         window._load_profile(profile)
@@ -443,10 +444,10 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertIn("стоит проверить 0", window.run_summary.toPlainText())
         self.assertIn("сверено частей 102 из 102", report.summary.text())
         self.assertEqual(report.page.maximum(), 2)
-        self.assertEqual(len(report.rows.toPlainText().splitlines()), 100)
+        self.assertEqual(len(report.shown), 100)
         report.page.stepUp()
-        self.assertIn("1/102/1", report.rows.toPlainText())
-        self.assertEqual(len(report.rows.toPlainText().splitlines()), 2)
+        self.assertTrue(any("1/102/1" in row.text and "1/102/1" in row.place for row in report.shown))
+        self.assertEqual(len(report.shown), 2)
         spool = report.items.file
         window.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -471,8 +472,8 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertIn("стоит проверить 0", window.run_summary.toPlainText())
         report.page.setValue(2)
         self.assertEqual(report.page.value(), 2)
-        self.assertIn("1/102/1", report.rows.toPlainText())
-        self.assertIn("她推开门。", report.rows.toPlainText())
+        self.assertTrue(any("1/102/1" in row.text and "1/102/1" in row.place for row in report.shown))
+        self.assertIn("她推开门。", [row.original for row in report.shown])
         spool = report.items.file
         self.assertFalse(spool.closed)
         self.assertIn(str(window.last_output), window.run_summary.toPlainText())
@@ -480,7 +481,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         window.source.setText(str(other))
         self.assertTrue(spool.closed)
         self.assertIsNone(report.items)
-        self.assertEqual(report.rows.toPlainText(), "")
+        self.assertEqual(report.shown, [])
         self.assertEqual((report.page.value(), report.page.maximum()), (1, 1))
         self.assertFalse(report.page.isEnabled())
         self.assertNotIn(str(self.source), report.summary.text())
@@ -494,7 +495,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         window._restore_last_run(restored)
         self.assertEqual(window.source.text(), str(other))
         self.assertEqual(window.run_summary.toPlainText(), "")
-        self.assertEqual(report.rows.toPlainText(), "")
+        self.assertEqual(report.shown, [])
 
     def test_worker_for_previous_source_cannot_publish_results_after_switch(self):
         window = self.window
@@ -522,7 +523,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertTrue(default_output(self.source, "translate").is_file(), window.log.toPlainText())
         self.assertIsNone(window.review_summary.items)
         self.assertIsNone(window.pending_review)
-        self.assertEqual(window.review_summary.rows.toPlainText(), "")
+        self.assertEqual((window.review_summary.shown, window.review_summary.rows.rowCount()), ([], 0))
         self.assertEqual(window.run_summary.toPlainText(), "")
         self.assertFalse(window.open_result.isEnabled())
         self.assertFalse(window.budget_status.isVisible())
@@ -798,7 +799,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.window.inspect.click()
         self._until(lambda: self.window.process is None)
         self.assertIn("Кеш покрывает весь выбранный запуск", self.window.log.toPlainText())
-        self.assertIn("1 / 1", self.window.budget_status.text())
+        self.assertIn("1 из 1", self.window.budget_status.text())
         self.assertEqual(cache.read_bytes(), snapshot)
 
         output = self.directory / "qt.txt"
@@ -817,7 +818,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.assertEqual(self.window.output.text(), str(output))
         self.assertEqual(self.window.budget.value(), 0)
         self.assertTrue(self.window.budget_status.isVisible())
-        self.assertIn("1 / 1", self.window.budget_status.text())
+        self.assertIn("1 из 1", self.window.budget_status.text())
         self.assertIsNone(self.window.process)
 
         self.window.total_budget_mode.setCurrentIndex(1)
@@ -840,7 +841,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "outpu
         self.window.run.click()
         self._until(lambda: self.window.process is None)
         self.assertIn("Запросов к модели: 1. Ответов из кеша: 0.", self.window.log.toPlainText())
-        self.assertIn("1 / 2", self.window.budget_status.text())
+        self.assertIn("1 из 2", self.window.budget_status.text())
 
         output = self.directory / "cli.txt"
         self.assertFalse(self.source.with_suffix(".sample.ru.txt").exists())
@@ -1013,7 +1014,7 @@ with open_state(default_state_path(source)) as db:
         self.window.process.kill()
         self._until(lambda: self.window.process is None)
         self.assertEqual(self.window.total_budget_mode.currentIndex(), 0)
-        self.assertIn("0 / 12", self.window.budget_status.text())
+        self.assertIn("0 из 12", self.window.budget_status.text())
         self.window.restore_run.click()
         self.assertEqual(self.window.total_budget_mode.currentIndex(), 0)
         self.assertNotIn("pending_total_limit", json.loads(self.window.preferences.value("lastRun")))
@@ -1109,7 +1110,7 @@ with open_state(Path(sys.argv[1])) as db:
         self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
         self.window.run.click()
         self._until(lambda: self.window.process is None)
-        self.assertIn("0 / 2", self.window.budget_status.text())
+        self.assertIn("0 из 2", self.window.budget_status.text())
         self.assertEqual(self.window.total_budget_mode.currentIndex(), 0)
         self.assertNotIn("pending_total_limit", json.loads(self.window.preferences.value("lastRun")))
         with open_state(cache) as db:
@@ -1121,7 +1122,7 @@ with open_state(Path(sys.argv[1])) as db:
         self.window.run.click()
         self._until(lambda: self.window.process is None)
         self.assertIn("Исчерпан общий лимит", self.window.status.text())
-        self.assertIn("0 / 0", self.window.budget_status.text())
+        self.assertIn("0 из 0", self.window.budget_status.text())
         self.assertEqual(self.window.total_budget_mode.currentIndex(), 0)
         self.window.total_budget_mode.setCurrentIndex(0)
         self.window.run.click()
@@ -1131,12 +1132,12 @@ with open_state(Path(sys.argv[1])) as db:
         self.window.run.click()
         self._until(lambda: self.window.process is None)
         self.assertTrue(self.window.last_output.is_file())
-        self.assertIn("· 1", self.window.budget_status.text())
+        self.assertIn(": 1", self.window.budget_status.text())
         self.window.edit.setChecked(True)
         with patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
             self.window.run.click()
         self._until(lambda: self.window.process is None)
-        self.assertIn("· 2", self.window.budget_status.text())
+        self.assertIn(": 2", self.window.budget_status.text())
 
     def test_invalid_glossary_keeps_unsaved_budget_selection_across_restart(self):
         glossary = self.directory / "unreadable.json"
@@ -1166,7 +1167,7 @@ with open_state(Path(sys.argv[1])) as db:
         self._until(lambda: self.window.process is None)
         self.assertIn("Исчерпан общий лимит", self.window.status.text())
         self.assertIn("Запросов к модели: 0", self.window.log.toPlainText())
-        self.assertIn("0 / 0", self.window.budget_status.text())
+        self.assertIn("0 из 0", self.window.budget_status.text())
         self.assertEqual(self.window.total_budget_mode.currentIndex(), 0)
         self.window.restore_run.click()
         self.assertEqual(self.window.total_budget_mode.currentIndex(), 0)
@@ -1232,7 +1233,7 @@ with open_state(Path(sys.argv[1])) as db:
         glossary.write_text("{}", encoding="utf-8")
         self.window.run.click()
         self._until(lambda: self.window.process is None)
-        self.assertIn("0 / 2", self.window.budget_status.text())
+        self.assertIn("0 из 2", self.window.budget_status.text())
         with open_state(cache) as db:
             self.assertEqual(read_request_budget(db), (0, 2))
 
@@ -1284,7 +1285,7 @@ with open_state(Path(sys.argv[1])) as db:
         self.assertEqual(self.window._profile_text(), original_profile)
         self.assertEqual(self.window.budget.value(), 1)
         self.assertEqual(self.window.total_budget_mode.currentIndex(), 0)
-        self.assertIn("1 / 2", self.window.budget_status.text())
+        self.assertIn("1 из 2", self.window.budget_status.text())
         self.assertFalse(output.exists())
 
         output.write_text("Занятый путь", encoding="utf-8")
@@ -1297,7 +1298,7 @@ with open_state(Path(sys.argv[1])) as db:
         self.window.run.click()
         self._until(lambda: self.window.process is None)
         self.assertIn("Запросов к модели: 1. Ответов из кеша: 1.", self.window.log.toPlainText())
-        self.assertIn("2 / 2", self.window.budget_status.text())
+        self.assertIn("2 из 2", self.window.budget_status.text())
         self.assertEqual(self.window.last_output, output)
         self.assertEqual(self.window.preview.original.toPlainText(), "他看见窗外的雨。")
         self.assertEqual(load_glossary(saved_glossary), load_glossary(glossary))
@@ -1336,7 +1337,12 @@ with open_state(Path(sys.argv[1])) as db:
         self.window.run.click()
         self._until(lambda: self.window.process is None)
         preview = self.window.preview
-        self.assertTrue(preview.version_row.isVisible())
+        # The whole sample comes first; a paragraph with its versions is one click away.
+        self.assertTrue(preview.whole.isChecked())
+        self.assertFalse(preview.version_row.isVisible() or preview.review_choice.isVisible())
+        self.assertIn("Итог в файле", preview.overview.toPlainText())
+        preview.whole.setChecked(False)
+        self.assertTrue(preview.version_row.isVisible() and preview.review_choice.isVisible())
         self.assertEqual(preview.review_choice.text(), "Сверка выбрала черновик.")
         source = preview.original.toPlainText()
         final = preview.translation.toPlainText()
@@ -1416,7 +1422,7 @@ with open_state(Path(sys.argv[1])) as db:
             self.assertEqual(read_request_budget(state), (3, None))
         window.inspect.click()
         self._until(lambda: window.process is None)
-        self.assertIn("ответов из кеша: 1", window.plan_summary.toPlainText())
+        self.assertIn("Готовых ответов из прежних запусков: 1", window.plan_summary.toPlainText())
 
     @skipIf(os.name != "posix", "Тест группы процессов POSIX")
     def test_killing_desktop_worker_stops_provider_in_its_private_group(self):

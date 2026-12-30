@@ -41,7 +41,7 @@ from .renaming import Renames, parse_rename
 from .paths import BOOK_FORMATS, book_suffix, default_output, output_suffixes
 from .posix_job import SUPERVISOR_FLAG
 from .pipeline import (
-    SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
+    STAGE_NAMES, SamplePair, default_state_path, expand_glossary, finish_interrupted_write, load_glossary, open_state_readonly,
     read_request_budget, state_for_reading,
 )
 from .prices import PAID_PROVIDERS, Price
@@ -66,7 +66,7 @@ try:
     from .desktop_dialogs import _confirm_replace as _confirm_replace  # re-exported for callers and tests
     from .desktop_dialogs import confirm
     from .desktop_form import SectionForm
-    from .desktop_panels import ChapterListModel, ChapterPicker, Doubt, ProofreadingRows, ProofreadingView, TxtMapEditor, ask_item, chapter_matches
+    from .desktop_panels import ChapterListModel, ChapterPicker, Doubt, ProofreadingRows, ProofreadingView, ReportRow, TxtMapEditor, ask_item, chapter_matches
     from .desktop_reading import ReadingView
 except ModuleNotFoundError as exc:
     if exc.name not in {"PySide6", "shiboken6"}:
@@ -429,6 +429,7 @@ class Window(QMainWindow):
         self.chapter_multiple = QPushButton("Выбрать несколько…")
         self.chapter_multiple.clicked.connect(self._pick_chapters)
         self.chapter_boundaries = QPushButton("Показать границы")
+        self.chapter_boundaries.setToolTip("Показать первый и последний абзац выбранной пробы. Запросов к модели не будет.")
         self.chapter_boundaries.clicked.connect(lambda: self.start("boundaries"))
         chapter_actions = self.chapter_actions = QHBoxLayout()
         chapter_actions.addWidget(self.chapter_multiple)
@@ -436,6 +437,8 @@ class Window(QMainWindow):
         form.addRow(chapter_actions)
         self.batches = self._spin(form, "Пакетов в пробе", 1, 1000, 1)
         self.start_batch = self._spin(form, "Первый пакет пробы", 1, 100000, 1)
+        self.batches.setToolTip("Книга идёт к модели пакетами: это несколько абзацев подряд, один запрос.")
+        self.start_batch.setToolTip("Пакеты считаются от начала книги: 1 — самое начало.")
         self.spread = QCheckBox("Из разных мест книги")
         self.spread.setToolTip("Начало, середина и конец вместо пакетов подряд: видно, как модель справится с диалогами, "
                                "боями и описаниями, а не только с первой главой")
@@ -679,6 +682,9 @@ class Window(QMainWindow):
         self.style_examples.setMenu(menu)
         model_form.addRow(self.style_examples)
         self.batch_size = self._spin(model_form, "Символов в пакете", 400, 12000, 2400)
+        self.batch_size.valueChanged.connect(self._show_sample_size)
+        self.batches.valueChanged.connect(self._show_sample_size)
+        self._show_sample_size()
         self.parallel = self._spin(model_form, "Глав одновременно", 1, MAX_PARALLEL, 1)
         # The text sent around each batch is part of every request, so a change means new answers, not cached ones.
         self.context_before = self._spin(model_form, "Контекст до пакета, символов", 0, MAX_CONTEXT_CHARS, 700)
@@ -2255,6 +2261,11 @@ class Window(QMainWindow):
         self.status.setText("Проверьте замечание для модели и нажмите «Исправить абзац»." if remark
                             else "Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
 
+    def _show_sample_size(self) -> None:
+        """How much text the chosen number of batches is."""
+        size = f"{self.batches.value() * self.batch_size.value():,}".replace(",", " ")
+        self.batches.setSuffix(f" · до {size} иероглифов")
+
     def _formats_offered(self) -> bool:
         """Whether the current action writes a book that may have another format than its original."""
         source = self.source.text().strip()
@@ -2404,7 +2415,10 @@ class Window(QMainWindow):
         self.run.setEnabled(valid and self.process is None)
         self.inspect.setEnabled(valid and self.process is None)
         self.check_login.setEnabled(self.process is None)
-        result_available = self.last_output is not None and result_selection == self.last_output_selection
+        made_by = self.last_output_selection
+        # The same file is translated, then fixed and has its names replaced.
+        same_book = made_by is not None and made_by[0] == source and {made_by[1], operation} <= {"translate", "fix", "rename"}
+        result_available = self.last_output is not None and (same_book or result_selection == made_by)
         self.open_result.setEnabled(result_available and self.process is None)
         self.open_result.setToolTip(str(self.last_output) if result_available else "")
         taken, total, step = self.taken_chapters or (0, 0, 0)
@@ -3102,7 +3116,7 @@ class Window(QMainWindow):
                     mendable = _mendable(event)
                     self.pending_review.append(message, doubt=event.get("attention") is True, mendable=mendable,
                                                settled=mendable is not None and mendable.key in self.settled_doubts,
-                                               kind=str(event.get("status", "")))
+                                               kind=str(event.get("status", "")), shown=_shown(event, message))
                 except OSError as exc:
                     self.review_read_error = f"Не удалось загрузить адреса вычитки. {describe(exc)}"
                     self.log.appendPlainText(self.review_read_error)
@@ -3137,7 +3151,9 @@ class Window(QMainWindow):
         if kind in ("fix", "fix_failed"):
             # A list has many paragraphs; «Итог» shows what became of each, the failed ones first.
             self.job_fixes.setdefault(kind, []).append(message)
-        self._append_log(message, kind == "progress")
+        if kind != "output" or event.get("role") != "pairs":
+            # The tab «Чтение» gets its texts from a file that the reader has no use for.
+            self._append_log(message, kind == "progress")
         if kind == "progress":
             self.status.setText(message)
             current, total = event.get("current"), event.get("total")
@@ -3263,61 +3279,55 @@ class Window(QMainWindow):
             self._invalidate_plan()
 
     def _show_plan(self):
+        """First what the run asks of the model, then what the limits leave of it."""
         events = self.job_events
-        inspection = events["inspection"]
-        selected = inspection["chapters"]
-        action = inspection["operation"]
+        inspection, plan, replay = events["inspection"], events["plan"], events["cache_replay"]
+        selected, action = inspection["chapters"], inspection["operation"]
         title = OPERATIONS[action]
         if len(selected) > 10:
             title += f" · выбрано глав: {len(selected)}"
         elif selected:
-            title += " · записи " + ", ".join(map(str, selected))
+            title += f" · {'глава' if len(selected) == 1 else 'главы'} " + ", ".join(map(str, selected))
         elif action == "sample":
             title += f" · пакетов {inspection['selected_batches']} из {inspection['batches']}"
         else:
-            title += f" · вся книга · блоков {inspection['units']}"
+            title += f" · вся книга · абзацев {inspection['units']}"
         if characters := inspection.get("characters"):
             title += f" · иероглифов {characters:,}".replace(",", " ")
-        plan = events["plan"]
-        budget = events.get("request_budget", {})
-        ceiling = budget.get("ceiling")
-        attempts = budget.get("attempts", 0)
-        mode = self.total_budget_mode.currentIndex()
-        if mode == 1:
-            pending = self.total_budget.value()
-            effective = min(ceiling, pending) if ceiling is not None and self.limit_tighten_only else pending
+        stages = {stage: plan[stage] for stage in ("glossary", "translate", "edit", "review")}
+        fresh = events["new_requests"]["stages"] if "new_requests" in events else {} if replay["complete"] else stages
+        needed = sum(fresh.values())
+        rows = [title, ""]
+        if replay["complete"]:
+            rows.append(replay["message"] if not replay["reusable_answers"] else
+                        f"Всё уже переведено: новых запросов к модели не будет, готовых ответов в кеше {replay['reusable_answers']}.")
         else:
-            effective = None if mode == 2 else ceiling
-        run_limit = self.budget.value()
-        remaining = max(0, effective - attempts) if effective is not None else None
-        ceiling_text = f"{attempts} / {ceiling}" if ceiling is not None else f"{attempts} учтено, общий лимит не задан"
-        run_text = str(run_limit) if run_limit >= 0 else "без лимита"
-        rows = [
-            title, "",
-            plan["message"], events["cache_replay"]["message"],
-            *(events[kind]["message"] for kind in ("new_requests", "expected_cost") if kind in events), "",
-            f"В базе · {ceiling_text}.",
-            f"Лимит новых запросов на запуск · {run_text}.",
-        ]
-        enabled = []
-        if plan["auto_glossary"]:
-            enabled.append("глоссарий")
-        if action != "glossary":
-            enabled.append("перевод")
-        if plan["edit_enabled"]:
-            enabled.append("редактура")
-        if plan["conditional_review"] or plan["repair_review"]:
-            enabled.append("сверка изменённых пакетов" if plan["conditional_review"] else "сверка всех пакетов")
-        rows.insert(2, f"Этапы · {', '.join(enabled)}.")
+            parts = ", ".join(f"{STAGE_NAMES[stage]} {amount}" for stage, amount in fresh.items() if amount)
+            about = "не больше" if plan["conditional_review"] else "примерно" if plan["provisional"] or "new_requests" in events else "всего"
+            rows.append(f"Новых запросов к модели понадобится {about} {needed}: {parts}.")
+            if ready := replay["reusable_answers"]:
+                rows.append(f"Готовых ответов из прежних запусков: {ready}{'' if 'new_requests' in events else ' или больше'}. Они в кеше, и запросов на них не будет.")
+        if "expected_cost" in events:
+            rows.append(events["expected_cost"]["message"])
+        if plan["conditional_review"]:
+            rows.append("Сверка понадобится только там, где редактура что-то изменит.")
+        rows.append("")
+        budget = events.get("request_budget", {})
+        attempts, ceiling = budget.get("attempts", 0), budget.get("ceiling")
+        mode, run_limit = self.total_budget_mode.currentIndex(), self.budget.value()
+        effective = ceiling
         if mode:
-            pending_text = "снять общий лимит" if effective is None else f"общий лимит {effective}"
-            rows.append(f"Изменение при запуске · {pending_text}.")
-        limits = [limit for limit in (remaining, run_limit) if limit is not None and limit >= 0]
-        if limits:
-            available = min(limits)
-            rows.append(f"Доступно новых запросов · {available}.")
-            if not available and not events["cache_replay"]["complete"]:
-                rows.append("Кеш покрывает только часть запуска. Для продолжения нужны новые запросы.")
+            pending = self.total_budget.value() if mode == 1 else None
+            effective = min(ceiling, pending) if ceiling is not None and pending is not None and self.limit_tighten_only else pending
+        rows.append("За один запуск разрешено новых запросов: " + (f"{run_limit}." if run_limit >= 0 else "сколько понадобится."))
+        if ceiling is not None or mode:
+            rows.append(f"За все запуски сделано {attempts}" + (f" из {ceiling}." if ceiling is not None else ", общего лимита нет."))
+        if mode:
+            rows.append("Общий лимит при запуске будет снят." if effective is None else f"Общий лимит при запуске станет {effective}.")
+        limits = [limit for limit in (max(0, effective - attempts) if effective is not None else None, run_limit) if limit is not None and limit >= 0]
+        if limits and needed > (available := min(limits)):
+            rows.append(f"Этого хватит на часть: сейчас доступно {available}. Готовое останется в кеше, следующий запуск продолжит с этого места."
+                        if available else "Новые запросы сейчас не разрешены: увеличьте лимит, чтобы продолжить.")
         if "sample_range" in events:
             rows.extend(("", events["sample_range"]["message"]))
         for kind in ("bilingual_book", "long_book", "copies", "site_lines", "repeated", "chapter_gaps", "absent", "lost_characters", "language"):
@@ -3417,8 +3427,7 @@ class Window(QMainWindow):
             if "request_budget" in events:
                 budget = events["request_budget"]
                 ceiling = budget["ceiling"]
-                label = f" / {ceiling}" if ceiling is not None else " · общий лимит не задан"
-                rows.append(f"Запросов в базе · {budget['attempts']}{label}.")
+                rows.append(f"Запросов к модели за все запуски: {budget['attempts']}{f' из {ceiling}' if ceiling is not None else ''}.")
             if self.pending_output is not None and success:
                 rows.extend(("", f"Результат · {self.pending_output}"))
             if self.pending_export is not None and success:
@@ -3438,6 +3447,8 @@ class Window(QMainWindow):
                 if self.job_action == "translate":
                     self._mark_doubts()
                     self._offer_worn()
+            if self.job_action == "sample" and success and self.review_summary.items is not None and (places := len(self.review_summary.items.doubts)):
+                self.status.setText(f"{self.status.text()} Стоит проверить мест: {places}, они во вкладке «Вычитка».")
             if (rows := self._take_pending_review()) is not None:
                 rows.close()
             if success and self.review_read_error and "proofreading" in events:
@@ -3450,8 +3461,8 @@ class Window(QMainWindow):
             self._check_plan_files()
 
     def _show_budget(self, attempts: int, ceiling: int | None) -> None:
-        limit = f" / {ceiling}" if ceiling is not None else ""
-        self.budget_status.setText(f"Запросов в базе · {attempts}{limit}")
+        limit = f" из {ceiling}" if ceiling is not None else ""
+        self.budget_status.setText(f"Запросов к модели за все запуски: {attempts}{limit}")
         self.budget_status.show()
 
     def _refresh_budget(self, path: Path) -> tuple[int, int | None] | None:
@@ -3689,6 +3700,17 @@ class Window(QMainWindow):
         self.preferences.setValue("readingPlaces", json.dumps(places, ensure_ascii=False))
         self.review_summary.set_report(None, None)
         event.accept()
+
+
+def _shown(event: dict, message: str) -> ReportRow | None:
+    """What the table of the proofreading shows of a row of the report; None for a report without the parts."""
+    if not isinstance(event.get("reason"), str) or not isinstance(event.get("original_excerpt"), str):
+        return None
+    address = "/".join(str(event.get(part, "")) for part in ("section", "block", "part"))
+    stage = STAGE_NAMES.get(str(event.get("stage", "")), "")
+    chapter = event.get("chapter_translation") or event.get("chapter_title") or ""
+    return ReportRow(message, "\n".join(filter(None, (str(chapter)[:60], " · ".join(filter(None, (stage, address)))))),
+                     " ".join(event["reason"].split()), str(event.get("translation_excerpt", "")), event["original_excerpt"])
 
 
 def _mendable(event: dict) -> "Doubt | None":

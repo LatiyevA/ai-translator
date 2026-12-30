@@ -19,6 +19,7 @@ from .ebook import Novel, Original, Picture
 from .footnotes import without_marks
 from .formats import Unit, read_book
 from .gender import GenderUse
+from .glosses import explained, plain
 from .lexicon import things_here, things_there
 from .markup import HAN
 from .mending import MENDABLE
@@ -651,12 +652,12 @@ def matched(pairs: Sequence[Pair]) -> float:
 def place_text(pair: Pair, reason: str) -> str:
     """One doubtful place as a list has it: where it is, what is wrong and both texts."""
     where = f"{pair.chapter or 'Начало книги'} · абзац {pair.place}"
-    return "\n    ".join(filter(None, (where, reason, " ".join(pair.translation.split())[:200], " ".join(pair.source.split())[:100])))
+    return "\n    ".join(filter(None, (where, explained(reason), " ".join(pair.translation.split())[:200], " ".join(pair.source.split())[:100])))
 
 
 def _known(reason: str, translation: str, source: str) -> tuple[str, str]:
     """What one place is told by from one list to the next: its paragraph may have moved and its number changed."""
-    return " ".join(reason.split()), " ".join((translation or source).split())[:100]
+    return plain(" ".join(reason.split())), " ".join((translation or source).split())[:100]
 
 
 def seen_places(path: Path) -> Counter[tuple[str, str]]:
@@ -805,7 +806,7 @@ class Check:
                 for pair, kind, reason in self.found), self.kind_names)
             return
         if kind != ".txt":
-            rows = [(pair.chapter, str(pair.place), reason, pair.translation, pair.source) for pair, _, reason in self.found]
+            rows = [(pair.chapter, str(pair.place), explained(reason), pair.translation, pair.source) for pair, _, reason in self.found]
             if kind == ".xlsx":
                 write_workbook(path, rows, PLACE_COLUMNS, (24, 9, 45, 70, 50))
             else:
