@@ -4,12 +4,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from . import desktop_dialogs as dialogs
 from .alone import OwnCheck
 from .checking import Check, seen_places
-from .desktop_panels import EnterSafeDialog
+from .desktop_panels import EnterSafeDialog, table_of_places
 from .ebook import writer
 from .desktop_waiting import awaited
 from .errors import describe
@@ -46,8 +46,7 @@ class CheckDialog(EnterSafeDialog):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setWordWrap(True)
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table_of_places(self.table)
         self.table.setColumnHidden(3, original is None)
         self.save_places, self.save_names, self.save_table = QPushButton("Сохранить список…"), QPushButton("Сохранить имена…"), QPushButton("Сохранить таблицей…")
         self.known = QPushButton("Скрыть прежние…")

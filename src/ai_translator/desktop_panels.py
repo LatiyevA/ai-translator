@@ -6,7 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import NamedTuple
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPoint, QRect, QSize, Qt
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QLayoutItem, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox, QTableWidget,
@@ -456,6 +457,32 @@ class Doubt(NamedTuple):
         return hashlib.sha256("\0".join((self.original, self.translated, self.remark)).encode()).hexdigest()[:20]
 
 
+class _RowsCopied(QObject):
+    """The table itself copies one cell."""
+
+    def eventFilter(self, table: QObject, event: QEvent) -> bool:
+        if not (isinstance(table, QTableWidget) and isinstance(event, QKeyEvent) and event.type() == QEvent.Type.KeyPress
+                and event.matches(QKeySequence.StandardKey.Copy)):
+            return False
+        lines = []
+        for row in sorted({index.row() for index in table.selectedIndexes()}):
+            cells = (table.item(row, column) for column in range(table.columnCount()) if not table.isColumnHidden(column))
+            lines.append("\n".join(text for cell in cells if cell is not None and (text := cell.text().strip())))
+        if lines:
+            QGuiApplication.clipboard().setText("\n\n".join(lines))
+        return bool(lines)
+
+
+def table_of_places(table: QTableWidget) -> None:
+    """The place needs little room beside the texts, and the chosen rows can be copied."""
+    heading = table.horizontalHeader()
+    heading.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    heading.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+    heading.resizeSection(0, 140)
+    table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+    table.installEventFilter(_RowsCopied(table))
+
+
 class ReportRow(NamedTuple):
     """A row of the report: the line for a file, and what the table shows of it."""
 
@@ -561,11 +588,7 @@ class ProofreadingView(QWidget):
         self.rows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.rows.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.rows.setTextElideMode(Qt.TextElideMode.ElideNone)
-        heading = self.rows.horizontalHeader()
-        heading.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        heading.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        heading.resizeSection(0, 140)
-        self.rows.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table_of_places(self.rows)
         self.rows.verticalHeader().hide()
         self.page = QSpinBox()
         self.page.setAccessibleName("Страница вычитки")

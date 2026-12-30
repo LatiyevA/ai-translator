@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .desktop_panels import Doubt, EnterSafeDialog
+from .desktop_panels import Doubt, EnterSafeDialog, table_of_places
 from .errors import describe
 from .excerpts import snippet
 from .names import NameDoubt, name_doubts
@@ -376,10 +376,7 @@ class DoubtsDialog(EnterSafeDialog):
         self.table.setHorizontalHeaderLabels(["Глава", "Замечание", "Перевод сейчас", "Что сказать модели"])
         self.table.setAccessibleName("Места, которые стоит проверить")
         self.table.setWordWrap(True)
-        header = self.table.horizontalHeader()
-        for column in range(4):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table_of_places(self.table)
         for row, doubt in enumerate(doubts):
             for column, text in enumerate((doubt.place, doubt.reason, doubt.translated or doubt.original, doubt.remark)):
                 item = QTableWidgetItem(text)
