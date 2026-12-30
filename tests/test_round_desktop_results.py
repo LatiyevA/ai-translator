@@ -36,10 +36,48 @@ class DesktopResultTests(TestCase):
         preview.set_pairs(None, [SamplePair("她来了。", "Она пришла.", draft="Она пришла.", edited=None)],
                           versions_enabled=True)
         self.assertIn("Редактура или сверка этого фрагмента не удалась", preview.review_choice.text())
+        self.assertIn("Редактура или сверка не удалась, в файле черновик.", preview.overview.toPlainText())
+        self.assertTrue(preview.review_choice.isHidden())
+        preview.whole.setChecked(False)
         self.assertFalse(preview.review_choice.isHidden())
         preview.set_pairs(None, [SamplePair("她来了。", "Она вошла.", draft="Она пришла.", edited="Она вошла.")],
                           versions_enabled=True)
         self.assertTrue(preview.review_choice.isHidden())
+
+    def test_the_whole_sample_comes_first_and_a_step_shows_one_paragraph(self):
+        preview = self.window.preview
+        pairs = [SamplePair("她来了。", "Она пришла."), SamplePair("他走了。", "Он ушёл.")]
+        preview.set_pairs(None, pairs)
+        self.assertTrue(preview.whole.isChecked())
+        self.assertIn("Он ушёл.", preview.overview.toPlainText())
+        # Without an edit there is nothing to step through.
+        self.assertTrue(preview.changes.isHidden())
+        preview.next.click()
+        self.assertEqual((preview.whole.isChecked(), preview.translation.toPlainText()), (False, "Он ушёл."))
+        # The choice of the reader stays for the next sample.
+        preview.set_pairs(None, pairs)
+        self.assertFalse(preview.whole.isChecked())
+
+    def test_the_result_can_be_opened_while_the_same_book_is_being_fixed(self):
+        window = self.window
+        source = self.directory / "книга.txt"
+        source.write_text("她来了。", encoding="utf-8")
+        window.source.setText(str(source))
+        window.last_output = self.directory / "книга.ru.txt"
+        window.last_output_selection = (str(source), "translate", None, None)
+        for operation, offered in (("translate", True), ("fix", True), ("rename", True), ("sample", False), ("glossary", False)):
+            with self.subTest(operation=operation):
+                window.operation.setCurrentIndex(window.operation.findData(operation))
+                window._update_form()
+                self.assertEqual(window.open_result.isEnabled(), offered)
+
+    def test_the_size_of_a_sample_is_told_in_characters(self):
+        window = self.window
+        window.batch_size.setValue(2400)
+        window.batches.setValue(3)
+        self.assertEqual(window.batches.text(), "3 · до 7 200 иероглифов")
+        window.batch_size.setValue(1000)
+        self.assertEqual(window.batches.text(), "3 · до 3 000 иероглифов")
 
     def test_a_typed_glossary_that_does_not_exist_yet_opens_empty_and_is_saved_there(self):
         target = self.directory / "my-terms.json"

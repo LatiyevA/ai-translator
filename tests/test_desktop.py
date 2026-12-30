@@ -1137,7 +1137,7 @@ with open_state(Path(sys.argv[1])) as db:
         with patch("ai_translator.desktop_dialogs._confirm_replace", return_value=True):
             self.window.run.click()
         self._until(lambda: self.window.process is None)
-        self.assertIn("· 2", self.window.budget_status.text())
+        self.assertIn(": 2", self.window.budget_status.text())
 
     def test_invalid_glossary_keeps_unsaved_budget_selection_across_restart(self):
         glossary = self.directory / "unreadable.json"
@@ -1337,7 +1337,12 @@ with open_state(Path(sys.argv[1])) as db:
         self.window.run.click()
         self._until(lambda: self.window.process is None)
         preview = self.window.preview
-        self.assertTrue(preview.version_row.isVisible())
+        # The whole sample comes first; a paragraph with its versions is one click away.
+        self.assertTrue(preview.whole.isChecked())
+        self.assertFalse(preview.version_row.isVisible() or preview.review_choice.isVisible())
+        self.assertIn("Итог в файле", preview.overview.toPlainText())
+        preview.whole.setChecked(False)
+        self.assertTrue(preview.version_row.isVisible() and preview.review_choice.isVisible())
         self.assertEqual(preview.review_choice.text(), "Сверка выбрала черновик.")
         source = preview.original.toPlainText()
         final = preview.translation.toPlainText()

@@ -429,6 +429,7 @@ class Window(QMainWindow):
         self.chapter_multiple = QPushButton("Выбрать несколько…")
         self.chapter_multiple.clicked.connect(self._pick_chapters)
         self.chapter_boundaries = QPushButton("Показать границы")
+        self.chapter_boundaries.setToolTip("Показать первый и последний абзац выбранной пробы. Запросов к модели не будет.")
         self.chapter_boundaries.clicked.connect(lambda: self.start("boundaries"))
         chapter_actions = self.chapter_actions = QHBoxLayout()
         chapter_actions.addWidget(self.chapter_multiple)
@@ -436,6 +437,8 @@ class Window(QMainWindow):
         form.addRow(chapter_actions)
         self.batches = self._spin(form, "Пакетов в пробе", 1, 1000, 1)
         self.start_batch = self._spin(form, "Первый пакет пробы", 1, 100000, 1)
+        self.batches.setToolTip("Книга идёт к модели пакетами: это несколько абзацев подряд, один запрос.")
+        self.start_batch.setToolTip("Пакеты считаются от начала книги: 1 — самое начало.")
         self.spread = QCheckBox("Из разных мест книги")
         self.spread.setToolTip("Начало, середина и конец вместо пакетов подряд: видно, как модель справится с диалогами, "
                                "боями и описаниями, а не только с первой главой")
@@ -679,6 +682,9 @@ class Window(QMainWindow):
         self.style_examples.setMenu(menu)
         model_form.addRow(self.style_examples)
         self.batch_size = self._spin(model_form, "Символов в пакете", 400, 12000, 2400)
+        self.batch_size.valueChanged.connect(self._show_sample_size)
+        self.batches.valueChanged.connect(self._show_sample_size)
+        self._show_sample_size()
         self.parallel = self._spin(model_form, "Глав одновременно", 1, MAX_PARALLEL, 1)
         # The text sent around each batch is part of every request, so a change means new answers, not cached ones.
         self.context_before = self._spin(model_form, "Контекст до пакета, символов", 0, MAX_CONTEXT_CHARS, 700)
@@ -2255,6 +2261,11 @@ class Window(QMainWindow):
         self.status.setText("Проверьте замечание для модели и нажмите «Исправить абзац»." if remark
                             else "Добавьте замечание, если нужно, и нажмите «Исправить абзац».")
 
+    def _show_sample_size(self) -> None:
+        """How much text the chosen number of batches is."""
+        size = f"{self.batches.value() * self.batch_size.value():,}".replace(",", " ")
+        self.batches.setSuffix(f" · до {size} иероглифов")
+
     def _formats_offered(self) -> bool:
         """Whether the current action writes a book that may have another format than its original."""
         source = self.source.text().strip()
@@ -2404,7 +2415,10 @@ class Window(QMainWindow):
         self.run.setEnabled(valid and self.process is None)
         self.inspect.setEnabled(valid and self.process is None)
         self.check_login.setEnabled(self.process is None)
-        result_available = self.last_output is not None and result_selection == self.last_output_selection
+        made_by = self.last_output_selection
+        # The same file is translated, then fixed and has its names replaced.
+        same_book = made_by is not None and made_by[0] == source and {made_by[1], operation} <= {"translate", "fix", "rename"}
+        result_available = self.last_output is not None and (same_book or result_selection == made_by)
         self.open_result.setEnabled(result_available and self.process is None)
         self.open_result.setToolTip(str(self.last_output) if result_available else "")
         taken, total, step = self.taken_chapters or (0, 0, 0)
@@ -3433,6 +3447,8 @@ class Window(QMainWindow):
                 if self.job_action == "translate":
                     self._mark_doubts()
                     self._offer_worn()
+            if self.job_action == "sample" and success and self.review_summary.items is not None and (places := len(self.review_summary.items.doubts)):
+                self.status.setText(f"{self.status.text()} Стоит проверить мест: {places}, они во вкладке «Вычитка».")
             if (rows := self._take_pending_review()) is not None:
                 rows.close()
             if success and self.review_read_error and "proofreading" in events:
