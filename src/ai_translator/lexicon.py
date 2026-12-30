@@ -47,6 +47,14 @@ def _words() -> dict[str, re.Pattern[str] | None]:
     return found
 
 
+@lru_cache(maxsize=None)
+def main_words(trace: re.Pattern[str]) -> re.Pattern[str]:
+    """Only the first two of the Russian words that stand for a Chinese one: «не проснулся» is a good translation of 睡, whose third word it is."""
+    begin = len(rf"(?<!\w)(?:{_PREFIX})?(?:")
+    words = re.findall(r"(?:[^|()\[]|\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\))+", trace.pattern[begin:-1])
+    return re.compile(f"{trace.pattern[:begin]}{'|'.join(words[:2])})", re.IGNORECASE)
+
+
 @lru_cache(maxsize=1024)
 def places_of(source: str) -> tuple[tuple[int, int, re.Pattern[str]], ...]:
     """The words of the simplified ``source`` that the table knows: where each stands, its length and any word for it."""

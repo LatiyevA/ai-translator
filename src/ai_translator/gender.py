@@ -160,6 +160,21 @@ _SIGNS_HIM = re.compile(r"(?<!\w)(?:он|его|него|ему|нему|им|н
 # Nouns that look like such a verb.
 _NOUNS = re.compile(r"(?<!\w)(?:стола|дела|тела|пола|угла|стула|стекла|зеркала|масла|числа|сила|школа|скала|зала|одеяла|покрывала|узла|котла|журнала|сигнала|вокзала"
                     r"|стол|пол|угол|стул|зал|узел|кот[её]л|журнал|сигнал|вокзал|орел|ор[её]л|щит|быт|стыд|тут|минут)(?!\w)", re.IGNORECASE)
+_NO_WOMAN = re.compile("[她它牠女母妈媽娘姐姊妹婆奶姨姑婶嬸嫂妻妇婦妃后尼您]|小姐|太太|夫人|丫[头頭]|情人|恋人|爱人|客人|病人|孩子")
+_NO_MAN = re.compile("[他它牠男父爸爹哥弟爷爺叔伯舅公郎夫侄孙孫儿兒君王帝皇僧道子人兵师師徒]|先生|老[头頭板]")
+_OF_HER = re.compile(r"(?<![\w-])(?:е[её]|ей|не[её]|ней|нею)(?![\w-])", re.IGNORECASE)
+_OF_HIM = re.compile(r"(?<![\w-])(?:его|ему|него|нему|ним|н[её]м)(?![\w-])", re.IGNORECASE)
+_ANY_HE = re.compile(r"(?<![\w-])(?:он|его|ему|него|нему|им|ним|н[её]м)(?![\w-])", re.IGNORECASE)
+_ANY_SHE = re.compile(r"(?<![\w-])(?:она|е[её]|ей|не[её]|ней|нею)(?![\w-])", re.IGNORECASE)
+_ANYBODY_ELSE = re.compile("[她他它牠谁誰]|人家|对方|對方|那家伙")
+_THIRD = re.compile(r"(?<![\w-])(?:он|она|они)(?![\w-])", re.IGNORECASE)
+_FIRST = re.compile(r"(?<![\w-])(?:я|меня|мне|мной|мною|мо[йяеёюи]\w*|мы|нас|нам|нами|наш\w*)(?![\w-])", re.IGNORECASE)
+_SECOND = re.compile(r"(?<![\w-])(?:ты|тебя|тебе|тобой|тво\w+|вы|вас|вам|вами|ваш\w*|\w+(?:шь|шься|те|тесь|й|йся|и|ись|ь))(?![\w-])", re.IGNORECASE)
+# Verbs, adverbs and small words are no nouns, whatever they end in.
+_NO_NOUNS = re.compile(r"(?<![\w-])(?:\w+(?:лся|лась|лось|лись|ился|ла|ло|ли|л|[её]т|ит|ют|ут|ат|ят|ть|ться|в|вши|вшись|я(?<=ая)|о)|не|ни|и|а|но|да|или|уже|ещ[её]|вс[её]|так|то|вот|тут|там|как|что|когда|если|даже|тоже|также|лишь|чуть|опять|вновь|теперь"
+                       r"|в|во|на|с|со|к|ко|у|о|об|от|до|из|за|над|под|по|при|для|без|через|перед|после|он|они|я|ты|мы|вы|его|ему|их|им|мой|твой|свой)(?![\w-])", re.IGNORECASE)
+_MAY_BE_SHE = re.compile(r"[а-яё](?:[аяыиуюь]|ой|ей|ам|ям|ах|ях|ами|ями)(?!\w)", re.IGNORECASE)
+_MAY_BE_HE = re.compile(r"[а-яё]{2}(?!\w)", re.IGNORECASE)
 # In a longer paragraph someone else may come in without a word that tells it.
 _LONGEST = 200
 
@@ -172,4 +187,14 @@ def pronoun_doubt(source: str, translation: str) -> str | None:
         if here.search(source) and not others.search(source) and (written := wrong.search(translation)) \
                 and not signs.search(_NOUNS.sub("", translation)):
             return f"В оригинале действует {sex} ({'她' if sex == 'женщина' else '他'}), а в переводе «{written['who'].lower()}»."
+    # 他的伞被风吹翻了 as «Ветер вывернул её зонт»: no word before the pronoun may be the thing that it stands for.
+    for sign, others, written_as, maybe, told in (("他", _NO_WOMAN, _OF_HER, _MAY_BE_SHE, _ANY_HE), ("她", _NO_MAN, _OF_HIM, _MAY_BE_HE, _ANY_SHE)):
+        # Somebody whom the original leaves unnamed may be of the other sex: 他对此感激不尽 as «Он был ей благодарен».
+        if source.count(sign) > len(told.findall(translation)) and not others.search(source) and (found := written_as.search(translation)) \
+                and not maybe.search(_NO_NOUNS.sub(" ", translation[:found.start()])):
+            return f"В оригинале только {sign}, а в переводе «{found[0].lower()}»."
+    if _ANYBODY_ELSE.search(source) is None and (third := _THIRD.search(translation)) is not None:
+        for sign, word, person in (("我", "я", _FIRST), ("你", "ты", _SECOND)):
+            if sign in source and not person.search(translation):
+                return f"В оригинале {sign} («{word}»), а в переводе «{third[0].lower()}»."
     return None

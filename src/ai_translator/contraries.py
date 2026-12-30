@@ -172,7 +172,7 @@ _ENDS = """
 _PLUS = re.compile(r"(?<!\\s)(?<!\\w)\+")
 _NOT_THERE = re.compile(r"(?<!\w)(?:не|ни|без|нет|вовсе\s+не|отнюдь\s+не|совсем\s+не|не\s+(?:так|очень|слишком|столь|особенно|был\w*|стал\w*|казал\w*|мог\w*))\s+$", re.IGNORECASE)
 _NOT_AFTER = re.compile(r"\s+(?:\w+\s+)?не\s+(?:был|стал|назв|назов|назыв|счит|каж|казал|оказ|показ|ощущ|чувств|хват)", re.IGNORECASE)
-_DENIED = re.compile("[不没无未非别莫难免勿休][^，。！？；：、]*$")
+_DENIED = re.compile("[不没无未非别莫难免勿休][^，。！？；：、就才却便而]*$")
 _DENIED_AFTER = re.compile("[不没无未][^，。！？；：、]?")
 # 她把长发剪了 has both ends, the one before and the one after, and a question may be asked from either.
 _CHANGING = re.compile("[吗？?变剪]|不再|曾经|原本|原来|本来|越来越|以前|从前")
@@ -212,7 +212,7 @@ def contrary(source: str, translation: str) -> tuple[int, int, str] | None:
         return None
     named = [(place, length, sides) for place, length, meaning in _longest(words_with_meaning(source)) if (sides := _sides(meaning))]
     for place, length, sides in named:
-        if _DENIED.search(source, max(0, place - 5), place) or _DENIED_AFTER.match(source, place + length):
+        if _DENIED.search(source, max(0, place - 9), place) or _DENIED_AFTER.match(source, place + length):
             continue
         for number, side in sides:
             pair = _pairs()[number]
