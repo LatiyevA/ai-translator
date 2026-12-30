@@ -150,11 +150,23 @@ def lost_negation(source: str, translation: str) -> str | None:
 
 # What the original may say so that Russian denies it: 忘 is «не помнит», 差点 «чуть не», 除了 «никто, кроме».
 _HARDLY = re.compile("[不没无未别莫勿非难忘失缺空拒禁才只仅除免少谁哪怎何岂否绝休欠怕忍几差险懒停戒]|舍得|唯恐|幸好|多亏|第一")
-_EXCEPT = re.compile("[?？吗么]|以为|(?:喜欢|爱|图).{0,3}(?:安静|清静|清净|干净)|除了|只有|以外|唯独|宁|与其")
+_AFTER = re.compile(".{0,2}[不没无未非难忘失缺空才只仅除免少差]")
+_EXCEPT = re.compile("[?？吗]|怎么|多么|什么(?![也都])|以为|否则|不然|要不|(?:喜欢|爱|图).{0,3}(?:安静|清静|清净|干净)|除了|只有|以外|唯独|宁|与其")
 _NOT_THIS = re.compile(r"(?<![а-яё])не\s+([а-яё]{4,})", re.IGNORECASE)
 _BEFORE_NOT = re.compile(r"(?<![а-яё])(?:чтобы?|бы|пока|если|чуть|едва|разве|никто|ничего|никогда|ни\s+[а-яё]+|никак[а-яё]*|нигде|никуда|не\s+[а-яё]+)\s[^,.]*$", re.IGNORECASE)
 _RATHER = re.compile(r"\s*,?\s*(?:а|только|столько|сколько)\s", re.IGNORECASE)
-_ANY_NOT = re.compile(r"(?<![а-яё])(?:не|нет|нельзя|без[а-яё]*|никто|ничего|ни)(?![а-яё])", re.IGNORECASE)
+_ANY_NOT = re.compile(r"(?<![а-яё])(?:не|не(?!бо|б[её]с|вес|дел|д[её]л|ж[ен]|мец|мног|рв|сколько|сти|с[ёеу]|уже|сл|фт|кто|что|беса)[а-яё]{4,}|нет|нельзя|без[а-яё]*|никто|ничего|ни)(?![а-яё])", re.IGNORECASE)
+
+
+# «Ещё не рассвело», «бросить курить».
+_DENIED_ITSELF = re.compile(r"(?<![а-яё])(?:не|ни|без)(?![а-яё])|бросить|перестать|прекратить")
+_DOING = re.compile("(?:ть|ти|чь|[аеиыуя]л[аои]?)(?:ся|сь)?$")
+
+
+def _stem(word: str) -> str:
+    """«дум» of «подумать», which «думала» shares."""
+    bare = re.sub(r"^(?:по|за|на)(?=[а-яё]{5})", "", word) if word.endswith(("ть", "ться")) else word
+    return bare[:max(4, len(bare) - 3)]
 
 
 def strange_negation(source: str, translation: str) -> tuple[int, int, str] | None:
@@ -162,12 +174,14 @@ def strange_negation(source: str, translation: str) -> tuple[int, int, str] | No
     if _EXCEPT.search(source) or "?" in translation or len(_DENIAL.findall(source)) >= len(_ANY_NOT.findall(translation)):
         return None
     told = [(place, length, main_words(trace)) for place, length, trace in places_of(source) if source[place:place + length] not in WEAK]
-    told += [(place, length, re.compile(rf"(?:по|за|вы|у|с|на|про|от|при|об|пере|раз|рас)?{word[:max(4, len(word) - 3)]}", re.IGNORECASE))
-             for place, length, meaning in words_with_meaning(source) if len(word := re.split(r"[\s,]", meaning, maxsplit=1)[0]) > 3 and (word == meaning.partition(",")[0] or word.endswith(("ть", "ться")))]
+    told += [(place, length, re.compile(rf"(?:по|за|вы|у|с|на|про|от|при|об|пере|раз|рас)?{_stem(word)}", re.IGNORECASE))
+             for place, length, meaning in words_with_meaning(source) for word in re.split(r",?\s+", meaning)
+             if len(word) > 3 and (word == meaning or _DOING.search(word)) and not _DENIED_ITSELF.search(meaning) and not re.search("[不没无未非戒]", source[place:place + length])
+             or word == meaning and len(word) > 3]
     for denied in _NOT_THIS.finditer(translation):
         if _BEFORE_NOT.search(translation[:denied.start()]) or _RATHER.match(translation, denied.end()):
             continue
         for place, length, words in told:
-            if words.match(denied[1]) and not _HARDLY.search(source, max(0, place - 6), place + length + 4):
+            if words.match(denied[1]) and not _HARDLY.search(source, max(0, place - 6), place) and not _AFTER.match(source, place + length):
                 return place, place + length, denied[0].lower()
     return None
